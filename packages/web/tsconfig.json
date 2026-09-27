@@ -10,7 +10,12 @@
     "noEmit": true,
     "isolatedModules": true,
     "allowImportingTsExtensions": false,
-    "lib": ["ES2022", "DOM"]
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"]
   },
-  "include": ["src", "vite.config.ts"]
+  // `e2e` is in the program on purpose, for the reason packages/client's tsconfig gives: left out,
+  // `tsc --noEmit` never sees the Playwright spec, so a mistyped locator or a stale shape fails at
+  // run time inside a browser -- as a 45-second timeout -- instead of here. The specs are not part
+  // of the bundle; `include` is what tsc walks from, and nothing in `src` imports them.
+  "include": ["src", "e2e", "*.ts"]
 }

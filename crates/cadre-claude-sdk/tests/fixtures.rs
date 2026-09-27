@@ -71,7 +71,10 @@ struct Line {
 }
 
 fn fixtures_dir(kind: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(kind)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(kind)
 }
 
 fn load(kind: &str) -> Vec<Line> {
@@ -101,7 +104,12 @@ fn load(kind: &str) -> Vec<Line> {
             };
             let value: Value = serde_json::from_str(body)
                 .unwrap_or_else(|e| panic!("{name}:{} is not JSON: {e}", i + 1));
-            out.push(Line { file: name.clone(), number: i + 1, to_cli, value });
+            out.push(Line {
+                file: name.clone(),
+                number: i + 1,
+                to_cli,
+                value,
+            });
         }
     }
     out
@@ -121,12 +129,18 @@ fn every_recorded_inbound_frame_is_understood() {
         }
         counted += 1;
         if let Inbound::Unmodelled { reason, .. } = Inbound::from_value(line.value.clone()) {
-            panic!("{}:{} did not parse: {reason}\n{}", line.file, line.number, line.value);
+            panic!(
+                "{}:{} did not parse: {reason}\n{}",
+                line.file, line.number, line.value
+            );
         }
     }
     // A floor rather than an exact count: adding a recording must not require editing this test,
     // but silently *losing* the corpus must fail.
-    assert!(counted >= 90, "expected the recorded corpus to be substantial, got {counted} frames");
+    assert!(
+        counted >= 90,
+        "expected the recorded corpus to be substantial, got {counted} frames"
+    );
 }
 
 /// The four `can_use_tool` asks in the corpus each carry both ids and a non-empty tool name.
@@ -144,7 +158,9 @@ fn recorded_permission_asks_carry_both_ids() {
         let Inbound::ControlRequest(request) = Inbound::from_value(line.value.clone()) else {
             continue;
         };
-        let ControlRequestBody::CanUseTool(ask) = request.request else { continue };
+        let ControlRequestBody::CanUseTool(ask) = request.request else {
+            continue;
+        };
         asks += 1;
         assert!(
             !request.request_id.is_empty(),
@@ -159,7 +175,11 @@ fn recorded_permission_asks_carry_both_ids() {
             line.number,
             ask.tool_use_id
         );
-        assert_ne!(ask.tool_name, "", "{}:{} ask has no tool_name", line.file, line.number);
+        assert_ne!(
+            ask.tool_name, "",
+            "{}:{} ask has no tool_name",
+            line.file, line.number
+        );
         // The two ids are different strings. Asserted because the cheapest possible bug in a
         // reimplementation of this protocol is assuming they are the same one.
         assert_ne!(
@@ -169,7 +189,10 @@ fn recorded_permission_asks_carry_both_ids() {
             line.file, line.number
         );
     }
-    assert_eq!(asks, 4, "the corpus should contain exactly the four recorded asks");
+    assert_eq!(
+        asks, 4,
+        "the corpus should contain exactly the four recorded asks"
+    );
 }
 
 /// The measured `control_response/error` text is what [`cadre_claude_sdk::ClaudeError::is_unsupported`]
@@ -199,8 +222,10 @@ fn recorded_control_error_text_is_the_string_we_match_on() {
             // leave `is_unsupported` free to stop matching it — which is the mutation that turns
             // `set_model` on an incapable build from a reported T1 back into an unexplained
             // failure. Feeding the recorded text through the real predicate is what closes that.
-            let as_error =
-                ClaudeError::ControlRequestFailed { subtype: "set_model".into(), message: error };
+            let as_error = ClaudeError::ControlRequestFailed {
+                subtype: "set_model".into(),
+                message: error,
+            };
             assert!(
                 as_error.is_unsupported(),
                 "the recorded error text is no longer recognised as `unavailable`: {as_error}"
@@ -208,7 +233,10 @@ fn recorded_control_error_text_is_the_string_we_match_on() {
             found = true;
         }
     }
-    assert!(found, "the corpus must contain the recorded unsupported-subtype error");
+    assert!(
+        found,
+        "the corpus must contain the recorded unsupported-subtype error"
+    );
 
     // And the converse: an ordinary control failure must NOT be classified as unavailable, or
     // every transient error would be reported as a missing capability.
@@ -241,8 +269,14 @@ fn recorded_control_successes_have_the_two_observed_shapes() {
             }
         }
     }
-    assert!(bare >= 2, "expected the bodyless `set_model` acknowledgements, saw {bare}");
-    assert!(with_body >= 2, "expected `initialize`/`interrupt` bodies, saw {with_body}");
+    assert!(
+        bare >= 2,
+        "expected the bodyless `set_model` acknowledgements, saw {bare}"
+    );
+    assert!(
+        with_body >= 2,
+        "expected `initialize`/`interrupt` bodies, saw {with_body}"
+    );
 }
 
 /// Exactly one `control_cancel_request` in the corpus, in the interrupt-races-permission recording.
@@ -270,7 +304,10 @@ fn the_cancel_recording_cancels_the_ask_it_followed() {
         "the cancel must name the ask that was in flight — otherwise the crate cannot know which \
          human prompt to tear down"
     );
-    assert!(pending.is_some(), "fixture 04 must contain the ask/cancel pair");
+    assert!(
+        pending.is_some(),
+        "fixture 04 must contain the ask/cancel pair"
+    );
 }
 
 /// Tool results arrive on a **user** frame, and tool calls on an **assistant** frame.
@@ -285,7 +322,9 @@ fn tool_calls_and_results_land_on_the_frames_the_normalizer_expects() {
         if line.to_cli {
             continue;
         }
-        let Inbound::Message(message) = Inbound::from_value(line.value.clone()) else { continue };
+        let Inbound::Message(message) = Inbound::from_value(line.value.clone()) else {
+            continue;
+        };
         match message {
             Message::Assistant(a) => {
                 for block in a.message.content.blocks() {
@@ -307,8 +346,14 @@ fn tool_calls_and_results_land_on_the_frames_the_normalizer_expects() {
             _ => {}
         }
     }
-    assert!(tool_uses >= 3, "expected recorded tool_use blocks, saw {tool_uses}");
-    assert!(tool_results >= 2, "expected recorded tool_result blocks, saw {tool_results}");
+    assert!(
+        tool_uses >= 3,
+        "expected recorded tool_use blocks, saw {tool_uses}"
+    );
+    assert!(
+        tool_results >= 2,
+        "expected recorded tool_result blocks, saw {tool_results}"
+    );
 }
 
 /// A `set_model` produces an `isReplay: true` user frame echoing a local command.
@@ -328,7 +373,10 @@ fn the_set_model_echo_is_marked_as_a_replay() {
             }
         }
     }
-    assert!(replays >= 1, "expected the recorded `Set model to …` replay, saw {replays}");
+    assert!(
+        replays >= 1,
+        "expected the recorded `Set model to …` replay, saw {replays}"
+    );
 }
 
 /// Every hand-written frame routes somewhere deliberate, including the two that must be
@@ -350,7 +398,10 @@ fn synthetic_frames_route_as_designed() {
                     // The point of this fixture: none of these optional fields may be dropped, and
                     // the ANSI escape has to survive so a caller can be seen failing to sanitize.
                     assert_eq!(ask.tool_use_id, "toolu_synthetic_rich");
-                    assert!(ask.decision_reason.as_deref().is_some_and(|r| r.contains('\u{1b}')));
+                    assert!(ask
+                        .decision_reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains('\u{1b}')));
                     assert_eq!(ask.decision_reason_type.as_deref(), Some("safetyCheck"));
                     assert_eq!(ask.requires_user_interaction, Some(true));
                     assert!(ask.permission_suggestions.is_some());
@@ -381,9 +432,21 @@ fn synthetic_frames_route_as_designed() {
     }
 
     assert!(saw_keep_alive);
-    assert_eq!(saw_unserved_control, 2, "hook_callback and mcp_message must both be `Other`");
-    assert!(saw_unknown_block, "an unmodelled content block must not fail its message");
-    assert!(saw_unknown_type, "an unmodelled message type must pass through");
+    assert_eq!(
+        saw_unserved_control, 2,
+        "hook_callback and mcp_message must both be `Other`"
+    );
+    assert!(
+        saw_unknown_block,
+        "an unmodelled content block must not fail its message"
+    );
+    assert!(
+        saw_unknown_type,
+        "an unmodelled message type must pass through"
+    );
     assert!(saw_rich_ask);
-    assert_eq!(saw_unmodelled, 1, "only the `no_type_field` line may be Unmodelled");
+    assert_eq!(
+        saw_unmodelled, 1,
+        "only the `no_type_field` line may be Unmodelled"
+    );
 }

@@ -16,11 +16,16 @@
  * payload, and is why `describe()` in `buddyLayout.workbench.ts` gives it no `resource`: I4
  * remembers references *of a session*, and this is a view of whichever session is in front.
  *
- * # Read-only, on purpose
+ * # One write, and the rest still absent on purpose
  *
- * The first cut shows what the vendors report and nothing else — no add, no reconnect, no login.
- * Every one of those is a write to a vendor's config or a request the vendor does not expose to
- * CADRE yet, and a button that cannot work is worse than none.
+ * The first cut showed what the vendors report and nothing else, on the rule that a button which
+ * cannot work is worse than none. The refresh on each row is what passed that test: codex answers
+ * `mcpServerStatus/list` on demand, and where a vendor cannot be asked again the same control
+ * offers the thing that does work — restarting the agent, which re-reads the config and launches
+ * the servers afresh. See `McpPanel` for how the two are chosen apart.
+ *
+ * Add, remove and sign-in are still missing, and still for the original reason: each is a write to
+ * a vendor's config file or a request no vendor exposes to CADRE.
  */
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";

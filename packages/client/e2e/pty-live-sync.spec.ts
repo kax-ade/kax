@@ -271,14 +271,15 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
     themeMode: "dark",
     servers: [],
     pinnedWorkspaces: [],
+    // The keyboard row this suite asserts on is the turn-lock experiment, off by default
+    // (Settings › Experiments, #752), so the stored settings switch it on.
+    turnLockExperiment: true,
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
     ["cadre.settings", JSON.stringify(settings)] as const,
   );
-  // `features=turn-lock`: the keyboard row this suite asserts on is a deferred surface
-  // (`src/features.ts`), drawn only when the page is asked for it.
-  await page.goto(`${dist.origin}/index.html?features=turn-lock`);
+  await page.goto(`${dist.origin}/index.html`);
   await expect(page.getByRole("region", { name: "chats" }), "the CHATS view never rendered").toBeVisible({
     timeout: 60_000,
   });
@@ -329,7 +330,6 @@ async function spawnTerminalSession(page: Page): Promise<Record<string, unknown>
       + "suite: put `SpawnModeChoice` back onto the composer card (`components/draft/DraftControls.tsx`) "
       + "and have Send merge `spawnModeArgs(...)` into the args `sendDraft` builds.",
   );
-  // eslint-disable-next-line no-unreachable
   await expect
     .poll(async () => (await ctl!.sessions()).filter((s) => s.state === "alive").length, {
       timeout: 120_000,
@@ -582,7 +582,8 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
     */
     const answers = decoded.map((bytes) => bytes.toString("latin1"));
     expect(
-      answers.every((text) => /^(?:\[[IO]|\[\d+;\d+R)+$/.test(text)),
+      // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
+      answers.every((text) => /^(?:\x1b\[[IO]|\x1b\[\d+;\d+R)+$/.test(text)),
       `the CLI sent unsolicited input that is neither a focus nor a cursor report: ${JSON.stringify(answers)}`,
     ).toBe(true);
     /*
@@ -592,7 +593,8 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
       reason — rather than letting the outcome assertion below pass for the wrong reason.
     */
     expect(
-      answers.some((text) => /\[\d+;\d+R/.test(text)),
+      // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
+      answers.some((text) => /\x1b\[\d+;\d+R/.test(text)),
       "the CLI no longer answers a cursor query, so the outcome below no longer tests #295",
     ).toBe(true);
     /*
@@ -902,9 +904,8 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
     await expect
       .poll(() => daemonEvents().filter((e) => e.kind === "approval_resolved").map((e) => e.data), { timeout: 60_000 })
       .toContainEqual(expect.objectContaining({ requestId, decision: "allow", userId: "live-user" }));
-    // Located by text rather than by role: `PermissionPrompt` drops `role="alertdialog"` for
-    // `role="status"` once a decision lands, which is right — it has stopped demanding an answer.
-    await expect(page.getByText("Approved by Live User")).toBeVisible({ timeout: 60_000 });
+    // The decision remains in the transcript; the composer only shows unresolved approvals.
+    await expect(prompt).toBeHidden({ timeout: 60_000 });
 
     // 5. And the tool actually ran: the marker is in the CLI's own tool result.
     await expect
@@ -938,7 +939,7 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
     const prompt = page.getByRole("alertdialog", { name: "Permission request" });
     await expect(prompt).toBeVisible({ timeout: 90_000 });
     await page.getByRole("button", { name: "Deny" }).click();
-    await expect(page.getByText("Denied by Live User")).toBeVisible({ timeout: 60_000 });
+    await expect(prompt).toBeHidden({ timeout: 60_000 });
 
     // The tool did not run, and the reason names the person — in the text the model reads back.
     await expect

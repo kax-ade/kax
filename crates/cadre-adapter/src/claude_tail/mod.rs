@@ -41,17 +41,25 @@ use crate::types::{
 /// file. It takes the first `cwd` any record carries; a well-formed transcript is one session's, so
 /// that is that session's directory, and the invariant is relied on rather than enforced.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
-    let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
+    let session_id = path
+        .file_name()?
+        .to_string_lossy()
+        .trim_end_matches(".jsonl")
+        .to_string();
     let is_child_file = session_id.starts_with("agent-");
     // The **first** record carrying a `cwd` decides, so the read stops there rather than filling
     // `HEAD_BUDGET` for every candidate. Same answer as scanning the whole head; see
     // `mirror::head_lines_until` for why the difference matters now that discovery has no freshness
     // window and the candidate set is the whole corpus.
-    let mut decided: Option<(String, Option<String>)> = None;
+    let mut decided: Option<(String, Option<String>, Option<crate::mirror::SpawnOrigin>)> = None;
     crate::mirror::head_lines_until(path, HEAD_BUDGET, |line| {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { return false };
-        let Some(found) =
-            record.get("cwd").and_then(serde_json::Value::as_str).filter(|c| !c.is_empty())
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        let Some(found) = record
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .filter(|c| !c.is_empty())
         else {
             return false;
         };
@@ -78,16 +86,23 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
             .flatten()
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        decided = Some((found.to_owned(), parent));
+        // What started it (#977). Every record carries `entrypoint`, so the one supplying `cwd` is as
+        // good as any and costs no further read.
+        let origin = crate::mirror::claude_spawn_origin(
+            record.get("entrypoint").and_then(serde_json::Value::as_str),
+        );
+        decided = Some((found.to_owned(), parent, origin));
         true
     })
     .await;
     // `None` means no record in the budget carried a `cwd`: not locatable yet, retried by discovery.
-    let (cwd, parent_session_id) = decided?;
+    let (cwd, parent_session_id, origin) = decided?;
     // The parent's tool call, from the sidecar Claude Code writes beside a child. Read only for a
     // child, so a main transcript costs no extra stat.
     let parent_tool_call_id = match parent_session_id {
-        Some(_) => claude_subagent_meta(path).await.and_then(|meta| meta.tool_use_id),
+        Some(_) => claude_subagent_meta(path)
+            .await
+            .and_then(|meta| meta.tool_use_id),
         None => None,
     };
     Some(MirrorLocation {
@@ -97,6 +112,8 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         cwd,
         parent_session_id,
         parent_tool_call_id,
+        spawn_source: origin.as_ref().map(|o| o.source.clone()),
+        spawn_source_detail: origin.and_then(|o| o.detail),
     })
 }
 
@@ -115,7 +132,11 @@ pub struct ClaudeSubagentMeta {
 
 /// The sidecar for `path`, if `path` is `…/agent-<id>.jsonl` and the sidecar is there.
 pub async fn claude_subagent_meta(path: &std::path::Path) -> Option<ClaudeSubagentMeta> {
-    let stem = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
+    let stem = path
+        .file_name()?
+        .to_string_lossy()
+        .trim_end_matches(".jsonl")
+        .to_string();
     if !stem.starts_with("agent-") {
         return None;
     }
@@ -190,7 +211,9 @@ pub async fn claude_title(path: &std::path::Path) -> Option<String> {
 async fn claude_vendor_title(path: &std::path::Path) -> Option<String> {
     let mut latest: Option<String> = None;
     for line in crate::mirror::title::tail_lines(path, crate::mirror::title::TAIL_BUDGET).await {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
         if record.get("type") != Some(&serde_json::json!("ai-title")) {
             continue;
         }
@@ -245,8 +268,14 @@ async fn claude_first_prompt(path: &std::path::Path) -> Option<String> {
     let mut in_subagent = false;
     for item in thread.flush() {
         match item {
-            ThreadItem::Marker { phase: MarkerPhase::SubagentStart, .. } => in_subagent = true,
-            ThreadItem::Marker { phase: MarkerPhase::SubagentEnd, .. } => in_subagent = false,
+            ThreadItem::Marker {
+                phase: MarkerPhase::SubagentStart,
+                ..
+            } => in_subagent = true,
+            ThreadItem::Marker {
+                phase: MarkerPhase::SubagentEnd,
+                ..
+            } => in_subagent = false,
             ThreadItem::Marker { .. } => {}
             ThreadItem::Record { line, record } => {
                 if in_subagent {
@@ -305,7 +334,10 @@ impl AgentAdapter for ClaudeTailAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: false, mode: None }
+        AdapterCapabilities {
+            interactive_approvals: false,
+            mode: None,
+        }
     }
 
     // No `probe`: this adapter spawns no vendor program, and a registry must not turn "nothing to
@@ -414,9 +446,10 @@ fn events_of(
         // A line the reconstruction could not parse falls back to the line-based entry point, which
         // is the one that tells "<unparseable>" from "<non-object>".
         ThreadItem::Record { line, record: None } => normalize_claude_transcript_line(line, opts),
-        ThreadItem::Record { line, record: Some(record) } => {
-            normalize_claude_transcript_record(record, line, opts)
-        }
+        ThreadItem::Record {
+            line,
+            record: Some(record),
+        } => normalize_claude_transcript_record(record, line, opts),
     }
 }
 
@@ -490,7 +523,8 @@ mod tests {
         std::fs::write(&path, body).unwrap();
 
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         opts.args.insert("pollMs".into(), json!(10));
         let (_session, mut events) = ClaudeTailAdapter.start(opts).await.unwrap();
 
@@ -508,11 +542,17 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         std::fs::write(&path, "").unwrap();
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         let (session, _events) = ClaudeTailAdapter.start(opts).await.unwrap();
-        assert!(matches!(session.send("hi").await, Err(AdapterError::ReadOnlySession)));
         assert!(matches!(
-            session.respond_permission("t", true, ApprovalScope::Once, None).await,
+            session.send("hi").await,
+            Err(AdapterError::ReadOnlySession)
+        ));
+        assert!(matches!(
+            session
+                .respond_permission("t", true, ApprovalScope::Once, None)
+                .await,
             Err(AdapterError::ReadOnlySession)
         ));
     }
@@ -542,7 +582,8 @@ mod tests {
         )
         .unwrap();
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         opts.args.insert("pollMs".into(), json!(10));
         let (session, mut events) = ClaudeTailAdapter.start(opts).await.unwrap();
         // The backfill first, so the close is not racing an event the mirror had already produced.
@@ -613,7 +654,8 @@ mod tests {
         let first = record(0);
         std::fs::write(&path, &first).unwrap();
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         opts.args.insert("pollMs".into(), json!(1));
         // Eight bytes a read: what turns one poll into thousands of await points, so the close lands
         // inside it with three orders of magnitude to spare rather than by winning a race.
@@ -626,7 +668,9 @@ mod tests {
             .expect("the mirror never replayed the first line")
             .expect("the stream ended before the backfill");
         assert_eq!(backfill.kind, EventKind::UserMessage);
-        let after_first = session.tail_offset().expect("a tailer publishes its offset");
+        let after_first = session
+            .tail_offset()
+            .expect("a tailer publishes its offset");
         assert_eq!(
             after_first,
             first.len() as u64,
@@ -666,7 +710,9 @@ mod tests {
         // when its poll returns falls well inside the window rather than after the last assertion.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
         while std::time::Instant::now() < deadline {
-            let offset = session.tail_offset().expect("a tailer publishes its offset");
+            let offset = session
+                .tail_offset()
+                .expect("a tailer publishes its offset");
             assert!(
                 offset <= delivered_to,
                 "{delivered} events were delivered, reaching byte {delivered_to} of {total}, but the \
@@ -679,7 +725,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_mirror_without_a_transcript_path_is_refused_at_spawn() {
-        let err = ClaudeTailAdapter.start(SpawnOptions::new("/tmp")).await.unwrap_err();
+        let err = ClaudeTailAdapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("transcriptPath"), "{err}");
     }
 
@@ -715,7 +764,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(claude_title(&path).await.as_deref(), Some("Replace SSH key on remote host"));
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("Replace SSH key on remote host")
+        );
     }
 
     /// The 6 of 386 titles on this machine that are not ASCII must survive intact.
@@ -728,7 +780,10 @@ mod tests {
             "{\"type\":\"ai-title\",\"aiTitle\":\"修复部署服务器的登录错误\",\"sessionId\":\"abc\"}\n",
         )
         .unwrap();
-        assert_eq!(claude_title(&path).await.as_deref(), Some("修复部署服务器的登录错误"));
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("修复部署服务器的登录错误")
+        );
     }
 
     /// The DAG, which is the whole reason this goes through `ClaudeThread`.
@@ -762,7 +817,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc.jsonl");
         let interrupted = user_line("b", Some("root"), "[Request interrupted by user]\n");
-        let reminded = user_line("c", Some("b"), "<system-reminder>be nice</system-reminder>\nfix the flake");
+        let reminded = user_line(
+            "c",
+            Some("b"),
+            "<system-reminder>be nice</system-reminder>\nfix the flake",
+        );
         std::fs::write(
             &path,
             format!(
@@ -778,8 +837,11 @@ mod tests {
     async fn a_transcript_with_neither_a_title_nor_a_human_turn_has_no_title_at_all() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc.jsonl");
-        std::fs::write(&path, "{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"a\",\"parentUuid\":null}\n")
-            .unwrap();
+        std::fs::write(
+            &path,
+            "{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"a\",\"parentUuid\":null}\n",
+        )
+        .unwrap();
         assert_eq!(claude_title(&path).await, None);
     }
 
@@ -793,6 +855,50 @@ mod tests {
         assert_eq!(found.resume_id, "abc-123");
         assert_eq!(found.cwd, "/repo");
         assert_eq!(found.vendor, Vendor::Claude);
+    }
+
+    /// #977, one synthetic fixture per entrypoint. The real shape: `claude -p` opens with a
+    /// `queue-operation` record (no `cwd`, no `entrypoint`) and stamps `entrypoint` on the first
+    /// `user` record, which is the one that supplies the `cwd`.
+    #[tokio::test]
+    async fn the_entrypoint_names_what_started_the_conversation() {
+        use cadre_protocol::generated::SessionSpawnSource as S;
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (entry, want, automated)) in [
+            (Some("cli"), Some(S::ClaudeCli), false),
+            (Some("sdk-cli"), Some(S::ClaudeSdk), true),
+            (Some("sdk-ts"), Some(S::ClaudeSdk), true),
+            (Some("sdk-py"), Some(S::ClaudeSdk), true),
+            // CADRE's own host. An `sdk-` prefix rule would have hidden it.
+            (Some("sdk-rs"), Some(S::Cadre), false),
+            (Some("claude-desktop"), Some(S::ClaudeDesktop), false),
+            (Some("a-future-host"), Some(S::Other), false),
+            // Nothing said: shown, never guessed.
+            (None, None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("s-{i}.jsonl"));
+            let entry_field = entry.map_or(String::new(), |e| format!(",\"entrypoint\":\"{e}\""));
+            std::fs::write(
+                &path,
+                format!(
+                    "{{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"s-{i}\"}}\n\
+                     {{\"type\":\"user\",\"cwd\":\"/repo\",\"sessionId\":\"s-{i}\"{entry_field}}}\n"
+                ),
+            )
+            .unwrap();
+            let found = locate_claude(&path).await.expect("located");
+            assert_eq!(found.spawn_source, want, "{entry:?}");
+            assert_eq!(found.is_automated(), automated, "{entry:?}");
+            let want_detail = entry.filter(|e| *e != "sdk-rs");
+            assert_eq!(
+                found.spawn_source_detail.as_deref(),
+                want_detail,
+                "{entry:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -825,7 +931,9 @@ mod tests {
             "{\"agentType\":\"Explore\",\"description\":\"Map the session UI\",\"toolUseId\":\"toolu_01HhCM\",\"spawnDepth\":1}",
         )
         .unwrap();
-        let found = locate_claude(&path).await.expect("a child is located, not refused");
+        let found = locate_claude(&path)
+            .await
+            .expect("a child is located, not refused");
         assert_eq!(found.session_id, "agent-a1d1f8561a527f516");
         assert_eq!(found.cwd, "/repo");
         assert_eq!(found.parent_session_id.as_deref(), Some("751251ea-f9d5"));
@@ -854,14 +962,18 @@ mod tests {
     #[tokio::test]
     async fn a_flagged_record_in_a_conversations_own_file_does_not_make_it_a_child() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("11111111-2222-3333-4444-555555555555.jsonl");
+        let path = dir
+            .path()
+            .join("11111111-2222-3333-4444-555555555555.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}\n\
              {\"isSidechain\":true,\"agentId\":\"inline\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"/repo\",\"type\":\"user\"}\n",
         )
         .unwrap();
-        let found = locate_claude(&path).await.expect("located as a conversation");
+        let found = locate_claude(&path)
+            .await
+            .expect("located as a conversation");
         assert_eq!(found.parent_session_id, None);
         assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
     }
@@ -871,7 +983,11 @@ mod tests {
     async fn a_main_transcript_has_no_parent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc-123.jsonl");
-        std::fs::write(&path, "{\"cwd\":\"/repo\",\"sessionId\":\"abc-123\",\"type\":\"user\"}\n").unwrap();
+        std::fs::write(
+            &path,
+            "{\"cwd\":\"/repo\",\"sessionId\":\"abc-123\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
         let found = locate_claude(&path).await.unwrap();
         assert_eq!(found.parent_session_id, None);
         assert_eq!(found.parent_tool_call_id, None);
@@ -889,14 +1005,24 @@ mod tests {
             "{\"parentUuid\":null,\"uuid\":\"u1\",\"isSidechain\":true,\"agentId\":\"c3\",\"sessionId\":\"p-1\",\"cwd\":\"/repo\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"The long brief the parent wrote.\"}}\n",
         )
         .unwrap();
-        assert_eq!(claude_title(&path).await.as_deref(), Some("The long brief the parent wrote."));
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("The long brief the parent wrote.")
+        );
         std::fs::write(
             dir.path().join("agent-c3.meta.json"),
             "{\"agentType\":\"Explore\",\"description\":\"Map the session UI\"}",
         )
         .unwrap();
-        assert_eq!(claude_title(&path).await.as_deref(), Some("Map the session UI"));
-        std::fs::write(dir.path().join("agent-c3.meta.json"), "{\"agentType\":\"Explore\"}").unwrap();
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("Map the session UI")
+        );
+        std::fs::write(
+            dir.path().join("agent-c3.meta.json"),
+            "{\"agentType\":\"Explore\"}",
+        )
+        .unwrap();
         assert_eq!(claude_title(&path).await.as_deref(), Some("Explore"));
     }
 
@@ -926,7 +1052,9 @@ mod tests {
 ",
         )
         .unwrap();
-        let found = locate_claude(&path).await.expect("a queue-operation preamble is not a refusal");
+        let found = locate_claude(&path)
+            .await
+            .expect("a queue-operation preamble is not a refusal");
         assert_eq!(found.session_id, "deadbeef-1111");
         assert_eq!(found.cwd, "/home/you/cadre-mm");
     }
@@ -948,7 +1076,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let found = locate_claude(&path).await.expect("an 80 KiB opening record is not a refusal");
+        let found = locate_claude(&path)
+            .await
+            .expect("an 80 KiB opening record is not a refusal");
         assert_eq!(found.cwd, "/repo");
         assert_eq!(found.session_id, "bigprompt-1");
     }
@@ -980,7 +1110,10 @@ mod tests {
         let path = dir.path().join("partial-1.jsonl");
         // No trailing newline: the writer is mid-record.
         std::fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/repo\"}").unwrap();
-        assert!(locate_claude(&path).await.is_none(), "not locatable yet, and it will be");
+        assert!(
+            locate_claude(&path).await.is_none(),
+            "not locatable yet, and it will be"
+        );
     }
 
     /// The parent is read off the record that carries the `cwd`, wherever that record is: a subagent
@@ -996,15 +1129,25 @@ mod tests {
 ",
         )
         .unwrap();
-        assert_eq!(locate_claude(&path).await.unwrap().parent_session_id.as_deref(), Some("p-9"));
+        assert_eq!(
+            locate_claude(&path)
+                .await
+                .unwrap()
+                .parent_session_id
+                .as_deref(),
+            Some("p-9")
+        );
     }
 
     #[tokio::test]
     async fn a_transcript_marked_not_a_sidechain_is_still_located() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc-123.jsonl");
-        std::fs::write(&path, "{\"isSidechain\":false,\"cwd\":\"/repo\",\"type\":\"user\"}\n")
-            .unwrap();
+        std::fs::write(
+            &path,
+            "{\"isSidechain\":false,\"cwd\":\"/repo\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
         assert_eq!(locate_claude(&path).await.unwrap().session_id, "abc-123");
     }
 }

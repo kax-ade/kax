@@ -10,6 +10,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { SignInDialog } from "./SignInDialog.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * The rail's `+`: create a workspace on the server you are on, or join one with an invite code.
@@ -72,7 +74,7 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
           so the old `aria-label="workspaces"` here named nothing and merely disagreed with the
           heading a screen reader actually announced. */}
       <DialogContent className="max-h-[90vh] gap-0 overflow-hidden p-0 sm:max-w-md">
-        <DialogHeader className="border-b border-border px-5 py-4">
+        <DialogHeader className="border-b border-divider px-5 py-4">
           <DialogTitle>{t("project.workspaceDialog.title")}</DialogTitle>
           {target ? (
             // Which server this lands on, said once, where the action is: the corner names it too,
@@ -197,15 +199,41 @@ function CreateJoinTabs({
               onChange={(event) => setName(event.target.value)}
             />
           </div>
+          {/*
+           * Every workspace is a trusted-relay one; private (end-to-end encrypted) is a future
+           * feature the relay refuses to create. It is shown, disabled, so the choice is visible
+           * rather than silently made - and nothing here sends a `trustMode`, so the relay's
+           * default is what applies.
+           */}
+          <fieldset className="grid gap-1.5" aria-label={t("project.workspaceDialog.trustAria")}>
+            <legend className="mb-1 text-sm font-medium">{t("project.workspaceDialog.trustLabel")}</legend>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" name="workspace-trust" className="mt-1" checked readOnly />
+              <span>
+                {t("project.workspaceDialog.trustTrusted")}
+                <span className="block text-xs text-muted-foreground">
+                  {t("project.workspaceDialog.trustTrustedHint")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-sm text-muted-foreground">
+              <input type="radio" name="workspace-trust" className="mt-1" disabled />
+              <span>
+                {t("project.workspaceDialog.trustPrivate")}
+                <span className="block text-xs">{t("project.workspaceDialog.trustPrivateSoon")}</span>
+              </span>
+            </label>
+          </fieldset>
           {clash ? (
             // Said while typing rather than after Create is pressed: the point is to stop the
             // duplicate being made, and a message that arrives afterwards has not done that.
-            <p className="text-sm text-destructive" role="alert">
+            <p className="text-xs text-destructive" role="alert">
               {t("project.workspaceDialog.duplicateName", { name: clash.name })}
             </p>
           ) : null}
-          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
-          <Button type="submit" disabled={busy || !name.trim() || clash !== undefined}>
+          {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
+          <Button type="submit" disabled={busy || !name.trim() || clash !== undefined} aria-busy={busy}>
+            {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             {t("project.workspaceDialog.createCta")}
           </Button>
         </form>
@@ -302,8 +330,9 @@ function CreateJoinTabs({
               {t("project.workspaceDialog.inviteHint")}
             </p>
           </div>
-          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
-          <Button type="submit" disabled={busy || !inviteCode.trim()}>
+          {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
+          <Button type="submit" disabled={busy || !inviteCode.trim()} aria-busy={busy}>
+            {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             {t("project.workspaceDialog.joinCta")}
           </Button>
         </form>
@@ -357,7 +386,7 @@ function duplicateOf(
 function normalizeName(name: string): string {
   return name
     .normalize("NFC")
-    .replace(/[​-‍⁠﻿]/g, "")
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();
@@ -378,7 +407,7 @@ function TabButton({
       role="tab"
       aria-selected={selected}
       onClick={onClick}
-      className={`flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} ${
         selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
       }`}
     >

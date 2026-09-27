@@ -44,7 +44,10 @@ async fn detects_the_repo_root_and_declines_a_plain_directory() {
     // A directory that is not in any repo. Created rather than reusing `%TEMP%` itself, which
     // on a developer's machine may well be inside one.
     let plain = support::TempDir::new("cadre-plain-").expect("temp dir");
-    let outside = provider.detect_root(plain.path()).await.expect("detectRoot");
+    let outside = provider
+        .detect_root(plain.path())
+        .await
+        .expect("detectRoot");
     assert!(
         outside.is_none_or(|found| !paths_equal(&found.root, repo.path())),
         "a directory outside the fixture must not resolve to the fixture"
@@ -110,12 +113,18 @@ async fn reports_clean_then_dirty_with_a_changed_file_count() {
     let repo = repo();
     let provider = GitProvider::new();
 
-    let clean = provider.status(repo.path(), None, None).await.expect("status");
+    let clean = provider
+        .status(repo.path(), None, None)
+        .await
+        .expect("status");
     assert_eq!(clean.state, WorktreeState::Clean);
     assert_eq!(clean.changed_files, 0);
 
     std::fs::write(repo.path().join("a.txt"), "2\n").expect("edit a.txt");
-    let dirty = provider.status(repo.path(), None, None).await.expect("status");
+    let dirty = provider
+        .status(repo.path(), None, None)
+        .await
+        .expect("status");
     assert_eq!(dirty.state, WorktreeState::Dirty);
     assert_eq!(dirty.changed_files, 1);
 
@@ -215,7 +224,10 @@ async fn a_conflicting_merge_is_reported_and_aborted() {
         })
         .await
         .expect("merge");
-    assert!(!result.ok && result.conflict, "expected a conflict, got {result:?}");
+    assert!(
+        !result.ok && result.conflict,
+        "expected a conflict, got {result:?}"
+    );
 
     // Aborted, not left mid-merge: MERGE_HEAD is gone and the tree is clean again. This is the
     // half a locale-dependent conflict check silently skips.
@@ -223,7 +235,10 @@ async fn a_conflicting_merge_is_reported_and_aborted() {
         !repo.path().join(".git").join("MERGE_HEAD").exists(),
         "the merge was not aborted"
     );
-    let status = provider.status(repo.path(), None, None).await.expect("status");
+    let status = provider
+        .status(repo.path(), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Clean, "{status:?}");
 }
 
@@ -245,7 +260,10 @@ async fn an_unmergeable_ref_is_a_failure_not_a_conflict() {
         .await
         .expect("merge");
     assert!(!result.ok, "{result:?}");
-    assert!(!result.conflict, "a missing ref is not a conflict: {result:?}");
+    assert!(
+        !result.conflict,
+        "a missing ref is not a conflict: {result:?}"
+    );
     assert!(
         result.message.unwrap_or_default().contains("nosuchref"),
         "the failure should name the ref"
@@ -257,11 +275,17 @@ async fn current_ref_and_default_ref_read_the_checked_out_branch() {
     let repo = repo();
     let provider = GitProvider::new();
     assert_eq!(
-        provider.current_ref(repo.path(), None).await.expect("currentRef"),
+        provider
+            .current_ref(repo.path(), None)
+            .await
+            .expect("currentRef"),
         "main"
     );
     assert_eq!(
-        provider.default_ref(repo.path(), None).await.expect("defaultRef"),
+        provider
+            .default_ref(repo.path(), None)
+            .await
+            .expect("defaultRef"),
         "main"
     );
 }

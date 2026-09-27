@@ -138,8 +138,8 @@ function RegistryUrlField() {
         }}
       />
       {problem === undefined
-        ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.registryUrlHint")}</span>
-        : <span role="alert" className="text-[10px] text-destructive">{t(REGISTRY_REFUSAL_KEYS[problem])}</span>}
+        ? <span className="text-2xs text-muted-foreground">{t("settings.connection.registryUrlHint")}</span>
+        : <span role="alert" className="text-2xs text-destructive">{t(REGISTRY_REFUSAL_KEYS[problem])}</span>}
     </div>
   );
 }
@@ -161,7 +161,7 @@ export function EngineSettings() {
       <div className="flex flex-col gap-1">
         <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>
         <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
-        {connection === "connected" ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
+        {connection === "connected" ? <span className="text-xs text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
       </div>
 
       <RegistryUrlField />
@@ -183,6 +183,21 @@ export function EngineSettings() {
       <div className="text-xs text-muted-foreground">
         {t("settings.connection.status")} <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {t("settings.connection.transport")} <span className="text-foreground">{transportLabel}</span>
       </div>
+
+      {/*
+        #752 / #169 §0: the alpha is `distributed` only - no workspace archives, so a session's
+        content lives on the machine that ran it and nowhere else. Said here, on the page about this
+        machine's engine, because that is the thing whose loss costs the session - and said in plain
+        words, including what *does* still reach the relay, because "nothing leaves your machine"
+        would be false.
+      */}
+      <section aria-labelledby="settings-storage-heading" className="flex flex-col gap-1">
+        <h3 id="settings-storage-heading" className="text-xs font-medium text-muted-foreground">
+          {t("settings.connection.storageHeading")}
+        </h3>
+        <p className="text-xs text-muted-foreground">{t("settings.connection.storageLocal")}</p>
+        <p className="text-xs text-muted-foreground">{t("settings.connection.storageRelay")}</p>
+      </section>
     </div>
   );
 }

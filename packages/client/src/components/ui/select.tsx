@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { FOCUS_RING_ALWAYS, FOCUS_RING_INSET } from "./focus.js"
+import { EYEBROW } from "./typography.js"
 
 /**
  * Where the menu is, relative to its trigger.
@@ -293,7 +294,7 @@ const SelectContent = React.forwardRef<
       <SelectPrimitive.Content
         ref={attach}
         className={cn(
-          "surface-pop relative z-50 max-h-[--radix-select-content-available-height] min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md bg-popover text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 origin-[--radix-select-content-transform-origin]",
+          "surface-pop relative z-50 max-h-[--radix-select-content-available-height] max-w-[var(--radix-select-content-available-width,calc(100vw-1rem))] min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md bg-popover text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 origin-[--radix-select-content-transform-origin]",
           position === "popper" &&
             "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className
@@ -330,7 +331,7 @@ const SelectLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Label
     ref={ref}
-    className={cn("px-2 py-1.5 text-sm font-semibold", className)}
+    className={cn(`px-2 py-1.5 ${EYEBROW}`, className)}
     {...props}
   />
 ))
@@ -363,7 +364,9 @@ const SelectItem = React.forwardRef<
     </span>
     {/* The stacking wrapper is unconditional so an undescribed row lays out byte-for-byte as it did:
         one child in a column is one line, and the tick beside it stays centred on it. */}
-    <span className="flex min-w-0 flex-col">
+    {/* Machine and session names need not contain a space; they break rather than widen the menu
+        past the viewport, which the content caps at the space Radix says is available. */}
+    <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
       {description === undefined ? null : description}
     </span>

@@ -194,7 +194,8 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     mount(controller);
     const button = (await screen.findByLabelText(ASK)) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    expect(button.getAttribute("title")).toBe(
+    // The reason is on screen and linked, not only in a title a disabled button cannot show.
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       "Add a base URL to this profile first — there is no endpoint to ask.",
     );
     expect(controller.discoverProviderModels).not.toHaveBeenCalled();
@@ -249,5 +250,17 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     expect(button.disabled).toBe(true);
     await userEvent.click(button, { pointerEventsCheck: 0 });
     expect(controller.discoverProviderModels).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProvidersSection - the probe line", () => {
+  // The probe's result interpolates a raw error -- a path, an endpoint, a token -- into a flex row.
+  // A flex item's min-content is what overflows, so the line takes `min-w-0` and breaks anywhere.
+  it("lets a long unbroken probe result wrap inside the settings column", async () => {
+    mount(stubController());
+    const row = await screen.findByTestId("provider-probe-claude");
+    const line = row.querySelector('[role="status"]')!;
+    expect(line.className).toContain("min-w-0");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
   });
 });

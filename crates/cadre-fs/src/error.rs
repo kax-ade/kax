@@ -185,7 +185,9 @@ pub fn flatten(error: &FsError) -> String {
     if error.message.starts_with(&error.code) {
         error.message.clone()
     } else {
-        format!("{} {}", error.code, error.message).trim().to_string()
+        format!("{} {}", error.code, error.message)
+            .trim()
+            .to_string()
     }
 }
 
@@ -214,7 +216,12 @@ mod tests {
         // absent". `EACCES` plus a `denied` reason is what makes that true.
         let e = denial(FsDenialReason::OutsideRoots, "/x");
         assert_eq!(e.code, "EACCES");
-        assert_eq!(e.denied.as_ref().map(cadre_protocol::generated::FsDenialReason::as_str), Some("outside-roots"));
+        assert_eq!(
+            e.denied
+                .as_ref()
+                .map(cadre_protocol::generated::FsDenialReason::as_str),
+            Some("outside-roots")
+        );
         assert_ne!(e.code, "ENOENT");
     }
 

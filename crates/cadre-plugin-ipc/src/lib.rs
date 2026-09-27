@@ -219,12 +219,20 @@ pub struct ServiceResponse {
 impl ServiceResponse {
     #[must_use]
     pub fn ok(id: u64, value: serde_json::Value) -> Self {
-        Self { id, ok: Some(ServiceOk { value }), err: None }
+        Self {
+            id,
+            ok: Some(ServiceOk { value }),
+            err: None,
+        }
     }
 
     #[must_use]
     pub fn err(id: u64, error: ServiceError) -> Self {
-        Self { id, ok: None, err: Some(error) }
+        Self {
+            id,
+            ok: None,
+            err: Some(error),
+        }
     }
 
     /// The reply as a `Result`, refusing the two malformed shapes rather than guessing.
@@ -372,7 +380,13 @@ mod tests {
     use super::*;
 
     fn request() -> ServiceRequest {
-        ServiceRequest::new(7, "listProjects", "/ws", true, serde_json::json!({ "a": 1 }))
+        ServiceRequest::new(
+            7,
+            "listProjects",
+            "/ws",
+            true,
+            serde_json::json!({ "a": 1 }),
+        )
     }
 
     #[tokio::test]
@@ -382,7 +396,10 @@ mod tests {
         write_frame(&mut wire, &frame).await.expect("write");
 
         let mut cursor = std::io::Cursor::new(wire);
-        let back = read_frame(&mut cursor).await.expect("read").expect("a frame");
+        let back = read_frame(&mut cursor)
+            .await
+            .expect("read")
+            .expect("a frame");
         assert_eq!(back.blob, vec![1, 2, 3, 4]);
         let head: ServiceRequest = back.decode().expect("decode");
         assert_eq!(head.id, 7);
@@ -403,7 +420,10 @@ mod tests {
         }
         let mut cursor = std::io::Cursor::new(wire);
         for (id, len) in [(1u64, 10usize), (2, 0), (3, 3)] {
-            let frame = read_frame(&mut cursor).await.expect("read").expect("a frame");
+            let frame = read_frame(&mut cursor)
+                .await
+                .expect("read")
+                .expect("a frame");
             assert_eq!(frame.blob.len(), len);
             let head: ServiceResponse = frame.decode().expect("decode");
             assert_eq!(head.id, id);
@@ -426,7 +446,11 @@ mod tests {
             let err = read_frame(&mut cursor)
                 .await
                 .expect_err("a length over the ceiling ends the connection");
-            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{json_len}/{blob_len}");
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidData,
+                "{json_len}/{blob_len}"
+            );
         }
     }
 
@@ -466,8 +490,11 @@ mod tests {
         let back: ServiceRequest = frame.decode().expect("decode");
         assert_eq!(back.secret.as_deref(), Some("sk-live-000111222"));
         // And a request without one does not carry the key at all, rather than carrying a null.
-        let bare = Frame::encode(&super::ServiceRequest::new(1, "x", "/w", false, serde_json::json!({})), Vec::new())
-            .expect("encode");
+        let bare = Frame::encode(
+            &super::ServiceRequest::new(1, "x", "/w", false, serde_json::json!({})),
+            Vec::new(),
+        )
+        .expect("encode");
         assert!(!String::from_utf8_lossy(&bare.json).contains("secret"));
     }
 
@@ -475,16 +502,36 @@ mod tests {
     fn a_reply_with_both_halves_or_neither_is_refused_rather_than_guessed() {
         let both = ServiceResponse {
             id: 1,
-            ok: Some(ServiceOk { value: serde_json::json!(1) }),
+            ok: Some(ServiceOk {
+                value: serde_json::json!(1),
+            }),
             err: Some(ServiceError::new("X", "y")),
         };
-        assert_eq!(both.into_result().expect_err("refused").code, "SERVICE_PROTOCOL");
-        let neither = ServiceResponse { id: 1, ok: None, err: None };
-        assert_eq!(neither.into_result().expect_err("refused").code, "SERVICE_PROTOCOL");
-        // And the two well-formed shapes still work.
-        assert_eq!(ServiceResponse::ok(1, serde_json::json!(5)).into_result().expect("ok"), serde_json::json!(5));
         assert_eq!(
-            ServiceResponse::err(1, ServiceError::recoverable("A", "b")).into_result().expect_err("err").code,
+            both.into_result().expect_err("refused").code,
+            "SERVICE_PROTOCOL"
+        );
+        let neither = ServiceResponse {
+            id: 1,
+            ok: None,
+            err: None,
+        };
+        assert_eq!(
+            neither.into_result().expect_err("refused").code,
+            "SERVICE_PROTOCOL"
+        );
+        // And the two well-formed shapes still work.
+        assert_eq!(
+            ServiceResponse::ok(1, serde_json::json!(5))
+                .into_result()
+                .expect("ok"),
+            serde_json::json!(5)
+        );
+        assert_eq!(
+            ServiceResponse::err(1, ServiceError::recoverable("A", "b"))
+                .into_result()
+                .expect_err("err")
+                .code,
             "A"
         );
     }
@@ -503,15 +550,19 @@ mod tests {
             serde_json::json!(false),
             serde_json::json!([]),
         ] {
-            let frame = Frame::encode(&ServiceResponse::ok(1, value.clone()), Vec::new())
-                .expect("encode");
+            let frame =
+                Frame::encode(&ServiceResponse::ok(1, value.clone()), Vec::new()).expect("encode");
             let mut wire = Vec::new();
             write_frame(&mut wire, &frame).await.expect("write");
             let mut cursor = std::io::Cursor::new(wire);
-            let back = read_frame(&mut cursor).await.expect("read").expect("a frame");
+            let back = read_frame(&mut cursor)
+                .await
+                .expect("read")
+                .expect("a frame");
             let head: ServiceResponse = back.decode().expect("decode");
             assert_eq!(
-                head.into_result().unwrap_or_else(|err| panic!("{value} came back as {err}")),
+                head.into_result()
+                    .unwrap_or_else(|err| panic!("{value} came back as {err}")),
                 value
             );
         }
@@ -519,7 +570,10 @@ mod tests {
 
     #[test]
     fn an_oversize_frame_is_refused_on_the_way_out_too() {
-        let frame = Frame { json: b"{}".to_vec(), blob: vec![0u8; MAX_BLOB_BYTES as usize + 1] };
+        let frame = Frame {
+            json: b"{}".to_vec(),
+            blob: vec![0u8; MAX_BLOB_BYTES as usize + 1],
+        };
         let err = frame.check().expect_err("over the payload ceiling");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }

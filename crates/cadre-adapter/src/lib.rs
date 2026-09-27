@@ -70,10 +70,10 @@
 pub mod availability;
 pub mod claude;
 pub mod claude_tail;
-pub mod commands;
 pub mod codex;
 pub mod codex_app_server;
 pub mod codex_tail;
+pub mod commands;
 pub mod contract;
 pub mod history;
 pub mod mirror;
@@ -88,10 +88,10 @@ pub mod types;
 pub mod version;
 
 pub use availability::{AdapterAvailability, AvailabilityProbe};
-pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
 pub use models::{model_catalog, ModelCatalog};
 pub use queue::{EventSink, Events};
 pub use types::{
-    AdapterCapabilities, AgentAdapter, AgentSession, AdapterError, ApprovalDecider, ApprovalScope,
+    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
 };
+pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};

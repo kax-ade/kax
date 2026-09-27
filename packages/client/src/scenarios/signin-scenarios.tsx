@@ -16,8 +16,9 @@ import { RelayAuthRequired } from "../components/RelayAuthRequired.js";
 import { CredentialsStep } from "../components/signin/CredentialsStep.js";
 import { RelayStep } from "../components/signin/RelayStep.js";
 import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
+import { AwaitApproval } from "../components/signin/AwaitApproval.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
-import type { AltchaChallenge } from "../altcha/solve.js";
+import type { AltchaChallenge } from "@cadre/crypto/altcha";
 import type { JoinedServer } from "../store/context.js";
 
 /** A `fetch` that answers the sign-in routes from a table of paths. */
@@ -88,6 +89,26 @@ const SERVER: JoinedServer = {
   secretKey: "sec",
   displayName: "Ada Lovelace",
   deviceId: "d1",
+};
+
+/**
+ * The joiner, with a real device key so its short code is a real fingerprint.
+ *
+ * `userId` and `publicKey` are **deliberately the same values as the `settings-account-approvals`
+ * scenario uses** for the same device, so the two screenshots show the *same* six digits. That is
+ * the whole point of the pair: they are the two ends of one comparison, and a reader who saw
+ * different numbers in them would reasonably conclude the mechanism was broken.
+ *
+ * The code is bound to the account as well as the key, so the ids have to agree for the digits to.
+ * That binding is why the fixture cannot just reuse `SERVER`, whose `userId` is a different account.
+ */
+const AWAITING: JoinedServer = {
+  ...SERVER,
+  serverId: "http://relay.test#gui-scenario",
+  relayUrl: "http://relay.test",
+  userId: "gui-scenario",
+  deviceId: "d-2",
+  publicKey: "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=",
 };
 
 export const signInScenarioNodes: Record<string, ReactNode> = {
@@ -257,6 +278,22 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
       fetchImpl={routedFetch({})}
     />
   ),
+  /*
+   * The create-account tab against the official relay, which is the only relay the hosted beta
+   * terms and privacy notice describe (#753): the consent line sits above the button. Every other
+   * register scenario uses `relay.test` with no official relay, and so shows no links -- which is
+   * also what a self-hosted relay's form looks like.
+   */
+  "signin-register-official": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      officialRelayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("ready")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
   "signin-register-no-proof": (
     <CredentialsStep
       relayUrl="https://relay.test"
@@ -276,6 +313,24 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     />
   ),
 
+  /*
+   * The joiner, waiting. Its code is a fingerprint of `AWAITING.publicKey`, so the key is a fixed
+   * real one -- a generated keypair would change the six digits on every capture and review as a
+   * diff, and a placeholder like "pub" would make the digits an artefact of the fixture rather than
+   * of a key.
+   *
+   * `pollMs` is a minute, so the shot is not taken mid-request: at the real four seconds the capture
+   * would sometimes land on the error line from a look that had nowhere to go.
+   */
+  "signin-await-approval": (
+    <AwaitApproval
+      server={AWAITING}
+      onApproved={() => {}}
+      claimImpl={async () => null}
+      pollMs={60_000}
+    />
+  ),
+
   "signin-recovery-code": <ShowRecoveryCode recoveryCode="ABCD-EFGH-JKLM-NPQR" onAcknowledged={() => {}} />,
   "signin-recover-device": (
     <RecoverWithCode
@@ -285,6 +340,22 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
       onSkipped={() => {}}
       fetchImpl={routedFetch({})}
     />
+  ),
+
+  /*
+   * The same prompt, with the exported key file chosen instead of the code (#755). Reached by
+   * clicking rather than posed, so the scenario proves the route is offered from the first screen.
+   */
+  "signin-recover-with-key": (
+    <AutoClickText text="Use a recovery key instead">
+      <RecoverWithCode
+        server={SERVER}
+        token="tok"
+        onRecovered={() => {}}
+        onSkipped={() => {}}
+        fetchImpl={routedFetch({})}
+      />
+    </AutoClickText>
   ),
 
   "relay-auth-required": <RelayAuthRequired relayUrl="https://relay.test" />,
@@ -349,7 +420,7 @@ function AutoFill({ values, children }: { values: Record<string, string>; childr
  * inside a dialog and Radix portals that to `document.body`: scoping to `node` would find
  * nothing at all, silently, and photograph the unclicked screen.
  */
-function AutoClickText({ text, children }: { text: string; children: ReactNode }) {
+export function AutoClickText({ text, children }: { text: string; children: ReactNode }) {
   return (
     <div
       ref={(node) => {
@@ -404,10 +475,13 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-register-short-password": "Register - the password is under the minimum",
   "signin-register-solving": "Register - proof of work running",
   "signin-register-verified": "Register - proof of work done",
+  "signin-register-official": "Register - the official relay, with its terms and privacy notice",
   "signin-register-no-proof": "Register - relay asks for no proof",
   "signin-register-stale-proof": "Register - proof expired",
+  "signin-await-approval": "Waiting to be approved",
   "signin-recovery-code": "Recovery code (shown once)",
   "signin-recover-device": "Recover this device",
+  "signin-recover-with-key": "Recover this device (recovery key)",
   "relay-auth-required": "Relay sign-in required (the editor gate)",
 };
 
@@ -434,10 +508,14 @@ export const signInScenarioDescriptions: Record<string, string> = {
     "Five characters, and the box has been left: the rule turns into a verdict rather than leaving a grey button unexplained.",
   "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
   "signin-register-verified": "Solved, and the button is live.",
+  "signin-register-official":
+    "The hosted relay's beta terms and privacy notice, as the sentence the create-account click agrees to.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
+  "signin-await-approval": "This machine's code, to compare against the machine approving it.",
   "signin-recovery-code": "The one-time code, before anything continues.",
   "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
+  "signin-recover-with-key": "The same prompt with the exported recovery key file pasted instead of a code.",
   "relay-auth-required": "A persisted server whose credentials stopped working - the state that needs a way back.",
 };
 

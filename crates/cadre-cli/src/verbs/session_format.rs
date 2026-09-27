@@ -1,4 +1,4 @@
-//! One session event, one line — a port of `packages/cli/src/format.ts`.
+//! Render a session event — originally ported from `packages/cli/src/format.ts`.
 //!
 //! Twenty-six lines of TypeScript, and almost all of the porting risk is in the four characters
 //! `String(…)`. Every arm reads an *untyped* field off `event.data` and stringifies it with
@@ -36,7 +36,17 @@ pub fn format_event(event: &SessionEvent) -> String {
         EventKind::AssistantText | EventKind::TranscriptLine => or_empty(field(d, "text")),
         EventKind::ToolCall => format!("⚙ {}", or_else(field(d, "name"), "tool")),
         EventKind::ToolResult => format!("✓ {}", or_empty(field(d, "toolCallId"))),
-        EventKind::PermissionRequest => format!("? {}", or_else(field(d, "tool"), "permission")),
+        EventKind::PermissionRequest => {
+            let mut rendered = format!(
+                "? {}",
+                approval_text(&or_else(field(d, "tool"), "permission"))
+            );
+            if let Some(input) = field(d, "input").filter(|input| !input.is_null()) {
+                rendered.push('\n');
+                rendered.push_str(&approval_text(&input.to_string()));
+            }
+            rendered
+        }
         EventKind::PermissionWithdrawn => format!(
             "↩ {} withdrawn: {}",
             or_empty(field(d, "requestId")),
@@ -49,6 +59,19 @@ pub fn format_event(event: &SessionEvent) -> String {
         // wire — a second table here is a second thing that can drift.
         other => format!("· {}", kind_label(other)),
     }
+}
+
+/// Keep the full action readable without letting it control the terminal or reorder the prompt.
+pub(super) fn approval_text(value: &str) -> String {
+    let mut rendered = String::new();
+    for ch in value.chars() {
+        if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            rendered.push_str(&format!("\\u{:04x}", u32::from(ch)));
+        } else {
+            rendered.push(ch);
+        }
+    }
+    rendered
 }
 
 /// `d.<name>`, with JavaScript's answer for a `d` that is not an object.
@@ -133,7 +156,13 @@ fn js_string(value: &Value) -> String {
         // `"null"`. So `String([null])` is `""`, not `"null"` — the one place the two disagree.
         Value::Array(items) => items
             .iter()
-            .map(|item| if item.is_null() { String::new() } else { js_string(item) })
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    js_string(item)
+                }
+            })
             .collect::<Vec<_>>()
             .join(","),
         Value::Object(_) => "[object Object]".to_string(),
@@ -191,17 +220,24 @@ fn js_f64(value: f64) -> String {
     // Rust's `LowerExp` for `f64` is the shortest representation that round-trips, which is
     // exactly the spec's `s` and `n`. Reimplementing shortest-digit selection would be a dtoa.
     let exponential = format!("{:e}", value.abs());
-    let (mantissa, exponent) =
-        exponential.split_once('e').expect("LowerExp always emits an exponent");
+    let (mantissa, exponent) = exponential
+        .split_once('e')
+        .expect("LowerExp always emits an exponent");
     let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
     let k = i32::try_from(digits.len()).unwrap_or(i32::MAX);
     // The spec's `n`: the position of the decimal point relative to the digit string.
-    let n = exponent.parse::<i32>().expect("LowerExp emits a decimal exponent") + 1;
+    let n = exponent
+        .parse::<i32>()
+        .expect("LowerExp emits a decimal exponent")
+        + 1;
 
     let formatted = if k <= n && n <= 21 {
         // Integral, and short enough to write out: digits then `n - k` zeros. This is the rule
         // that makes `1e20` print as twenty-one characters of digits and `1e21` not.
-        format!("{digits}{}", "0".repeat(usize::try_from(n - k).unwrap_or(0)))
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(n - k).unwrap_or(0))
+        )
     } else if 0 < n && n <= 21 {
         let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
         format!("{whole}.{fraction}")
@@ -245,18 +281,91 @@ mod tests {
     /// `format.test.ts`'s one test, value for value.
     #[test]
     fn renders_each_event_kind_to_a_line() {
-        assert_eq!(format_event(&ev("assistant_text", serde_json::json!({ "text": "hello" }))), "hello");
-        assert_eq!(format_event(&ev("tool_call", serde_json::json!({ "name": "Bash" }))), "⚙ Bash");
-        assert_eq!(format_event(&ev("tool_result", serde_json::json!({ "toolCallId": "t-1" }))), "✓ t-1");
-        assert_eq!(format_event(&ev("permission_request", serde_json::json!({ "tool": "Bash" }))), "? Bash");
-        assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": "spawned" }))), "· spawned");
-        assert_eq!(format_event(&ev("error", serde_json::json!({ "message": "boom" }))), "✖ boom");
+        assert_eq!(
+            format_event(&ev(
+                "assistant_text",
+                serde_json::json!({ "text": "hello" })
+            )),
+            "hello"
+        );
+        assert_eq!(
+            format_event(&ev("tool_call", serde_json::json!({ "name": "Bash" }))),
+            "⚙ Bash"
+        );
+        assert_eq!(
+            format_event(&ev(
+                "tool_result",
+                serde_json::json!({ "toolCallId": "t-1" })
+            )),
+            "✓ t-1"
+        );
+        assert_eq!(
+            format_event(&ev(
+                "permission_request",
+                serde_json::json!({ "tool": "Bash" })
+            )),
+            "? Bash"
+        );
+        assert_eq!(
+            format_event(&ev("status", serde_json::json!({ "phase": "spawned" }))),
+            "· spawned"
+        );
+        assert_eq!(
+            format_event(&ev("error", serde_json::json!({ "message": "boom" }))),
+            "✖ boom"
+        );
+    }
+
+    #[test]
+    fn permission_requests_show_the_action_and_escape_terminal_controls() {
+        let input = serde_json::json!({
+            "command": "godot --headless --path /games/neon --editor --quit",
+            "cwd": "/games/neon",
+            "reason": "导入资源\u{1b}[2J\nthen export\u{009b}2J\u{009d}0;spoof\u{007f}",
+        });
+        let rendered = format_event(&ev(
+            "permission_request",
+            serde_json::json!({
+                "tool": "item/commandExecution/requestApproval", "input": input,
+            }),
+        ));
+        let escaped = input
+            .to_string()
+            .replace('\u{009b}', "\\u009b")
+            .replace('\u{009d}', "\\u009d")
+            .replace('\u{007f}', "\\u007f");
+        assert_eq!(
+            rendered,
+            format!("? item/commandExecution/requestApproval\n{escaped}")
+        );
+        assert!(rendered.contains("导入资源"));
+        assert!(!rendered.chars().any(|c| c.is_control() && c != '\n'));
+        assert!(!rendered.contains('\u{1b}'));
+        assert!(rendered.contains("godot --headless"));
+    }
+
+    #[test]
+    fn permission_names_and_commands_cannot_reorder_or_control_the_terminal() {
+        let rendered = format_event(&ev(
+            "permission_request",
+            serde_json::json!({
+                "tool": "Bash\u{1b}[2J\u{009b}2J\u{202e}spoof",
+                "input": {"command": "echo \u{202e}abc\u{2066}def\u{2069}"},
+            }),
+        ));
+        assert_eq!(rendered, "? Bash\\u001b[2J\\u009b2J\\u202espoof\n{\"command\":\"echo \\u202eabc\\u2066def\\u2069\"}");
     }
 
     /// The four arms `format.test.ts` does not reach, so the port is pinned on all eight.
     #[test]
     fn the_arms_the_typescript_test_leaves_uncovered_are_pinned_here() {
-        assert_eq!(format_event(&ev("transcript_line", serde_json::json!({ "text": "line" }))), "line");
+        assert_eq!(
+            format_event(&ev(
+                "transcript_line",
+                serde_json::json!({ "text": "line" })
+            )),
+            "line"
+        );
         assert_eq!(
             format_event(&ev(
                 "permission_withdrawn",
@@ -281,7 +390,10 @@ mod tests {
         assert_eq!(format_event(&ev("assistant_text", empty.clone())), "");
         assert_eq!(format_event(&ev("tool_call", empty.clone())), "⚙ tool");
         assert_eq!(format_event(&ev("tool_result", empty.clone())), "✓ ");
-        assert_eq!(format_event(&ev("permission_request", empty.clone())), "? permission");
+        assert_eq!(
+            format_event(&ev("permission_request", empty.clone())),
+            "? permission"
+        );
         assert_eq!(format_event(&ev("status", empty.clone())), "· status");
         assert_eq!(format_event(&ev("error", empty.clone())), "✖ error");
         assert_eq!(
@@ -316,7 +428,11 @@ mod tests {
             serde_json::json!(true),
             serde_json::json!([1, 2, 3]),
         ] {
-            assert_eq!(format_event(&ev("tool_call", odd.clone())), "⚙ tool", "{odd}");
+            assert_eq!(
+                format_event(&ev("tool_call", odd.clone())),
+                "⚙ tool",
+                "{odd}"
+            );
         }
     }
 
@@ -329,7 +445,10 @@ mod tests {
             (serde_json::json!({ "name": 1.5 }), "⚙ 1.5"),
             (serde_json::json!({ "name": true }), "⚙ true"),
             (serde_json::json!({ "name": false }), "⚙ false"),
-            (serde_json::json!({ "name": { "a": 1 } }), "⚙ [object Object]"),
+            (
+                serde_json::json!({ "name": { "a": 1 } }),
+                "⚙ [object Object]",
+            ),
             (serde_json::json!({ "name": ["a", "b"] }), "⚙ a,b"),
             // `Array.prototype.join` renders a null element as the empty string, not as "null".
             (serde_json::json!({ "name": ["a", null, "b"] }), "⚙ a,,b"),
@@ -343,11 +462,23 @@ mod tests {
     /// `??` is nullish, not falsy. `0`, `false` and `""` are values and must print themselves.
     #[test]
     fn a_falsy_but_present_field_is_printed_rather_than_replaced_by_the_fallback() {
-        assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": 0 }))), "· 0");
-        assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": false }))), "· false");
-        assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": "" }))), "· ");
+        assert_eq!(
+            format_event(&ev("status", serde_json::json!({ "phase": 0 }))),
+            "· 0"
+        );
+        assert_eq!(
+            format_event(&ev("status", serde_json::json!({ "phase": false }))),
+            "· false"
+        );
+        assert_eq!(
+            format_event(&ev("status", serde_json::json!({ "phase": "" }))),
+            "· "
+        );
         // ...and an explicit `null` *is* nullish, so it does take the fallback.
-        assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": null }))), "· status");
+        assert_eq!(
+            format_event(&ev("status", serde_json::json!({ "phase": null }))),
+            "· status"
+        );
     }
 
     /// `String(x)` on a **number**, across every boundary in ECMAScript's `Number::toString`.

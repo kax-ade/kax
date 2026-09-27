@@ -7,9 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use cadre_protocol::generated::{
-    SignalAnswer, SignalBody, SignalIce, SignalMessage, SignalOffer,
-};
+use cadre_protocol::generated::{SignalAnswer, SignalBody, SignalIce, SignalMessage, SignalOffer};
 use cadre_webrtc::data_path::{ActiveDataPath, WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::types::{
     CandidatePair, DescriptionKind, PeerError, PeerEvent, PeerFactory, PeerOptions, PeerRole,
@@ -71,7 +69,11 @@ impl RtcDataPeer for FakePeer {
         sdp: &str,
         kind: DescriptionKind,
     ) -> Result<(), PeerError> {
-        self.state.lock().unwrap().accepted.push((sdp.to_owned(), kind));
+        self.state
+            .lock()
+            .unwrap()
+            .accepted
+            .push((sdp.to_owned(), kind));
         Ok(())
     }
     async fn add_remote_candidate(
@@ -128,7 +130,11 @@ impl PeerFactory for FakeFactory {
         options: PeerOptions,
     ) -> (Arc<dyn RtcDataPeer>, mpsc::UnboundedReceiver<PeerEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let peer = Arc::new(FakePeer { options, state: Mutex::new(FakePeerState::default()), events: tx });
+        let peer = Arc::new(FakePeer {
+            options,
+            state: Mutex::new(FakePeerState::default()),
+            events: tx,
+        });
         self.made.lock().unwrap().push(Arc::clone(&peer));
         (peer, rx)
     }
@@ -193,10 +199,16 @@ fn signal(machine: &str, peer: &str, body: SignalBody) -> SignalMessage {
 }
 
 fn offer(sdp: &str) -> SignalBody {
-    SignalBody::SignalOffer(SignalOffer { kind: SignalOffer::KIND.to_owned(), sdp: sdp.to_owned() })
+    SignalBody::SignalOffer(SignalOffer {
+        kind: SignalOffer::KIND.to_owned(),
+        sdp: sdp.to_owned(),
+    })
 }
 fn answer(sdp: &str) -> SignalBody {
-    SignalBody::SignalAnswer(SignalAnswer { kind: SignalAnswer::KIND.to_owned(), sdp: sdp.to_owned() })
+    SignalBody::SignalAnswer(SignalAnswer {
+        kind: SignalAnswer::KIND.to_owned(),
+        sdp: sdp.to_owned(),
+    })
 }
 fn ice(candidate: &str, mid: Option<&str>) -> SignalBody {
     SignalBody::SignalIce(SignalIce {
@@ -226,7 +238,11 @@ fn harness(role: PeerRole, user_id: Option<&str>, relay_only: bool) -> Harness {
         signaling: Arc::clone(&signaling) as Arc<dyn SignalingChannel>,
         user_id: user_id.map(str::to_owned),
     });
-    Harness { path, factory, signaling }
+    Harness {
+        path,
+        factory,
+        signaling,
+    }
 }
 
 /* ------------------------------------------------------------------ *
@@ -263,7 +279,8 @@ async fn offerer_signals_its_description_and_candidates_and_applies_the_answer()
     assert!(sent.iter().all(|m| m.target_user_id.is_none()));
 
     // ICE before the answer is queued, not applied.
-    h.signaling.push(signal("m-1", "p-1", ice("candidate:early", Some("0"))));
+    h.signaling
+        .push(signal("m-1", "p-1", ice("candidate:early", Some("0"))));
     settle().await;
     assert!(peers[0].state.lock().unwrap().candidates.is_empty());
 
@@ -279,7 +296,8 @@ async fn offerer_signals_its_description_and_candidates_and_applies_the_answer()
         "the queued candidate is flushed once the remote description lands"
     );
 
-    h.signaling.push(signal("m-1", "p-1", ice("candidate:late", Some("0"))));
+    h.signaling
+        .push(signal("m-1", "p-1", ice("candidate:late", Some("0"))));
     settle().await;
     assert_eq!(peers[0].state.lock().unwrap().candidates.len(), 2);
 }
@@ -294,7 +312,12 @@ async fn signals_for_another_peer_or_machine_are_ignored() {
     h.signaling.push(signal("m-other", "p-1", answer("x")));
     settle().await;
 
-    assert!(h.factory.peers()[0].state.lock().unwrap().accepted.is_empty());
+    assert!(h.factory.peers()[0]
+        .state
+        .lock()
+        .unwrap()
+        .accepted
+        .is_empty());
 }
 
 #[tokio::test]
@@ -305,9 +328,18 @@ async fn sends_queue_until_open_then_flush_in_order() {
     let peer = h.factory.peers()[0].clone();
 
     assert!(!h.path.is_open().await);
-    h.path.send("a").await.expect("queued for a path that has not opened yet");
-    h.path.send("b").await.expect("queued for a path that has not opened yet");
-    assert!(peer.sent().is_empty(), "nothing goes out before the channel opens");
+    h.path
+        .send("a")
+        .await
+        .expect("queued for a path that has not opened yet");
+    h.path
+        .send("b")
+        .await
+        .expect("queued for a path that has not opened yet");
+    assert!(
+        peer.sent().is_empty(),
+        "nothing goes out before the channel opens"
+    );
 
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
@@ -316,7 +348,10 @@ async fn sends_queue_until_open_then_flush_in_order() {
 
     h.path.send("c").await.expect("handed to the open channel");
     settle().await;
-    assert_eq!(peer.sent(), vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+    assert_eq!(
+        peer.sent(),
+        vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]
+    );
 
     peer.fire(PeerEvent::ChannelClose);
     settle().await;
@@ -341,15 +376,28 @@ async fn a_send_after_the_channel_closed_is_refused_rather_than_parked() {
     peer.fire(PeerEvent::ChannelClose);
     settle().await;
 
-    let err = h.path.send("lost").await.expect_err("a closed path takes nothing");
+    let err = h
+        .path
+        .send("lost")
+        .await
+        .expect_err("a closed path takes nothing");
 
-    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
-    assert!(peer.sent().is_empty(), "and it did not reach the backend either");
+    assert!(
+        matches!(err, cadre_webrtc::data_path::SendError::Closed),
+        "{err:?}"
+    );
+    assert!(
+        peer.sent().is_empty(),
+        "and it did not reach the backend either"
+    );
     // Not on the queue: a frame the caller has been told about must not also be sitting somewhere
     // pretending it might still go out.
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
-    assert!(peer.sent().is_empty(), "a reopened channel does not resurrect it");
+    assert!(
+        peer.sent().is_empty(),
+        "a reopened channel does not resurrect it"
+    );
 }
 
 /// The same, for a channel that died **before** it ever opened — a handshake that failed.
@@ -367,9 +415,16 @@ async fn a_send_after_a_channel_that_closed_before_opening_is_refused() {
     peer.fire(PeerEvent::ChannelClose);
     settle().await;
 
-    let err = h.path.send("lost").await.expect_err("a dead path takes nothing");
+    let err = h
+        .path
+        .send("lost")
+        .await
+        .expect_err("a dead path takes nothing");
 
-    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
+    assert!(
+        matches!(err, cadre_webrtc::data_path::SendError::Closed),
+        "{err:?}"
+    );
     // And specifically *not* `QueueFull` after 256 more: the answer must be "closed" on the first
     // frame, not after a queue the caller was told nothing about has filled up.
     for _ in 0..300 {
@@ -389,8 +444,15 @@ async fn a_send_after_close_is_refused() {
     settle().await;
     h.path.close().await;
 
-    let err = h.path.send("lost").await.expect_err("a closed path takes nothing");
-    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
+    let err = h
+        .path
+        .send("lost")
+        .await
+        .expect_err("a closed path takes nothing");
+    assert!(
+        matches!(err, cadre_webrtc::data_path::SendError::Closed),
+        "{err:?}"
+    );
 }
 
 /// A backend refusal is the *other* thing the old signature swallowed, and it is not the same answer:
@@ -404,16 +466,26 @@ async fn a_backend_refusal_reaches_the_caller_with_its_reason() {
     let peer = h.factory.peers()[0].clone();
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
-    peer.refuse_with(PeerError::Backend("outbound packet larger than maximum".to_owned()));
+    peer.refuse_with(PeerError::Backend(
+        "outbound packet larger than maximum".to_owned(),
+    ));
 
-    let err = h.path.send("too big").await.expect_err("the backend said no");
+    let err = h
+        .path
+        .send("too big")
+        .await
+        .expect_err("the backend said no");
 
     assert!(
-        err.to_string().contains("outbound packet larger than maximum"),
+        err.to_string()
+            .contains("outbound packet larger than maximum"),
         "the reason survives: {err}"
     );
     assert!(
-        matches!(err, cadre_webrtc::data_path::SendError::Peer(PeerError::Backend(_))),
+        matches!(
+            err,
+            cadre_webrtc::data_path::SendError::Peer(PeerError::Backend(_))
+        ),
         "and it is not relabelled as a close: {err:?}"
     );
 }
@@ -440,7 +512,11 @@ async fn the_active_path_is_classified_from_the_selected_pair() {
     settle().await;
     let peer = h.factory.peers()[0].clone();
 
-    assert_eq!(h.path.active_path().await, ActiveDataPath::RelaySocket, "not open yet");
+    assert_eq!(
+        h.path.active_path().await,
+        ActiveDataPath::RelaySocket,
+        "not open yet"
+    );
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
     assert_eq!(
@@ -450,8 +526,10 @@ async fn the_active_path_is_classified_from_the_selected_pair() {
     );
 
     let set = |local: &str, remote: &str| {
-        peer.state.lock().unwrap().pair =
-            Some(CandidatePair { local: local.to_owned(), remote: remote.to_owned() });
+        peer.state.lock().unwrap().pair = Some(CandidatePair {
+            local: local.to_owned(),
+            remote: remote.to_owned(),
+        });
     };
     set(
         "candidate:1 1 UDP 999 10.0.0.2 50000 typ host",
@@ -490,7 +568,10 @@ async fn answerer_creates_its_peer_on_the_offer_and_stamps_the_target() {
     let h = harness(PeerRole::Answerer, Some("u-1"), true);
     h.path.start().await.expect("starts");
     settle().await;
-    assert!(h.factory.peers().is_empty(), "lazy: no peer until the offer arrives");
+    assert!(
+        h.factory.peers().is_empty(),
+        "lazy: no peer until the offer arrives"
+    );
 
     h.signaling.push(signal("m-1", "p-1", offer("v=0-offer")));
     settle().await;
@@ -531,7 +612,11 @@ async fn a_second_offer_does_not_replace_a_live_peer() {
     settle().await;
 
     let peers = h.factory.peers();
-    assert_eq!(peers.len(), 1, "a re-offer means a new path, not a repair of this one");
+    assert_eq!(
+        peers.len(),
+        1,
+        "a re-offer means a new path, not a repair of this one"
+    );
     assert_eq!(peers[0].state.lock().unwrap().accepted.len(), 1);
 }
 
@@ -542,16 +627,28 @@ async fn a_description_meant_for_the_other_role_is_ignored() {
     let offerer = harness(PeerRole::Offerer, None, false);
     offerer.path.start().await.expect("starts");
     settle().await;
-    offerer.signaling.push(signal("m-1", "p-1", offer("v=0-offer")));
+    offerer
+        .signaling
+        .push(signal("m-1", "p-1", offer("v=0-offer")));
     settle().await;
-    assert!(offerer.factory.peers()[0].state.lock().unwrap().accepted.is_empty());
+    assert!(offerer.factory.peers()[0]
+        .state
+        .lock()
+        .unwrap()
+        .accepted
+        .is_empty());
 
     let answerer = harness(PeerRole::Answerer, Some("u-1"), false);
     answerer.path.start().await.expect("starts");
     settle().await;
-    answerer.signaling.push(signal("m-1", "p-1", answer("v=0-answer")));
+    answerer
+        .signaling
+        .push(signal("m-1", "p-1", answer("v=0-answer")));
     settle().await;
-    assert!(answerer.factory.peers().is_empty(), "an answer creates nothing on an answerer");
+    assert!(
+        answerer.factory.peers().is_empty(),
+        "an answer creates nothing on an answerer"
+    );
 }
 
 /// A second answer after `remoteDescribed` is ignored, so a duplicated relay signal cannot reset
@@ -579,7 +676,12 @@ async fn end_of_candidates_is_dropped_rather_than_queued() {
     h.signaling.push(signal("m-1", "p-1", answer("v=0-a")));
     settle().await;
     assert!(
-        h.factory.peers()[0].state.lock().unwrap().candidates.is_empty(),
+        h.factory.peers()[0]
+            .state
+            .lock()
+            .unwrap()
+            .candidates
+            .is_empty(),
         "the empty candidate must not have been queued and then flushed"
     );
 }
@@ -631,7 +733,11 @@ async fn the_pre_open_queue_is_bounded() {
     // **Reported, not silently dropped.** Bounding the queue is the intended behaviour; telling the
     // caller which of its frames the bound ate is what issue #247 added, and it is what lets an owner
     // put those on the floor instead of believing them sent.
-    assert_eq!(refused, 1000 - 256, "every frame past the cap was refused, not swallowed");
+    assert_eq!(
+        refused,
+        1000 - 256,
+        "every frame past the cap was refused, not swallowed"
+    );
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
     let sent = peer.sent();
@@ -664,7 +770,6 @@ async fn state_changes_are_forwarded() {
     assert_eq!(seen, vec!["connecting", "open", "connected"]);
 }
 
-
 /// An **offerer** never stamps `targetUserId`, even when it knows a user id.
 ///
 /// The TypeScript's condition is `role === "answerer" && userId`, and the role half of it is easy
@@ -683,7 +788,10 @@ async fn an_offerer_does_not_stamp_a_target_user() {
     settle().await;
     let sent = h.signaling.sent();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].target_user_id, None, "only the answerer addresses a specific user");
+    assert_eq!(
+        sent[0].target_user_id, None,
+        "only the answerer addresses a specific user"
+    );
 }
 
 /// `close()` must stop the driver task, not merely mark the path closed.
@@ -731,7 +839,11 @@ fn ice_servers_keep_stun_and_credentialed_turn() {
     let servers = vec![
         server(&["stun:relay.example:3478"], None, None),
         server(
-            &["turn:relay.example:3478", "turns:relay.example:5349", "turn:relay.example:3478?transport=tcp"],
+            &[
+                "turn:relay.example:3478",
+                "turns:relay.example:5349",
+                "turn:relay.example:3478?transport=tcp",
+            ],
             Some("1700000000:u-1"),
             Some("c2VjcmV0"),
         ),
@@ -740,7 +852,11 @@ fn ice_servers_keep_stun_and_credentialed_turn() {
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].urls, vec!["stun:relay.example:3478".to_owned()]);
     assert_eq!(out[0].username, "");
-    assert_eq!(out[1].urls.len(), 3, "every scheme and both transports survive");
+    assert_eq!(
+        out[1].urls.len(),
+        3,
+        "every scheme and both transports survive"
+    );
     // The coturn username contains a colon (`expiry:principal`), which is exactly why the
     // TypeScript could not use the `turn:user:pass@host` string form. Here it is a plain field.
     assert_eq!(out[1].username, "1700000000:u-1");
@@ -760,7 +876,10 @@ fn ice_servers_drop_credential_less_turn_and_unparseable_urls() {
         server(&["turn:relay.example:notaport"], Some("u"), Some("p")),
         server(&["stun:relay.example:3478?transport=sctp"], None, None),
     ]);
-    assert!(out.is_empty(), "every one of these is unusable, got {out:?}");
+    assert!(
+        out.is_empty(),
+        "every one of these is unusable, got {out:?}"
+    );
 }
 
 #[test]
@@ -768,7 +887,11 @@ fn ice_servers_keep_the_usable_urls_of_a_partly_unusable_server() {
     // A server with one good url and one bad one keeps the good one rather than being dropped
     // whole: the TypeScript filters per *url*, not per server.
     let out = cadre_webrtc::peer::usable_ice_servers(&[server(
-        &["not-a-url", "stun:relay.example:3478", "turn:relay.example:3478"],
+        &[
+            "not-a-url",
+            "stun:relay.example:3478",
+            "turn:relay.example:3478",
+        ],
         None,
         None,
     )]);
@@ -776,7 +899,11 @@ fn ice_servers_keep_the_usable_urls_of_a_partly_unusable_server() {
     assert_eq!(out[0].urls, vec!["stun:relay.example:3478".to_owned()]);
 }
 
-fn server(urls: &[&str], username: Option<&str>, credential: Option<&str>) -> cadre_protocol::generated::IceServer {
+fn server(
+    urls: &[&str],
+    username: Option<&str>,
+    credential: Option<&str>,
+) -> cadre_protocol::generated::IceServer {
     cadre_protocol::generated::IceServer {
         urls: urls.iter().map(|u| (*u).to_owned()).collect(),
         username: username.map(str::to_owned),

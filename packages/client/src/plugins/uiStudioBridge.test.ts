@@ -90,8 +90,8 @@ function decode(result: PluginBridgeCallResult): unknown {
 
 describe("the contract", () => {
   it("classifies exactly the manifest's write endpoints as writes, and names every endpoint the manifest does", () => {
-    // Eleven writes of twenty-seven, so an emptied manifest cannot pass this as a vacuous truth.
-    expect(DAEMON_WRITE_METHODS).toHaveLength(11);
+    // Thirteen writes of thirty, so an emptied manifest cannot pass this as a vacuous truth.
+    expect(DAEMON_WRITE_METHODS).toHaveLength(13);
     expect([...UI_STUDIO_WRITE_METHODS].sort()).toEqual([...DAEMON_WRITE_METHODS].sort());
     expect([...UI_STUDIO_METHODS].sort()).toEqual(SERVICE_METHODS.map((method) => method.name).sort());
   });

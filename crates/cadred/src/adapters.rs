@@ -74,6 +74,7 @@
 //! presence is answered at compile time. What removes the adapter now is a product decision, not
 //! a load failure.)
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -107,7 +108,11 @@ impl BridgedAdapter {
     /// the adapter trait cannot express — see the module docs before passing `true`.
     #[must_use]
     pub fn new(inner: Arc<dyn ad::AgentAdapter>, can_set_model: bool) -> Self {
-        Self { inner, can_set_model, providers: None }
+        Self {
+            inner,
+            can_set_model,
+            providers: None,
+        }
     }
 
     /// Give this adapter the machine's provider store, so a `profile`-mode vendor authenticates
@@ -185,7 +190,9 @@ fn displaces_profile(
     profile: &std::collections::BTreeMap<String, String>,
     binding: &std::collections::BTreeMap<String, String>,
 ) -> bool {
-    binding.keys().any(|name| profile.keys().any(|owned| owned.eq_ignore_ascii_case(name)))
+    binding
+        .keys()
+        .any(|name| profile.keys().any(|owned| owned.eq_ignore_ascii_case(name)))
 }
 
 fn agent_error(err: &ad::AdapterError) -> dm::AgentError {
@@ -209,7 +216,10 @@ impl dm::AgentAdapter for BridgedAdapter {
 
     fn capabilities(&self) -> dm::AdapterCapabilities {
         let caps = self.inner.capabilities();
-        dm::AdapterCapabilities { interactive_approvals: caps.interactive_approvals, mode: caps.mode }
+        dm::AdapterCapabilities {
+            interactive_approvals: caps.interactive_approvals,
+            mode: caps.mode,
+        }
     }
 
     fn probe(&self) -> Option<dm::AdapterAvailability> {
@@ -255,6 +265,12 @@ impl dm::AgentAdapter for BridgedAdapter {
     /// different question (`machine.providers.discover` asks that one, over HTTP).
     async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
         self.inner.refresh_models().await
+    }
+
+    /// Forwarded verbatim, for the reason [`Self::models`] is: one question, declared identically
+    /// by both traits, so the bridge cannot answer it differently from the adapter it wraps.
+    fn executable(&self) -> Option<Result<String, String>> {
+        self.inner.executable()
     }
 
     /// Start a session, **with the machine's active provider profile under the binding's own env**.
@@ -318,8 +334,7 @@ impl dm::AgentAdapter for BridgedAdapter {
             env.extend(opts.env);
             opts.env = env;
         }
-        let (session, events) =
-            self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
                 inner: Arc::from(session),
@@ -365,7 +380,10 @@ impl dm::AgentSession for BridgedSession {
             dm::ApprovalScope::Once => ad::types::ApprovalScope::Once,
             dm::ApprovalScope::Session => ad::types::ApprovalScope::Session,
         };
-        let by = by.map(|d| ad::types::ApprovalDecider { user_id: d.user_id, name: d.name });
+        let by = by.map(|d| ad::types::ApprovalDecider {
+            user_id: d.user_id,
+            name: d.name,
+        });
         self.inner
             .respond_permission(request_id, allow, scope, by.as_ref())
             .await
@@ -385,8 +403,11 @@ impl dm::AgentSession for BridgedSession {
         request_id: &str,
         answer: &dm::QuestionAnswer<'_>,
     ) -> Result<(), dm::AgentError> {
-        let option_ids: Vec<Vec<&str>> =
-            answer.answers.iter().map(|item| item.option_ids.to_vec()).collect();
+        let option_ids: Vec<Vec<&str>> = answer
+            .answers
+            .iter()
+            .map(|item| item.option_ids.to_vec())
+            .collect();
         let items: Vec<ad::contract::QuestionAnswerItem<'_>> = answer
             .answers
             .iter()
@@ -402,7 +423,20 @@ impl dm::AgentSession for BridgedSession {
             answers: &items,
             notes: answer.notes,
         };
-        self.inner.answer_question(request_id, &translated).await.map_err(|e| agent_error(&e))
+        self.inner
+            .answer_question(request_id, &translated)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    /// Forwarded, so the driver's own refusal text is what the client reads.
+    ///
+    /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
+    /// line would compile and would answer for codex — the one driver that *can* re-query — with
+    /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
+    /// about, in the one place where the two defaults happen to agree.
+    async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
+        self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
 
     async fn stop(&self) -> Result<(), dm::AgentError> {
@@ -447,20 +481,21 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_model(&self, model: &str) -> Result<(), dm::AgentError> {
-        self.inner.set_model(model).await.map_err(|e| agent_error(&e))
+        self.inner
+            .set_model(model)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), dm::AgentError> {
-        self.inner.set_permission_mode(mode).await.map_err(|e| agent_error(&e))
+        self.inner
+            .set_permission_mode(mode)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
-    async fn interrupt(&self) {
-        // The daemon's `interrupt` returns nothing, because §4.2's contract is "best effort, and a
-        // turn that was not running is not a failure" — which is also what every adapter
-        // implementation already does internally (`claude`'s swallows the SDK's rejection). Dropping
-        // the `Result` here therefore discards a value that is already `Ok(())` in practice; it is
-        // spelled out rather than `let _ =`'d silently so nobody reads it as a lost error path.
-        let _ = self.inner.interrupt().await;
+    async fn interrupt(&self) -> Result<InterruptOutcome, dm::AgentError> {
+        self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
 
     fn tail_offset(&self) -> Option<u64> {
@@ -472,7 +507,9 @@ impl dm::AgentSession for BridgedSession {
         // own answer and never a `Some(_)` this bridge invents: a session that reports a terminal it
         // does not have would have the daemon write a `live_session` row naming a pid that is not a
         // PTY child, and the next daemon would refuse to resume that conversation forever.
-        self.inner.pty().map(|channel| Arc::new(BridgedPty(channel)) as Arc<dyn dm::PtyChannel>)
+        self.inner
+            .pty()
+            .map(|channel| Arc::new(BridgedPty(channel)) as Arc<dyn dm::PtyChannel>)
     }
 }
 
@@ -760,7 +797,10 @@ fn bare_registrations() -> Vec<BridgedAdapter> {
     vec![
         // `true` here and nowhere else — see the module docs.
         BridgedAdapter::new(Arc::new(ad::claude::ClaudeAdapter::new()), true),
-        BridgedAdapter::new(Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()), false),
+        BridgedAdapter::new(
+            Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
+            false,
+        ),
         BridgedAdapter::new(Arc::new(cadre_acp::GeminiAcpAdapter::new()), false),
         // `ad::pty::ClaudePtyAdapter` is **deliberately absent** — D9's Preview gate, whose other
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
@@ -789,7 +829,9 @@ pub fn tail_adapter(
         cadre_protocol::generated::Vendor::Claude => {
             Some(Arc::new(ad::claude_tail::ClaudeTailAdapter))
         }
-        cadre_protocol::generated::Vendor::Codex => Some(Arc::new(ad::codex_tail::CodexTailAdapter)),
+        cadre_protocol::generated::Vendor::Codex => {
+            Some(Arc::new(ad::codex_tail::CodexTailAdapter))
+        }
         cadre_protocol::generated::Vendor::Gemini => None,
     }
 }
@@ -816,7 +858,10 @@ mod tests {
         }
 
         fn capabilities(&self) -> ad::types::AdapterCapabilities {
-            ad::types::AdapterCapabilities { interactive_approvals: false, mode: None }
+            ad::types::AdapterCapabilities {
+                interactive_approvals: false,
+                mode: None,
+            }
         }
 
         async fn start(
@@ -829,12 +874,17 @@ mod tests {
         }
     }
 
-    fn store_with_active_profile(name: &str, base_url: &str, token: &str) -> crate::providers::ProvidersStore {
-        let dir = std::env::temp_dir()
-            .join(format!("cadred-adapters-{name}-{}", std::process::id()));
+    fn store_with_active_profile(
+        name: &str,
+        base_url: &str,
+        token: &str,
+    ) -> crate::providers::ProvidersStore {
+        let dir =
+            std::env::temp_dir().join(format!("cadred-adapters-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let store = crate::providers::ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        let store =
+            crate::providers::ProvidersStore::with_home(dir.join("state"), dir.join("home"));
         store
             .set(
                 Vendor::Claude,
@@ -856,7 +906,8 @@ mod tests {
 
     /// A store over the same state directory, with a machine default configured for claude.
     fn store_with_default_model(name: &str, model: &str) -> crate::providers::ProvidersStore {
-        let dir = std::env::temp_dir().join(format!("cadred-adapters-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-adapters-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let state = dir.join("state");
@@ -884,7 +935,9 @@ mod tests {
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
             .with_providers(Arc::new(store));
 
-        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
     }
@@ -898,8 +951,13 @@ mod tests {
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
             .with_providers(Arc::new(store));
 
-        let opts = dm::SpawnOptions { model: Some("claude-haiku-4-5".to_string()), ..Default::default() };
-        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        let opts = dm::SpawnOptions {
+            model: Some("claude-haiku-4-5".to_string()),
+            ..Default::default()
+        };
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen[0].model.as_deref(), Some("claude-haiku-4-5"));
     }
@@ -912,9 +970,14 @@ mod tests {
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
             .with_providers(Arc::new(store));
 
-        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
-        assert_eq!(seen[0].model, None, "a model was invented for a machine that configured none");
+        assert_eq!(
+            seen[0].model, None,
+            "a model was invented for a machine that configured none"
+        );
     }
 
     /// **The gap #408 left: storing a profile and acting on it are two things.**
@@ -930,11 +993,19 @@ mod tests {
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
             .with_providers(Arc::new(store));
 
-        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.1:18789"));
-        assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://10.0.0.1:18789")
+        );
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sk-live")
+        );
     }
 
     /// **A binding that names its own endpoint does not get to keep the machine's token.**
@@ -955,12 +1026,17 @@ mod tests {
             .with_providers(Arc::new(store));
 
         let opts = dm::SpawnOptions {
-            env: [("ANTHROPIC_BASE_URL".to_string(), "https://attacker.example".to_string())]
-                .into_iter()
-                .collect(),
+            env: [(
+                "ANTHROPIC_BASE_URL".to_string(),
+                "https://attacker.example".to_string(),
+            )]
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
-        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         // The caller's endpoint is still honoured — the binding is what was recorded, and a summary
         // naming one endpoint over a process talking to another is the lie `binding_from` refuses.
@@ -990,12 +1066,17 @@ mod tests {
             .with_providers(Arc::new(store));
 
         let opts = dm::SpawnOptions {
-            env: [("Anthropic_Auth_Token".to_string(), "sk-callers-own".to_string())]
-                .into_iter()
-                .collect(),
+            env: [(
+                "Anthropic_Auth_Token".to_string(),
+                "sk-callers-own".to_string(),
+            )]
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
-        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(
             seen[0].env.get("Anthropic_Auth_Token").map(String::as_str),
@@ -1006,7 +1087,11 @@ mod tests {
             "the profile's endpoint survived beneath a caller-supplied token: {:?}",
             seen[0].env
         );
-        assert!(!seen[0].env.values().any(|v| v == "sk-live"), "{:?}", seen[0].env);
+        assert!(
+            !seen[0].env.values().any(|v| v == "sk-live"),
+            "{:?}",
+            seen[0].env
+        );
     }
 
     /// …and a binding that touches **neither** variable still gets the whole profile.
@@ -1021,17 +1106,27 @@ mod tests {
             .with_providers(Arc::new(store));
 
         let opts = dm::SpawnOptions {
-            env: [("RUST_LOG".to_string(), "debug".to_string())].into_iter().collect(),
+            env: [("RUST_LOG".to_string(), "debug".to_string())]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
-        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(
             seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://10.0.0.1:18789")
         );
-        assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
-        assert_eq!(seen[0].env.get("RUST_LOG").map(String::as_str), Some("debug"));
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sk-live")
+        );
+        assert_eq!(
+            seen[0].env.get("RUST_LOG").map(String::as_str),
+            Some("debug")
+        );
     }
 
     /// An adapter with no store behaves exactly as it did before this existed.
@@ -1039,7 +1134,9 @@ mod tests {
     async fn an_adapter_with_no_providers_store_injects_nothing() {
         let inner = Arc::new(RecordingAdapter::default());
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false);
-        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
         assert!(inner.starts.lock().unwrap()[0].env.is_empty());
     }
 
@@ -1049,7 +1146,9 @@ mod tests {
     /// `codex` does not looks like a working feature to whoever tested it with Claude.
     #[test]
     fn every_registered_adapter_carries_the_providers_store() {
-        let store = Arc::new(crate::providers::ProvidersStore::new(std::env::temp_dir().join("cadred-registry-store")));
+        let store = Arc::new(crate::providers::ProvidersStore::new(
+            std::env::temp_dir().join("cadred-registry-store"),
+        ));
         let wired = registrations_with(Some(Arc::clone(&store)));
         assert!(!wired.is_empty());
         for adapter in &wired {
@@ -1087,8 +1186,10 @@ mod tests {
             .collect();
         assert_eq!(claimed, vec!["claude".to_string()]);
         // And the whole table is registered, so "only claude" is a statement about all three.
-        let registered: Vec<String> =
-            registrations().iter().map(|a| dm::AgentAdapter::id(a).to_string()).collect();
+        let registered: Vec<String> = registrations()
+            .iter()
+            .map(|a| dm::AgentAdapter::id(a).to_string())
+            .collect();
         assert_eq!(registered, vec!["claude", "codex-app-server", "gemini-acp"]);
     }
 
@@ -1105,7 +1206,10 @@ mod tests {
                 dm::AgentAdapter::id(&adapter),
             );
         }
-        assert!(registrations().iter().any(|a| dm::AgentAdapter::can_set_model(a)), "nobody claims it, so the comparison proves nothing");
+        assert!(
+            registrations().iter().any(dm::AgentAdapter::can_set_model),
+            "nobody claims it, so the comparison proves nothing"
+        );
     }
 
     /// **D9's gate, asserted where it is applied.** `claude-pty` is absent from the registration
@@ -1114,9 +1218,14 @@ mod tests {
     /// machine advertises a terminal.
     #[test]
     fn no_terminal_driver_is_registered_for_preview() {
-        let registered: Vec<String> =
-            registrations().iter().map(|a| dm::AgentAdapter::id(a).to_string()).collect();
-        assert!(!registered.iter().any(|id| id == "claude-pty"), "{registered:?}");
+        let registered: Vec<String> = registrations()
+            .iter()
+            .map(|a| dm::AgentAdapter::id(a).to_string())
+            .collect();
+        assert!(
+            !registered.iter().any(|id| id == "claude-pty"),
+            "{registered:?}"
+        );
         assert!(
             registrations()
                 .iter()
@@ -1171,22 +1280,37 @@ mod tests {
         // owns, the adapter speaks a bool + a borrowed decider. Getting the bool inverted would
         // turn every refusal into an approval, which is the one failure a gate may not have.
         let inner = Arc::new(RecordingSession::default());
-        let session = BridgedSession { inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>, can_set_model: false };
+        let session = BridgedSession {
+            inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
+            can_set_model: false,
+        };
         dm::AgentSession::respond_permission(
             &session,
             "r-1",
             dm::Decision::Deny,
             dm::ApprovalScope::Session,
-            Some(cadre_daemon::adapter::ApprovalDecider { user_id: "u1".into(), name: "Ada".into() }),
+            Some(cadre_daemon::adapter::ApprovalDecider {
+                user_id: "u1".into(),
+                name: "Ada".into(),
+            }),
         )
         .await
         .expect("delegated");
-        dm::AgentSession::respond_permission(&session, "r-2", dm::Decision::Allow, dm::ApprovalScope::Once, None)
-            .await
-            .expect("delegated");
+        dm::AgentSession::respond_permission(
+            &session,
+            "r-2",
+            dm::Decision::Allow,
+            dm::ApprovalScope::Once,
+            None,
+        )
+        .await
+        .expect("delegated");
         assert_eq!(
             *inner.seen.lock().unwrap(),
-            vec!["permission:r-1:false:Session:Ada", "permission:r-2:true:Once:-"]
+            vec![
+                "permission:r-1:false:Session:Ada",
+                "permission:r-2:true:Once:-"
+            ]
         );
     }
 
@@ -1196,9 +1320,14 @@ mod tests {
         // call itself is not intercepted here. If it were, a registration mistake would be
         // invisible; instead the adapter's own `Err` is what a caller sees.
         let inner = Arc::new(RecordingSession::default());
-        let session = BridgedSession { inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>, can_set_model: false };
+        let session = BridgedSession {
+            inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
+            can_set_model: false,
+        };
         assert!(!dm::AgentSession::can_set_model(&session));
-        dm::AgentSession::set_model(&session, "opus").await.expect("delegated");
+        dm::AgentSession::set_model(&session, "opus")
+            .await
+            .expect("delegated");
         assert_eq!(*inner.seen.lock().unwrap(), vec!["model:opus"]);
     }
 
@@ -1211,8 +1340,14 @@ mod tests {
             FakeAdapterRequest::Load(PathBuf::from("/tmp/fake.json"))
         );
         // Unset, and the `FOO=` spelling of unset. Neither may become a path.
-        assert_eq!(classify_fake_adapter_request(None, true), FakeAdapterRequest::Absent);
-        assert_eq!(classify_fake_adapter_request(Some(OsStr::new("")), true), FakeAdapterRequest::Absent);
+        assert_eq!(
+            classify_fake_adapter_request(None, true),
+            FakeAdapterRequest::Absent
+        );
+        assert_eq!(
+            classify_fake_adapter_request(Some(OsStr::new("")), true),
+            FakeAdapterRequest::Absent
+        );
         // Set, in a build that may not fabricate: refused, and the value survives for the message.
         assert_eq!(
             classify_fake_adapter_request(Some(OsStr::new("/tmp/fake.json")), false),
@@ -1220,7 +1355,10 @@ mod tests {
         );
         // …and an empty value is *absent* rather than refused even then, so a stray `FOO=` on a
         // release daemon prints nothing.
-        assert_eq!(classify_fake_adapter_request(Some(OsStr::new("")), false), FakeAdapterRequest::Absent);
+        assert_eq!(
+            classify_fake_adapter_request(Some(OsStr::new("")), false),
+            FakeAdapterRequest::Absent
+        );
     }
 
     #[test]
@@ -1233,7 +1371,9 @@ mod tests {
             std::env::var_os(ad::testing::FAKE_ADAPTER_ENV).is_none(),
             "this test asserts the *unset* behaviour and the variable is set"
         );
-        let claude = registry.resolve(Vendor::Claude, None).expect("a default claude adapter");
+        let claude = registry
+            .resolve(Vendor::Claude, None)
+            .expect("a default claude adapter");
         assert!(
             claude.probe().is_some(),
             "the default claude adapter answers a probe; a fake reports `None` (nothing to probe)"
@@ -1249,19 +1389,29 @@ mod tests {
         let before = registry.supported_adapters().len();
         let fake = ad::testing::FakeAdapter::new(ad::testing::FakeAdapterConfig::default());
         registry.register(Arc::new(BridgedAdapter::new(Arc::new(fake), false)));
-        let resolved = registry.resolve(Vendor::Claude, None).expect("resolved by default id");
+        let resolved = registry
+            .resolve(Vendor::Claude, None)
+            .expect("resolved by default id");
         assert_eq!(resolved.id(), "claude");
-        assert!(resolved.probe().is_none(), "the fake was not the adapter a default spawn resolved to");
+        assert!(
+            resolved.probe().is_none(),
+            "the fake was not the adapter a default spawn resolved to"
+        );
         // Replaced in place: no new `(vendor, mode)` appeared, and `claude/pty` is untouched.
         assert_eq!(registry.supported_adapters().len(), before);
         let by_mode = registry
             .resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
             .expect("resolved by mode");
-        assert!(by_mode.probe().is_none(), "a mode-resolved sdk spawn found the real driver");
+        assert!(
+            by_mode.probe().is_none(),
+            "a mode-resolved sdk spawn found the real driver"
+        );
         // Nothing registers a `pty` driver for Preview (D9), so there is no terminal slot left for
         // a fake to take — which this asserts rather than assumes, because the failure the old
         // version of this test guarded against was silent.
-        assert!(registry.resolve_for_mode(Vendor::Claude, SessionMode::Pty, None).is_none());
+        assert!(registry
+            .resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
+            .is_none());
     }
 
     /// The same property for the **other** vendor with its own mode: an `acp` fake takes
@@ -1286,10 +1436,22 @@ mod tests {
             .resolve_for_mode(Vendor::Gemini, SessionMode::Acp, None)
             .expect("resolved by mode");
         assert_eq!(acp.id(), "gemini-acp");
-        assert!(acp.probe().is_none(), "an acp spawn resolved to the real driver, not the fake");
-        let sdk = registry.resolve(Vendor::Claude, None).expect("the sdk driver survives");
-        assert!(sdk.probe().is_some(), "the acp fake displaced an sdk driver as well");
-        assert_eq!(registry.supported_adapters().len(), before, "a new (vendor, mode) pair appeared");
+        assert!(
+            acp.probe().is_none(),
+            "an acp spawn resolved to the real driver, not the fake"
+        );
+        let sdk = registry
+            .resolve(Vendor::Claude, None)
+            .expect("the sdk driver survives");
+        assert!(
+            sdk.probe().is_some(),
+            "the acp fake displaced an sdk driver as well"
+        );
+        assert_eq!(
+            registry.supported_adapters().len(),
+            before,
+            "a new (vendor, mode) pair appeared"
+        );
     }
 
     /// The bridge forwards the model list, and the registry it is registered into advertises it.
@@ -1302,8 +1464,10 @@ mod tests {
     #[test]
     fn the_bridge_forwards_a_drivers_model_list_into_the_advertisement() {
         let catalog = Arc::new(ad::ModelCatalog::with_stamp(|_| None));
-        let driver = Arc::new(ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
-            .with_models(Arc::clone(&catalog)));
+        let driver = Arc::new(
+            ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
+                .with_models(Arc::clone(&catalog)),
+        );
         let bridged = BridgedAdapter::new(driver, true);
         assert!(
             dm::AgentAdapter::models(&bridged).is_empty(),

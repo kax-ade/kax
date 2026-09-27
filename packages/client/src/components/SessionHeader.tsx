@@ -1,27 +1,16 @@
 import { useEffect, useId, useState } from "react";
-import { Puzzle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
-import { useController, useSessionState, useStoreApi } from "../react/context.js";
+import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { buttonVariants } from "./ui/button.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
-import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
-import { usePluginWidgetPrefs } from "./PluginWidgetLayer.js";
-import { setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
-import { openPlugin } from "./openPlugin.js";
-import { openPluginStore } from "./workspacePages/route.js";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  DropdownMenuCheckboxItem,
 } from "./ui/dropdown-menu.js";
 
 /**
@@ -30,9 +19,12 @@ import {
  * have made three controls look like two more labels. They take a resting fill instead, the same
  * one `ui/button.tsx`'s outline variant now takes, and the foreground colour that separates a thing
  * you can press from a thing that merely says something.
+ *
+ * Now literally that variant, at the compact `xs` size every notice and card action uses: the
+ * hand-written copy had drifted to `text-2xs` (smaller than any other action in the app) and three
+ * of the five call sites had no focus ring.
  */
-const HEADER_ACTION =
-  "rounded bg-accent px-2 py-0.5 text-[10px] text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]";
+const HEADER_ACTION = `${buttonVariants({ variant: "outline", size: "xs" })} text-foreground`;
 
 /**
  * How long the undo stays on offer after a Done that left this client.
@@ -46,10 +38,36 @@ const HEADER_ACTION =
  */
 const UNDO_WINDOW_MS = 12_000;
 
-export function SessionHeader({ session }: { session: SessionSummary }) {
+/**
+ * A stored chord as a reader would write it: `Meta+w` becomes `Cmd+W` on a Mac and `Meta+W` elsewhere.
+ * Only for the tooltip; the stored form is what `useKeybindings` compares against.
+ */
+export function describeCombo(combo: string): string {
+  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+  return combo
+    .split("+")
+    .map((part) => (part === "Meta" && mac ? "Cmd" : part.length === 1 ? part.toUpperCase() : part))
+    .join("+");
+}
+
+/**
+ * The header's Close button (#975): the same ghost icon recipe as the page and dialog closes, at the
+ * 24px the design system asks of an icon-only control, sized down from `icon`'s 36px so it fits the
+ * 40px strip buddy mode hoists this row into. `Button`'s recipe carries the focus ring.
+ */
+const CLOSE_BUTTON = cn(
+  buttonVariants({ variant: "ghost", size: "icon" }),
+  "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+);
+
+export function SessionHeader({ session, onClose }: {
+  session: SessionSummary;
+  /** Close this chat's tab. Absent where there is no tab to close, and then there is no button. */
+  onClose?: (() => void) | undefined;
+}) {
   const t = useT();
+  const closeCombo = useSessionState((s) => s.keybindings.closeSession);
   const controller = useController();
-  const store = useStoreApi();
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
   const worktree = useSessionState(useShallow((s) => {
     if (!session.worktreeId || !session.projectId) return undefined;
@@ -123,27 +141,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   }
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
-  /**
-   * One menu item per enabled plugin editor contribution -- Asset Studio's is the real entry, and
-   * the only one this build ships, but nothing here names it: a second bundled plugin's editor
-   * contribution gets an item the same way, and a disabled one gets none (see
-   * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
-   */
-  const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
-  const installedPlugins = useSessionState((s) => s.installedPlugins);
-  const pluginActions = pluginHeaderActions(machinePlugins, "session", installedPlugins);
-  const widgetActions = pluginWidgetActions(installedPlugins);
-  /*
-    The checkmark column, reserved on every item once anything in the menu can carry one.
-
-    A widget is a `DropdownMenuCheckboxItem`, which indents its label by `pl-8` to leave room for the
-    tick at `left-2`; the editor items beside it are plain and sit at `px-2`. Mixed, that reads as
-    one item being mysteriously indented -- and an *unticked* widget leaves the column empty, so the
-    indent looks like a stray blank rather than like a control. Reserving it on the plain items too
-    is what every native menu does. Conditional, because a menu with nothing checkable has no column
-    to reserve and would only be indenting itself for no reason.
-  */
-  const checkColumn = widgetActions.length > 0 ? "pl-8" : undefined;
 
   return (
     /*
@@ -174,7 +171,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       <input
         aria-label={t("session.sessionHeader.nameAria")}
         spellCheck={false}
-        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-sm font-medium hover:bg-accent focus:underline ${FOCUS_RING}`}
+        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}
@@ -193,7 +190,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       */}
       <SessionModeBadge session={session} />
       {isVcs && worktree ? (
-        <span className="shrink-0 text-[10px] text-muted-foreground">
+        <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>
           {project.vcs.refKind} {worktree.ref}
         </span>
       ) : null}
@@ -240,7 +237,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         aria-disabled={doneReason !== undefined || undefined}
         className={cn(
           HEADER_ACTION,
-          FOCUS_RING,
           "shrink-0",
           doneReason !== undefined && "cursor-default opacity-40 hover:bg-accent",
         )}
@@ -267,11 +263,11 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         notification framework for one verb would have been the larger change by far.
       */}
       {undoable === undefined ? null : (
-        <span role="status" className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+        <span role="status" className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
           {undoable ? t("session.sessionHeader.doneMarked") : t("session.sessionHeader.doneCleared")}
           <button
             type="button"
-            className={cn(HEADER_ACTION, FOCUS_RING)}
+            className={HEADER_ACTION}
             onClick={() => {
               // The inverse of what was asked for. `session.sessionId` is safe to use here *because*
               // `undoable` is only ever defined when it equals `asked.sessionId` - the render guard
@@ -295,88 +291,25 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         immediately left of that group's own Split Editor and overflow actions. It self-hides at zero
         viewers, so there is nothing to guard here -- a solo session gets no gap.
       */}
-      {/*
-        The plugins menu: one icon at the right end of the row (in buddy mode, the right end of the
-        title bar), listing every enabled plugin's editor contribution, and a route into this
-        machine's plugin settings for the plugins that are bundled but off -- so a reader who sees
-        an empty list is one click from the switch that fills it.
-
-        Selecting an item hands `openPlugin` what this header stands on -- the machine, the chat's
-        directory and the chat -- and the contribution's declared scope decides how much of that it
-        is bound to (a project-only editor gets the directory, not the chat). It opens or focuses the
-        unique tab for that identity -- never a second one -- because the pane looks for a live input
-        with the same identity before constructing one. Buddy mode routes it into the right reference
-        group the same way a file or the previewer already does (see `pluginPane.ts`).
-
-        **No permission is passed.** This click knows the reader's role, and passing it would freeze
-        it into the tab: the same tab is restored after a reload with nothing recorded, and a role
-        change during its life must take effect without a reopen. The bridge asks the runtime seam
-        per call instead -- see `pluginPane.ts`'s header.
-      */}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={t("session.sessionHeader.plugins")}
-            title={t("session.sessionHeader.plugins")}
-            className={cn(HEADER_ACTION, FOCUS_RING, "shrink-0 px-1.5")}
-          >
-            <Puzzle className="h-3 w-3" aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {pluginActions.length === 0 && widgetActions.length === 0 ? (
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-              {t("session.sessionHeader.pluginsNone")}
-            </DropdownMenuLabel>
-          ) : (
-            pluginActions.map((action) => (
-              <DropdownMenuItem
-                key={`${action.pluginId}:${action.contributionId}`}
-                className={checkColumn}
-                data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
-                onSelect={() => {
-                  // Not opened for a chat that ended or moved while the pane was still registering. (Not
-                  // "still the active chat": in buddy mode this header belongs to its own pane, active or not.)
-                  void openPlugin({ store }, action, { machineId: session.machineId, workspacePath: session.cwd || undefined, sessionId: session.sessionId },
-                    { stillWanted: (state) => state.sessions.get(session.sessionId)?.machineId === session.machineId });
-                }}
-              >
-                <span className="text-sm">{action.title}</span>
-              </DropdownMenuItem>
-            ))
-          )}
-          {/*
-            Widgets are checkboxes rather than items: a widget is either floating over the
-            workbench or it is not, and the reader is toggling that, not opening something. The
-            preference is this viewer's (`workbench/pluginWidgets.ts`); the plugin stays enabled.
-          */}
-          {widgetActions.map((action) => (
-            <PluginWidgetToggle key={`${action.pluginId}:${action.contributionId}`} {...action} />
-          ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            className={checkColumn}
-            onSelect={() => openPluginStore(session.machineId)}
-          >
-            <span className="text-sm">{t("session.sessionHeader.managePlugins")}</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <PresenceAvatars sessionId={session.sessionId} />
+      {/*
+        Close, after everything else, where a tab's own close button sits (#975). It closes the view
+        and nothing more - the agent keeps running and the chat stays in the sidebar - which is why the
+        label says "Close" and the tooltip says the rest: beside a running agent, an unexplained `x`
+        could read as "stop".
+      */}
+      {onClose === undefined ? null : (
+        <button
+          type="button"
+          data-testid="session-close"
+          aria-label={t("session.sessionHeader.close")}
+          title={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}
+          className={CLOSE_BUTTON}
+          onClick={onClose}
+        >
+          <X aria-hidden />
+        </button>
+      )}
     </div>
-  );
-}
-
-function PluginWidgetToggle({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
-  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
-  return (
-    <DropdownMenuCheckboxItem
-      data-cadre-plugin-widget-toggle={`${pluginId}:${contributionId}`}
-      checked={!prefs.hidden}
-      onCheckedChange={(checked) => setPluginWidgetHidden(pluginId, contributionId, checked !== true)}
-    >
-      <span className="text-sm">{title}</span>
-    </DropdownMenuCheckboxItem>
   );
 }

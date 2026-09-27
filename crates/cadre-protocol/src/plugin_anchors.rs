@@ -10,7 +10,9 @@
 //! Hand-written beside [`crate::generated`] for the reason `binding` and `lifecycle` are: the
 //! artifact describes shapes, and a rule for ranking one shape's fields is not a shape.
 
-use crate::generated::{PluginContextRef, PluginContribution, PluginManifest, PluginScope, PluginScopeLevel};
+use crate::generated::{
+    PluginContextRef, PluginContribution, PluginManifest, PluginScope, PluginScopeLevel,
+};
 
 fn named(value: Option<&str>) -> bool {
     value.is_some_and(|s| !s.trim().is_empty())
@@ -46,70 +48,158 @@ pub fn level_at_least(level: PluginScopeLevel, floor: PluginScopeLevel) -> bool 
 /// The declared scope of one contribution, or `None` for a theme or an id the manifest lacks.
 #[must_use]
 pub fn contribution_scope(manifest: &PluginManifest, contribution_id: &str) -> Option<PluginScope> {
-    manifest.contributions.iter().find_map(|contribution| match contribution {
-        PluginContribution::PluginContributionEditor(editor) if editor.id == contribution_id => Some(editor.scope.clone()),
-        PluginContribution::PluginContributionWidget(widget) if widget.id == contribution_id => Some(widget.scope.clone()),
-        PluginContribution::PluginContributionService(service) if service.id == contribution_id => Some(service.scope.clone()),
-        _ => None,
-    })
+    manifest
+        .contributions
+        .iter()
+        .find_map(|contribution| match contribution {
+            PluginContribution::PluginContributionEditor(editor)
+                if editor.id == contribution_id =>
+            {
+                Some(editor.scope.clone())
+            }
+            PluginContribution::PluginContributionWidget(widget)
+                if widget.id == contribution_id =>
+            {
+                Some(widget.scope.clone())
+            }
+            PluginContribution::PluginContributionService(service)
+                if service.id == contribution_id =>
+            {
+                Some(service.scope.clone())
+            }
+            _ => None,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::{PluginContributionEditor, PluginContributionService, PluginContributionTheme, PluginEngines, PluginThemeDensity, PluginThemePalette};
+    use crate::generated::{
+        PluginContributionEditor, PluginContributionService, PluginContributionTheme,
+        PluginEngines, PluginThemeDensity, PluginThemePalette,
+    };
 
     fn context(session: Option<&str>, path: Option<&str>) -> PluginContextRef {
-        PluginContextRef { machine_id: "m".into(), session_id: session.map(Into::into), workspace_path: path.map(Into::into) }
+        PluginContextRef {
+            machine_id: "m".into(),
+            session_id: session.map(Into::into),
+            workspace_path: path.map(Into::into),
+        }
     }
 
     #[test]
     fn the_level_is_the_deepest_link_present() {
-        assert_eq!(plugin_level_of(&context(None, None)), PluginScopeLevel::Machine);
-        assert_eq!(plugin_level_of(&context(None, Some("/p"))), PluginScopeLevel::Project);
-        assert_eq!(plugin_level_of(&context(Some("s"), Some("/p"))), PluginScopeLevel::Session);
+        assert_eq!(
+            plugin_level_of(&context(None, None)),
+            PluginScopeLevel::Machine
+        );
+        assert_eq!(
+            plugin_level_of(&context(None, Some("/p"))),
+            PluginScopeLevel::Project
+        );
+        assert_eq!(
+            plugin_level_of(&context(Some("s"), Some("/p"))),
+            PluginScopeLevel::Session
+        );
         // An older client's session call names no directory; the session is still the level.
-        assert_eq!(plugin_level_of(&context(Some("s"), None)), PluginScopeLevel::Session);
+        assert_eq!(
+            plugin_level_of(&context(Some("s"), None)),
+            PluginScopeLevel::Session
+        );
         // A blank link is no link.
-        assert_eq!(plugin_level_of(&context(Some(" "), None)), PluginScopeLevel::Machine);
-        assert_eq!(plugin_level_of(&context(None, Some(""))), PluginScopeLevel::Machine);
+        assert_eq!(
+            plugin_level_of(&context(Some(" "), None)),
+            PluginScopeLevel::Machine
+        );
+        assert_eq!(
+            plugin_level_of(&context(None, Some(""))),
+            PluginScopeLevel::Machine
+        );
     }
 
     #[test]
     fn levels_order_app_machine_project_session() {
-        assert!(level_at_least(PluginScopeLevel::Session, PluginScopeLevel::Project));
-        assert!(level_at_least(PluginScopeLevel::Project, PluginScopeLevel::Project));
-        assert!(!level_at_least(PluginScopeLevel::Machine, PluginScopeLevel::Project));
-        assert!(!level_at_least(PluginScopeLevel::App, PluginScopeLevel::Machine));
+        assert!(level_at_least(
+            PluginScopeLevel::Session,
+            PluginScopeLevel::Project
+        ));
+        assert!(level_at_least(
+            PluginScopeLevel::Project,
+            PluginScopeLevel::Project
+        ));
+        assert!(!level_at_least(
+            PluginScopeLevel::Machine,
+            PluginScopeLevel::Project
+        ));
+        assert!(!level_at_least(
+            PluginScopeLevel::App,
+            PluginScopeLevel::Machine
+        ));
     }
 
     #[test]
     fn a_contribution_scope_is_read_by_id_and_a_theme_has_none() {
         let scope = |min, max| PluginScope { min, max };
         let palette = PluginThemePalette {
-            bg: "#000000".into(), surface: "#000000".into(), fg: "#000000".into(), muted: "#000000".into(), border: "#000000".into(),
-            accent: "#000000".into(), accent_fg: "#000000".into(), ok: "#000000".into(), warn: "#000000".into(), err: "#000000".into(),
+            bg: "#000000".into(),
+            surface: "#000000".into(),
+            fg: "#000000".into(),
+            muted: "#000000".into(),
+            border: "#000000".into(),
+            accent: "#000000".into(),
+            accent_fg: "#000000".into(),
+            ok: "#000000".into(),
+            warn: "#000000".into(),
+            err: "#000000".into(),
         };
         let manifest = PluginManifest {
-            id: "p".into(), name: "P".into(), version: "1.0.0".into(), engines: PluginEngines { cadre: "*".into() }, icon: None,
-            description: None, permissions: vec![], settings: None,
+            id: "p".into(),
+            name: "P".into(),
+            version: "1.0.0".into(),
+            engines: PluginEngines { cadre: "*".into() },
+            icon: None,
+            description: None,
+            permissions: vec![],
+            settings: None,
             contributions: vec![
                 PluginContribution::PluginContributionEditor(PluginContributionEditor {
-                    kind: "editor".into(), id: "p.editor".into(), title: "P".into(), entry: "frame/p.editor.html".into(),
-                    scope: scope(PluginScopeLevel::Project, PluginScopeLevel::Session), frame: None,
+                    kind: "editor".into(),
+                    id: "p.editor".into(),
+                    title: "P".into(),
+                    entry: "frame/p.editor.html".into(),
+                    scope: scope(PluginScopeLevel::Project, PluginScopeLevel::Session),
+                    frame: None,
                 }),
                 PluginContribution::PluginContributionService(PluginContributionService {
-                    kind: "service".into(), id: "p.service".into(), name: "P".into(),
-                    scope: scope(PluginScopeLevel::Machine, PluginScopeLevel::Machine), runtime: None, entry: None, methods: None,
+                    kind: "service".into(),
+                    id: "p.service".into(),
+                    name: "P".into(),
+                    scope: scope(PluginScopeLevel::Machine, PluginScopeLevel::Machine),
+                    runtime: None,
+                    entry: None,
+                    methods: None,
                 }),
                 PluginContribution::PluginContributionTheme(PluginContributionTheme {
-                    kind: "theme".into(), id: "p.theme".into(), name: "P".into(), radius: "4px".into(), density: PluginThemeDensity::Compact,
-                    light: palette.clone(), dark: palette, fonts: None, surface: None,
+                    kind: "theme".into(),
+                    id: "p.theme".into(),
+                    name: "P".into(),
+                    radius: "4px".into(),
+                    density: PluginThemeDensity::Compact,
+                    light: palette.clone(),
+                    dark: palette,
+                    fonts: None,
+                    surface: None,
                 }),
             ],
         };
-        assert_eq!(contribution_scope(&manifest, "p.editor").map(|s| s.min), Some(PluginScopeLevel::Project));
-        assert_eq!(contribution_scope(&manifest, "p.service").map(|s| s.max), Some(PluginScopeLevel::Machine));
+        assert_eq!(
+            contribution_scope(&manifest, "p.editor").map(|s| s.min),
+            Some(PluginScopeLevel::Project)
+        );
+        assert_eq!(
+            contribution_scope(&manifest, "p.service").map(|s| s.max),
+            Some(PluginScopeLevel::Machine)
+        );
         assert!(contribution_scope(&manifest, "p.theme").is_none());
         assert!(contribution_scope(&manifest, "nope").is_none());
     }

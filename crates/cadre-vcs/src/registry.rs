@@ -92,9 +92,9 @@ impl VcsRegistry {
             }
         }
 
-        let none = self.resolve("none").ok_or_else(|| {
-            VcsError::Message("none VCS provider is not registered".to_string())
-        })?;
+        let none = self
+            .resolve("none")
+            .ok_or_else(|| VcsError::Message("none VCS provider is not registered".to_string()))?;
         Ok(VcsDetection {
             provider: none,
             detect: DetectResult::at(path),

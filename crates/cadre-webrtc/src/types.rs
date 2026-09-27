@@ -189,5 +189,8 @@ pub trait PeerFactory: Send + Sync {
     fn create(
         &self,
         options: PeerOptions,
-    ) -> (std::sync::Arc<dyn RtcDataPeer>, mpsc::UnboundedReceiver<PeerEvent>);
+    ) -> (
+        std::sync::Arc<dyn RtcDataPeer>,
+        mpsc::UnboundedReceiver<PeerEvent>,
+    );
 }

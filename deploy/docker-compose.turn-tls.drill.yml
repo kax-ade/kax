@@ -1,0 +1,14 @@
+# The drill's view of docker-compose.turn-tls.yml (#748): layered after it, and after
+# docker-compose.drill.yml, by the last step of .github/workflows/deploy-drill.yml.
+#
+# The drill publishes no host port and keeps coturn off the host network (see
+# docker-compose.drill.yml), so the two things the production shape takes from the host are
+# replaced: the edge publishes nothing, and it reaches coturn on the edge network by name
+# (CADRE_TURN_TLS_UPSTREAM=coturn:5349 in the drill's env) instead of through the host gateway.
+services:
+  edge:
+    ports: !reset []
+  caddy:
+    ports: !reset []
+  coturn:
+    networks: [default, edge]

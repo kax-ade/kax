@@ -37,10 +37,6 @@ mod common;
 
 use std::sync::Arc;
 
-use common::archive::{
-    FakeProbe, FixedLocate, FixedVendorPath, MemoryStore, PtyAdapter, TempDir,
-};
-use common::{quiet_ctx, spawn_args, Sink};
 use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
 use cadre_daemon_support::conversation::store::LiveSessionRecord;
@@ -49,6 +45,8 @@ use cadre_protocol::generated::{
     ClientCommand, RebindTarget, RebindTier, SessionMode, SessionRebind, SessionSpawn,
     SessionTakeover, SpawnArgs, Vendor,
 };
+use common::archive::{FakeProbe, FixedLocate, FixedVendorPath, MemoryStore, PtyAdapter, TempDir};
+use common::{quiet_ctx, spawn_args, Sink};
 use serde_json::Value;
 
 const T: &str = "2026-06-09T00:00:00.000Z";
@@ -126,7 +124,14 @@ fn durable(transcript: Option<&str>, vendor_path: Option<std::path::PathBuf>) ->
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Durable { manager, store, vault, locate, out, dir }
+    Durable {
+        manager,
+        store,
+        vault,
+        locate,
+        out,
+        dir,
+    }
 }
 
 #[tokio::test]
@@ -135,14 +140,22 @@ async fn mirrors_an_owned_transcript_into_the_vault_and_files_it_as_an_artifact(
     d.dir.write("native-1.jsonl", b"{\"turn\":1}\n");
     let vendor_copy = d.dir.join("vendor/native-1.jsonl");
 
-    d.manager.handle(spawn_with(claude_args()), &quiet_ctx("conn", Some(("u", "U")))).await;
+    d.manager
+        .handle(
+            spawn_with(claude_args()),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
+        .await;
     d.manager.stop("s-1").await;
 
     assert_eq!(
         std::fs::read_to_string(d.vault.copy_path(Vendor::Claude, "native-1")).expect("copied"),
         "{\"turn\":1}\n"
     );
-    assert_eq!(d.store.artifact_summary(), vec![("native-1".to_string(), true)]);
+    assert_eq!(
+        d.store.artifact_summary(),
+        vec![("native-1".to_string(), true)]
+    );
     // Nothing was *restored*: the vendor still has the file, so layer 3 must not have run.
     assert!(!vendor_copy.exists());
     // Durability is silent when it works: a copy that reported into the session's stream would put
@@ -157,7 +170,12 @@ async fn still_captures_on_shutdown_not_only_on_a_single_stop() {
     let d = durable(Some("native-1.jsonl"), None);
     d.dir.write("native-1.jsonl", b"{\"turn\":1}\n");
 
-    d.manager.handle(spawn_with(claude_args()), &quiet_ctx("conn", Some(("u", "U")))).await;
+    d.manager
+        .handle(
+            spawn_with(claude_args()),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
+        .await;
     d.manager.stop_all().await;
 
     assert_eq!(
@@ -222,7 +240,12 @@ async fn restores_a_swept_transcript_before_invoking_native_resume() {
     deps.capture_interval_ms = 1_000_000;
     let manager = SessionManager::new(deps);
 
-    manager.handle(spawn_with(claude_args()), &quiet_ctx("conn", Some(("u", "U")))).await;
+    manager
+        .handle(
+            spawn_with(claude_args()),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
+        .await;
     manager
         .handle(
             ClientCommand::SessionRebind(SessionRebind {
@@ -237,6 +260,7 @@ async fn restores_a_swept_transcript_before_invoking_native_resume() {
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
@@ -283,7 +307,13 @@ fn live_manager(store: Arc<MemoryStore>, probe: Arc<FakeProbe>) -> Live {
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Live { manager, store, probe, adapter, out }
+    Live {
+        manager,
+        store,
+        probe,
+        adapter,
+        out,
+    }
 }
 
 fn row(native: &str, pid: i64, started_at: &str) -> LiveSessionRecord {
@@ -329,7 +359,10 @@ async fn refuses_to_resume_a_transcript_a_surviving_terminal_is_still_writing() 
 
     live.manager
         .handle(
-            spawn_with(pty_args(&[("resume", Value::String("native-1".to_string()))])),
+            spawn_with(pty_args(&[(
+                "resume",
+                Value::String("native-1".to_string()),
+            )])),
             &quiet_ctx("conn", Some(("u", "U"))),
         )
         .await;
@@ -355,7 +388,10 @@ async fn lets_the_resume_through_once_that_process_is_gone() {
 
     live.manager
         .handle(
-            spawn_with(pty_args(&[("resume", Value::String("native-1".to_string()))])),
+            spawn_with(pty_args(&[(
+                "resume",
+                Value::String("native-1".to_string()),
+            )])),
             &quiet_ctx("conn", Some(("u", "U"))),
         )
         .await;
@@ -363,11 +399,19 @@ async fn lets_the_resume_through_once_that_process_is_gone() {
         tokio::task::yield_now().await;
     }
 
-    assert!(!live.out.error_text().contains("still being run"), "{}", live.out.error_text());
+    assert!(
+        !live.out.error_text().contains("still being run"),
+        "{}",
+        live.out.error_text()
+    );
     assert_eq!(live.adapter.starts().len(), 1);
     // The stale row was *cleared*, not merely overwritten by the new PTY's own record: asserting the
     // key still exists proves nothing, because `record_live_pty` rewrites a key a moment later.
-    assert!(store.cleared.lock().unwrap().contains(&"native-1".to_string()));
+    assert!(store
+        .cleared
+        .lock()
+        .unwrap()
+        .contains(&"native-1".to_string()));
     live.manager.stop_all().await;
 }
 
@@ -387,11 +431,16 @@ async fn treats_a_row_from_before_this_machine_booted_as_dead() {
 
     let foreign = live.manager.reconcile_live_sessions().await;
 
-    let mut names: Vec<String> =
-        foreign.into_iter().map(|r| r.native_session_id).collect();
+    let mut names: Vec<String> = foreign.into_iter().map(|r| r.native_session_id).collect();
     names.sort();
-    assert_eq!(names, vec!["after-boot".to_string(), "unparseable".to_string()]);
-    assert_eq!(store.live_keys(), vec!["after-boot".to_string(), "unparseable".to_string()]);
+    assert_eq!(
+        names,
+        vec!["after-boot".to_string(), "unparseable".to_string()]
+    );
+    assert_eq!(
+        store.live_keys(),
+        vec!["after-boot".to_string(), "unparseable".to_string()]
+    );
     live.manager.stop_all().await;
 }
 
@@ -408,7 +457,10 @@ async fn retries_a_busy_database_rather_than_leaving_the_guard_empty() {
     let foreign = live.manager.reconcile_live_sessions().await;
 
     assert_eq!(
-        foreign.iter().map(|r| r.native_session_id.clone()).collect::<Vec<_>>(),
+        foreign
+            .iter()
+            .map(|r| r.native_session_id.clone())
+            .collect::<Vec<_>>(),
         vec!["native-1".to_string()]
     );
     assert_eq!(*store.live_reads.lock().unwrap(), 3);
@@ -425,7 +477,10 @@ async fn never_refuses_a_fresh_wrapper_launch() {
     live.manager.reconcile_live_sessions().await;
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
 
     assert_eq!(live.out.error_text(), "");
@@ -483,7 +538,10 @@ async fn records_a_pty_backed_process_and_clears_the_row_when_it_ends() {
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     assert_eq!(
         store.live.lock().unwrap().get("s-1").map(|r| r.pid),
@@ -493,7 +551,10 @@ async fn records_a_pty_backed_process_and_clears_the_row_when_it_ends() {
 
     live.manager.stop("s-1").await;
 
-    assert!(store.live_keys().is_empty(), "the row goes with the process");
+    assert!(
+        store.live_keys().is_empty(),
+        "the row goes with the process"
+    );
     assert!(store.cleared.lock().unwrap().contains(&"s-1".to_string()));
     live.manager.stop_all().await;
 }
@@ -513,9 +574,16 @@ async fn a_cli_that_exits_on_its_own_leaves_no_live_row_without_an_explicit_stop
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
-    assert_eq!(store.live_keys(), vec!["s-1".to_string()], "the terminal was recorded");
+    assert_eq!(
+        store.live_keys(),
+        vec!["s-1".to_string()],
+        "the terminal was recorded"
+    );
 
     // The CLI exits. Its event stream ends, and that is *all* that happens — no `stop`, no shutdown.
     live.adapter.end();
@@ -535,7 +603,10 @@ async fn a_cli_that_exits_on_its_own_leaves_no_live_row_without_an_explicit_stop
     assert!(store.cleared.lock().unwrap().contains(&"s-1".to_string()));
     // And the session really did end the way this test claims, rather than the row having been
     // cleared by some other path.
-    assert_eq!(live.manager.state_of("s-1"), cadre_protocol::generated::SessionState::Dead);
+    assert_eq!(
+        live.manager.state_of("s-1"),
+        cadre_protocol::generated::SessionState::Dead
+    );
     live.manager.stop_all().await;
 }
 
@@ -556,7 +627,10 @@ async fn an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replac
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
 
@@ -619,7 +693,10 @@ async fn a_transcript_written_by_a_session_we_are_running_is_not_discoverable() 
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     // Nothing knew the native id at spawn, which is the whole premise.
     assert!(!live.manager.is_claimed("thread-1"));
@@ -642,7 +719,10 @@ async fn a_cli_that_exits_on_its_own_clears_the_name_its_row_was_written_under()
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
     live.adapter.set_vendor_session_id(Some("thread-1"));
@@ -655,10 +735,19 @@ async fn a_cli_that_exits_on_its_own_clears_the_name_its_row_was_written_under()
         tokio::task::yield_now().await;
     }
 
-    assert!(store.live_keys().is_empty(), "no row survives the process it described");
+    assert!(
+        store.live_keys().is_empty(),
+        "no row survives the process it described"
+    );
     let cleared = store.cleared.lock().unwrap().clone();
-    assert!(cleared.contains(&"s-1".to_string()), "the recorded name: {cleared:?}");
-    assert!(cleared.contains(&"thread-1".to_string()), "and the one learned later: {cleared:?}");
+    assert!(
+        cleared.contains(&"s-1".to_string()),
+        "the recorded name: {cleared:?}"
+    );
+    assert!(
+        cleared.contains(&"thread-1".to_string()),
+        "and the one learned later: {cleared:?}"
+    );
     live.manager.stop_all().await;
 }
 
@@ -674,15 +763,25 @@ async fn clears_the_row_under_the_name_it_was_written_with_not_the_one_learned_l
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
-    assert_eq!(store.live_keys(), vec!["s-1".to_string()], "written under the id known at start");
+    assert_eq!(
+        store.live_keys(),
+        vec!["s-1".to_string()],
+        "written under the id known at start"
+    );
     // The thread starts and mints its id, which `stop` will read off the live session.
     live.adapter.set_vendor_session_id(Some("thread-1"));
 
     live.manager.stop("s-1").await;
 
-    assert!(store.live_keys().is_empty(), "no row survives the process it described");
+    assert!(
+        store.live_keys().is_empty(),
+        "no row survives the process it described"
+    );
     live.manager.stop_all().await;
 }
 
@@ -704,7 +803,10 @@ async fn clears_the_live_row_only_after_the_process_has_stopped() {
     });
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     live.manager.stop("s-1").await;
 
@@ -736,7 +838,10 @@ async fn a_pty_to_sdk_rebind_clears_the_row_the_terminal_left_behind() {
     let manager = SessionManager::new(deps);
 
     manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
 
@@ -754,6 +859,7 @@ async fn a_pty_to_sdk_rebind_clears_the_row_the_terminal_left_behind() {
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
@@ -762,7 +868,11 @@ async fn a_pty_to_sdk_rebind_clears_the_row_the_terminal_left_behind() {
         )
         .await;
 
-    assert_eq!(sdk.starts().len(), 1, "the rebind landed on the sdk adapter");
+    assert_eq!(
+        sdk.starts().len(),
+        1,
+        "the rebind landed on the sdk adapter"
+    );
     assert!(
         store.live_keys().is_empty(),
         "the row described a terminal the conversation no longer has"
@@ -781,7 +891,10 @@ async fn a_pty_rebind_that_learns_its_native_id_clears_the_row_it_wrote_without_
     let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
 
     live.manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
     live.adapter.set_vendor_session_id(Some("thread-1"));
@@ -800,6 +913,7 @@ async fn a_pty_rebind_that_learns_its_native_id_clears_the_row_it_wrote_without_
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
@@ -830,8 +944,12 @@ async fn a_rebind_captures_what_the_outgoing_process_flushed_on_its_way_out() {
     let flushing = transcript.clone();
     adapter.on_stop(move || {
         use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new().append(true).open(&flushing).expect("append");
-        file.write_all(b"{\"turn\":2}\n").expect("flush the last line");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&flushing)
+            .expect("append");
+        file.write_all(b"{\"turn\":2}\n")
+            .expect("flush the last line");
     });
     let mut registry = AdapterRegistry::new();
     registry.register(Arc::clone(&adapter) as Arc<_>);
@@ -846,7 +964,10 @@ async fn a_rebind_captures_what_the_outgoing_process_flushed_on_its_way_out() {
     let manager = SessionManager::new(deps);
 
     manager
-        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .handle(
+            spawn_with(pty_args(&[])),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
         .await;
     manager
         .handle(
@@ -862,6 +983,7 @@ async fn a_rebind_captures_what_the_outgoing_process_flushed_on_its_way_out() {
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
@@ -895,7 +1017,9 @@ async fn records_the_size_the_pty_allocated_not_the_one_requested() {
     let mut args = pty_args(&[]);
     args.cols = Some(80);
     args.rows = Some(24);
-    manager.handle(spawn_with(args), &quiet_ctx("conn", Some(("u", "U")))).await;
+    manager
+        .handle(spawn_with(args), &quiet_ctx("conn", Some(("u", "U"))))
+        .await;
 
     let binding = manager.binding_of("s-1").expect("a live binding");
     assert_eq!((binding.cols, binding.rows), (Some(100), Some(30)));

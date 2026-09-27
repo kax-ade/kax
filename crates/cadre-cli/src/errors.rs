@@ -95,9 +95,7 @@ impl DaemonErrorKind {
                 "Connect to the running daemon, or stop it with `cadre daemon stop`."
             }
             Self::StateDirLocked => "Stop it first (`cadre daemon stop`), or connect to it.",
-            Self::EngineMissing => {
-                "Reinstall CADRE, or run `cargo build -p cadre-cli` in a development checkout."
-            }
+            Self::EngineMissing => "Reinstall CADRE.",
             Self::ConfigUnreadable => {
                 "Fix or remove the offending file, then start the daemon again."
             }
@@ -229,13 +227,22 @@ impl Failure {
     pub fn to_json(&self) -> serde_json::Value {
         let mut error = serde_json::Map::new();
         error.insert("kind".into(), serde_json::Value::String(self.kind.clone()));
-        error.insert("message".into(), serde_json::Value::String(self.message.clone()));
+        error.insert(
+            "message".into(),
+            serde_json::Value::String(self.message.clone()),
+        );
         error.insert("hint".into(), serde_json::Value::String(self.hint.clone()));
         if let Some(conflict) = &self.conflict {
-            error.insert("conflict".into(), serde_json::to_value(conflict).unwrap_or_default());
+            error.insert(
+                "conflict".into(),
+                serde_json::to_value(conflict).unwrap_or_default(),
+            );
         }
         if let Some(tail) = &self.log_tail {
-            error.insert("logTail".into(), serde_json::to_value(tail).unwrap_or_default());
+            error.insert(
+                "logTail".into(),
+                serde_json::to_value(tail).unwrap_or_default(),
+            );
         }
         serde_json::json!({ "error": serde_json::Value::Object(error) })
     }
@@ -268,6 +275,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_engine_missing_hint_speaks_to_end_users() {
+        // #750: an end user has no development checkout, so a `cargo` instruction is noise.
+        let hint = DaemonErrorKind::EngineMissing.hint();
+        assert_eq!(hint, "Reinstall CADRE.");
+        assert!(!hint.contains("cargo"), "{hint}");
+    }
+
+    #[test]
     fn the_exit_codes_are_the_documented_table() {
         // §7.9's table, asserted rather than described: a GUI and a shell script both branch on
         // these, and the two that share a code (`node-missing`/`node-too-old`) share it on purpose.
@@ -283,7 +298,10 @@ mod tests {
     fn the_wire_spellings_are_the_typescripts_kebab_case() {
         let json = serde_json::to_string(&DaemonErrorKind::StateDirLocked).expect("serialize");
         assert_eq!(json, "\"state-dir-locked\"");
-        assert_eq!(DaemonErrorKind::StateDirLocked.to_string(), "state-dir-locked");
+        assert_eq!(
+            DaemonErrorKind::StateDirLocked.to_string(),
+            "state-dir-locked"
+        );
     }
 
     #[test]

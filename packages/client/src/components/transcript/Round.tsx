@@ -9,6 +9,7 @@ import { elapsedMs, formatElapsed } from "./elapsed.js";
 import type { Round } from "./rounds.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * What a message inside a round needs to know about the round it is in.
@@ -188,24 +189,11 @@ function useAutoCollapseOnEnd(running: boolean, reset: () => void) {
 /**
  * The row's own type and spacing, shared by the button and the plain-row branch.
  *
- * **`text-sm`, up from `text-xs`.** The header is the one line that says what a whole round is, and
- * at 12px it read as a caption on the message above it rather than as the label of the block below —
- * so a reader scanning for "which prompt am I in" was reading the smallest text on the screen. It
- * still sits in `muted-foreground`, which is what keeps it chrome rather than speech; size is the
- * axis that was carrying too much of that job.
+ * Codex treats elapsed time as quiet, regular-weight metadata and puts its divider on the next line.
+ * That two-row silhouette matters more than making this look like an app section heading: the label
+ * names the work above, while the full-width rule opens the final answer below.
  */
-/**
- * **`font-medium`, `tracking-wide`, and a rule to the right edge** — the second pass on the same
- * problem. Size alone did not settle it: at `text-sm` the row was legible but still read as a line
- * of prose in a lighter ink, one more sentence between the bubble and the answer, and it sat in the
- * same type as the tool rows' monospace headers below it. A round title is neither. It is the label
- * of a section, so it takes the shape every section label in this app has (weight, letterspacing,
- * muted ink — `ChatList`'s category heading, `MachineSection`'s) minus the uppercasing, which would
- * shout numbers and clock times; and it takes the one thing no other transcript row has, a hairline
- * from the end of the words to the edge, which is what makes it a *divider* rather than a *remark*.
- * The rule is drawn by {@link RoundHeader}, after the chevron, so the chevron stays beside the words.
- */
-const HEADER_ROW = "flex w-full items-center gap-1.5 px-1 py-1 text-sm font-medium tracking-wide text-muted-foreground";
+const HEADER_ROW = "block w-full px-1 pt-1 text-sm font-normal text-muted-foreground";
 
 /**
  * The catalog key for each of the three words, bare and with a clock time beside it.
@@ -377,8 +365,9 @@ function RoundHeader({
       colour-blind readers are not served by a span they cannot see, and the dot beside it is the
       only other thing saying so.
     */
-    running ? undefined : outcomeWord(tr, locale, round, running, settled),
   ].filter((piece): piece is string => piece !== undefined);
+  // Apart from the rest, so a narrow pane truncates the duration and count and never the outcome.
+  const outcome = running ? undefined : outcomeWord(tr, locale, round, running, settled);
 
   const body = (
     <>
@@ -397,20 +386,24 @@ function RoundHeader({
       {/* Commas, not the `·` the tool rows use. The row is one sentence about one round — "cooked
           for 5m 34s, 16 tool uses, done 14:32" — and a middot separates *items*, which is what the
           run header below it really is a list of. */}
-      <span className={cn("truncate", broken ? "text-destructive" : undefined)}>
+      <span className={cn("min-w-0 truncate", broken ? "text-destructive" : undefined)}>
         {summary.join(", ")}
+        {outcome !== undefined && summary.length > 0 ? "," : ""}
       </span>
+      {outcome !== undefined ? (
+        <span data-round-outcome className={cn("-ml-0.5 shrink-0", broken ? "text-destructive" : undefined)}>
+          {outcome}
+        </span>
+      ) : null}
       {round.hasIntermediate ? (
         <span aria-hidden className="shrink-0 opacity-60">
           {expanded ? "▾" : "▸"}
         </span>
       ) : null}
-      {/* The rule — see `HEADER_ROW`. `flex-1` takes whatever the words left; `min-w-4` keeps a
-          stub visible when a long summary leaves almost nothing, so the row never loses the one
-          mark that says what it is. */}
-      <span aria-hidden className="ml-1 min-w-4 flex-1 border-t border-border/50" />
     </>
   );
+
+  const label = <span data-round-label className="flex w-full items-center gap-1.5">{body}</span>;
 
   return (
     /*
@@ -464,7 +457,7 @@ function RoundHeader({
         Fully opaque, so the blur is gone with the alpha: `backdrop-blur-sm` behind a solid fill is a
         composite nothing can see, on a row that repeats once per round.
       */
-      className="sticky -top-2 z-10 mb-1 mt-3 bg-inherit pt-2"
+      className="sticky -top-2 z-10 mb-0 mt-4 bg-inherit pb-2 pt-2"
     >
       {round.hasIntermediate ? (
         <button
@@ -472,14 +465,16 @@ function RoundHeader({
           aria-expanded={expanded}
           onClick={() => anchor.hold(onToggle)}
           title={expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}
-          className={cn(HEADER_ROW, "text-left hover:text-foreground")}
+          className={cn(HEADER_ROW, "text-left hover:text-foreground", FOCUS_RING_ROW)}
         >
-          {body}
+          {label}
           <span className="sr-only">{expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}</span>
         </button>
       ) : (
-        <div className={HEADER_ROW}>{body}</div>
+        <div className={HEADER_ROW}>{label}</div>
       )}
+      {/* Codex-style section rule: below the label, outside the toggle hit area, and full-width. */}
+      <span aria-hidden data-round-divider className="mx-1 mt-2 block border-t border-border/50" />
     </div>
   );
 }

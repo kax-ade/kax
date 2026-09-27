@@ -120,6 +120,42 @@ func (s *PostgresRegistryStore) RemoveSession(ctx context.Context, sessionID, ma
 	return affected > 0, nil
 }
 
+// CountRunningSessions counts a machine's recently updated running sessions other than `except`.
+// An index scan on `Session_machineId_idx`.
+func (s *PostgresRegistryStore) CountRunningSessions(ctx context.Context, machineID, except string, since time.Time) (int, error) {
+	rows, err := s.writer.query(ctx,
+		`SELECT count(*) FROM public."Session"
+		  WHERE "machineId" = $1 AND "status" = $2 AND "id" <> $3 AND "updatedAt" >= $4`,
+		machineID, SessionStatusRunning, except, since.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("relay: counting machine %q's running sessions: %w", machineID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var count int
+	if rows.Next() {
+		if err := rows.Scan(&count); err != nil {
+			return 0, fmt.Errorf("relay: counting machine %q's running sessions: %w", machineID, err)
+		}
+	}
+	return count, rows.Err()
+}
+
+// SessionExists reports whether a session row with this id exists, on any machine.
+func (s *PostgresRegistryStore) SessionExists(ctx context.Context, sessionID string) (bool, error) {
+	rows, err := s.writer.query(ctx, `SELECT EXISTS (SELECT 1 FROM public."Session" WHERE "id" = $1)`, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("relay: reading whether session %q exists: %w", sessionID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var exists bool
+	if rows.Next() {
+		if err := rows.Scan(&exists); err != nil {
+			return false, fmt.Errorf("relay: reading whether session %q exists: %w", sessionID, err)
+		}
+	}
+	return exists, rows.Err()
+}
+
 // ListSessions reads a machine's sessions, oldest update first.
 func (s *PostgresRegistryStore) ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error) {
 	rows, err := s.writer.query(ctx,

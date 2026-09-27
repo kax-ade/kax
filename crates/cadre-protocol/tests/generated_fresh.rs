@@ -25,8 +25,11 @@ fn read_artifact(file: &str) -> serde_json::Value {
 
 #[test]
 fn generated_rs_is_a_fresh_build_of_the_committed_artifacts() {
-    let fresh = codegen::generate(&read_artifact(CODEGEN_ARTIFACT), &read_artifact(PERMISSIVE_ARTIFACT))
-        .expect("the committed artifacts must be generatable");
+    let fresh = codegen::generate(
+        &read_artifact(CODEGEN_ARTIFACT),
+        &read_artifact(PERMISSIVE_ARTIFACT),
+    )
+    .expect("the committed artifacts must be generatable");
 
     // Read from disk rather than `include_str!`: the committed file has to be compared as it is
     // *now*, not as it was when this test binary was compiled. With `include_str!` an edit to

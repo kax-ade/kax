@@ -64,7 +64,9 @@ impl FileTailerOptions {
     #[must_use]
     pub fn from_args(args: &serde_json::Map<String, serde_json::Value>) -> Self {
         let num = |key: &str| -> Option<f64> {
-            args.get(key).and_then(serde_json::Value::as_f64).filter(|n| n.is_finite())
+            args.get(key)
+                .and_then(serde_json::Value::as_f64)
+                .filter(|n| n.is_finite())
         };
         Self {
             poll_ms: num("pollMs").map(|n| n.max(0.0) as u64),
@@ -143,8 +145,12 @@ impl FileTailer {
     async fn read_appended(&mut self) {
         // The file may not exist yet — a Claude transcript does not exist at all before the first
         // turn (measured: 24 s of idle TUI, no file). Try again next poll.
-        let Ok(mut file) = tokio::fs::File::open(&self.path).await else { return };
-        let Ok(meta) = file.metadata().await else { return };
+        let Ok(mut file) = tokio::fs::File::open(&self.path).await else {
+            return;
+        };
+        let Ok(meta) = file.metadata().await else {
+            return;
+        };
         let size = meta.len();
         if !self.primed {
             self.prime(size);
@@ -155,10 +161,18 @@ impl FileTailer {
             self.partial.clear();
             self.drop_fragment = false;
         }
-        let chunk_bytes = self.opts.max_chunk_bytes.unwrap_or(DEFAULT_MAX_CHUNK_BYTES).max(1);
+        let chunk_bytes = self
+            .opts
+            .max_chunk_bytes
+            .unwrap_or(DEFAULT_MAX_CHUNK_BYTES)
+            .max(1);
         while size > self.position {
             let length = (size - self.position).min(chunk_bytes);
-            if file.seek(std::io::SeekFrom::Start(self.position)).await.is_err() {
+            if file
+                .seek(std::io::SeekFrom::Start(self.position))
+                .await
+                .is_err()
+            {
                 return;
             }
             let mut buf = vec![0u8; length as usize];
@@ -199,7 +213,11 @@ impl FileTailer {
             if self.drop_fragment {
                 self.drop_fragment = false;
             } else {
-                let end = if nl > start && buf[nl - 1] == CR { nl - 1 } else { nl };
+                let end = if nl > start && buf[nl - 1] == CR {
+                    nl - 1
+                } else {
+                    nl
+                };
                 if end > start {
                     // Decoded per line into a fresh `String`: unlike splitting a whole-file string,
                     // an emitted line never references the read buffer. Invalid UTF-8 becomes
@@ -237,7 +255,9 @@ impl FileTailer {
     }
 
     fn flush_backfill(&mut self) {
-        let Some(window) = self.backfill.take() else { return };
+        let Some(window) = self.backfill.take() else {
+            return;
+        };
         for line in window {
             self.lines.push(line);
         }
@@ -314,7 +334,11 @@ pub fn start(mut tailer: FileTailer) -> TailerHandle {
             }
         }
     });
-    TailerHandle { stop: stop_tx, offset, join }
+    TailerHandle {
+        stop: stop_tx,
+        offset,
+        join,
+    }
 }
 
 #[cfg(test)]
@@ -323,7 +347,11 @@ mod tests {
     use std::io::Write as _;
 
     fn write(path: &Path, text: &str) {
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
         f.write_all(text.as_bytes()).unwrap();
     }
 
@@ -333,8 +361,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         write(&path, "{\"a\":1}\n{\"b\":");
-        let (mut tailer, mut lines) =
-            FileTailer::new(&path, FileTailerOptions { start_offset: Some(0), ..Default::default() });
+        let (mut tailer, mut lines) = FileTailer::new(
+            &path,
+            FileTailerOptions {
+                start_offset: Some(0),
+                ..Default::default()
+            },
+        );
         tailer.poll().await;
         assert_eq!(lines.try_recv(), Some("{\"a\":1}".to_string()));
         assert_eq!(lines.try_recv(), None, "the half line must not be emitted");
@@ -351,15 +384,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         write(&path, "one\ntwo-half");
-        let (mut tailer, _lines) =
-            FileTailer::new(&path, FileTailerOptions { start_offset: Some(0), ..Default::default() });
+        let (mut tailer, _lines) = FileTailer::new(
+            &path,
+            FileTailerOptions {
+                start_offset: Some(0),
+                ..Default::default()
+            },
+        );
         tailer.poll().await;
         assert_eq!(tailer.offset(), 4, "only `one\\n` has been consumed");
 
         write(&path, "\n");
         let (mut resumed, mut lines) = FileTailer::new(
             &path,
-            FileTailerOptions { start_offset: Some(tailer.offset()), ..Default::default() },
+            FileTailerOptions {
+                start_offset: Some(tailer.offset()),
+                ..Default::default()
+            },
         );
         resumed.poll().await;
         assert_eq!(lines.try_recv(), Some("two-half".to_string()));
@@ -374,7 +415,10 @@ mod tests {
         write(&path, "aaaaaaaaaa\nbbbb\ncccc\n");
         let (mut tailer, mut lines) = FileTailer::new(
             &path,
-            FileTailerOptions { backfill_bytes: Some(8), ..Default::default() },
+            FileTailerOptions {
+                backfill_bytes: Some(8),
+                ..Default::default()
+            },
         );
         tailer.poll().await;
         // 8 bytes back from EOF (21) is byte 13, inside `bbbb`. Its head was never seen, so the
@@ -392,7 +436,10 @@ mod tests {
         }
         let (mut tailer, mut lines) = FileTailer::new(
             &path,
-            FileTailerOptions { backfill_lines: Some(3), ..Default::default() },
+            FileTailerOptions {
+                backfill_lines: Some(3),
+                ..Default::default()
+            },
         );
         tailer.poll().await;
         let seen: Vec<String> = std::iter::from_fn(|| lines.try_recv()).collect();
@@ -404,8 +451,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         write(&path, "one\ntwo\n");
-        let (mut tailer, mut lines) =
-            FileTailer::new(&path, FileTailerOptions { start_offset: Some(0), ..Default::default() });
+        let (mut tailer, mut lines) = FileTailer::new(
+            &path,
+            FileTailerOptions {
+                start_offset: Some(0),
+                ..Default::default()
+            },
+        );
         tailer.poll().await;
         let _ = std::iter::from_fn(|| lines.try_recv()).count();
 
@@ -419,8 +471,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         write(&path, "one\r\ntwo\r\n");
-        let (mut tailer, mut lines) =
-            FileTailer::new(&path, FileTailerOptions { start_offset: Some(0), ..Default::default() });
+        let (mut tailer, mut lines) = FileTailer::new(
+            &path,
+            FileTailerOptions {
+                start_offset: Some(0),
+                ..Default::default()
+            },
+        );
         tailer.poll().await;
         assert_eq!(lines.try_recv(), Some("one".to_string()));
         assert_eq!(lines.try_recv(), Some("two".to_string()));
@@ -431,8 +488,13 @@ mod tests {
         // A Claude transcript does not exist at all before the first turn.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("later.jsonl");
-        let (mut tailer, mut lines) =
-            FileTailer::new(&path, FileTailerOptions { start_offset: Some(0), ..Default::default() });
+        let (mut tailer, mut lines) = FileTailer::new(
+            &path,
+            FileTailerOptions {
+                start_offset: Some(0),
+                ..Default::default()
+            },
+        );
         tailer.poll().await;
         assert_eq!(lines.try_recv(), None);
         write(&path, "here\n");

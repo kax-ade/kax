@@ -60,7 +60,10 @@ fn parse_state(value: &str) -> Result<bool, Failure> {
 /// same flag), for the reason `run_up` does it: it makes the resolution a value a test can pass in
 /// rather than a process-wide variable a test has to mutate.
 pub fn run_mirror(args: &MirrorArgs) -> u8 {
-    let state_dir = args.state_dir.clone().unwrap_or_else(cadred::paths::default_config_dir);
+    let state_dir = args
+        .state_dir
+        .clone()
+        .unwrap_or_else(cadred::paths::default_config_dir);
     let before = cadred::paths::read_mirror_config(&state_dir).enabled;
 
     let changed = match args.state.as_deref() {
@@ -86,11 +89,16 @@ pub fn run_mirror(args: &MirrorArgs) -> u8 {
     let report = MirrorReport {
         enabled: config.enabled.unwrap_or(true),
         explicit: config.enabled.is_some(),
-        file: cadred::paths::config_path(&state_dir).to_string_lossy().into_owned(),
+        file: cadred::paths::config_path(&state_dir)
+            .to_string_lossy()
+            .into_owned(),
         changed,
     };
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         for line in format_mirror(&report) {
             println!("{line}");
@@ -140,7 +148,10 @@ mod tests {
         // A read with no file at all: on, and not explicit — and it writes nothing.
         assert_eq!(run_mirror(&args(&dir, None)), EXIT_OK);
         assert_eq!(cadred::paths::read_mirror_config(&dir).enabled, None);
-        assert!(!cadred::paths::config_path(&dir).exists(), "a read created the file");
+        assert!(
+            !cadred::paths::config_path(&dir).exists(),
+            "a read created the file"
+        );
 
         // Off, and the file says so.
         assert_eq!(run_mirror(&args(&dir, Some("off"))), EXIT_OK);
@@ -151,7 +162,10 @@ mod tests {
         assert_eq!(cadred::paths::read_mirror_config(&dir).enabled, Some(true));
 
         // A value that is neither is refused, and changes nothing.
-        assert_eq!(run_mirror(&args(&dir, Some("maybe"))), crate::errors::EXIT_OTHER);
+        assert_eq!(
+            run_mirror(&args(&dir, Some("maybe"))),
+            crate::errors::EXIT_OTHER
+        );
         assert_eq!(cadred::paths::read_mirror_config(&dir).enabled, Some(true));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -163,7 +177,11 @@ mod tests {
         assert_eq!(parse_state("off"), Ok(false));
         for bogus in ["true", "false", "yes", "ON", "1", ""] {
             let err = parse_state(bogus).expect_err(bogus);
-            assert!(err.message.contains("expected on or off"), "{}", err.message);
+            assert!(
+                err.message.contains("expected on or off"),
+                "{}",
+                err.message
+            );
         }
     }
 
@@ -196,11 +214,20 @@ mod tests {
             changed: None,
         };
         assert!(format_mirror(&defaulted)[0].contains("the default"));
-        let explicit = MirrorReport { explicit: true, ..defaulted.clone() };
+        let explicit = MirrorReport {
+            explicit: true,
+            ..defaulted.clone()
+        };
         assert!(format_mirror(&explicit)[0].contains("set in C:/Users/dev/.cadre/config.json"));
         // `changed: Some(false)` is the no-op write, which must not read as a change.
-        let unchanged = MirrorReport { changed: Some(false), ..defaulted };
-        assert_eq!(format_mirror(&unchanged), vec!["mirroring was already on".to_string()]);
+        let unchanged = MirrorReport {
+            changed: Some(false),
+            ..defaulted
+        };
+        assert_eq!(
+            format_mirror(&unchanged),
+            vec!["mirroring was already on".to_string()]
+        );
     }
 
     #[test]
@@ -215,6 +242,9 @@ mod tests {
         assert_eq!(json.get("changed"), None, "a read must not report a change");
         assert_eq!(json["enabled"], serde_json::Value::Bool(true));
         assert_eq!(json["explicit"], serde_json::Value::Bool(false));
-        assert_eq!(json["file"], serde_json::Value::String("C:/x/config.json".into()));
+        assert_eq!(
+            json["file"],
+            serde_json::Value::String("C:/x/config.json".into())
+        );
     }
 }

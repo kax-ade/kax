@@ -220,7 +220,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
     };
     // `initialPath` is where to *open*, not a controlled value; re-revealing on every change would
     // fight the user's own navigation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `initialPath` opens the tree once, see above
   }, [controller, machineId, select, host, t]);
 
   // The widget is virtualized, so it needs a real height and has to be told when it changes.
@@ -280,7 +280,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
         <DialogHeader className="space-y-0 text-left">
-          <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: title })}</DialogTitle>
+          <DialogTitle>{t("project.pathPicker.title", { machine: title })}</DialogTitle>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -292,7 +292,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           <div className="flex items-center gap-2">
             <Input
               data-testid="path-input"
-              className="h-8 text-xs"
+              className="h-8 font-mono text-xs md:text-xs"
               spellCheck={false}
               autoComplete="off"
               aria-label={t("project.pathPicker.pathAria")}
@@ -331,7 +331,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           ) : null}
 
           {failed ? (
-            <p role="alert" className="text-[10px] text-destructive">
+            <p role="alert" className="break-all text-xs text-destructive">
               {failed.path
                 ? t("project.pathPicker.errorPath", { path: failed.path, message: failed.message })
                 : t("project.pathPicker.errorMachine", { message: failed.message })}
@@ -340,13 +340,13 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
 
           {/* Entries the daemon withheld. Without this a truncated folder just looks small. */}
           {truncated ? (
-            <p className="break-all text-[10px] text-muted-foreground">
+            <p className="break-all text-xs text-muted-foreground">
               {t("project.pathPicker.truncated", { path: truncated })}
             </p>
           ) : null}
 
           {/* What `Select` will do, which the flat list never said. */}
-          <p className="min-h-[1rem] break-all text-[10px] text-muted-foreground" data-testid="path-selection">
+          <p className="min-h-[1rem] break-all text-xs text-muted-foreground" data-testid="path-selection">
             {chosen
               ? t("project.pathPicker.selecting", { path: chosen.path })
               : t(select === "file" ? "project.pathPicker.selectNoFile" : "project.pathPicker.selectNothing")}

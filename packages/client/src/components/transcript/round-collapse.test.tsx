@@ -250,6 +250,11 @@ describe("a round header with no lifecycle edge behind it", () => {
     const row = container.querySelector("[data-round-header]")?.textContent ?? "";
     expect(row).toContain("cancelled");
     expect(row).not.toContain("done");
+    // The outcome sits apart from the truncated duration and count, so a narrow pane cuts those
+    // first and never the word that says how the round ended.
+    const outcome = container.querySelector("[data-round-header] [data-round-outcome]");
+    expect(outcome?.textContent).toMatch(/^cancelled/);
+    expect(outcome?.closest(".truncate")).toBeNull();
   });
 
   /*

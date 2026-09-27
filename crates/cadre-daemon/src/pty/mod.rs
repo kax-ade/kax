@@ -105,12 +105,16 @@ pub enum PtyTarget {
 impl PtyTarget {
     #[must_use]
     pub fn agent(session_id: impl Into<String>) -> Self {
-        Self::Agent { session_id: session_id.into() }
+        Self::Agent {
+            session_id: session_id.into(),
+        }
     }
 
     #[must_use]
     pub fn shell(terminal_id: impl Into<String>) -> Self {
-        Self::Shell { terminal_id: terminal_id.into() }
+        Self::Shell {
+            terminal_id: terminal_id.into(),
+        }
     }
 
     /// The id, whichever kind it is — for a log line or a `Debug`, never for addressing a message.
@@ -293,7 +297,10 @@ pub enum PtyInputKind {
 /// there is no backtracking to reproduce.
 #[must_use]
 pub fn is_terminal_report_only(bytes: &[u8]) -> bool {
-    matches!(classify_pty_input(bytes), PtyInputKind::Answers { cursor_reports: 0 })
+    matches!(
+        classify_pty_input(bytes),
+        PtyInputKind::Answers { cursor_reports: 0 }
+    )
 }
 
 /// [`is_terminal_report_only`], with the Cursor Position Report counted instead of refused.
@@ -334,7 +341,9 @@ pub fn classify_pty_input(bytes: &[u8]) -> PtyInputKind {
     let mut rest = bytes;
     let mut cursor_reports = 0u32;
     while !rest.is_empty() {
-        let Some(matched) = match_report(rest) else { return PtyInputKind::Keystrokes };
+        let Some(matched) = match_report(rest) else {
+            return PtyInputKind::Keystrokes;
+        };
         if matched.cursor_position {
             cursor_reports += 1;
         }
@@ -354,7 +363,10 @@ struct Matched {
 impl Matched {
     /// A report whose shape is answer-only, so nothing outside the chunk is needed to judge it.
     const fn unambiguous(len: usize) -> Option<Self> {
-        Some(Self { len, cursor_position: false })
+        Some(Self {
+            len,
+            cursor_position: false,
+        })
     }
 }
 
@@ -369,14 +381,19 @@ fn match_report(bytes: &[u8]) -> Option<Matched> {
         [0x1b, b'P', b'0' | b'1', b'$', b'r', ..] => {
             let mut i = 5;
             while let Some(byte) = bytes.get(i) {
-                if matches!(byte, b'0'..=b'9' | b';' | b'"' | b'\'' | b' ' | b'p' | b'q' | b'r' | b'm') {
+                if matches!(
+                    byte,
+                    b'0'..=b'9' | b';' | b'"' | b'\'' | b' ' | b'p' | b'q' | b'r' | b'm'
+                ) {
                     i += 1;
                 } else {
                     break;
                 }
             }
-            (bytes.get(i) == Some(&0x1b) && bytes.get(i + 1) == Some(&b'\\'))
-                .then(|| Matched { len: i + 2, cursor_position: false })
+            (bytes.get(i) == Some(&0x1b) && bytes.get(i + 1) == Some(&b'\\')).then(|| Matched {
+                len: i + 2,
+                cursor_position: false,
+            })
         }
         // `OSC <n> ; rgb:… ST` — the colour report for an `OSC 10/11/…` query.
         [0x1b, b']', ..] => {
@@ -431,28 +448,43 @@ fn match_csi_report(bytes: &[u8]) -> Option<Matched> {
         _ => None,
     };
     let first_param_is_digit = bytes.get(i).is_some_and(u8::is_ascii_digit);
-    let params = bytes[i..].iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+    let params = bytes[i..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit() || **b == b';')
+        .count();
     i += params;
     match bytes.get(i) {
         // Primary/Secondary Device Attributes replies. Params may be empty; the marker may not.
-        Some(b'c') => marker.is_some().then(|| Matched { len: i + 1, cursor_position: false }),
+        Some(b'c') => marker.is_some().then(|| Matched {
+            len: i + 1,
+            cursor_position: false,
+        }),
         // Device Status Report replies (`CSI 0 n`), private or not.
-        Some(b'n') => (marker != Some(b'>') && first_param_is_digit)
-            .then(|| Matched { len: i + 1, cursor_position: false }),
+        Some(b'n') => (marker != Some(b'>') && first_param_is_digit).then(|| Matched {
+            len: i + 1,
+            cursor_position: false,
+        }),
         // DECRPM, the reply to a DECRQM mode query.
-        Some(b'$') if bytes.get(i + 1) == Some(&b'y') => (marker != Some(b'>')
-            && first_param_is_digit)
-            .then(|| Matched { len: i + 2, cursor_position: false }),
+        Some(b'$') if bytes.get(i + 1) == Some(&b'y') => {
+            (marker != Some(b'>') && first_param_is_digit).then(|| Matched {
+                len: i + 2,
+                cursor_position: false,
+            })
+        }
         // The window/cell/text-area size reports an emulator sends for `CSI 14/16/18 t`.
-        Some(b't') => (marker.is_none() && first_param_is_digit)
-            .then(|| Matched { len: i + 1, cursor_position: false }),
+        Some(b't') => (marker.is_none() && first_param_is_digit).then(|| Matched {
+            len: i + 1,
+            cursor_position: false,
+        }),
         // **The Cursor Position Report, matched and flagged rather than admitted.** No marker: the
         // `?`-prefixed form is DECXCPR's reply, which nothing in this grammar admits and which no
         // key produces either — narrowing that is a separate decision from this one, and #295 was
         // measured on the unmarked form. Counted here so [`classify_pty_input`] can say how many
         // questions this chunk claims to answer; whether it may is decided elsewhere.
-        Some(b'R') => (marker.is_none() && first_param_is_digit)
-            .then(|| Matched { len: i + 1, cursor_position: true }),
+        Some(b'R') => (marker.is_none() && first_param_is_digit).then(|| Matched {
+            len: i + 1,
+            cursor_position: true,
+        }),
         _ => None,
     }
 }
@@ -513,13 +545,28 @@ mod tests {
     fn counts_the_cursor_reports_a_chunk_claims_to_carry() {
         use PtyInputKind::{Answers, Keystrokes};
         // The measured chunk: an answer nothing in its bytes distinguishes from modified F3.
-        assert_eq!(classify_pty_input(b"\x1b[1;1R"), Answers { cursor_reports: 1 });
-        assert_eq!(classify_pty_input(b"\x1b[1;2R"), Answers { cursor_reports: 1 });
+        assert_eq!(
+            classify_pty_input(b"\x1b[1;1R"),
+            Answers { cursor_reports: 1 }
+        );
+        assert_eq!(
+            classify_pty_input(b"\x1b[1;2R"),
+            Answers { cursor_reports: 1 }
+        );
         // Mixed with the reports that need no question, and several of them.
-        assert_eq!(classify_pty_input(b"\x1b[1;1R\x1b[I"), Answers { cursor_reports: 1 });
-        assert_eq!(classify_pty_input(b"\x1b[1;1R\x1b[2;2R"), Answers { cursor_reports: 2 });
+        assert_eq!(
+            classify_pty_input(b"\x1b[1;1R\x1b[I"),
+            Answers { cursor_reports: 1 }
+        );
+        assert_eq!(
+            classify_pty_input(b"\x1b[1;1R\x1b[2;2R"),
+            Answers { cursor_reports: 2 }
+        );
         // A chunk with no CPR is unconditionally an answer — the old boolean, unchanged.
-        assert_eq!(classify_pty_input(b"\x1b[I\x1b[O"), Answers { cursor_reports: 0 });
+        assert_eq!(
+            classify_pty_input(b"\x1b[I\x1b[O"),
+            Answers { cursor_reports: 0 }
+        );
         // The whole-chunk rule comes first: one keystroke byte and none of this applies, however
         // many questions are outstanding.
         assert_eq!(classify_pty_input(b"\x1b[1;1R\r"), Keystrokes);

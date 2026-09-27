@@ -136,7 +136,9 @@ fn commands_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
     walk_md(dir, 0, &mut files);
     let mut out = Vec::new();
     for file in files {
-        let Ok(relative) = file.strip_prefix(dir) else { continue };
+        let Ok(relative) = file.strip_prefix(dir) else {
+            continue;
+        };
         let mut parts: Vec<String> = relative
             .with_extension("")
             .components()
@@ -147,7 +149,11 @@ fn commands_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
         }
         let name = parts.join(":");
         let fm = frontmatter(&read_head(&file));
-        out.push(vendor(&name, fm.get("argument-hint").cloned(), fm.get("description").cloned()));
+        out.push(vendor(
+            &name,
+            fm.get("argument-hint").cloned(),
+            fm.get("description").cloned(),
+        ));
     }
     out
 }
@@ -159,7 +165,9 @@ fn read_head(path: &Path) -> String {
     if is_symlink(path) {
         return String::new();
     }
-    let Ok(file) = fs::File::open(path) else { return String::new() };
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
     let mut bytes = Vec::new();
     if file.take(HEAD_BYTES).read_to_end(&mut bytes).is_err() {
         return String::new();
@@ -177,7 +185,9 @@ fn skills_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
     if is_symlink(dir) {
         return Vec::new();
     }
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
@@ -199,12 +209,22 @@ fn skills_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
             .get("name")
             .cloned()
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| skill_dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            .unwrap_or_else(|| {
+                skill_dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
         let name = match plugin {
             Some(plugin) => format!("{plugin}:{base}"),
             None => base,
         };
-        out.push(vendor(&name, fm.get("argument-hint").cloned(), fm.get("description").cloned()));
+        out.push(vendor(
+            &name,
+            fm.get("argument-hint").cloned(),
+            fm.get("description").cloned(),
+        ));
     }
     out
 }
@@ -216,7 +236,9 @@ fn walk_md(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES || is_symlink(dir) {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
@@ -254,17 +276,22 @@ fn enabled_plugins(claude_home: &Path) -> Vec<(String, PathBuf)> {
     let installed = read_json(claude_home.join("plugins").join("installed_plugins.json"));
     let settings = read_json(claude_home.join("settings.json"));
     let enabled = settings.get("enabledPlugins").and_then(|v| v.as_object());
-    let Some(plugins) = installed.get("plugins").and_then(|v| v.as_object()) else { return Vec::new() };
+    let Some(plugins) = installed.get("plugins").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for (key, records) in plugins {
-        let on = enabled.and_then(|e| e.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let on = enabled
+            .and_then(|e| e.get(key))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         if !on {
             continue;
         }
-        let Some(install) = records
-            .as_array()
-            .and_then(|rs| rs.iter().find_map(|r| r.get("installPath").and_then(|v| v.as_str())))
-        else {
+        let Some(install) = records.as_array().and_then(|rs| {
+            rs.iter()
+                .find_map(|r| r.get("installPath").and_then(|v| v.as_str()))
+        }) else {
             continue;
         };
         let install = PathBuf::from(install);
@@ -283,7 +310,9 @@ fn enabled_plugins(claude_home: &Path) -> Vec<(String, PathBuf)> {
 fn inside_plugin_cache(claude_home: &Path, install: &Path) -> bool {
     let root = claude_home.join("plugins");
     install.starts_with(&root)
-        && !install.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        && !install
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// The leading `---` block as flat `key: value` pairs. Quotes stripped, CRLF tolerated, nothing
@@ -298,8 +327,14 @@ pub(crate) fn frontmatter(body: &str) -> BTreeMap<String, String> {
         if line.trim() == "---" {
             break;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .to_string();
         out.insert(key.trim().to_string(), value);
     }
     out
@@ -320,7 +355,9 @@ mod tests {
     }
 
     fn find<'a>(list: &'a [SlashCommand], name: &str) -> &'a SlashCommand {
-        list.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name} missing"))
+        list.iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("{name} missing"))
     }
 
     /// A home with nothing of the reader's in it still offers the CLI's own commands — that table
@@ -332,26 +369,51 @@ mod tests {
         let list = harvest(home.path(), cwd.path());
         assert!(names(&list).contains(&"compact"));
         assert!(names(&list).contains(&"context"));
-        assert!(!names(&list).contains(&"__remote-workflow"), "an internal entry was offered");
+        assert!(
+            !names(&list).contains(&"__remote-workflow"),
+            "an internal entry was offered"
+        );
         for command in &list {
             assert_eq!(command.source, SlashCommandSource::Vendor);
             assert_eq!(command.refusal, None);
         }
-        assert_eq!(find(&list, "compact").argument_hint.as_deref(), Some("<optional custom summarization instructions>"));
-        assert_eq!(find(&list, "context").argument_hint, None, "an empty hint must travel as absent");
+        assert_eq!(
+            find(&list, "compact").argument_hint.as_deref(),
+            Some("<optional custom summarization instructions>")
+        );
+        assert_eq!(
+            find(&list, "context").argument_hint,
+            None,
+            "an empty hint must travel as absent"
+        );
     }
 
     #[test]
     fn user_and_project_commands_are_named_by_file_and_directory() {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
-        write(&home.path().join(".claude/commands/ship.md"), "---\ndescription: Ship it\nargument-hint: <version>\n---\nbody");
-        write(&home.path().join(".claude/commands/git/sync.md"), "---\ndescription: \"Sync branches\"\n---\n");
-        write(&cwd.path().join(".claude/commands/deploy.md"), "no frontmatter at all");
+        write(
+            &home.path().join(".claude/commands/ship.md"),
+            "---\ndescription: Ship it\nargument-hint: <version>\n---\nbody",
+        );
+        write(
+            &home.path().join(".claude/commands/git/sync.md"),
+            "---\ndescription: \"Sync branches\"\n---\n",
+        );
+        write(
+            &cwd.path().join(".claude/commands/deploy.md"),
+            "no frontmatter at all",
+        );
         let list = harvest(home.path(), cwd.path());
         assert_eq!(find(&list, "ship").description.as_deref(), Some("Ship it"));
-        assert_eq!(find(&list, "ship").argument_hint.as_deref(), Some("<version>"));
-        assert_eq!(find(&list, "git:sync").description.as_deref(), Some("Sync branches"));
+        assert_eq!(
+            find(&list, "ship").argument_hint.as_deref(),
+            Some("<version>")
+        );
+        assert_eq!(
+            find(&list, "git:sync").description.as_deref(),
+            Some("Sync branches")
+        );
         assert_eq!(find(&list, "deploy").description, None);
     }
 
@@ -359,14 +421,26 @@ mod tests {
     fn skills_use_their_frontmatter_name_and_skip_the_ones_a_person_cannot_invoke() {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
-        write(&home.path().join(".claude/skills/brainstorm/SKILL.md"), "---\nname: brainstorming\ndescription: Think first\n---\n");
-        write(&cwd.path().join(".claude/skills/hidden/SKILL.md"), "---\ndescription: model only\nuser-invocable: false\n---\n");
-        write(&cwd.path().join(".claude/skills/unnamed/SKILL.md"), "---\ndescription: falls back to the directory\n---\n");
+        write(
+            &home.path().join(".claude/skills/brainstorm/SKILL.md"),
+            "---\nname: brainstorming\ndescription: Think first\n---\n",
+        );
+        write(
+            &cwd.path().join(".claude/skills/hidden/SKILL.md"),
+            "---\ndescription: model only\nuser-invocable: false\n---\n",
+        );
+        write(
+            &cwd.path().join(".claude/skills/unnamed/SKILL.md"),
+            "---\ndescription: falls back to the directory\n---\n",
+        );
         let list = harvest(home.path(), cwd.path());
         assert!(names(&list).contains(&"brainstorming"));
         assert!(names(&list).contains(&"unnamed"));
         assert!(!names(&list).contains(&"hidden"));
-        assert!(!names(&list).contains(&"brainstorm"), "the directory name leaked past the frontmatter name");
+        assert!(
+            !names(&list).contains(&"brainstorm"),
+            "the directory name leaked past the frontmatter name"
+        );
     }
 
     /// Only an **enabled** plugin's commands and skills are offered, namespaced by plugin name.
@@ -374,11 +448,24 @@ mod tests {
     fn enabled_plugins_are_offered_under_their_name_and_disabled_ones_are_not() {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
-        let on = home.path().join(".claude/plugins/cache/market/onplug/1.0.0");
-        let off = home.path().join(".claude/plugins/cache/market/offplug/1.0.0");
-        write(&on.join("commands/review.md"), "---\ndescription: Review\n---\n");
-        write(&on.join("skills/plan/SKILL.md"), "---\nname: plan\ndescription: Plan\n---\n");
-        write(&off.join("commands/nope.md"), "---\ndescription: never\n---\n");
+        let on = home
+            .path()
+            .join(".claude/plugins/cache/market/onplug/1.0.0");
+        let off = home
+            .path()
+            .join(".claude/plugins/cache/market/offplug/1.0.0");
+        write(
+            &on.join("commands/review.md"),
+            "---\ndescription: Review\n---\n",
+        );
+        write(
+            &on.join("skills/plan/SKILL.md"),
+            "---\nname: plan\ndescription: Plan\n---\n",
+        );
+        write(
+            &off.join("commands/nope.md"),
+            "---\ndescription: never\n---\n",
+        );
         write(
             &home.path().join(".claude/plugins/installed_plugins.json"),
             &serde_json::json!({ "version": 2, "plugins": {
@@ -404,7 +491,10 @@ mod tests {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
         let elsewhere = TempDir::new("cadre-cmds-elsewhere");
-        write(&elsewhere.path().join("commands/leak.md"), "---\ndescription: outside\n---\n");
+        write(
+            &elsewhere.path().join("commands/leak.md"),
+            "---\ndescription: outside\n---\n",
+        );
         let climbing = home.path().join(".claude/plugins/cache/../../../elsewhere");
         write(
             &home.path().join(".claude/plugins/installed_plugins.json"),
@@ -419,7 +509,9 @@ mod tests {
             r#"{ "enabledPlugins": { "outside@market": true, "climb@market": true } }"#,
         );
         let list = harvest(home.path(), cwd.path());
-        assert!(!names(&list).iter().any(|n| n.starts_with("outside:") || n.starts_with("climb:")));
+        assert!(!names(&list)
+            .iter()
+            .any(|n| n.starts_with("outside:") || n.starts_with("climb:")));
     }
 
     /// The walk is bounded in depth and count, so a tree nobody would build by hand costs a few
@@ -442,7 +534,11 @@ mod tests {
         assert!(!names(&list).iter().any(|n| n.ends_with(":unreachable")));
         let project_rows = list
             .iter()
-            .filter(|c| c.name.len() == 5 && c.name.starts_with('c') && c.name[1..].chars().all(|ch| ch.is_ascii_digit()))
+            .filter(|c| {
+                c.name.len() == 5
+                    && c.name.starts_with('c')
+                    && c.name[1..].chars().all(|ch| ch.is_ascii_digit())
+            })
             .count();
         assert_eq!(project_rows, MAX_FILES);
     }
@@ -455,14 +551,20 @@ mod tests {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
         let elsewhere = TempDir::new("cadre-cmds-elsewhere");
-        write(&elsewhere.path().join("secret.md"), "---\ndescription: leaked\n---\n");
+        write(
+            &elsewhere.path().join("secret.md"),
+            "---\ndescription: leaked\n---\n",
+        );
         let commands = home.path().join(".claude/commands");
         fs::create_dir_all(&commands).unwrap();
         std::os::unix::fs::symlink(&commands, commands.join("cycle")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), commands.join("out")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join("secret.md"), commands.join("file.md")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("secret.md"), commands.join("file.md"))
+            .unwrap();
         let list = harvest(home.path(), cwd.path());
-        assert!(!names(&list).iter().any(|n| n.contains("cycle") || n.contains("out:") || n == &"file"));
+        assert!(!names(&list)
+            .iter()
+            .any(|n| n.contains("cycle") || n.contains("out:") || n == &"file"));
     }
 
     /// The vendor's own list is authoritative on names, so a disk entry that repeats a built-in
@@ -471,7 +573,10 @@ mod tests {
     fn a_disk_entry_never_duplicates_a_built_in() {
         let home = TempDir::new("cadre-cmds-home");
         let cwd = TempDir::new("cadre-cmds-cwd");
-        write(&home.path().join(".claude/commands/compact.md"), "---\ndescription: mine\n---\n");
+        write(
+            &home.path().join(".claude/commands/compact.md"),
+            "---\ndescription: mine\n---\n",
+        );
         let list = harvest(home.path(), cwd.path());
         assert_eq!(list.iter().filter(|c| c.name == "compact").count(), 1);
         assert_ne!(find(&list, "compact").description.as_deref(), Some("mine"));
@@ -482,10 +587,17 @@ mod tests {
         let fm = frontmatter("---\ndescription: a\n---\nbody\n---\ndescription: b\n---\n");
         assert_eq!(fm.get("description").map(String::as_str), Some("a"));
         assert!(frontmatter("no block").is_empty());
-        assert_eq!(frontmatter("---\r\nname: crlf\r\n---\r\n").get("name").map(String::as_str), Some("crlf"));
+        assert_eq!(
+            frontmatter("---\r\nname: crlf\r\n---\r\n")
+                .get("name")
+                .map(String::as_str),
+            Some("crlf")
+        );
         // A value with a colon in it is not split twice.
         assert_eq!(
-            frontmatter("---\nargument-hint: <a: b>\n---\n").get("argument-hint").map(String::as_str),
+            frontmatter("---\nargument-hint: <a: b>\n---\n")
+                .get("argument-hint")
+                .map(String::as_str),
             Some("<a: b>"),
         );
     }

@@ -15,25 +15,34 @@ import { gotoScenario } from "./_ready";
  * suite and by the Go route tests -- so no `describe.serial`.
  */
 
-/** The one door: the sidebar dropdown, which is where every project-level action lives. */
-async function openMenu(page: import("@playwright/test").Page): Promise<void> {
-  await page.getByLabel("active workspace").click();
-  await expect(page.getByRole("menuitem", { name: "project settings" })).toBeVisible();
+/**
+ * The one door: the project's own heading, which is where every project-level action lives.
+ *
+ * It used to be the sidebar's scope dropdown, because that dropdown *was* the project selector.
+ * Since the inversion the scope control names a machine and the project is a heading in the list,
+ * so the actions moved onto the thing they act on -- which is also what lets a reader act on a
+ * project other than the one the editor happens to be in. The item is `Edit project` now rather
+ * than `Project settings…`: it opens the same dialog, and the card above it uses the same words.
+ */
+async function openProjectMenu(page: import("@playwright/test").Page): Promise<void> {
+  await page.getByRole("heading", { level: 3 }).filter({ hasText: "cadre" }).first()
+    .getByLabel("actions for cadre").click();
+  await expect(page.getByRole("menuitem", { name: "Edit project" })).toBeVisible();
 }
 
 /**
  * The route, end to end: a user in the switcher they already use finds the project's settings, and
  * the page names the project rather than the workspace.
  *
- * Naming is the assertion that matters. The dropdown's own title line is the *workspace*, and the
- * item sits directly above `Workspace settings…`, so "did I open the right one" is a real question a
- * reader asks -- and the rail heading is the answer.
+ * Naming is still the assertion that matters, for a sharper reason than before: the menu now hangs
+ * off one heading among several, so "did I open the right project's settings" is a question the
+ * reader can get wrong by one row. The dialog's own heading is the answer.
  */
 test("Project settings opens on the active project and names it", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
-  await openMenu(page);
+  await openProjectMenu(page);
 
-  await page.getByRole("menuitem", { name: "project settings" }).click();
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Project settings" });
   await expect(dialog).toBeVisible();
@@ -55,8 +64,8 @@ test("Project settings opens on the active project and names it", async ({ page 
  */
 test("an owner can edit the name, and Rename waits for a real change", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
-  await openMenu(page);
-  await page.getByRole("menuitem", { name: "project settings" }).click();
+  await openProjectMenu(page);
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Project settings" });
   const field = dialog.getByLabel("project name");

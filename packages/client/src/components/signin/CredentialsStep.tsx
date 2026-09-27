@@ -4,10 +4,13 @@ import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
 import { login, register } from "../../relay/accounts.js";
 import { isInsecureRelayUrl } from "../../relay/version.js";
 import { hostOf } from "./useRelayProbe.js";
+import { LegalLinks } from "./LegalLinks.js";
+import { legalUrlsFor } from "../../platform/legalUrls.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * Step two of sign-in: email and password, against a relay step one has already vouched for.
@@ -26,7 +29,18 @@ import { Label } from "../ui/label.js";
  * account **exists** at that point: registering again would answer 409 and telling the user to
  * "try again" would walk them into it. They are told to sign in instead.
  */
-export type Credentials = { token: string; refreshToken: string; userId: string; displayName: string };
+/**
+ * `password` is carried so enrolment can open this account's password wrap, which is what lets a
+ * second machine complete without a recovery code. It is held for the length of the sign-in and
+ * never persisted -- the wrap it opens is what gets stored.
+ */
+export type Credentials = {
+  token: string;
+  refreshToken: string;
+  userId: string;
+  displayName: string;
+  password?: string;
+};
 
 /**
  * The relay's minimum, named once because three things depend on the same number: the button, the
@@ -55,12 +69,18 @@ export function CredentialsStep({
   fetchImpl,
   altchaDeps,
   initialMode = "signin",
+  officialRelayUrl,
 }: {
   relayUrl: string;
   onAuthenticated: (credentials: Credentials) => void;
   fetchImpl?: typeof fetch;
   altchaDeps?: AltchaDeps;
   initialMode?: Mode;
+  /**
+   * The build's official relay unless given. Only an account on that relay is covered by the
+   * hosted beta terms and privacy notice, so only that relay's form links them (see `legalUrlsFor`).
+   */
+  officialRelayUrl?: string;
 }) {
   const t = useT();
   const [mode, setMode] = useState<Mode>(initialMode);
@@ -100,6 +120,7 @@ export function CredentialsStep({
    * rendering this step on its own.
    */
   const overCleartext = isInsecureRelayUrl(relayUrl);
+  const legalUrls = legalUrlsFor(relayUrl, officialRelayUrl);
 
   // Only fetched for the register tab; signing in needs no proof.
   const { state: altcha, refresh: refreshAltcha } = useAltcha(
@@ -140,7 +161,9 @@ export function CredentialsStep({
     setPhase({ kind: "busy" });
     try {
       if (mode === "signin") {
-        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+        // The password rides along so enrolment can open this account's password wrap. See
+        // `Credentials`.
+        onAuthenticated({ ...(await login(relayUrl, email.trim(), password, fetchImpl)), password });
         return;
       }
 
@@ -162,7 +185,7 @@ export function CredentialsStep({
       // Verification is off, so the account is usable now. The password is still in this
       // component's state, so log in with it rather than making the user type it twice.
       try {
-        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+        onAuthenticated({ ...(await login(relayUrl, email.trim(), password, fetchImpl)), password });
       } catch (err) {
         // The account was created. Do not offer "try again" -- that is a 409.
         setPhase({
@@ -188,8 +211,8 @@ export function CredentialsStep({
     return (
       <div className="grid gap-4" role="status">
         <div>
-          <h3 className="text-sm font-semibold">{t("signin.credentialsStep.checkEmailTitle")}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <h3 className="font-display text-sm font-semibold">{t("signin.credentialsStep.checkEmailTitle")}</h3>
+          <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {/* One key for the whole sentence, through `Trans`: the emphasised address sits inside
                 it, and splitting it would hand a translator "before you can sign in" on its own. */}
             <Trans
@@ -216,8 +239,8 @@ export function CredentialsStep({
     return (
       <div className="grid gap-4" role="status">
         <div>
-          <h3 className="text-sm font-semibold">{t("signin.credentialsStep.createdTitle")}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <h3 className="font-display text-sm font-semibold">{t("signin.credentialsStep.createdTitle")}</h3>
+          <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {t("signin.credentialsStep.createdBody", { email: phase.email, detail: phase.detail })}
           </p>
         </div>
@@ -264,15 +287,15 @@ export function CredentialsStep({
         * Host and not the whole URL: the host is the part that identifies who is being trusted,
         * and the scheme has its own sentence above when it is the problem.
         */}
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
         {t("signin.credentialsStep.relayLine", { host: hostOf(relayUrl) })}
       </p>
 
       <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("signin.credentialsStep.tabsAria")}>
-        <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
+        <TabButton selected={mode === "signin"} disabled={busy && mode !== "signin"} onClick={() => setMode("signin")}>
           {t("signin.credentialsStep.signInTab")}
         </TabButton>
-        <TabButton selected={mode === "register"} onClick={() => setMode("register")}>
+        <TabButton selected={mode === "register"} disabled={busy && mode !== "register"} onClick={() => setMode("register")}>
           {t("signin.credentialsStep.registerTab")}
         </TabButton>
       </div>
@@ -486,6 +509,9 @@ export function CredentialsStep({
           </p>
         ) : null}
 
+        {/* Above the button, so it is read before the click that agrees to it (#753). */}
+        {mode === "register" ? <LegalLinks urls={legalUrls} variant="consent" /> : null}
+
         <Button
           type="submit"
           disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName, confirmation)}
@@ -496,7 +522,11 @@ export function CredentialsStep({
               ? t("signin.credentialsStep.signInCta")
               : t("signin.credentialsStep.registerCta")}
         </Button>
+        {/* The busy label, announced: the focused button goes disabled, so its new words are not read. */}
+        <span className="sr-only" role="status" aria-live="polite">{busy ? t("signin.credentialsStep.busyCta") : ""}</span>
       </form>
+
+      {mode === "signin" ? <LegalLinks urls={legalUrls} variant="footer" /> : null}
     </div>
   );
 }
@@ -536,7 +566,11 @@ function AltchaNotice({
   if (state.status === "stale" || state.status === "failed") {
     return (
       <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm">
-        <span className="text-muted-foreground">
+        {/* A failed check blocks registration, so it reads as one; a stale proof only needs renewing. */}
+        <span
+          role={state.status === "failed" ? "alert" : "status"}
+          className={state.status === "failed" ? "text-destructive" : "text-warn"}
+        >
           {state.status === "stale"
             ? t("signin.credentialsStep.proofStale")
             : t("signin.credentialsStep.proofFailed")}
@@ -573,10 +607,13 @@ function AltchaNotice({
 function TabButton({
   selected,
   onClick,
+  disabled,
   children,
 }: {
   selected: boolean;
   onClick: () => void;
+  /** While a sign-in or registration is in flight: switching flows under it would show one flow's result on the other. */
+  disabled?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -584,8 +621,9 @@ function TabButton({
       type="button"
       role="tab"
       aria-selected={selected}
+      disabled={disabled}
       onClick={onClick}
-      className={`flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 ${
         selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
       }`}
     >

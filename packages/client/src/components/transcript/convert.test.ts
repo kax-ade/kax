@@ -745,6 +745,30 @@ describe("eventsToMessages - event kinds", () => {
     });
   });
 
+  it("puts a local decider's name inside the localised unverified phrase (#893)", () => {
+    const [approval] = eventsToMessages(
+      [evt(0, "approval_resolved", {
+        requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once", origin: "local",
+      })],
+      SESSION,
+    );
+    const [answer] = eventsToMessages(
+      [evt(0, "question_answered", {
+        requestId: "q-1", userId: "u-1", name: "Ada", outcome: "skipped", answers: [], origin: "local",
+      })],
+      SESSION,
+      // An answer's row is `trace` (the card is its live surface), so ask for every level.
+      "trace",
+    );
+    const who = { key: "common.attribution.localUnverified", values: { name: "Ada" } };
+    expect(logOf(approval!).lines).toEqual([
+      { key: "session.transcript.log.approvalAllowed", values: { request: "r-1" }, keyValues: { who } },
+    ]);
+    expect(logOf(answer!).lines).toEqual([
+      { key: "session.transcript.log.questionSkipped", values: { request: "q-1" }, keyValues: { who } },
+    ]);
+  });
+
   it("says denied for a denial, rather than interpolating the decision into one sentence", () => {
     // Two keys, because a translator needs each verb in its own sentence - the same reason the
     // rebind rows have six rather than one with the tier spliced in.

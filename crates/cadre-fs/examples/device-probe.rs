@@ -11,7 +11,11 @@ fn main() {
         let full = base.join(name);
         let w = fs::write(&full, b"escaped");
         let back = fs::read_to_string(&full).map_err(|e| e.kind());
-        println!("{name:<12} write {:?} | read back {:?}", w.map_err(|e| e.kind()), back);
+        println!(
+            "{name:<12} write {:?} | read back {:?}",
+            w.map_err(|e| e.kind()),
+            back
+        );
     }
     let listed: Vec<String> = fs::read_dir(&base)
         .unwrap()

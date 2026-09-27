@@ -35,8 +35,8 @@ use cadre_daemon_support::liveness::ProcessProbe;
 use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
     ArchiveRotateKeyResponse, ArchiveStatusPatch, ArchiveStatusSchema, ArchiveVendorSchema,
-    BindingSpec, ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse, SessionForkEvent,
-    SessionMode, Vendor, WriterLease,
+    BindingSpec, ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse,
+    SessionForkEvent, SessionMode, Vendor, WriterLease,
 };
 
 // ─────────────────────────────────────────────────────────────────── temp dirs
@@ -92,6 +92,11 @@ struct ClientLog {
     rotations: Vec<String>,
 }
 
+/// The owner recovery root the fake relay names **and** the test environment pins, so archiving
+/// is admitted (#881). A test that wants a relay naming some other key builds its own client.
+pub static TEST_OWNER_ROOT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| cadre_crypto::generate_signing_key_pair().public_key);
+
 pub struct RecordingArchiveClient {
     log: Mutex<ClientLog>,
     owner_public_key: String,
@@ -110,7 +115,7 @@ impl RecordingArchiveClient {
     pub fn new() -> Self {
         Self {
             log: Mutex::new(ClientLog::default()),
-            owner_public_key: cadre_crypto::generate_signing_key_pair().public_key,
+            owner_public_key: TEST_OWNER_ROOT.clone(),
             next_key_id: Mutex::new(1),
         }
     }
@@ -178,7 +183,9 @@ impl ArchiveClientLike for RecordingArchiveClient {
         _session_id: &str,
         _options: ContentsQuery,
     ) -> ArchiveResult<ArchiveContentsResponse> {
-        Err(ArchiveError::message("get_archive_contents is not scripted"))
+        Err(ArchiveError::message(
+            "get_archive_contents is not scripted",
+        ))
     }
 
     async fn patch_status(
@@ -234,7 +241,11 @@ impl ArchiveClientLike for RecordingArchiveClient {
         _operation_id: Option<&str>,
         _lease: Option<&WriterLease>,
     ) -> ArchiveResult<ArchiveRotateKeyResponse> {
-        self.log.lock().unwrap().rotations.push(session_id.to_string());
+        self.log
+            .lock()
+            .unwrap()
+            .rotations
+            .push(session_id.to_string());
         #[allow(clippy::cast_precision_loss)]
         let new_key_id = *self.next_key_id.lock().unwrap() as f64;
         Ok(ArchiveRotateKeyResponse { new_key_id })
@@ -317,6 +328,17 @@ impl ArchiveEnvironment for TestArchiveEnv {
         self.asked.lock().unwrap().push(machine_id.to_string());
         self.workspace.clone()
     }
+
+    async fn trusted_recovery_keys_for(
+        &self,
+        _machine_id: &str,
+        _binding_id: Option<&str>,
+    ) -> cadre_archive::TrustedRecoveryKeys {
+        cadre_archive::TrustedRecoveryKeys {
+            owner: Some(TEST_OWNER_ROOT.clone()),
+            org: None,
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────── transcript lookup
@@ -330,13 +352,19 @@ pub struct FixedLocate {
 impl FixedLocate {
     #[must_use]
     pub fn at(path: impl Into<PathBuf>) -> Arc<Self> {
-        Arc::new(Self { path: Some(path.into()), asked: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            path: Some(path.into()),
+            asked: Mutex::new(Vec::new()),
+        })
     }
 
     /// The vendor swept it: nothing to find.
     #[must_use]
     pub fn missing() -> Arc<Self> {
-        Arc::new(Self { path: None, asked: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            path: None,
+            asked: Mutex::new(Vec::new()),
+        })
     }
 
     #[must_use]
@@ -400,7 +428,10 @@ impl MemoryStore {
     /// store" case.
     #[must_use]
     pub fn bare() -> Arc<Self> {
-        Arc::new(Self { no_live_table: true, ..Self::default() })
+        Arc::new(Self {
+            no_live_table: true,
+            ..Self::default()
+        })
     }
 
     pub fn seed_live(&self, rows: &[LiveSessionRecord]) {
@@ -443,10 +474,10 @@ impl ConversationStore for MemoryStore {
     }
 
     async fn record_artifact(&self, artifact: ArtifactRecord) -> Result<(), ConversationError> {
-        self.native_index
-            .lock()
-            .unwrap()
-            .insert(artifact.native_session_id.clone(), artifact.conversation_id.clone());
+        self.native_index.lock().unwrap().insert(
+            artifact.native_session_id.clone(),
+            artifact.conversation_id.clone(),
+        );
         self.artifacts.lock().unwrap().push(artifact);
         Ok(())
     }
@@ -462,7 +493,12 @@ impl ConversationStore for MemoryStore {
         &self,
         native_session_id: &str,
     ) -> Result<Option<String>, ConversationError> {
-        Ok(self.native_index.lock().unwrap().get(native_session_id).cloned())
+        Ok(self
+            .native_index
+            .lock()
+            .unwrap()
+            .get(native_session_id)
+            .cloned())
     }
 
     async fn open_binding(
@@ -540,11 +576,11 @@ impl LiveSessionStore for MemoryStore {
         Ok(())
     }
 
-    async fn clear_live_session(
-        &self,
-        native_session_id: &str,
-    ) -> Result<(), ConversationError> {
-        self.cleared.lock().unwrap().push(native_session_id.to_string());
+    async fn clear_live_session(&self, native_session_id: &str) -> Result<(), ConversationError> {
+        self.cleared
+            .lock()
+            .unwrap()
+            .push(native_session_id.to_string());
         self.live.lock().unwrap().remove(native_session_id);
         Ok(())
     }
@@ -576,8 +612,14 @@ pub struct FakeProbe {
 impl FakeProbe {
     /// `booted_at` is epoch ms; a row stamped before it reads dead however the pid answers.
     #[must_use]
-    pub fn new(alive: impl Fn(i64) -> bool + Send + Sync + 'static, booted_at_ms: i64) -> Arc<Self> {
-        Arc::new(Self { alive: Mutex::new(Box::new(alive)), booted_at_ms })
+    pub fn new(
+        alive: impl Fn(i64) -> bool + Send + Sync + 'static,
+        booted_at_ms: i64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            alive: Mutex::new(Box::new(alive)),
+            booted_at_ms,
+        })
     }
 
     pub fn set_alive(&self, alive: impl Fn(i64) -> bool + Send + Sync + 'static) {
@@ -629,7 +671,9 @@ pub struct FakePty {
 
 impl std::fmt::Debug for FakePty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FakePty").field("pid", &self.pid).finish_non_exhaustive()
+        f.debug_struct("FakePty")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
     }
 }
 
@@ -651,8 +695,13 @@ impl FakePty {
 
     /// What the terminal wrote to its viewers.
     pub fn emit(&self, text: &str) {
-        let listeners: Vec<PtyListener> =
-            self.listeners.lock().unwrap().iter().map(|(_, l)| Arc::clone(l)).collect();
+        let listeners: Vec<PtyListener> = self
+            .listeners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, l)| Arc::clone(l))
+            .collect();
         for listener in listeners {
             listener(text.as_bytes());
         }
@@ -689,13 +738,16 @@ impl PtyChannel for FakePty {
         self.pid
     }
 
-    fn on_data(
-        &self,
-        listener: cadre_daemon::PtyDataListener,
-    ) -> cadre_daemon::PtySubscription {
-        let id = u64::try_from(self.next_listener.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
-            .unwrap_or(0);
-        self.listeners.lock().unwrap().push((id, Arc::from(listener)));
+    fn on_data(&self, listener: cadre_daemon::PtyDataListener) -> cadre_daemon::PtySubscription {
+        let id = u64::try_from(
+            self.next_listener
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        )
+        .unwrap_or(0);
+        self.listeners
+            .lock()
+            .unwrap()
+            .push((id, Arc::from(listener)));
         let listeners = Arc::clone(&self.listeners);
         cadre_daemon::PtySubscription::new(move || {
             listeners.lock().unwrap().retain(|(other, _)| *other != id);
@@ -711,12 +763,14 @@ impl PtyChannel for FakePty {
     }
 
     fn pause(&self) -> bool {
-        self.pauses.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.pauses
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         true
     }
 
     fn resume(&self) -> bool {
-        self.resumes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.resumes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         true
     }
 
@@ -893,7 +947,13 @@ impl PtyAdapter {
     /// asserting against a session that does not exist.
     #[must_use]
     pub fn pty(&self) -> Arc<FakePty> {
-        Arc::clone(self.ptys.lock().unwrap().last().expect("a started pty binding"))
+        Arc::clone(
+            self.ptys
+                .lock()
+                .unwrap()
+                .last()
+                .expect("a started pty binding"),
+        )
     }
 
     /// Every terminal handed out, oldest first.
@@ -908,7 +968,12 @@ impl PtyAdapter {
     ///
     /// If nothing has been started yet.
     pub fn end(&self) {
-        self.queues.lock().unwrap().last().expect("a started session").close();
+        self.queues
+            .lock()
+            .unwrap()
+            .last()
+            .expect("a started session")
+            .close();
     }
 }
 
@@ -923,7 +988,10 @@ impl AgentAdapter for PtyAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: Some(self.mode) }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: Some(self.mode),
+        }
     }
 
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
@@ -933,7 +1001,9 @@ impl AgentAdapter for PtyAdapter {
         let session = PtySession {
             queue: queue.clone(),
             pty: {
-                let pty = self.with_pty.then(|| FakePty::new(self.pid, self.cols, self.rows));
+                let pty = self
+                    .with_pty
+                    .then(|| FakePty::new(self.pid, self.cols, self.rows));
                 if let Some(pty) = &pty {
                     self.ptys.lock().unwrap().push(Arc::clone(pty));
                 }
@@ -943,7 +1013,10 @@ impl AgentAdapter for PtyAdapter {
             on_stop: self.on_stop.lock().unwrap().clone(),
             send_error: self.send_error.lock().unwrap().clone(),
         };
-        Ok(StartedAgent { session: Arc::new(session), events: queue.take_stream() })
+        Ok(StartedAgent {
+            session: Arc::new(session),
+            events: queue.take_stream(),
+        })
     }
 }
 
@@ -958,7 +1031,10 @@ pub struct RecordingForkRestorer {
 impl RecordingForkRestorer {
     #[must_use]
     pub fn writing(path: impl Into<PathBuf>) -> Arc<Self> {
-        Arc::new(Self { path: path.into(), seen: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            path: path.into(),
+            seen: Mutex::new(Vec::new()),
+        })
     }
 
     /// `(event, machineId, machineSecretKey)` for every restore requested.

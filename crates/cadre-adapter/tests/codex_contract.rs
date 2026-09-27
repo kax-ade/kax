@@ -24,8 +24,7 @@ use std::path::{Path, PathBuf};
 
 use cadre_adapter::codex_app_server::contract::{
     At, Claim, Finding, FindingCode, MethodSpec, Provenance, Role, Shape, Use, CONTRACT,
-    GENERATOR_COMMAND,
-    KNOWN_DIVERGENCES, RECORDED_AGAINST,
+    GENERATOR_COMMAND, KNOWN_DIVERGENCES, RECORDED_AGAINST,
 };
 use serde_json::{json, Map, Value};
 
@@ -60,7 +59,13 @@ fn object_key(role: Role, method: &str, at: At) -> String {
 
 /// `role|method|at|path` — the identity of one claim's target.
 fn path_key(role: Role, method: &str, claim: &Claim) -> String {
-    format!("{}|{}|{}|{}", role.as_str(), method, claim.at.as_str(), claim.path)
+    format!(
+        "{}|{}|{}|{}",
+        role.as_str(),
+        method,
+        claim.at.as_str(),
+        claim.path
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -69,7 +74,10 @@ fn path_key(role: Role, method: &str, claim: &Claim) -> String {
 
 fn evaluate(contract: &[MethodSpec], snapshot: &Value) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let unions = snapshot["unionMethods"].as_object().cloned().unwrap_or_default();
+    let unions = snapshot["unionMethods"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let objects = snapshot["objects"].as_object().cloned().unwrap_or_default();
     let paths = snapshot["paths"].as_object().cloned().unwrap_or_default();
 
@@ -127,7 +135,12 @@ fn evaluate(contract: &[MethodSpec], snapshot: &Value) -> Vec<Finding> {
     // Additive, and the only non-breaking code there is: everything the schema has and CONTRACT
     // does not claim.
     for (role_name, methods) in &unions {
-        for method in methods.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for method in methods
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             if !claimed.contains(&format!("{role_name}|{method}")) {
                 findings.push(Finding::new(
                     method,
@@ -175,8 +188,12 @@ fn evaluate_claim(spec: &MethodSpec, claim: &Claim, paths: &Map<String, Value>) 
     }
 
     let mut findings = Vec::new();
-    let types: Vec<&str> =
-        entry["types"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let types: Vec<&str> = entry["types"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     if let Some(needed) = claim.shape.json_type() {
         // **The rule is different in each direction**, and collapsing the two is a false green.
         //
@@ -193,9 +210,7 @@ fn evaluate_claim(spec: &MethodSpec, claim: &Claim, paths: &Map<String, Value>) 
         // An empty type set means the schema names no `type` at that node. Not evidence either
         // way, so it is not reported.
         let mismatch = match claim.use_ {
-            Use::Reads => {
-                !types.is_empty() && types.iter().any(|t| *t != needed && *t != "null")
-            }
+            Use::Reads => !types.is_empty() && types.iter().any(|t| *t != needed && *t != "null"),
             Use::Writes => !types.is_empty() && !types.contains(&needed),
         };
         if mismatch {
@@ -206,7 +221,11 @@ fn evaluate_claim(spec: &MethodSpec, claim: &Claim, paths: &Map<String, Value>) 
                 format!(
                     "{} {} it as {needed}; the schema allows {}",
                     claim.site,
-                    if claim.use_ == Use::Reads { "reads" } else { "writes" },
+                    if claim.use_ == Use::Reads {
+                        "reads"
+                    } else {
+                        "writes"
+                    },
                     types.join("/")
                 ),
             ));
@@ -253,7 +272,10 @@ fn evaluate_authored(spec: &MethodSpec, at: At, objects: &Map<String, Value>) ->
             spec.method,
             FindingCode::SnapshotStale,
             at.as_str(),
-            format!("the snapshot carries no {} object — regenerate with `{GENERATOR_COMMAND}`", at.as_str()),
+            format!(
+                "the snapshot carries no {} object — regenerate with `{GENERATOR_COMMAND}`",
+                at.as_str()
+            ),
         )];
     };
     if entry["present"] != json!(true) {
@@ -328,9 +350,12 @@ fn evaluate_authored(spec: &MethodSpec, at: At, objects: &Map<String, Value>) ->
 fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
     let mut union_methods = BTreeMap::new();
     let mut union_docs: BTreeMap<&str, (Value, Value)> = BTreeMap::new();
-    for role in
-        [Role::ClientRequest, Role::ClientNotification, Role::ServerRequest, Role::ServerNotification]
-    {
+    for role in [
+        Role::ClientRequest,
+        Role::ClientNotification,
+        Role::ServerRequest,
+        Role::ServerNotification,
+    ] {
         let doc = read_json(&dir.join(role.union_file()))?;
         let defs = doc.get("definitions").cloned().unwrap_or(json!({}));
         let branches = doc["oneOf"]
@@ -360,14 +385,18 @@ fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
     for spec in contract {
         let (doc, defs) = &union_docs[spec.role.as_str()];
         let Some(entry) = doc["oneOf"].as_array().and_then(|list| {
-            list.iter().find(|v| method_name_of(v, defs).as_deref() == Some(spec.method))
+            list.iter()
+                .find(|v| method_name_of(v, defs).as_deref() == Some(spec.method))
         }) else {
             continue; // absent: `evaluate` reports the method, and its claims are not evaluated.
         };
-        let params_ref = entry["properties"]["params"]["$ref"].as_str().map(str::to_string);
+        let params_ref = entry["properties"]["params"]["$ref"]
+            .as_str()
+            .map(str::to_string);
 
-        let params: Option<(Value, Value)> =
-            params_ref.as_ref().map(|r| (json!({ "$ref": r }), defs.clone()));
+        let params: Option<(Value, Value)> = params_ref
+            .as_ref()
+            .map(|r| (json!({ "$ref": r }), defs.clone()));
         let result: Option<(Value, Value)> = params_ref
             .as_ref()
             .and_then(|r| response_schema(dir, r.rsplit('/').next().unwrap_or_default()));
@@ -375,8 +404,10 @@ fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
         for (at, schema) in [(At::Params, params), (At::Result, result)] {
             match schema {
                 None => {
-                    objects
-                        .insert(object_key(spec.role, spec.method, at), json!({ "present": false }));
+                    objects.insert(
+                        object_key(spec.role, spec.method, at),
+                        json!({ "present": false }),
+                    );
                 }
                 Some((node, defs)) => {
                     let mut walk = Walk::new(&defs);
@@ -430,7 +461,9 @@ fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
 fn method_name_of(branch: &Value, defs: &Value) -> Option<String> {
     let mut walk = Walk::new(defs);
     for alternative in walk.alternatives(branch) {
-        let Some(method) = alternative.properties.get("method").cloned() else { continue };
+        let Some(method) = alternative.properties.get("method").cloned() else {
+            continue;
+        };
         for literal in walk.alternatives(&method) {
             if let Some(first) = literal.strings.iter().next() {
                 return Some(first.clone());
@@ -447,7 +480,11 @@ fn method_name_of(branch: &Value, defs: &Value) -> Option<String> {
 /// to keep true, and it would go stale silently.
 fn response_schema(dir: &Path, params_type: &str) -> Option<(Value, Value)> {
     let name = format!("{}Response.json", params_type.strip_suffix("Params")?);
-    for candidate in [dir.join(&name), dir.join("v2").join(&name), dir.join("v1").join(&name)] {
+    for candidate in [
+        dir.join(&name),
+        dir.join("v2").join(&name),
+        dir.join("v1").join(&name),
+    ] {
         if candidate.exists() {
             let doc = read_json(&candidate).ok()?;
             let defs = doc.get("definitions").cloned().unwrap_or(json!({}));
@@ -487,7 +524,9 @@ impl Alternative {
         };
         let mut properties = self.properties.clone();
         for (key, value) in &other.properties {
-            properties.entry(key.clone()).or_insert_with(|| value.clone());
+            properties
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
         }
         let strings = if self.strings.is_empty() {
             other.strings.clone()
@@ -520,7 +559,11 @@ const ALTERNATIVE_BUDGET: usize = 256;
 
 impl<'a> Walk<'a> {
     fn new(defs: &'a Value) -> Self {
-        Self { defs, visited: BTreeSet::new(), truncated: false }
+        Self {
+            defs,
+            visited: BTreeSet::new(),
+            truncated: false,
+        }
     }
 
     /// Every way a value here could be shaped.
@@ -565,9 +608,12 @@ impl<'a> Walk<'a> {
     fn own(&self, node: &Value) -> Alternative {
         let types = match &node["type"] {
             Value::String(one) => Some([one.clone()].into_iter().collect()),
-            Value::Array(many) => {
-                Some(many.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            }
+            Value::Array(many) => Some(
+                many.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+            ),
             _ => None,
         };
         let object_only = types.as_ref().is_some_and(|t: &BTreeSet<String>| {
@@ -575,7 +621,12 @@ impl<'a> Walk<'a> {
         });
         let mut strings = BTreeSet::new();
         if !object_only {
-            for value in node["enum"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            for value in node["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 strings.insert(value.to_string());
             }
             if let Some(constant) = node["const"].as_str() {
@@ -601,7 +652,9 @@ impl<'a> Walk<'a> {
             self.truncated = true;
             return left.to_vec();
         }
-        left.iter().flat_map(|a| right.iter().map(move |b| a.and(b))).collect()
+        left.iter()
+            .flat_map(|a| right.iter().map(move |b| a.and(b)))
+            .collect()
     }
 
     /// Walk a dotted path and describe where it lands.
@@ -609,8 +662,10 @@ impl<'a> Walk<'a> {
         let mut current = self.alternatives(node);
         if !path.is_empty() {
             for segment in path.split('.') {
-                let children: Vec<Value> =
-                    current.iter().filter_map(|a| a.properties.get(segment).cloned()).collect();
+                let children: Vec<Value> = current
+                    .iter()
+                    .filter_map(|a| a.properties.get(segment).cloned())
+                    .collect();
                 if children.is_empty() {
                     return json!({ "present": false });
                 }
@@ -638,7 +693,6 @@ impl<'a> Walk<'a> {
     }
 }
 
-
 fn read_json(path: &Path) -> Result<Value, String> {
     // `encoding="utf-8"` in the Python idiom, and the reason is the same: some generated files
     // carry non-ASCII in their descriptions, and a lossy read would corrupt them silently.
@@ -652,7 +706,10 @@ fn read_json(path: &Path) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn breaking_findings(snapshot: &Value) -> Vec<Finding> {
-    evaluate(CONTRACT, snapshot).into_iter().filter(Finding::is_breaking).collect()
+    evaluate(CONTRACT, snapshot)
+        .into_iter()
+        .filter(Finding::is_breaking)
+        .collect()
 }
 
 #[test]
@@ -665,13 +722,22 @@ fn the_contract_still_matches_the_recorded_schema() {
     let found = breaking_findings(&snapshot);
     let excused: BTreeSet<String> = KNOWN_DIVERGENCES.iter().map(|d| d.key()).collect();
 
-    let unexcused: Vec<&Finding> = found.iter().filter(|f| !excused.contains(&f.key())).collect();
+    let unexcused: Vec<&Finding> = found
+        .iter()
+        .filter(|f| !excused.contains(&f.key()))
+        .collect();
     assert!(
         unexcused.is_empty(),
         "the codex app-server schema no longer supports what CADRE claims:\n{}",
         unexcused
             .iter()
-            .map(|f| format!("  {} [{}] {}: {}", f.method, f.code.as_str(), f.subject, f.detail))
+            .map(|f| format!(
+                "  {} [{}] {}: {}",
+                f.method,
+                f.code.as_str(),
+                f.subject,
+                f.detail
+            ))
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -705,8 +771,14 @@ fn the_contract_still_matches_the_recorded_schema() {
 /// codex has added since 0.133 is namespaced, so the shape that matters is the one caught.
 fn namespaced_literals_in_the_driver() -> BTreeSet<String> {
     const SOURCES: [(&str, &str); 2] = [
-        ("normalize.rs", include_str!("../src/codex_app_server/normalize.rs")),
-        ("adapter.rs", include_str!("../src/codex_app_server/adapter.rs")),
+        (
+            "normalize.rs",
+            include_str!("../src/codex_app_server/normalize.rs"),
+        ),
+        (
+            "adapter.rs",
+            include_str!("../src/codex_app_server/adapter.rs"),
+        ),
     ];
     let mut found = BTreeSet::new();
     for (_name, source) in SOURCES {
@@ -753,8 +825,15 @@ fn every_namespaced_method_the_driver_mentions_is_in_the_contract() {
     );
     // The scanner itself has to be known to work, or an empty result would pass this vacuously.
     let found = namespaced_literals_in_the_driver();
-    assert!(found.contains("item/completed"), "the scanner found nothing useful: {found:?}");
-    assert!(found.len() >= 8, "the scanner found only {}: {found:?}", found.len());
+    assert!(
+        found.contains("item/completed"),
+        "the scanner found nothing useful: {found:?}"
+    );
+    assert!(
+        found.len() >= 8,
+        "the scanner found only {}: {found:?}",
+        found.len()
+    );
 }
 
 #[test]
@@ -785,16 +864,25 @@ fn an_unmodelled_method_is_additive_and_a_missing_one_is_not() {
         },
     });
     let findings = evaluate(contract, &snapshot);
-    assert_eq!(findings.iter().filter(|f| f.is_breaking()).count(), 0, "{findings:#?}");
     assert_eq!(
-        findings.iter().filter(|f| f.code == FindingCode::UnmodelledMethod).count(),
+        findings.iter().filter(|f| f.is_breaking()).count(),
+        0,
+        "{findings:#?}"
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.code == FindingCode::UnmodelledMethod)
+            .count(),
         2,
         "the two methods CADRE does not model must be counted, not ignored"
     );
 
     snapshot["unionMethods"]["ClientRequest"] = json!(["thread/fork"]);
     let gone = evaluate(contract, &snapshot);
-    assert!(gone.iter().any(|f| f.code == FindingCode::MethodAbsent && f.is_breaking()));
+    assert!(gone
+        .iter()
+        .any(|f| f.code == FindingCode::MethodAbsent && f.is_breaking()));
 }
 
 #[test]
@@ -807,7 +895,10 @@ fn a_method_that_changed_direction_is_told_apart_from_one_that_vanished() {
         "objects": {}, "paths": {},
     });
     let findings = evaluate(contract, &snapshot);
-    let moved = findings.iter().find(|f| f.code == FindingCode::RoleMismatch).expect("a mismatch");
+    let moved = findings
+        .iter()
+        .find(|f| f.code == FindingCode::RoleMismatch)
+        .expect("a mismatch");
     assert_eq!(moved.subject, "ServerRequest");
 }
 
@@ -819,7 +910,13 @@ fn a_method_that_changed_direction_is_told_apart_from_one_that_vanished() {
 /// world that no longer existed. The rules being checked here are properties of the *evaluator*;
 /// binding them to live declarations made a legitimate contract change look like a regression.
 fn synthetic(method: &'static str, role: Role, claims: &'static [Claim]) -> MethodSpec {
-    MethodSpec { method, role, provenance: Provenance::Recorded, claims, note: "test fixture" }
+    MethodSpec {
+        method,
+        role,
+        provenance: Provenance::Recorded,
+        claims,
+        note: "test fixture",
+    }
 }
 
 #[test]
@@ -850,8 +947,10 @@ fn a_bare_string_reply_the_schema_only_accepts_as_an_object_is_rejected() {
         },
     });
     let findings = evaluate(std::slice::from_ref(&spec), &snapshot);
-    let rejected: Vec<&Finding> =
-        findings.iter().filter(|f| f.code == FindingCode::ValueRejected).collect();
+    let rejected: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.code == FindingCode::ValueRejected)
+        .collect();
     assert_eq!(rejected.len(), 1, "{findings:#?}");
     assert_eq!(rejected[0].subject, "result.decision=denied");
 }
@@ -869,7 +968,11 @@ fn a_required_field_of_an_object_we_author_and_never_write_is_a_finding() {
         literals: &["accept"],
         site: "a driver that dispatched on the `item/` prefix",
     }];
-    let spec = synthetic("item/permissions/requestApproval", Role::ServerRequest, CLAIMS);
+    let spec = synthetic(
+        "item/permissions/requestApproval",
+        Role::ServerRequest,
+        CLAIMS,
+    );
     let snapshot = json!({
         "unionMethods": { "ServerRequest": ["item/permissions/requestApproval"] },
         "objects": {
@@ -881,10 +984,12 @@ fn a_required_field_of_an_object_we_author_and_never_write_is_a_finding() {
         },
     });
     let findings = evaluate(std::slice::from_ref(&spec), &snapshot);
-    assert!(findings.iter().any(|f| f.code == FindingCode::RequiredUnwritten
-        && f.subject == "result.permissions"));
-    assert!(findings.iter().any(|f| f.code == FindingCode::PathAbsent
-        && f.subject == "result.decision"));
+    assert!(findings
+        .iter()
+        .any(|f| f.code == FindingCode::RequiredUnwritten && f.subject == "result.permissions"));
+    assert!(findings
+        .iter()
+        .any(|f| f.code == FindingCode::PathAbsent && f.subject == "result.decision"));
 }
 
 #[test]
@@ -893,7 +998,18 @@ fn a_retyped_field_is_a_finding_and_a_nullable_one_is_not() {
     // silently, because `as_i64` on an object is just `None`. The nullable half matters as much:
     // `["integer","null"]` is how this schema spells an optional integer, and firing on it would
     // make the gate noise.
-    let spec = CONTRACT.iter().find(|s| s.method == "item/completed").expect("in CONTRACT");
+    let spec = &synthetic(
+        "item/completed",
+        Role::ServerNotification,
+        &[Claim {
+            at: At::Params,
+            path: "item.exitCode",
+            use_: Use::Reads,
+            shape: Shape::Integer,
+            literals: &[],
+            site: "test fixture",
+        }],
+    );
     let base = |exit: Value| {
         json!({
             "unionMethods": { "ServerNotification": ["item/completed"] },
@@ -907,9 +1023,12 @@ fn a_retyped_field_is_a_finding_and_a_nullable_one_is_not() {
             },
         })
     };
-    let nullable = base(json!({ "present": true, "types": ["integer", "null"], "stringValues": [] }));
+    let nullable =
+        base(json!({ "present": true, "types": ["integer", "null"], "stringValues": [] }));
     assert!(
-        evaluate(std::slice::from_ref(spec), &nullable).iter().all(|f| !f.is_breaking()),
+        evaluate(std::slice::from_ref(spec), &nullable)
+            .iter()
+            .all(|f| !f.is_breaking()),
         "{:#?}",
         evaluate(std::slice::from_ref(spec), &nullable)
     );
@@ -968,7 +1087,10 @@ fn a_constraint_written_beside_a_combinator_is_not_dropped() {
     });
     for alternative in walk.alternatives(&node) {
         assert!(alternative.required.contains("always"), "{alternative:?}");
-        assert!(alternative.properties.contains_key("always"), "{alternative:?}");
+        assert!(
+            alternative.properties.contains_key("always"),
+            "{alternative:?}"
+        );
     }
     assert_eq!(walk.resolve_path(&node, "always")["present"], json!(true));
 }
@@ -993,8 +1115,12 @@ fn a_const_names_a_bare_string_and_an_object_variant_does_not() {
         ],
     });
     let landed = walk.resolve_path(&decision, "");
-    let accepted: Vec<&str> =
-        landed["stringValues"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let accepted: Vec<&str> = landed["stringValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     assert_eq!(accepted, vec!["approved", "timed_out"]);
 }
 
@@ -1003,10 +1129,27 @@ fn a_widened_read_is_breaking_and_a_widened_write_is_not() {
     // Asymmetric on purpose. A field we read that becomes `string | object` breaks us — `as_str()`
     // on the object yields `None` and the value is dropped with no error — while a field we write
     // that becomes `string | object` still accepts the string we send.
-    let read_spec = CONTRACT.iter().find(|s| s.method == "item/completed").expect("in CONTRACT");
+    let read_spec = &synthetic(
+        "item/completed",
+        Role::ServerNotification,
+        &[Claim {
+            at: At::Params,
+            path: "item.text",
+            use_: Use::Reads,
+            shape: Shape::Text,
+            literals: &[],
+            site: "test fixture",
+        }],
+    );
     let widened = json!({ "present": true, "types": ["string", "object"], "stringValues": [] });
     let mut paths = Map::new();
-    for path in ["item.type", "item.text", "item.id", "item.aggregatedOutput", "item.exitCode"] {
+    for path in [
+        "item.type",
+        "item.text",
+        "item.id",
+        "item.aggregatedOutput",
+        "item.exitCode",
+    ] {
         paths.insert(
             format!("ServerNotification|item/completed|params|{path}"),
             json!({ "present": true, "types": ["string"], "stringValues": [] }),
@@ -1029,7 +1172,28 @@ fn a_widened_read_is_breaking_and_a_widened_write_is_not() {
         "a widened read must be breaking: {findings:#?}"
     );
 
-    let write_spec = CONTRACT.iter().find(|s| s.method == "turn/start").expect("in CONTRACT");
+    let write_spec = &synthetic(
+        "turn/start",
+        Role::ClientRequest,
+        &[
+            Claim {
+                at: At::Params,
+                path: "threadId",
+                use_: Use::Writes,
+                shape: Shape::Text,
+                literals: &[],
+                site: "test fixture",
+            },
+            Claim {
+                at: At::Params,
+                path: "input",
+                use_: Use::Writes,
+                shape: Shape::Array,
+                literals: &[],
+                site: "test fixture",
+            },
+        ],
+    );
     let snapshot = json!({
         "unionMethods": { "ClientRequest": ["turn/start"] },
         "objects": {
@@ -1042,7 +1206,9 @@ fn a_widened_read_is_breaking_and_a_widened_write_is_not() {
         },
     });
     assert!(
-        evaluate(std::slice::from_ref(write_spec), &snapshot).iter().all(|f| !f.is_breaking()),
+        evaluate(std::slice::from_ref(write_spec), &snapshot)
+            .iter()
+            .all(|f| !f.is_breaking()),
         "a widened write still accepts what we send: {:#?}",
         evaluate(std::slice::from_ref(write_spec), &snapshot)
     );
@@ -1053,7 +1219,10 @@ fn an_authored_object_that_became_a_union_is_reported_rather_than_guessed_at() {
     // If the alternatives require `{x}` or `{y}`, the intersection is empty and every payload looks
     // complete — a false green. No authored object is a union at the recorded build; this exists so
     // that a vendor making one is loud instead of silently unchecked.
-    let spec = CONTRACT.iter().find(|s| s.method == "execCommandApproval").expect("in CONTRACT");
+    let spec = CONTRACT
+        .iter()
+        .find(|s| s.method == "execCommandApproval")
+        .expect("in CONTRACT");
     let snapshot = json!({
         "unionMethods": { "ServerRequest": ["execCommandApproval"] },
         "objects": {
@@ -1068,8 +1237,10 @@ fn an_authored_object_that_became_a_union_is_reported_rather_than_guessed_at() {
         },
     });
     let findings = evaluate(std::slice::from_ref(spec), &snapshot);
-    let unverifiable =
-        findings.iter().find(|f| f.code == FindingCode::Unverifiable).expect("{findings:#?}");
+    let unverifiable = findings
+        .iter()
+        .find(|f| f.code == FindingCode::Unverifiable)
+        .expect("{findings:#?}");
     assert!(unverifiable.is_breaking());
     assert_eq!(unverifiable.subject, "result");
 }
@@ -1079,14 +1250,24 @@ fn a_claim_the_snapshot_has_no_evidence_for_is_stale_rather_than_absent() {
     // The projection's one consequence, made loud. "The vendor disagrees" and "we never looked" are
     // different problems with different fixes, and a projection that conflated them would let a new
     // claim pass unexamined.
-    let spec = CONTRACT.iter().find(|s| s.method == "item/completed").expect("in CONTRACT");
+    let spec = CONTRACT
+        .iter()
+        .find(|s| s.method == "item/completed")
+        .expect("in CONTRACT");
     let snapshot = json!({
         "unionMethods": { "ServerNotification": ["item/completed"] },
         "objects": {}, "paths": {},
     });
     let findings = evaluate(std::slice::from_ref(spec), &snapshot);
-    assert!(findings.iter().all(|f| f.code == FindingCode::SnapshotStale), "{findings:#?}");
-    assert!(findings.iter().any(|f| f.detail.contains("generate-json-schema")));
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.code == FindingCode::SnapshotStale),
+        "{findings:#?}"
+    );
+    assert!(findings
+        .iter()
+        .any(|f| f.detail.contains("generate-json-schema")));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1103,7 +1284,10 @@ fn the_installed_codex_still_matches_the_snapshot() {
         .arg(out.path())
         .status()
         .unwrap_or_else(|e| panic!("could not run `{executable} app-server …`: {e}"));
-    assert!(status.success(), "`{executable} app-server generate-json-schema` failed: {status}");
+    assert!(
+        status.success(),
+        "`{executable} app-server generate-json-schema` failed: {status}"
+    );
 
     let fresh = extract(out.path(), CONTRACT).expect("the generated schema to be extractable");
 
@@ -1123,7 +1307,15 @@ fn the_installed_codex_still_matches_the_snapshot() {
     let unexcused: Vec<String> = breaking_findings(&fresh)
         .iter()
         .filter(|f| !excused.contains(&f.key()))
-        .map(|f| format!("  {} [{}] {}: {}", f.method, f.code.as_str(), f.subject, f.detail))
+        .map(|f| {
+            format!(
+                "  {} [{}] {}: {}",
+                f.method,
+                f.code.as_str(),
+                f.subject,
+                f.detail
+            )
+        })
         .collect();
     assert!(
         unexcused.is_empty(),
@@ -1133,8 +1325,7 @@ fn the_installed_codex_still_matches_the_snapshot() {
 
     let recorded = read_json(&snapshot_path()).expect("the checked-in snapshot");
     assert_eq!(
-        fresh,
-        recorded,
+        fresh, recorded,
         "the installed codex's schema differs from the snapshot — re-run with \
          CADRE_CODEX_SCHEMA_BLESS=1 and bump contract::RECORDED_AGAINST"
     );

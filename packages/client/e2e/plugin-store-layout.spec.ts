@@ -1,7 +1,7 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync", "Desktop Pet", "Gear Zero Theme"];
+const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync", "Gear Zero Assets", "Gear Zero Assistant", "Desktop Pet", "Gear Zero Theme"];
 
 for (const width of [320, 720, 1280]) {
   test(`store names and actions remain readable at ${width}px`, async ({ page }) => {
@@ -26,29 +26,30 @@ for (const width of [320, 720, 1280]) {
       expect(actionBox.y).toBeGreaterThanOrEqual(detailBox.y + detailBox.height);
       expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
-    const installed = page.getByRole("region", { name: "Installed plugins", exact: true });
-    for (const name of names) await expect(installed.getByText(name, { exact: true })).toBeVisible();
-    // Every roster entry here is a bundled package, and the tile and the card each say so.
-    await expect(installed.getByText("Bundled", { exact: true })).toHaveCount(names.length);
+    await page.getByRole("button", { name: `Installed · ${names.length}` }).click();
+    for (const name of names) await expect(catalog.getByText(name, { exact: true })).toBeVisible();
+    // Every roster entry here is a bundled package, and each card says so.
     await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
-    /*
-      One piece of artwork per card, and no two alike. Every bundled manifest but cadre.gear-zero-sync's
-      names an `icon` -- a glyph and a tone into art this build ships -- so the seven draw seven
-      distinct SVGs and **nothing is fetched from a machine at all**: art the host already has is
-      never asked for, which is the whole point of `icon` being two names rather than a file. The
-      icon-file path, which a stranger's package needs, is the case below.
-    */
-    const artwork = catalog.locator('button:first-of-type > span[aria-hidden]');
-    await expect(artwork).toHaveCount(names.length);
-    const glyphs = artwork.locator('svg[data-testid="plugin-icon-fallback"]');
-    await expect(glyphs).toHaveCount(names.length);
-    await expect(artwork.locator('img[data-testid="plugin-icon-image"]')).toHaveCount(0);
-    // Six manifest glyphs plus cadre.gear-zero-sync's contribution-kind fallback: seven, no two alike.
-    const drawn = await glyphs.evaluateAll((els) => els.map((el) => el.getAttribute("class")));
-    expect(new Set(drawn).size).toBe(names.length);
-    expect(drawn.filter((cls) => cls?.includes("lucide-studio-"))).toHaveLength(names.length - 1);
+    const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));
+    expect(glyphs).toHaveLength(names.length);
+    expect(new Set(glyphs).size).toBe(names.length);
   });
 }
+
+// A contribution title is plugin-authored and can be long. `flex-wrap` only moves whole buttons,
+// so a button that cannot wrap its own label runs past the indented card at a narrow width.
+test("a long action label wraps inside its card at 320px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 1000 });
+  await gotoScenario(page, "plugin-store-installed");
+  const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
+  const card = catalog.getByRole("listitem").filter({ has: page.getByText(names[0]!, { exact: true }) });
+  const action = card.getByRole("button").last();
+  await action.evaluate((el) => { el.textContent = "Open theextremelylongcontributiontitlewithnospacesorhyphensatall"; });
+  const cardBox = (await card.boundingBox())!;
+  const actionBox = (await action.boundingBox())!;
+  expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+  expect(await action.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
 
 /*
   The other icon path, which no bundled manifest exercises: a package whose manifest names no glyph

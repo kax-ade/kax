@@ -6,10 +6,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
 )
 
 /*

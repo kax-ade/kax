@@ -1,3 +1,4 @@
+import { selectEnabledAppPlugins } from "../store/enabledAppPlugins.js";
 /**
  * Plugin widgets floating over the workbench: one sandboxed frame per installed, shown `widget`
  * contribution. A widget is an `app`-level instance -- bound to no machine and no chat, gated by the
@@ -43,7 +44,7 @@ export function usePluginWidgetPrefs(pluginId: string, contributionId: string): 
 
 export function PluginWidgetLayer() {
   const store = useStoreApi();
-  const installed = useSessionState((s) => s.installedPlugins);
+  const installed = useSessionState(selectEnabledAppPlugins);
   // Where the document is read from, not what decides the widget is offered. See the header.
   const machineId = useSessionState((s) => (s.activeSessionId ? s.sessions.get(s.activeSessionId)?.machineId : undefined));
   // Registered once per layer, for as long as it lives: the frame's identity names this plugin and
@@ -99,6 +100,7 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
 
   useEffect(() => {
     controller.current?.setTarget(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the target's fields: `target` itself is a fresh object each render
   }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.rosterMachineId, target.title]);
 
   if (prefs.hidden || !fits) return null;

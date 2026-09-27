@@ -149,6 +149,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
+
   it("reads a machine's plugin roster over the command and resolves on the matching result", async () => {
     const { controller, engine, sent } = harness();
     const p = controller.readMachinePlugins("m-1");
@@ -386,13 +387,14 @@ describe("controller machine.plugins", () => {
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 1,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: false }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
+    // What the machine had enabled, after the fresh-install defaults (#752).
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
     // A later roster with more enabled does not widen the recorded answer: that is the Store's job now.
     p = controller.readMachinePlugins("m-1");
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 2,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: true }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
   });
 
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {

@@ -2,8 +2,12 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Ban, Check, HelpCircle, SkipForward } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
+import { attributedName } from "./attribution.js";
 import { PROMPT_SCOPE_ATTR } from "./PermissionPrompt.js";
 import type { AgentQuestionState, AgentQuestionView } from "./agentQuestions.js";
+import { Input } from "./ui/input.js";
+import { Textarea } from "./ui/textarea.js";
+import { Button } from "./ui/button.js";
 
 /**
  * How long **Skip** stays inert after a question appears.
@@ -123,6 +127,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
     return () => {
       const active = document.activeElement;
       const heldFocus =
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
         active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;
@@ -202,7 +207,9 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         element directly below it instead — the composer — which is the other surface in this column
         that holds controls rather than prose, and which is legible in both themes by construction.
       */
-      className="m-2 flex flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
+      // Bounded to half the window, with the questions scrolling inside it: the card sits outside the
+      // transcript's own scroll area, so a long request used to push Send and Skip off the screen.
+      className="m-2 flex max-h-[50dvh] flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
     >
       <div className="flex items-center gap-2">
         <HelpCircle className="h-4 w-4 shrink-0" aria-hidden />
@@ -211,9 +218,9 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         </span>
       </div>
 
-      <div className="flex flex-col gap-3" id={bodyId}>
+      <div className="-mx-1 -mb-1 flex min-h-0 scroll-pb-2 flex-col gap-3 overflow-y-auto px-1 pb-1 scrollbar-monaco" id={bodyId}>
         {questions.map((question) => (
-          <fieldset key={question.id} className="flex flex-col gap-1.5">
+          <fieldset key={question.id} className="flex min-w-0 flex-col gap-1.5 [overflow-wrap:anywhere]">
             <legend className="mb-1 flex items-baseline gap-2">
               {question.header === undefined ? null : (
                 <span className="rounded bg-accent px-1.5 py-0.5 text-xs text-accent-foreground">
@@ -227,7 +234,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
               question.options.map((option) => {
                 const chosen = draft.picks.get(question.id)?.has(option.id) === true;
                 return (
-                  <label key={option.id} className="flex items-start gap-2">
+                  <label key={option.id} className="flex min-w-0 items-start gap-2">
                     <input
                       type={question.kind === "multi_select" ? "checkbox" : "radio"}
                       name={`${idBase}-${question.id}`}
@@ -236,7 +243,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
                       disabled={!answerable || dispatched}
                       onChange={() => toggle(question, option.id)}
                     />
-                    <span className="flex flex-col">
+                    <span className="flex min-w-0 flex-1 flex-col">
                       <span>{option.label}</span>
                       {option.description === undefined ? null : (
                         <span className="text-xs text-muted-foreground">{option.description}</span>
@@ -263,9 +270,10 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
             {question.allowOther && renderable(question) ? (
               <label className="mt-1 flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{t("session.question.other")}</span>
-                <input
+                <Input
                   type="text"
-                  className="rounded-md border bg-background px-2 py-1"
+                  // Prose, unlike the ids and paths `Input` turns spell check off for.
+                  spellCheck
                   value={draft.other.get(question.id) ?? ""}
                   disabled={!answerable || dispatched}
                   onChange={(e) => {
@@ -285,8 +293,8 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         {allowNotes ? (
           <label className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">{t("session.question.notes")}</span>
-            <textarea
-              className="min-h-[3rem] rounded-md border bg-background px-2 py-1"
+            <Textarea
+              className="min-h-[3rem]"
               value={draft.notes}
               disabled={!answerable || dispatched}
               onChange={(e) => {
@@ -298,47 +306,47 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         ) : null}
       </div>
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
         {resolution ? (
-          <span className="text-muted-foreground">
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
             {resolution.outcome === "skipped" ? (
               <>
                 <SkipForward className="inline h-3 w-3" aria-hidden />{" "}
-                {t("session.question.skippedBy", { name: resolution.name })}
+                {t("session.question.skippedBy", { name: attributedName(t, resolution) })}
               </>
             ) : (
               <>
                 <Check className="inline h-3 w-3" aria-hidden />{" "}
-                {t("session.question.answeredBy", { name: resolution.name })}
+                {t("session.question.answeredBy", { name: attributedName(t, resolution) })}
               </>
             )}
           </span>
         ) : withdrawal ? (
           // Never phrased as an answer: the reason travels verbatim from whoever withdrew it, and
           // no name goes on a line nobody signed.
-          <span className="text-muted-foreground">
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
             <Ban className="inline h-3 w-3" aria-hidden />{" "}
             {t("session.question.withdrawn", { reason: withdrawal.reason })}
           </span>
         ) : readOnlyReason !== undefined ? (
-          <span className="text-muted-foreground">{readOnlyReason}</span>
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">{readOnlyReason}</span>
         ) : (
           <>
-            <button
+            <Button
               ref={skipButton}
-              className="rounded-md px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              size="sm" variant="ghost"
               disabled={!answerable || dispatched || !armed}
               onClick={() => send("skipped")}
             >
               {t("session.question.skip")}
-            </button>
-            <button
-              className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            </Button>
+            <Button
+              size="sm" variant="default"
               disabled={!answerable || dispatched || !hasContent}
               onClick={() => send("answered")}
             >
               {dispatched ? t("session.question.sending") : t("session.question.send")}
-            </button>
+            </Button>
           </>
         )}
       </div>

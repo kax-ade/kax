@@ -37,7 +37,10 @@ fn set_mode(user_id: &str, mode: PermissionMode) -> ClientCommand {
 /// chosen. Pushing it later is the only way to ask the question this file is about — what the gate
 /// does with the *next* request.
 async fn live() -> Harness {
-    let h = Harness::build(HarnessOptions { keep_open: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
     h.spawn(&quiet_ctx("c-owner", Some(OWNER))).await;
     h
 }
@@ -73,7 +76,12 @@ fn requests_seen(h: &Harness) -> usize {
 #[tokio::test]
 async fn bypass_answers_the_next_request_in_the_name_of_whoever_switched_it_off() {
     let h = live().await;
-    h.manager.handle(set_mode("u-owner", PermissionMode::Bypass), &quiet_ctx("c-owner", Some(OWNER))).await;
+    h.manager
+        .handle(
+            set_mode("u-owner", PermissionMode::Bypass),
+            &quiet_ctx("c-owner", Some(OWNER)),
+        )
+        .await;
 
     ask(&h, "r-1", "Bash").await;
 
@@ -102,9 +110,19 @@ async fn ask_is_the_default_so_a_request_waits_for_a_person() {
 
     ask(&h, "r-1", "Bash").await;
 
-    assert!(resolutions(&h).is_empty(), "nobody has said anything, so nothing is decided");
-    assert!(h.adapter.decisions().is_empty(), "and the agent is still waiting");
-    assert_eq!(requests_seen(&h), 1, "the question reached the clients that must answer it");
+    assert!(
+        resolutions(&h).is_empty(),
+        "nobody has said anything, so nothing is decided"
+    );
+    assert!(
+        h.adapter.decisions().is_empty(),
+        "and the agent is still waiting"
+    );
+    assert_eq!(
+        requests_seen(&h),
+        1,
+        "the question reached the clients that must answer it"
+    );
 }
 
 /// Going back to `ask` really comes back, which is the half a stale name would break.
@@ -112,11 +130,15 @@ async fn ask_is_the_default_so_a_request_waits_for_a_person() {
 async fn returning_to_ask_makes_the_next_request_wait_again() {
     let h = live().await;
     let owner = quiet_ctx("c-owner", Some(OWNER));
-    h.manager.handle(set_mode("u-owner", PermissionMode::Bypass), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
     ask(&h, "r-1", "Bash").await;
     assert_eq!(resolutions(&h).len(), 1);
 
-    h.manager.handle(set_mode("u-owner", PermissionMode::Ask), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
     ask(&h, "r-2", "Write").await;
 
     // Still one: `r-2` is waiting for a person, and the entry that could have answered it is gone.
@@ -133,10 +155,17 @@ async fn an_observer_may_not_switch_the_gate_off() {
     let replies = Sink::new();
 
     h.manager
-        .handle(set_mode("u-obs", PermissionMode::Bypass), &ctx("c-obs", Some(("u-obs", "Obs")), &replies))
+        .handle(
+            set_mode("u-obs", PermissionMode::Bypass),
+            &ctx("c-obs", Some(("u-obs", "Obs")), &replies),
+        )
         .await;
 
-    assert!(replies.error_text().contains("read-only"), "got: {}", replies.error_text());
+    assert!(
+        replies.error_text().contains("read-only"),
+        "got: {}",
+        replies.error_text()
+    );
     // And the refusal is real rather than cosmetic: the next request still waits.
     ask(&h, "r-1", "Bash").await;
     assert!(resolutions(&h).is_empty());
@@ -154,33 +183,67 @@ async fn only_the_owner_may_switch_approvals_off_for_everybody() {
     let replies = Sink::new();
     let mate = ctx("c-mate", Some(("u-mate", "Mate")), &replies);
 
-    h.manager.handle(set_mode("u-mate", PermissionMode::Bypass), &mate).await;
-    assert!(replies.error_text().contains("owner"), "got: {}", replies.error_text());
+    h.manager
+        .handle(set_mode("u-mate", PermissionMode::Bypass), &mate)
+        .await;
+    assert!(
+        replies.error_text().contains("owner"),
+        "got: {}",
+        replies.error_text()
+    );
     ask(&h, "r-1", "Bash").await;
-    assert!(resolutions(&h).is_empty(), "a refused switch must not have moved the gate");
+    assert!(
+        resolutions(&h).is_empty(),
+        "a refused switch must not have moved the gate"
+    );
 
     // The same collaborator may put the session *back* to asking, which needs no privilege.
     replies.clear();
-    h.manager.handle(set_mode("u-mate", PermissionMode::Ask), &mate).await;
-    assert_eq!(replies.errors(), Vec::<String>::new(), "narrowing is nobody's privilege");
+    h.manager
+        .handle(set_mode("u-mate", PermissionMode::Ask), &mate)
+        .await;
+    assert_eq!(
+        replies.errors(),
+        Vec::<String>::new(),
+        "narrowing is nobody's privilege"
+    );
 }
 
 /// A mode the vendor has no equivalent for is refused **with the reason**, not recorded.
 #[tokio::test]
 async fn a_vendor_with_no_plan_mode_is_told_so_rather_than_left_in_one() {
-    let h = Harness::build(HarnessOptions { keep_open: true, ..HarnessOptions::default() });
-    h.spawn_vendor(Vendor::Codex, &quiet_ctx("c-owner", Some(OWNER))).await;
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    h.spawn_vendor(Vendor::Codex, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
     let replies = Sink::new();
 
     h.manager
-        .handle(set_mode("u-owner", PermissionMode::Plan), &ctx("c-owner", Some(OWNER), &replies))
+        .handle(
+            set_mode("u-owner", PermissionMode::Plan),
+            &ctx("c-owner", Some(OWNER), &replies),
+        )
         .await;
 
     let text = replies.error_text();
-    assert!(text.contains("Codex"), "the refusal must name the vendor: {text}");
-    assert!(text.contains("no other machine"), "and say retrying elsewhere will not help: {text}");
+    assert!(
+        text.contains("Codex"),
+        "the refusal must name the vendor: {text}"
+    );
+    assert!(
+        text.contains("no other machine"),
+        "and say retrying elsewhere will not help: {text}"
+    );
     // Nothing was sent to the agent, so it is not planning while the picker says it is not.
-    assert!(h.adapter.sessions().pop().expect("session").permission_modes().is_empty());
+    assert!(h
+        .adapter
+        .sessions()
+        .pop()
+        .expect("session")
+        .permission_modes()
+        .is_empty());
 }
 
 /// A mode from the future is refused, and — the half that matters — grants nothing on the way.
@@ -200,9 +263,16 @@ async fn a_mode_this_build_cannot_name_is_refused_and_never_grants_anything() {
         )
         .await;
 
-    assert!(replies.error_text().contains("does not know"), "got: {}", replies.error_text());
+    assert!(
+        replies.error_text().contains("does not know"),
+        "got: {}",
+        replies.error_text()
+    );
     ask(&h, "r-1", "Read").await;
-    assert!(resolutions(&h).is_empty(), "an unrecognised mode must not answer anything");
+    assert!(
+        resolutions(&h).is_empty(),
+        "an unrecognised mode must not answer anything"
+    );
 }
 
 /// The **spawn** refuses a mode the vendor cannot be put in, rather than recording it.
@@ -215,13 +285,18 @@ async fn a_mode_this_build_cannot_name_is_refused_and_never_grants_anything() {
 /// even name would have granted everything.
 #[tokio::test]
 async fn a_spawn_asking_for_a_mode_this_vendor_lacks_is_refused_rather_than_recorded() {
-    let h = Harness::build(HarnessOptions { keep_open: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
     let mut command = spawn_command();
     if let ClientCommand::SessionSpawn(spawn) = &mut command {
         spawn.vendor = Vendor::Codex;
         spawn.args.permission_mode = Some(PermissionMode::Plan);
     }
-    h.manager.handle(command, &quiet_ctx("c-owner", Some(OWNER))).await;
+    h.manager
+        .handle(command, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
     h.settle().await;
 
     let errors = h
@@ -229,26 +304,44 @@ async fn a_spawn_asking_for_a_mode_this_vendor_lacks_is_refused_rather_than_reco
         .session_events(EventKind::Error)
         .into_iter()
         .filter_map(|e| e.event.data)
-        .filter_map(|d| d.get("message").and_then(|m| m.as_str()).map(str::to_string))
+        .filter_map(|d| {
+            d.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
         .collect::<Vec<_>>()
         .join(" | ");
-    assert!(errors.contains("Codex"), "the refusal must name the vendor: {errors}");
+    assert!(
+        errors.contains("Codex"),
+        "the refusal must name the vendor: {errors}"
+    );
     // And nothing started, so there is no summary claiming a mode nothing will honour.
-    assert!(h.adapter.sessions().is_empty(), "the spawn must not have started an agent");
+    assert!(
+        h.adapter.sessions().is_empty(),
+        "the spawn must not have started an agent"
+    );
 }
 
 /// The same refusal for a mode from the future, which is the one that would have been dangerous.
 #[tokio::test]
 async fn a_spawn_asking_for_a_mode_this_build_cannot_name_is_refused() {
-    let h = Harness::build(HarnessOptions { keep_open: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
     let mut command = spawn_command();
     if let ClientCommand::SessionSpawn(spawn) = &mut command {
         spawn.args.permission_mode = Some(PermissionMode::from("read".to_string()));
     }
-    h.manager.handle(command, &quiet_ctx("c-owner", Some(OWNER))).await;
+    h.manager
+        .handle(command, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
     h.settle().await;
 
-    assert!(h.adapter.sessions().is_empty(), "an unnameable mode must not start a session");
+    assert!(
+        h.adapter.sessions().is_empty(),
+        "an unnameable mode must not start a session"
+    );
 }
 
 // ------------------------------------------- the second doors, and why there are none
@@ -280,6 +373,7 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T0,
                 interrupt: false,
@@ -290,10 +384,16 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
     h.settle().await;
 
     let text = replies.error_text();
-    assert!(text.contains("setPermissionMode"), "the refusal must name the one path: {text}");
+    assert!(
+        text.contains("setPermissionMode"),
+        "the refusal must name the one path: {text}"
+    );
     // And the gate really did not move, which is the assertion the message alone would not give.
     ask(&h, "r-1", "Bash").await;
-    assert!(resolutions(&h).is_empty(), "a refused rebind must leave the gate on");
+    assert!(
+        resolutions(&h).is_empty(),
+        "a refused rebind must leave the gate on"
+    );
 }
 
 /// A **spawn** that asks for `bypass` gets the gate it asked for, in the spawner's name.
@@ -304,12 +404,17 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
 /// direction — a reader would have believed approvals were off when they were not.
 #[tokio::test]
 async fn a_spawn_that_asks_for_bypass_is_answered_in_the_spawners_name() {
-    let h = Harness::build(HarnessOptions { keep_open: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
     let mut command = spawn_command();
     if let ClientCommand::SessionSpawn(spawn) = &mut command {
         spawn.args.permission_mode = Some(PermissionMode::Bypass);
     }
-    h.manager.handle(command, &quiet_ctx("c-owner", Some(OWNER))).await;
+    h.manager
+        .handle(command, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
     h.settle().await;
 
     ask(&h, "r-1", "Bash").await;
@@ -347,12 +452,20 @@ async fn a_refused_transition_leaves_the_mode_and_its_owner_agreeing() {
     let owner = quiet_ctx("c-owner", Some(OWNER));
 
     // `bypass` needs no vendor round trip, so it lands.
-    h.manager.handle(set_mode("u-owner", PermissionMode::Bypass), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
     ask(&h, "r-1", "Bash").await;
-    assert_eq!(resolutions(&h).len(), 1, "bypass is CADRE's own gate and takes effect");
+    assert_eq!(
+        resolutions(&h).len(),
+        1,
+        "bypass is CADRE's own gate and takes effect"
+    );
 
     // `plan` needs one, and this agent refuses it — so nothing about the session moves.
-    h.manager.handle(set_mode("u-owner", PermissionMode::Plan), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Plan), &owner)
+        .await;
     h.settle().await;
 
     ask(&h, "r-2", "Write").await;
@@ -372,15 +485,24 @@ async fn plan_reaches_the_vendor_and_leaving_it_says_default() {
     let owner = quiet_ctx("c-owner", Some(OWNER));
     let session = h.adapter.sessions().pop().expect("a started session");
 
-    h.manager.handle(set_mode("u-owner", PermissionMode::Plan), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Plan), &owner)
+        .await;
     assert_eq!(session.permission_modes(), vec!["plan".to_string()]);
 
     // Leaving it has to be said out loud, or the agent goes on planning while the picker does not.
-    h.manager.handle(set_mode("u-owner", PermissionMode::Ask), &owner).await;
-    assert_eq!(session.permission_modes(), vec!["plan".to_string(), "default".to_string()]);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    assert_eq!(
+        session.permission_modes(),
+        vec!["plan".to_string(), "default".to_string()]
+    );
 
     // And CADRE's own gate policy is not the vendor's business.
-    h.manager.handle(set_mode("u-owner", PermissionMode::Bypass), &owner).await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
     assert_eq!(
         session.permission_modes(),
         vec!["plan".to_string(), "default".to_string()],
@@ -395,7 +517,12 @@ async fn plan_reaches_the_vendor_and_leaving_it_says_default() {
 #[tokio::test]
 async fn the_mode_travels_on_the_summary_so_every_window_agrees() {
     let h = live().await;
-    h.manager.handle(set_mode("u-owner", PermissionMode::Bypass), &quiet_ctx("c-owner", Some(OWNER))).await;
+    h.manager
+        .handle(
+            set_mode("u-owner", PermissionMode::Bypass),
+            &quiet_ctx("c-owner", Some(OWNER)),
+        )
+        .await;
 
     let modes: Vec<serde_json::Value> = h
         .out

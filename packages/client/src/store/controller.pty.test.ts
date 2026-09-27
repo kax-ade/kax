@@ -512,7 +512,7 @@ describe("controller pty refusals", () => {
 
   it("leaves a session with no terminal open exactly as it was", async () => {
     // Today's behaviour for every other error: it goes to the transcript and nowhere else.
-    const { store, engine, controller } = await connected();
+    const { store, engine } = await connected();
 
     engine.fire(refusal("s-1", "unknown session s-1"));
 

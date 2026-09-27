@@ -17,8 +17,9 @@
 # them. A backup is two snapshots taken at different instants, so one of the two possible
 # skews has to be chosen deliberately.
 #
-# The relay writes a chunk in three steps: register the row (`POST /archives/:id/chunks`),
-# PUT the ciphertext to the presigned URL, then confirm the row. So `confirmed = true`
+# The relay writes a chunk in three steps: register the row
+# (`POST /archives/{sessionId}/chunks`), PUT the ciphertext to the presigned URL, then
+# confirm the row (`PUT /archives/{sessionId}/chunks/{index}`). So `confirmed = true`
 # implies the object already exists. Dumping Postgres at T1 and MinIO at T2 > T1 therefore
 # gives: every *confirmed* chunk in the dump has its ciphertext in the tarball, and the
 # skew shows up only as (a) unconfirmed rows whose upload had not landed by T1 - which the
@@ -27,11 +28,11 @@
 # The reverse order produces the failure that matters: a chunk confirmed between T2 and T1
 # would be a *confirmed* row pointing at ciphertext no snapshot contains, which is
 # indistinguishable from corruption at read time. `sweepExpiredArchives` in
-# packages/relay/src/archive/gc.ts makes the same trade in the same direction, and says so.
+# services/api/internal/relay/archive_gc.go makes the same trade in the same direction.
 #
 # Ordering does not cover the mirror-image race: an object *deleted* between T1 and T2
 # leaves the dump holding a row for ciphertext the tarball does not have. Only two things
-# in the relay delete objects, both in packages/relay/src/archive/gc.ts and both benign
+# in the relay delete objects, both in services/api/internal/relay/archive_gc.go and both benign
 # here: `sweepUnconfirmedChunks` (rows that were never readable) and `sweepExpiredArchives`
 # (archives already past their workspace's retention window - data the deployment had
 # decided to forget). There is no archive-delete route. A bucket lifecycle rule *you*
@@ -56,7 +57,7 @@
 # ## What this does NOT capture
 #
 # `.env`, which is a file on the host and not in any volume. It holds POSTGRES_PASSWORD,
-# RELAY_JWT_SECRET and the S3 credentials, and a restore without it is a restore of data
+# CADRE_API_SIGNING_KEY and the S3 credentials, and a restore without it is a restore of data
 # nothing can be pointed at. It is deliberately not copied into the backup - it would
 # replicate every secret into whatever off-host store these get synced to - so its sha256
 # goes into the manifest instead, and restore.sh checks it. Keep `.env` in a password
@@ -125,6 +126,47 @@ has_service() {
   compose config --services 2>/dev/null | grep -qx "$1"
 }
 
+# env_setting KEY: KEY as compose will interpolate it, which is the shell's environment when
+# set there and otherwise the env file's line. Parsed, not sourced, for the reason
+# offsite-lib.sh gives: sourcing `.env` would execute whatever a value contains. The same
+# reading as offsite_load_env: one pair of surrounding quotes is taken literally, and an
+# unquoted value loses a trailing ` # comment`, trailing whitespace and a CRLF's `\r`. Like
+# compose's dotenv, leading whitespace and an `export ` prefix are accepted: missing either
+# would read `export S3_BUCKET=...` as unset, which is the silent case this exists for. Only
+# *emptiness* matters to the caller. The remaining differences (no interpolation, a comment
+# after a quoted value) all read a value as set, so they refuse, never skip.
+env_setting() {
+  local key="$1" line value found=""
+  if [ -n "${!key+x}" ]; then printf '%s' "${!key}"; return; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}";; esac
+    case "$line" in "$key="*) ;; *) continue;; esac
+    value="${line#*=}"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}";;
+      \'*\') value="${value#\'}"; value="${value%\'}";;
+      *)
+        value="${value%%[[:space:]]#*}"
+        value="${value%"${value##*[![:space:]]}"}"
+        ;;
+    esac
+    found="$value"
+  done < "$ENV_FILE"
+  printf '%s' "$found"
+}
+
+# The first S3_* variable that is set, or nothing. Any one of the three is "archive storage is
+# configured" to the relay, which refuses a partial set rather than ignoring it, so any one of
+# them means this deployment writes objects that a backup has to keep.
+s3_configured_by() {
+  local key
+  for key in S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_BUCKET; do
+    if [ -n "$(env_setting "$key")" ]; then printf '%s' "$key"; return; fi
+  done
+}
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 dest="$BACKUP_DIR/$stamp"
 partial="$dest.partial"
@@ -161,10 +203,18 @@ elif has_service minio; then
   # looks complete, holds every key wrap, and holds no ciphertext at all, and nothing
   # would notice until a restore came back with unreadable archives.
   die "minio is a service in this project but its /data volume could not be resolved; refusing to write a backup with no object store"
+elif s3_var="$(s3_configured_by)" && [ -n "$s3_var" ]; then
+  # No minio service, and S3 is configured anyway: the `minio` profile is off (#782) or an
+  # override removed the service, while the relay is still set up to archive. The service
+  # list alone used to decide "no object store", which made this the silent case: a backup
+  # with every key wrap and no ciphertext. The compose file refuses the upgrade version of
+  # this state (S3 set, CADRE_MINIO unset), so this is the one it cannot see: CADRE_MINIO=false
+  # with S3 still set, or a compose file of your own.
+  die "$s3_var is set, so this deployment is configured to store archives, but this project has no minio service (is COMPOSE_PROFILES=minio missing from $ENV_FILE?). Refusing to write a backup with no object store. Enable the minio profile, or unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET if archives are really off."
 else
-  # A supported deployment: archive storage is optional all the way down in config.ts, so
-  # a project with no minio service genuinely has no objects to keep.
-  log "no minio service in this project - skipping object store (archives are off)"
+  # A supported deployment and the default since #782: every S3_* unset, which both Go
+  # services read as "no object store", so there are no objects to keep.
+  log "no minio service in this project and no S3_* set - skipping object store (archives are off)"
 fi
 
 # ---------------------------------------------------------------------------

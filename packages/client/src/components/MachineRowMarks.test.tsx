@@ -148,7 +148,7 @@ describe("NoAccessBadge", () => {
     unmount();
     mount(<ThisMachineBadge />);
     const sibling = screen.getByText("this machine").className;
-    for (const token of ["text-[9px]", "px-1", "rounded", "uppercase"]) {
+    for (const token of ["text-2xs", "px-1", "rounded", "uppercase"]) {
       expect(badge).toContain(token);
       expect(sibling).toContain(token);
     }

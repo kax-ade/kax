@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
 )
 
 func okProbe(context.Context) error   { return nil }

@@ -21,6 +21,8 @@ export const settings = {
     logLevel: "记录详细程度",
     logLevelAria: "记录详细程度",
     logLevelHint: "越安静的等级会隐藏越多机器动作行。内容不会被删除——调高等级即可重新看到。",
+    showAutomated: "显示由脚本和智能体启动的会话",
+    showAutomatedHint: "例如 claude -p、Agent SDK 任务和 codex exec。关闭时它们不会出现在会话列表、搜索和导入中；你打开或接管的会话始终保留。",
     logLevelErrorHint: "仅失败",
     logLevelWarnHint: "以及警告",
     logLevelInfoHint: "以及对话本身发生的事",
@@ -39,7 +41,15 @@ export const settings = {
     noLocalMachine: "本机上没有运行中的引擎，因此暂时没有可配置的内容。请在「引擎」中启动一个。",
     account: "账户",
     keybindings: "快捷键",
+    experiments: "实验功能",
     about: "关于",
+  },
+  experiments: {
+    lead: "实验功能已经可以试用，但还不是 CADRE 的默认工作方式。每一项在你打开之前都是关闭的，并且只作用于这台设备。",
+    badge: "实验性",
+    turnLock: "轮流发言锁",
+    turnLockAria: "轮流发言锁实验",
+    turnLockHint: "默认情况下，共享会话中的每个人都向同一个队列输入，轮次按顺序执行。打开后，同一时间只有一人持有键盘：消息框上方会显示是谁，其他人确认后可以接手。",
   },
   connection: {
     engineLead: "本机上的引擎，以及 CADRE 查找它的位置。",
@@ -53,6 +63,9 @@ export const settings = {
     registryUrlUnparsable: "这不是一个纯粹的仓库地址。请去掉用户名、查询参数和 #片段。",
     registryUrlScheme: "仓库地址必须以 https:// 或 http:// 开头。",
     registryUrlTooLong: "该地址过长。",
+    storageHeading: "会话保存在哪里",
+    storageLocal: "会话的记录和历史只保存在运行它的那台机器上。CADRE 不会把它们备份到中继，因此一旦那台机器的引擎或数据丢失，其上的会话也会随之丢失。",
+    storageRelay: "中继仍然知道某个会话存在、它在哪台机器上、是否正在运行以及最后一次变化的时间，以便把你路由过去；会话标题以加密形式保存在那里。对话本身不会保存在中继上，你从其他设备发送的内容是端到端加密的。",
     // Full-width colon: Chinese punctuation, not the ASCII one the English value carries.
     status: "状态：",
     transport: "传输：",
@@ -85,6 +98,7 @@ export const settings = {
     nodePathPlaceholder: "node 可执行文件的路径",
     nodePathSave: "保存",
     nodePathSaveAria: "保存 node 路径",
+    nodeManageDenied: "只有机器的所有者和本工作区的管理员可以更改它的 Node 运行时。",
     nodeSaved: "已保存。",
     nodeErrorAria: "node 运行时错误",
     nodeDownload: "下载 Node v{{version}}（约 30 MB）",
@@ -97,15 +111,43 @@ export const settings = {
     tagline: "面向 Claude Code / Codex 的多智能体、多机器、多人协作控制平面。",
     version: "版本",
     connection: "连接",
+    trademark:
+      "Claude 和 Claude Code 是 Anthropic, PBC 的商标。Codex 是 OpenAI 的商标。CADRE 是一个独立项目，与 Anthropic 或 OpenAI 没有关联，也未获得其认可或赞助。",
+    license: "基于 MIT 许可证开源。",
+    showNotices: "显示第三方声明",
+    hideNotices: "隐藏第三方声明",
+    noticesLoading: "正在加载…",
+    noticesFailed: "无法加载第三方声明。",
+    noticesAria: "第三方声明",
   },
   keybindings: {
     navBack: "后退",
     navForward: "前进",
     openSearch: "搜索全部会话",
+    closeSession: "关闭打开的会话",
     rejection: "该按键会输入文本。请加上 Ctrl、Alt 或 Meta —— 单独的按键会被从所有文本框中夺走。",
     listeningAria: "为{{label}}按下按键",
     rebindAria: "重新绑定{{label}}，当前为 {{combo}}",
     pressKeys: "请按下按键...",
     resetDefaults: "恢复默认",
+  },
+
+  deviceApprovals: {
+    heading: "等待添加的机器",
+    compare:
+      "请核对下面这串数字与你要添加的那台机器上显示的一致。如果不一致，请不要批准 —— 那把密钥属于别的东西。",
+    none: "暂无。新机器登录这个账户之后会出现在这里。",
+    noneLeft: "没有其他机器在等待。已批准的机器会在下次登录时取得密钥。",
+    loading: "正在检查有没有等待添加的机器...",
+    unreachable: "无法列出这个账户的机器：{{detail}}",
+    signedOut: "请先在这个服务器上登录，才能看到等待批准的机器。",
+    unnamed: "未命名的机器",
+    approveCta: "批准",
+    approvingCta: "正在批准...",
+    // Translated, despite `AutoClickByLabel` matching English: an aria-label is what a screen
+    // reader announces, so leaving it would hand a Chinese user an English label on the one control
+    // in this flow that commits their account root. The fixtures run under the default locale,
+    // which is the English string above.
+    approveAria: "批准这台机器",
   },
 };

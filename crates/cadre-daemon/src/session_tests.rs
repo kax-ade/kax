@@ -47,14 +47,23 @@ fn seq_is_monotonic_and_last_seq_starts_below_zero() {
 
 #[test]
 fn a_resumed_session_continues_the_seq_stream_and_is_not_fresh() {
-    let mut s = session(SessionOptions { start_seq: 7, ..SessionOptions::default() });
-    assert!(!s.is_fresh(), "a resumed session must not re-announce itself as spawned");
+    let mut s = session(SessionOptions {
+        start_seq: 7,
+        ..SessionOptions::default()
+    });
+    assert!(
+        !s.is_fresh(),
+        "a resumed session must not re-announce itself as spawned"
+    );
     assert_eq!(s.emit_event(EventKind::AssistantText, json!({}), T).seq, 7);
 }
 
 #[test]
 fn the_replay_ring_is_bounded_by_count_and_keeps_the_newest() {
-    let mut s = session(SessionOptions { buffer_limit: Some(2), ..SessionOptions::default() });
+    let mut s = session(SessionOptions {
+        buffer_limit: Some(2),
+        ..SessionOptions::default()
+    });
     for n in 0..5 {
         s.emit_event(EventKind::AssistantText, json!({ "n": n }), T);
     }
@@ -71,17 +80,35 @@ fn the_replay_ring_is_bounded_by_bytes_too() {
         ..SessionOptions::default()
     });
     for _ in 0..5 {
-        s.emit_event(EventKind::AssistantText, json!({ "text": "x".repeat(50) }), T);
+        s.emit_event(
+            EventKind::AssistantText,
+            json!({ "text": "x".repeat(50) }),
+            T,
+        );
     }
-    assert_eq!(s.buffered(0).len(), 1, "50-char payloads at a 64-byte cap keep one");
+    assert_eq!(
+        s.buffered(0).len(),
+        1,
+        "50-char payloads at a 64-byte cap keep one"
+    );
 }
 
 #[test]
 fn an_oversized_event_is_still_kept() {
-    let mut s =
-        session(SessionOptions { buffer_bytes_limit: Some(8), ..SessionOptions::default() });
-    s.emit_event(EventKind::AssistantText, json!({ "text": "x".repeat(1000) }), T);
-    assert_eq!(s.buffered(0).len(), 1, "always keep the newest, even over the cap");
+    let mut s = session(SessionOptions {
+        buffer_bytes_limit: Some(8),
+        ..SessionOptions::default()
+    });
+    s.emit_event(
+        EventKind::AssistantText,
+        json!({ "text": "x".repeat(1000) }),
+        T,
+    );
+    assert_eq!(
+        s.buffered(0).len(),
+        1,
+        "always keep the newest, even over the cap"
+    );
 }
 
 #[test]
@@ -108,7 +135,11 @@ fn a_seeded_ring_carries_across_a_replacement() {
         .buffered(0)
         .into_iter()
         .filter_map(|e| {
-            e.event.data?.get("text").and_then(Value::as_str).map(str::to_string)
+            e.event
+                .data?
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         })
         .collect();
     assert_eq!(texts, vec!["before".to_string(), "after".to_string()]);
@@ -134,8 +165,16 @@ fn a_withdrawal_from_an_adapter_is_narrowed_to_three_fields() {
 #[test]
 fn a_withdrawal_missing_a_field_is_left_missing_rather_than_defaulted() {
     let mut s = session(SessionOptions::default());
-    let data = s.from_agent(EventKind::PermissionWithdrawn, json!({ "requestId": "r-1" }), T);
-    assert_eq!(data, json!({ "requestId": "r-1" }), "inventing a cause is the sin it prevents");
+    let data = s.from_agent(
+        EventKind::PermissionWithdrawn,
+        json!({ "requestId": "r-1" }),
+        T,
+    );
+    assert_eq!(
+        data,
+        json!({ "requestId": "r-1" }),
+        "inventing a cause is the sin it prevents"
+    );
 }
 
 #[test]
@@ -143,7 +182,10 @@ fn a_parked_sender_is_stamped_onto_the_matching_tail_event() {
     let mut s = session(SessionOptions::default());
     s.expect_user_message("u-1", "Alice", "hello", T);
     let data = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
-    assert_eq!(data, json!({ "text": "hello", "userId": "u-1", "name": "Alice" }));
+    assert_eq!(
+        data,
+        json!({ "text": "hello", "userId": "u-1", "name": "Alice" })
+    );
 }
 
 #[test]
@@ -152,7 +194,11 @@ fn a_parked_sender_is_spent_once() {
     s.expect_user_message("u-1", "Alice", "hello", T);
     s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
     let second = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
-    assert_eq!(second, json!({ "text": "hello" }), "the same name must not land twice");
+    assert_eq!(
+        second,
+        json!({ "text": "hello" }),
+        "the same name must not land twice"
+    );
 }
 
 #[test]
@@ -175,7 +221,10 @@ fn an_event_that_already_names_a_sender_is_left_alone() {
         json!({ "text": "hello", "userId": "u-2", "name": "Bob" }),
         T,
     );
-    assert_eq!(data, json!({ "text": "hello", "userId": "u-2", "name": "Bob" }));
+    assert_eq!(
+        data,
+        json!({ "text": "hello", "userId": "u-2", "name": "Bob" })
+    );
 }
 
 #[test]
@@ -226,7 +275,11 @@ fn approx_bytes_charges_strings_by_length_and_scalars_flat() {
 #[test]
 fn approx_bytes_charges_the_cap_for_a_payload_past_its_walk_budget() {
     let deep = (0..APPROX_DEPTH_BUDGET + 2).fold(json!(1), |acc, _| json!({ "n": acc }));
-    assert_eq!(approx_bytes(&deep, 4242), 4242, "an unusual payload is treated as large");
+    assert_eq!(
+        approx_bytes(&deep, 4242),
+        4242,
+        "an unusual payload is treated as large"
+    );
     let wide = Value::Array((0..APPROX_NODE_BUDGET + 10).map(|n| json!(n)).collect());
     assert_eq!(approx_bytes(&wide, 4242), 4242);
 }
@@ -242,7 +295,10 @@ fn buffered_user_message(seq: i64, data: Value) -> Buffered {
             seq,
             ts: T.to_string(),
             request_id: None,
-            event: SessionEventEvent { kind: EventKind::UserMessage, data: Some(data) },
+            event: SessionEventEvent {
+                kind: EventKind::UserMessage,
+                data: Some(data),
+            },
         },
         bytes: 1,
     }
@@ -274,7 +330,10 @@ fn a_re_materialised_session_recovers_its_held_queue_from_the_ring() {
     // involved, a cleared queue and a cleared badge read exactly like their colleague having
     // answered.
     let s = session(SessionOptions {
-        seed: vec![buffered_user_message(0, mentioned("u-a", "Alice", "@Bob ping", ("u-b", "Bob")))],
+        seed: vec![buffered_user_message(
+            0,
+            mentioned("u-a", "Alice", "@Bob ping", ("u-b", "Bob")),
+        )],
         ..SessionOptions::default()
     });
     assert_eq!(s.held().len(), 1);
@@ -307,7 +366,11 @@ fn a_recovered_badge_is_cleared_by_the_reply_that_followed_it() {
         ],
         ..SessionOptions::default()
     });
-    assert_eq!(s.pending_mentions().get("u-b"), None, "Bob answered before the restart");
+    assert_eq!(
+        s.pending_mentions().get("u-b"),
+        None,
+        "Bob answered before the restart"
+    );
 }
 
 #[test]
@@ -322,7 +385,11 @@ fn a_carried_question_is_still_owed_an_answer() {
         ..SessionOptions::default()
     });
     assert!(s.held().is_empty(), "drained");
-    assert_eq!(s.pending_mentions().get("u-b"), Some(&1), "but still unanswered");
+    assert_eq!(
+        s.pending_mentions().get("u-b"),
+        Some(&1),
+        "but still unanswered"
+    );
 }
 
 #[test]
@@ -339,7 +406,11 @@ fn a_recovered_message_is_stripped_the_way_the_live_path_strips_it() {
         )],
         ..SessionOptions::default()
     });
-    assert_eq!(s.held()[0].text, "hi", "the `@Bob` run belongs on the left of the line, once");
+    assert_eq!(
+        s.held()[0].text,
+        "hi",
+        "the `@Bob` run belongs on the left of the line, once"
+    );
 }
 
 #[test]

@@ -43,7 +43,10 @@ pub fn normalize_codex_rollout(
     // **Issue #455.** `timestamp` is the first field of every rollout line — named in this module's
     // header since the mirror shipped, and until now read by nobody — and it is when the event
     // happened. Read once for the whole line, so no arm can be forgotten.
-    stamped(classify_line(&parsed, line, opts), vendor_timestamp(&parsed))
+    stamped(
+        classify_line(&parsed, line, opts),
+        vendor_timestamp(&parsed),
+    )
 }
 
 fn classify_line(
@@ -63,7 +66,10 @@ fn classify_line(
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
+                vec![NormalizedEvent::new(
+                    EventKind::AssistantText,
+                    json!({ "text": text }),
+                )]
             }
         }
         Some("compacted") => vec![NormalizedEvent::new(
@@ -99,7 +105,10 @@ fn event_msg(
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
+                vec![NormalizedEvent::new(
+                    EventKind::AssistantText,
+                    json!({ "text": text }),
+                )]
             }
         }
         Some("user_message") => {
@@ -144,11 +153,17 @@ fn event_msg(
                 // is stripped by the same rules rather than by a second copy of them.
                 human_turn(&text, extract_codex_human_input)
             } else {
-                vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": "item_completed" }))]
+                vec![NormalizedEvent::new(
+                    EventKind::Status,
+                    json!({ "phase": "item_completed" }),
+                )]
             }
         }
         Some("error") => {
-            vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message_of(payload) }))]
+            vec![NormalizedEvent::new(
+                EventKind::Error,
+                json!({ "message": message_of(payload) }),
+            )]
         }
         // Recurs every turn; would spam the mirror transcript — drop it, matching the app-server
         // normalizer's convention for token-usage notifications.
@@ -156,7 +171,10 @@ fn event_msg(
         // Lifecycle and other event types (`task_started`, `task_complete`, `turn_aborted`,
         // `thread_goal_updated`, …): surface as status, which keeps a type this build has never
         // seen visible as a named marker instead of vanishing.
-        Some(kind) => vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": kind }))],
+        Some(kind) => vec![NormalizedEvent::new(
+            EventKind::Status,
+            json!({ "phase": kind }),
+        )],
         // A payload with no `type` at all names nothing, so it is not a status — it is a record we
         // failed to read.
         None => unclassified_record(SCOPE, line, "event_msg/<no-type>", opts, Some(parsed)),
@@ -170,12 +188,24 @@ fn response_item(
     parsed: &Value,
 ) -> Vec<NormalizedEvent> {
     let Some(payload) = payload.filter(|p| p.is_object()) else {
-        return unclassified_record(SCOPE, line, "response_item/<no-payload>", opts, Some(parsed));
+        return unclassified_record(
+            SCOPE,
+            line,
+            "response_item/<no-payload>",
+            opts,
+            Some(parsed),
+        );
     };
     let call_id = payload.get("call_id").and_then(Value::as_str);
     let kind = payload.get("type").and_then(Value::as_str);
     let unclassified_here = |what: &str| {
-        unclassified_record(SCOPE, line, &format!("response_item/{what}"), opts, Some(parsed))
+        unclassified_record(
+            SCOPE,
+            line,
+            &format!("response_item/{what}"),
+            opts,
+            Some(parsed),
+        )
     };
 
     match kind {
@@ -192,7 +222,10 @@ fn response_item(
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
+                vec![NormalizedEvent::new(
+                    EventKind::AssistantText,
+                    json!({ "text": text }),
+                )]
             }
         }
         Some("agent_message") => {
@@ -202,7 +235,10 @@ fn response_item(
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
+                vec![NormalizedEvent::new(
+                    EventKind::AssistantText,
+                    json!({ "text": text }),
+                )]
             }
         }
         Some("image_generation_call") => {
@@ -217,7 +253,10 @@ fn response_item(
                 "input".into(),
                 json!({ "prompt": payload.get("revised_prompt").cloned().unwrap_or(Value::Null) }),
             );
-            vec![NormalizedEvent::new(EventKind::ToolCall, Value::Object(data))]
+            vec![NormalizedEvent::new(
+                EventKind::ToolCall,
+                Value::Object(data),
+            )]
         }
         Some("reasoning") => {
             // `summary` was empty and `encrypted_content` opaque in all 3,994 observed records —
@@ -236,7 +275,9 @@ fn response_item(
             }
         }
         Some("function_call") => {
-            let Some(call_id) = call_id else { return unclassified_here("function_call") };
+            let Some(call_id) = call_id else {
+                return unclassified_here("function_call");
+            };
             vec![NormalizedEvent::new(
                 EventKind::ToolCall,
                 json!({
@@ -247,7 +288,9 @@ fn response_item(
             )]
         }
         Some("custom_tool_call") => {
-            let Some(call_id) = call_id else { return unclassified_here("custom_tool_call") };
+            let Some(call_id) = call_id else {
+                return unclassified_here("custom_tool_call");
+            };
             // `custom_tool_call` carries a raw string body (e.g. an `apply_patch` diff), unlike
             // `function_call` whose `arguments` is a JSON string parsed into an object directly —
             // so the two shapes intentionally differ.
@@ -261,7 +304,9 @@ fn response_item(
             )]
         }
         Some("tool_search_call") => {
-            let Some(call_id) = call_id else { return unclassified_here("tool_search_call") };
+            let Some(call_id) = call_id else {
+                return unclassified_here("tool_search_call");
+            };
             vec![NormalizedEvent::new(
                 EventKind::ToolCall,
                 json!({
@@ -281,7 +326,9 @@ fn response_item(
             }),
         )],
         Some(kind @ ("function_call_output" | "custom_tool_call_output")) => {
-            let Some(call_id) = call_id else { return unclassified_here(kind) };
+            let Some(call_id) = call_id else {
+                return unclassified_here(kind);
+            };
             // `isError` is conservatively false: rollout output records do not expose an exit code,
             // unlike the app-server normalizer which derives one.
             vec![NormalizedEvent::new(
@@ -294,7 +341,9 @@ fn response_item(
             )]
         }
         Some("tool_search_output") => {
-            let Some(call_id) = call_id else { return unclassified_here("tool_search_output") };
+            let Some(call_id) = call_id else {
+                return unclassified_here("tool_search_output");
+            };
             vec![NormalizedEvent::new(
                 EventKind::ToolResult,
                 json!({
@@ -316,9 +365,7 @@ fn response_item(
 fn output_text(output: Option<&Value>) -> String {
     match output {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => {
-            parts.iter().map(part_text).collect::<Vec<_>>().join("\n")
-        }
+        Some(Value::Array(parts)) => parts.iter().map(part_text).collect::<Vec<_>>().join("\n"),
         // No non-string, non-array output was observed. JSON is the right rendering for one if it
         // appears: `tool_result.output` is a tool payload, where structured data belongs — unlike
         // the conversation, where raw JSON was the bug.
@@ -327,10 +374,15 @@ fn output_text(output: Option<&Value>) -> String {
 }
 
 fn part_text(part: &Value) -> String {
-    let Some(object) = part.as_object() else { return part.to_string() };
+    let Some(object) = part.as_object() else {
+        return part.to_string();
+    };
     match object.get("text").and_then(Value::as_str) {
         Some(text) => text.to_string(),
-        None => format!("[{}]", object.get("type").and_then(Value::as_str).unwrap_or("part")),
+        None => format!(
+            "[{}]",
+            object.get("type").and_then(Value::as_str).unwrap_or("part")
+        ),
     }
 }
 
@@ -351,7 +403,9 @@ pub(crate) fn text_of_content(content: Option<&Value>) -> String {
 }
 
 fn json_of(value: Option<&Value>) -> String {
-    value.and_then(|v| serde_json::to_string(v).ok()).unwrap_or_default()
+    value
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default()
 }
 
 /// `function_call.arguments` is a JSON string; parse it, else keep it raw.
@@ -422,7 +476,10 @@ mod tests {
         }));
         assert_eq!(events[0].kind, EventKind::UserMessage);
         assert_eq!(events[0].data["text"], json!("run the tests"));
-        assert_eq!(events[0].data["injected"][0]["kind"], json!("agents_instructions"));
+        assert_eq!(
+            events[0].data["injected"][0]["kind"],
+            json!("agents_instructions")
+        );
     }
 
     /// Codex 0.147 and later carry the human turn as an **item**, not as `user_message`.
@@ -439,7 +496,10 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::UserMessage);
         // The same injection rules as the event form: the AGENTS.md wrapper is not the turn.
-        assert_eq!(events[0].data.get("text").and_then(|v| v.as_str()), Some("run the tests"));
+        assert_eq!(
+            events[0].data.get("text").and_then(|v| v.as_str()),
+            Some("run the tests")
+        );
     }
 
     /// **Only `UserMessage`.** `AgentMessage` and `Reasoning` items have exact `response_item` twins
@@ -457,8 +517,9 @@ mod tests {
 
     #[test]
     fn a_lifecycle_event_this_build_has_never_seen_stays_visible_as_a_named_status() {
-        let events =
-            normalize(json!({ "type": "event_msg", "payload": { "type": "a_new_lifecycle_event" } }));
+        let events = normalize(
+            json!({ "type": "event_msg", "payload": { "type": "a_new_lifecycle_event" } }),
+        );
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["phase"], json!("a_new_lifecycle_event"));
     }
@@ -505,7 +566,10 @@ mod tests {
             "type": "response_item",
             "payload": { "type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": "*** Begin Patch" },
         }));
-        assert_eq!(events[0].data["input"], json!({ "input": "*** Begin Patch" }));
+        assert_eq!(
+            events[0].data["input"],
+            json!({ "input": "*** Begin Patch" })
+        );
     }
 
     #[test]
@@ -545,15 +609,24 @@ mod tests {
             json!({ "type": "response_item", "payload": { "type": "function_call", "name": "x" } })
                 .to_string();
         assert!(normalize_codex_rollout(&line, &opts).is_empty());
-        assert_eq!(&*seen.lock().unwrap(), &["response_item/function_call".to_string()]);
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["response_item/function_call".to_string()]
+        );
     }
 
     #[test]
     fn session_bookkeeping_records_are_dropped() {
-        for kind in
-            ["session_meta", "turn_context", "world_state", "inter_agent_communication_metadata"]
-        {
-            assert!(normalize(json!({ "type": kind, "payload": {} })).is_empty(), "{kind}");
+        for kind in [
+            "session_meta",
+            "turn_context",
+            "world_state",
+            "inter_agent_communication_metadata",
+        ] {
+            assert!(
+                normalize(json!({ "type": kind, "payload": {} })).is_empty(),
+                "{kind}"
+            );
         }
     }
 
@@ -568,14 +641,22 @@ mod tests {
             "payload": { "type": "agent_message", "message": "done" },
         }));
         assert_eq!(events[0].kind, EventKind::AssistantText);
-        assert_eq!(events[0].occurred_at.as_deref(), Some("2026-08-24T09:07:53.994Z"));
+        assert_eq!(
+            events[0].occurred_at.as_deref(),
+            Some("2026-08-24T09:07:53.994Z")
+        );
     }
 
     /// A stamp this build cannot read degrades to "ask the clock" rather than dropping the event or
     /// putting a string on the wire that `SessionEventMsg.ts` would refuse.
     #[test]
     fn a_stamp_this_build_cannot_read_leaves_the_clock_to_answer() {
-        for timestamp in [Value::Null, json!("later"), json!(1_755_000_000_000_i64), json!("")] {
+        for timestamp in [
+            Value::Null,
+            json!("later"),
+            json!(1_755_000_000_000_i64),
+            json!(""),
+        ] {
             let events = normalize(json!({
                 "type": "event_msg",
                 "timestamp": timestamp,
@@ -584,8 +665,9 @@ mod tests {
             assert_eq!(events.len(), 1, "the event survives {timestamp}");
             assert_eq!(events[0].occurred_at, None, "{timestamp}");
         }
-        let bare =
-            normalize(json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }));
+        let bare = normalize(
+            json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }),
+        );
         assert_eq!(bare[0].occurred_at, None);
     }
 

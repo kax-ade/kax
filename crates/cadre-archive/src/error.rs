@@ -43,6 +43,14 @@ pub enum ArchiveError {
     #[error("archive transport error: {0}")]
     Transport(String),
 
+    /// The HTTP exchange exceeded the caller's complete-request deadline.
+    #[error("http request timed out")]
+    Timeout,
+
+    /// A bounded download exceeded the caller's response limit.
+    #[error("response exceeds byte limit")]
+    ResponseTooLarge,
+
     /// A crypto primitive rejected its input.
     #[error("archive crypto error: {0}")]
     Crypto(#[from] cadre_crypto::CryptoError),

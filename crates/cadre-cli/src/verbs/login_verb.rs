@@ -14,9 +14,7 @@
 
 use std::sync::Arc;
 
-use super::pair::{
-    run_device_login, run_enroll_machine, DeviceLoginOptions, EnrollMachineOptions,
-};
+use super::pair::{run_device_login, run_enroll_machine, DeviceLoginOptions, EnrollMachineOptions};
 use super::spawn_verb::{report_error, usage_refusal};
 use crate::cli::LoginArgs;
 
@@ -24,7 +22,8 @@ use crate::cli::LoginArgs;
 ///
 /// User invite codes were retired with `POST /enroll/user`; `POST /invites` answers 410 for the
 /// `user` kind, so nothing on the relay can consume a code any more.
-const RETIRED_LOGIN_CODE: &str = "cadre login <relay-url> <code> is retired: user invite codes were replaced by the device flow.
+const RETIRED_LOGIN_CODE: &str =
+    "cadre login <relay-url> <code> is retired: user invite codes were replaced by the device flow.
   sign in as a human:  cadre login <relay-url>
   enrol this machine:  cadre login <relay-url> --key <auth-key> [--name <machine-name>]
 The device flow opens the page the relay nominates; approve the code shown there and this
@@ -37,7 +36,8 @@ machine is signed in. Enrolling a machine instead needs an auth key minted for i
 /// 400. Deleting it would turn that into `unknown command: pair`, which names no replacement — the
 /// reason to keep it is to hand the reader the command that works instead of a round trip that
 /// cannot succeed.
-const PAIR_RETIRED: &str = "cadre pair is retired: pairing codes were replaced by workspace auth keys.
+const PAIR_RETIRED: &str =
+    "cadre pair is retired: pairing codes were replaced by workspace auth keys.
   enrol this machine:  cadre login <relay-url> --key <auth-key> [--name <machine-name>]
   sign in as a human:  cadre login <relay-url>
 An auth key is minted per workspace by someone who can manage it; ask for one for the
@@ -99,7 +99,12 @@ pub fn hostname() -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoginCommand {
     /// `cadre login <relay-url> --key <auth-key>`.
-    Key { url: String, auth_key: String, name: String, machine_only: bool },
+    Key {
+        url: String,
+        auth_key: String,
+        name: String,
+        machine_only: bool,
+    },
     /// `cadre login <relay-url>`.
     Device { url: String, name: String },
 }
@@ -115,8 +120,16 @@ pub enum LoginCommand {
 pub fn parse_login_args(args: &LoginArgs, host_name: &str) -> Result<LoginCommand, String> {
     // `const [url, code] = positionals`, then `if (!url)` / `if (code)` — the **falsy** tests, so
     // an explicitly empty positional reads as absent in both implementations.
-    let url = args.positionals.first().map(String::as_str).unwrap_or_default();
-    let code = args.positionals.get(1).map(String::as_str).unwrap_or_default();
+    let url = args
+        .positionals
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default();
+    let code = args
+        .positionals
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or_default();
     let name = || args.name.clone().unwrap_or_else(|| host_name.to_string());
 
     // `values.key !== undefined`, so `--key ""` takes this branch and sends an empty key rather
@@ -144,7 +157,10 @@ pub fn parse_login_args(args: &LoginArgs, host_name: &str) -> Result<LoginComman
     if !code.is_empty() {
         return Err(RETIRED_LOGIN_CODE.to_string());
     }
-    Ok(LoginCommand::Device { url: url.to_string(), name: name() })
+    Ok(LoginCommand::Device {
+        url: url.to_string(),
+        name: name(),
+    })
 }
 
 /// `cadre pair` — the refusal, and nothing else. No argument is parsed, exactly as
@@ -159,9 +175,12 @@ pub async fn run_login(args: &LoginArgs) -> u8 {
         Err(message) => return usage_refusal(&message),
     };
     match parsed {
-        LoginCommand::Key { url, auth_key, name, machine_only } => {
-            run_login_key(&url, &auth_key, &name, machine_only).await
-        }
+        LoginCommand::Key {
+            url,
+            auth_key,
+            name,
+            machine_only,
+        } => run_login_key(&url, &auth_key, &name, machine_only).await,
         LoginCommand::Device { url, name } => run_login_device(&url, &name).await,
     }
 }
@@ -173,8 +192,10 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
     // you were signed in to still refused; with `accounts/` the question is answerable.
     cadred::paths::migrate_user_config(&config_dir);
     let accounts = cadred::paths::read_accounts(&config_dir);
-    let on_this_relay: Vec<&cadred::paths::Account> =
-        accounts.iter().filter(|account| same_relay(&account.relay_url, url)).collect();
+    let on_this_relay: Vec<&cadred::paths::Account> = accounts
+        .iter()
+        .filter(|account| same_relay(&account.relay_url, url))
+        .collect();
     // Several accounts on the relay being enrolled into: refuse rather than take the first by id.
     // Enrolment spends an auth key and stamps the binding, so guessing here would put the machine
     // in a workspace as an identity the operator did not choose — and `--machine-only` is the
@@ -196,7 +217,10 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
         // it names the first by account id, which is stable rather than arbitrary.
         eprintln!(
             "{}",
-            not_signed_in_to_enroll(url, accounts.first().map(|account| account.relay_url.as_str()))
+            not_signed_in_to_enroll(
+                url,
+                accounts.first().map(|account| account.relay_url.as_str())
+            )
         );
         return 1;
     }
@@ -209,12 +233,16 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
     let account_id = if machine_only {
         String::new()
     } else {
-        user.as_ref().map(|user| user.account_id.clone()).unwrap_or_default()
+        user.as_ref()
+            .map(|user| user.account_id.clone())
+            .unwrap_or_default()
     };
     let user_token = if signed_in_here && !machine_only {
         // `signedInHere` implies a user, which is how the TypeScript reads `user.publicKey` here
         // without a null check.
-        let Some(user) = user else { return report_error("the account disappeared mid-login") };
+        let Some(user) = user else {
+            return report_error("the account disappeared mid-login");
+        };
         match cadre_forwarder::rest::RelayRest::new(
             // `parsed.url.replace(/\/$/, "")` — the enrolment call strips the slash itself, but
             // the authentication that precedes it is given the stripped URL explicitly.
@@ -327,19 +355,31 @@ mod tests {
     fn a_bare_login_is_the_device_flow_named_after_this_machine() {
         assert_eq!(
             parse_login_args(&login_args(&["http://relay.test"]), "dev-box").expect("device"),
-            LoginCommand::Device { url: "http://relay.test".into(), name: "dev-box".into() }
+            LoginCommand::Device {
+                url: "http://relay.test".into(),
+                name: "dev-box".into()
+            }
         );
-        let named = LoginArgs { name: Some("Yihao".into()), ..login_args(&["http://relay.test"]) };
+        let named = LoginArgs {
+            name: Some("Yihao".into()),
+            ..login_args(&["http://relay.test"])
+        };
         assert_eq!(
             parse_login_args(&named, "dev-box").expect("named"),
-            LoginCommand::Device { url: "http://relay.test".into(), name: "Yihao".into() }
+            LoginCommand::Device {
+                url: "http://relay.test".into(),
+                name: "Yihao".into()
+            }
         );
     }
 
     /// `cli.test.ts`: "parses login --key as a machine enrollment".
     #[test]
     fn a_key_login_is_a_machine_enrollment_named_after_this_machine() {
-        let args = LoginArgs { key: Some("K1".into()), ..login_args(&["http://relay.test"]) };
+        let args = LoginArgs {
+            key: Some("K1".into()),
+            ..login_args(&["http://relay.test"])
+        };
         assert_eq!(
             parse_login_args(&args, "dev-box").expect("key"),
             LoginCommand::Key {
@@ -349,20 +389,37 @@ mod tests {
                 machine_only: false,
             }
         );
-        let headless = LoginArgs { machine_only: true, ..args };
+        let headless = LoginArgs {
+            machine_only: true,
+            ..args
+        };
         assert!(matches!(
             parse_login_args(&headless, "dev-box").expect("machine-only"),
-            LoginCommand::Key { machine_only: true, .. }
+            LoginCommand::Key {
+                machine_only: true,
+                ..
+            }
         ));
     }
 
     #[test]
     fn a_key_login_with_no_relay_or_a_stray_positional_gets_its_own_usage_line() {
-        let no_url = LoginArgs { key: Some("K1".into()), ..login_args(&[]) };
-        assert_eq!(parse_login_args(&no_url, "dev-box").expect_err("no url"), KEY_USAGE);
-        let with_code =
-            LoginArgs { key: Some("K1".into()), ..login_args(&["http://relay.test", "CODE"]) };
-        assert_eq!(parse_login_args(&with_code, "dev-box").expect_err("code"), KEY_USAGE);
+        let no_url = LoginArgs {
+            key: Some("K1".into()),
+            ..login_args(&[])
+        };
+        assert_eq!(
+            parse_login_args(&no_url, "dev-box").expect_err("no url"),
+            KEY_USAGE
+        );
+        let with_code = LoginArgs {
+            key: Some("K1".into()),
+            ..login_args(&["http://relay.test", "CODE"])
+        };
+        assert_eq!(
+            parse_login_args(&with_code, "dev-box").expect_err("code"),
+            KEY_USAGE
+        );
         assert_eq!(
             KEY_USAGE,
             "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]"
@@ -373,7 +430,10 @@ mod tests {
     /// key — and saying so is better than accepting it and doing nothing.
     #[test]
     fn machine_only_without_a_key_is_refused_by_name() {
-        let args = LoginArgs { machine_only: true, ..login_args(&["http://relay.test"]) };
+        let args = LoginArgs {
+            machine_only: true,
+            ..login_args(&["http://relay.test"])
+        };
         assert_eq!(
             parse_login_args(&args, "dev-box").expect_err("machine-only"),
             "--machine-only only applies to `cadre login <relay-url> --key <auth-key>`"
@@ -382,9 +442,15 @@ mod tests {
 
     #[test]
     fn a_login_with_no_relay_url_gets_the_device_usage_line() {
-        assert_eq!(parse_login_args(&login_args(&[]), "dev-box").expect_err("bare"), DEVICE_USAGE);
+        assert_eq!(
+            parse_login_args(&login_args(&[]), "dev-box").expect_err("bare"),
+            DEVICE_USAGE
+        );
         // The falsy test: an explicitly empty positional reads as absent.
-        assert_eq!(parse_login_args(&login_args(&[""]), "dev-box").expect_err("empty"), DEVICE_USAGE);
+        assert_eq!(
+            parse_login_args(&login_args(&[""]), "dev-box").expect_err("empty"),
+            DEVICE_USAGE
+        );
     }
 
     /// `cli.test.ts`: the retired `<code>` form names the two spellings that work.
@@ -440,6 +506,10 @@ mod tests {
     fn the_host_name_is_never_empty() {
         let name = hostname();
         assert!(!name.is_empty());
-        assert_eq!(name.trim(), name, "a trailing newline would end up in the relay's machine list");
+        assert_eq!(
+            name.trim(),
+            name,
+            "a trailing newline would end up in the relay's machine list"
+        );
     }
 }

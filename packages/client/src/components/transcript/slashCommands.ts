@@ -81,6 +81,8 @@ export type SlashIntent =
   /** Advertised as CADRE's, and this build has no idea what it is. See the module header. */
   | { kind: "unsupported"; name: string }
   | { kind: "needsArgument"; name: CadreCommand }
+  /** `/loop <prompt>` with no period. See the `loop` arm for why this is refused rather than sent. */
+  | { kind: "needsInterval"; name: "loop" }
   | { kind: "tooLong"; name: CadreCommand; limit: number };
 
 /** `clear` / `pause` / `resume`, as the protocol spells the states they ask for. */
@@ -173,9 +175,14 @@ export function parseSlashInput(
       */
       const [first = "", ...rest] = argument.split(/\s+/u);
       const everySeconds = intervalSeconds(first);
-      if (everySeconds === undefined) {
-        return { kind: "loop", prompt: argument, schedule: { mode: "dynamic" } };
-      }
+      /*
+        No period is refused here rather than sent as `{ mode: "dynamic" }` (#752). A self-paced loop
+        is out of the alpha: the daemon refuses it ("not supported yet", `automation_ops.rs`), because
+        nothing yet sets the delay a dynamic loop waits for. Sending it would put that refusal in the
+        transcript after the fact; saying what to type instead is the useful answer, and it costs the
+        reader nothing they had.
+      */
+      if (everySeconds === undefined) return { kind: "needsInterval", name: "loop" };
       const prompt = rest.join(" ");
       if (prompt === "") return { kind: "needsArgument", name: "loop" };
       return { kind: "loop", prompt, schedule: { mode: "interval", everySeconds } };

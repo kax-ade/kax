@@ -7,12 +7,15 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use cadre_protocol::generated::{ClientCommand, DaemonEvent, MachineNameReadCmd, MachineNameWriteCmd};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, MachineNameReadCmd, MachineNameWriteCmd,
+};
 use cadred::machine_name::{answer, MachineNameStore};
 use cadred::paths::{config_path, machine_name_version, read_machine_name, set_machine_name};
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadred-machine-name-{name}-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("cadred-machine-name-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
@@ -64,7 +67,13 @@ fn an_absent_config_advertises_no_name() {
 #[test]
 fn a_broken_or_nameless_config_advertises_no_name_rather_than_a_hostname() {
     let dir = temp_dir("broken");
-    for contents in ["{ not json", "{}", r#"{"machine":{}}"#, r#"{"machine":{"name":""}}"#, r#"{"machine":{"name":"   "}}"#] {
+    for contents in [
+        "{ not json",
+        "{}",
+        r#"{"machine":{}}"#,
+        r#"{"machine":{"name":""}}"#,
+        r#"{"machine":{"name":"   "}}"#,
+    ] {
         std::fs::write(config_path(&dir), contents).expect("write");
         assert_eq!(read_machine_name(&dir), None, "for {contents}");
     }
@@ -91,7 +100,10 @@ fn writing_a_name_leaves_every_other_section_alone() {
     let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
     let document: serde_json::Value = serde_json::from_str(&raw).expect("parse");
     assert_eq!(document["mirror"]["enabled"], serde_json::json!(false));
-    assert_eq!(document["models"]["custom"]["claude"][0], serde_json::json!("opus"));
+    assert_eq!(
+        document["models"]["custom"]["claude"][0],
+        serde_json::json!("opus")
+    );
     assert_eq!(document["machine"]["name"], serde_json::json!("build box"));
 }
 
@@ -104,7 +116,10 @@ fn clearing_a_name_removes_the_section() {
 
     let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
     let document: serde_json::Value = serde_json::from_str(&raw).expect("parse");
-    assert!(document.get("machine").is_none(), "an empty husk was left behind: {raw}");
+    assert!(
+        document.get("machine").is_none(),
+        "an empty husk was left behind: {raw}"
+    );
     assert_eq!(read_machine_name(&dir), None);
 }
 
@@ -124,7 +139,10 @@ fn an_unparseable_config_is_refused_rather_than_overwritten() {
     std::fs::write(config_path(&dir), "{ not json").expect("write");
     let err = set_machine_name(&dir, Some("build box"), None).expect_err("must refuse");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    assert_eq!(std::fs::read_to_string(config_path(&dir)).expect("read"), "{ not json");
+    assert_eq!(
+        std::fs::read_to_string(config_path(&dir)).expect("read"),
+        "{ not json"
+    );
 }
 
 // ---- the CAS token ----
@@ -134,9 +152,15 @@ fn the_version_distinguishes_no_name_from_every_name() {
     let unset = machine_name_version(None);
     assert_ne!(unset, machine_name_version(Some("")));
     assert_ne!(unset, machine_name_version(Some("build box")));
-    assert_ne!(machine_name_version(Some("a")), machine_name_version(Some("b")));
+    assert_ne!(
+        machine_name_version(Some("a")),
+        machine_name_version(Some("b"))
+    );
     // Stable: the same input is the same token, which is what makes it comparable at all.
-    assert_eq!(machine_name_version(Some("build box")), machine_name_version(Some("build box")));
+    assert_eq!(
+        machine_name_version(Some("build box")),
+        machine_name_version(Some("build box"))
+    );
 }
 
 #[test]
@@ -146,8 +170,15 @@ fn a_stale_token_refuses_a_write_that_would_change_something() {
     let stale = machine_name_version(None);
 
     let err = set_machine_name(&dir, Some("ci-01"), Some(&stale)).expect_err("must refuse");
-    assert!(cadred::paths::is_stale_model_list(&err), "wrong refusal: {err}");
-    assert_eq!(read_machine_name(&dir).as_deref(), Some("build box"), "a refused write changed the file");
+    assert!(
+        cadred::paths::is_stale_model_list(&err),
+        "wrong refusal: {err}"
+    );
+    assert_eq!(
+        read_machine_name(&dir).as_deref(),
+        Some("build box"),
+        "a refused write changed the file"
+    );
 }
 
 /// The idempotence escape: a retried frame carrying a stale token whose write is a no-op succeeds,
@@ -207,7 +238,10 @@ fn clearing_broadcasts_the_absence_rather_than_a_blank() {
     let (store, broadcast) = recording_store(&dir);
     answer(&store, true, &now, &write_cmd(Some("build box"), None)).expect("answered");
     answer(&store, true, &now, &write_cmd(None, None)).expect("answered");
-    assert_eq!(*broadcast.lock().expect("recorder"), vec![Some("build box".to_string()), None]);
+    assert_eq!(
+        *broadcast.lock().expect("recorder"),
+        vec![Some("build box".to_string()), None]
+    );
 }
 
 /// A caller who may not write is *told so*. Silence would be indistinguishable from a daemon that
@@ -221,10 +255,16 @@ fn a_write_without_the_permit_is_refused_out_loud_and_changes_nothing() {
     let DaemonEvent::SessionEvent(refusal) = event else {
         panic!("a refusal travels as a session.event error");
     };
-    assert_eq!(refusal.event.kind, cadre_protocol::generated::EventKind::Error);
+    assert_eq!(
+        refusal.event.kind,
+        cadre_protocol::generated::EventKind::Error
+    );
     assert_eq!(refusal.request_id.as_deref(), Some("r-2"));
     assert_eq!(read_machine_name(&dir), None);
-    assert!(broadcast.lock().expect("recorder").is_empty(), "a refused write announced something");
+    assert!(
+        broadcast.lock().expect("recorder").is_empty(),
+        "a refused write announced something"
+    );
 }
 
 /// A read needs no permit: the name is already on every `MachineInfo` anybody can see.
@@ -278,7 +318,11 @@ fn the_last_name_announced_is_the_one_on_disk() {
         Arc::new(move |name: Option<String>| {
             // The first writer holds the wire far longer than the second, so an unserialised pair
             // records in the opposite order to the one it wrote in.
-            let hold = if name.as_deref() == Some("alpha") { 400 } else { 20 };
+            let hold = if name.as_deref() == Some("alpha") {
+                400
+            } else {
+                20
+            };
             std::thread::sleep(std::time::Duration::from_millis(hold));
             recorder.lock().expect("recorder").push(name);
         }),
@@ -314,6 +358,9 @@ fn a_failed_write_announces_nothing() {
     let (store, broadcast) = recording_store(&dir);
 
     let event = answer(&store, true, &now, &write_cmd(Some("build box"), None)).expect("answered");
-    assert!(matches!(event, DaemonEvent::SessionEvent(_)), "a failure must be reported");
+    assert!(
+        matches!(event, DaemonEvent::SessionEvent(_)),
+        "a failure must be reported"
+    );
     assert!(broadcast.lock().expect("recorder").is_empty());
 }

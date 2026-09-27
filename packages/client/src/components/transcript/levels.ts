@@ -91,6 +91,9 @@ const ERROR_PHASES: ReadonlySet<string> = new Set(["api_error"]);
 const WARN_PHASES: ReadonlySet<string> = new Set([
   "wire_drift",
   "mcp_config_skipped",
+  // The daemon gave this session no file-system write root, because its working directory is too
+  // broad (`/`, the home directory, a system folder). A reader whose saves fail needs to know why.
+  "fs_writes_disabled",
   "rewound",
   "informational",
 ]);
@@ -319,6 +322,7 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   system_reminder: "session.transcript.log.systemReminder",
   wire_drift: "session.transcript.log.wireDrift",
   mcp_config_skipped: "session.transcript.log.mcpSkipped",
+  fs_writes_disabled: "session.transcript.log.fsWritesDisabled",
   rewound: "session.transcript.log.rewound",
   exited: "session.transcript.log.exited",
   vendor_version: "session.transcript.log.vendorVersion",

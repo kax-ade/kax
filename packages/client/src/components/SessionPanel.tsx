@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Crown, Eye, Key } from "lucide-react";
+import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
@@ -8,8 +8,6 @@ import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { transcriptIsPending } from "./transcript/pending.js";
 import {
-  appendToComposer,
-  COMPOSER_FOCUS_ATTR,
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
@@ -28,6 +26,7 @@ import { SubagentStrip } from "./SubagentStrip.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
@@ -44,11 +43,12 @@ import { TerminalView } from "./terminal/TerminalView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
 import { useController, useSessionState } from "../react/context.js";
-import { isFeatureEnabled } from "../features.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
-import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
+import { buttonVariants } from "./ui/button.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
@@ -93,6 +93,10 @@ const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex"
  *    the pane lays the take-over overlay over the composer instead, and that says it. It is here
  *    so the state has a true answer rather than falling through to "not loaded", and so `writable`
  *    is false for the reason it is false.
+ * 3.5. **The relay network is unreachable** and this conversation is on a machine only the relay
+ *    can reach. Above `occupied` because it is the more complete explanation — an occupied note
+ *    invites a take-over, and no take-over command can leave this client — and below the role
+ *    because a role is true whatever the network is doing.
  * 4. **No state at all** — no summary for this id yet. Not "ended": the pane simply has not been
  *    told anything, and saying a session is over because nothing has arrived about it is the same
  *    mistake at the other end.
@@ -104,11 +108,20 @@ function composerReason(args: {
   adoptionRefused: boolean;
   isObserver: boolean;
   vendorName: string;
+  /**
+   * The relay is unreachable **and** this session is not on the machine still reachable directly.
+   *
+   * The caller computes the conjunction, because only it knows which machine this session is on:
+   * a session on the box the reader is sitting at keeps working during an outage (the fan-out
+   * dials it over loopback), and refusing it would take away the one thing that still works.
+   */
+  relayOffline: boolean;
 }): string | undefined {
   if (args.adoptionRefused) {
     return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
   }
   if (args.isObserver) return translate("session.sessionPanel.composerObserver");
+  if (args.relayOffline) return translate("session.sessionPanel.composerRelayOffline");
   if (args.state === "occupied") return translate("session.sessionPanel.composerOccupied");
   if (args.state === "alive" || args.state === "dead") return undefined;
   return translate("session.sessionPanel.composerNotLoaded");
@@ -232,11 +245,13 @@ function TakeKeyboardConfirm({
       // time an unmount's cleanup runs - the nodes are already detached - which means the user had
       // not moved elsewhere. Same reasoning, same three cases, as `PermissionPrompt`'s.
       const active = document.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
       const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;
       if (!heldFocus) return;
       if (target?.isConnected === true) target.focus();
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent's fallback as it is at cleanup, not at mount
       else fallbackFocus.current?.focus();
     };
   }, [fallbackFocus]);
@@ -247,7 +262,7 @@ function TakeKeyboardConfirm({
       role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={bodyId}
-      className="flex items-center gap-2"
+      className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         // Stopped here so a pane-level or workbench-level Escape handler does not also act on a key
@@ -269,7 +284,7 @@ function TakeKeyboardConfirm({
       </span>
       <button
         type="button"
-        className="rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        className={buttonVariants({ variant: "default", size: "xs" })}
         disabled={sent}
         onClick={onConfirm}
       >
@@ -278,13 +293,18 @@ function TakeKeyboardConfirm({
       <button
         ref={leaveButton}
         type="button"
-        className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+        className={buttonVariants({ variant: "secondary", size: "xs" })}
         onClick={onCancel}
       >
         {t("session.sessionPanel.takeKeyboardCancel")}
       </button>
     </span>
   );
+}
+
+/** The workbench problem a failed older-history page raises (#750), one per session. */
+export function olderHistoryFailed(session: string): string {
+  return `Older messages of "${session}" could not be loaded`;
 }
 
 /**
@@ -297,6 +317,7 @@ export function SessionPanel({
   kind = "chat",
   onOpenView,
   headerSlot,
+  onClose,
 }: {
   sessionId: string;
   kind?: SessionViewKind;
@@ -315,6 +336,12 @@ export function SessionPanel({
    * means the header renders where it always did. See `titleBarSlot` in `workbench/panes.tsx`.
    */
   headerSlot?: HTMLElement | undefined;
+  /**
+   * Close this chat's tab (#975), shown as the header's Close button. Only `panes.tsx` passes it,
+   * and only while the header stands in for a hidden tab (buddy mode): a visible tab has its own
+   * close, a subagent's pane has its own tab, and a panel outside a workbench has nothing to close.
+   */
+  onClose?: (() => void) | undefined;
 }) {
   const t = useT();
   const controller = useController();
@@ -399,24 +426,43 @@ export function SessionPanel({
    * write would only be a re-render per scroll.
    */
   const fetchingOlder = useRef(false);
-  const loadOlder = useCallback(() => {
+  /**
+   * Set when a page failed, and cleared by the card's Retry (or a remount). While set, reaching the
+   * top does not ask again: the transcript fires `onReachedStart` on every scroll event, and a
+   * failure that is immediate -- no connection, no machine -- would otherwise re-raise the card and
+   * log a line many times a second, making Dismiss useless.
+   */
+  const olderFailed = useRef(false);
+  const sessionName = useSessionState((s) => s.sessions.get(sessionId)?.name);
+  const loadOlder = useCallback((fromRetry = false) => {
     if (fetchingOlder.current) return;
+    if (olderFailed.current && !fromRetry) return;
     fetchingOlder.current = true;
+    olderFailed.current = false;
+    const what = olderHistoryFailed(sessionName || sessionId);
     void controller
       .loadOlderHistory(sessionId)
       /*
-        Swallowed rather than surfaced, and deliberately so for now: the failures reachable here are
-        a daemon that predates `session.history` (which answers nothing, so this is a timeout) and a
-        machine that cannot find the transcript. Neither is something the reader asked for -- they
-        scrolled -- and a banner on a scroll is worse than a scrollback that simply stops where it
-        used to. The seam marker that will say so properly is Track C's, which needs the same one
-        for a tail-first archive read.
+        Said, not swallowed (#750). The failures reachable here are a daemon that predates
+        `session.history` (which answers nothing, so this is a timeout), a machine that cannot find
+        the transcript, and no connection at all; either way the scrollback stops, and without a
+        reason that reads as the conversation having no more history. The card names this session
+        and belongs to it alone, so another panel's success cannot take it down.
       */
-      .catch(() => {})
+      .then(
+        () => { clearWorkbenchProblem(what); },
+        (error: unknown) => {
+          olderFailed.current = true;
+          reportWorkbenchProblem(what, error, { retry: () => { loadOlderRef.current(true); } });
+        },
+      )
       .finally(() => {
         fetchingOlder.current = false;
       });
-  }, [controller, sessionId]);
+  }, [controller, sessionId, sessionName]);
+  /** The retry's handle on the current `loadOlder`, which changes with the session. */
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
@@ -425,6 +471,8 @@ export function SessionPanel({
    */
   const occupied = useSessionState((s) => s.sessions.get(sessionId)?.state === "occupied");
   const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
+  /** The turn-lock row is an experiment, off out of the box. See {@link SessionState.turnLockExperiment}. */
+  const turnLockExperiment = useSessionState((s) => s.turnLockExperiment);
   /**
    * A **subagent's** transcript - the agent's own child, adopted by discovery and linked to the
    * session that started it (`docs/superpowers/specs/2026-09-03-native-subagents-design.md`).
@@ -545,6 +593,22 @@ export function SessionPanel({
   // what this pane will let me do rather than what it prints about anybody else.
   const isObserver =
     (viewers.find((v) => v.userId === userId)?.role ?? "collaborator") === "observer";
+  /**
+   * Whether the relay is down **and this conversation is out of reach because of it**.
+   *
+   * The second half is the point. During an outage the fan-out still dials the box the reader is
+   * sitting at, over loopback, so a session on *that* machine is as live as ever — refusing it
+   * would take away the one thing still working, on the surface where the reader would most notice.
+   *
+   * Compared case-insensitively, exactly as `typedHere` above compares the same two values: machine
+   * ids are folded when they become `cadre://` authorities, so a case difference would make the
+   * relay look down for one row and up for its neighbour.
+   */
+  const relayOffline = useRelayOffline();
+  const boundLocalMachineId = useSessionState(selectBoundLocalMachineId);
+  const reachableLocally =
+    boundLocalMachineId !== undefined
+    && session?.machineId.toLowerCase() === boundLocalMachineId.toLowerCase();
   /**
    * Whether to offer the stop at all — the same three refusals `ops.rs::interrupt` makes, asked
    * before the command is sent rather than after. An observer is read-only, an occupied session
@@ -860,6 +924,7 @@ export function SessionPanel({
     adoptionRefused,
     isObserver,
     vendorName,
+    relayOffline: relayOffline && !reachableLocally,
   });
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
@@ -961,6 +1026,7 @@ export function SessionPanel({
    * declined. A view that waited for the round trip would look frozen for the second or two a
    * restart takes.
    */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilt each render, so `submit`'s useCallback below is too; a handler, so that costs nothing observable
   const openView = (next: SessionViewKind): void => {
     // `kind !== "terminal"` is what stops a second restart. The pane switches to the terminal view
     // at once while the rebind is still in flight, so for the second or two the restart takes the
@@ -1156,6 +1222,9 @@ export function SessionPanel({
         case "needsArgument":
           setComposerProblem(t("session.commands.needsArgument", { name: intent.name }));
           return;
+        case "needsInterval":
+          setComposerProblem(t("session.commands.needsInterval", { name: intent.name }));
+          return;
         case "tooLong":
           setComposerProblem(t("session.commands.tooLong", { limit: intent.limit }));
           return;
@@ -1260,7 +1329,7 @@ export function SessionPanel({
    * `headerSlot` is only honoured while there is a header to place: a session that has not loaded
    * yet renders nothing in either position rather than an empty strip.
    */
-  const header = session ? <SessionHeader session={session} /> : null;
+  const header = session ? <SessionHeader session={session} onClose={onClose} /> : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
   /**
@@ -1273,7 +1342,7 @@ export function SessionPanel({
    * sentence explaining why there is nothing to switch to.
    */
   const viewBar = (onOpenView && viewKinds.length > 1) || terminalNote ? (
-    <div className="flex items-center gap-2 px-3 py-0.5 text-[10px]">
+    <div className="flex items-center gap-2 px-3 py-0.5 text-2xs">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
         the tab title does not. It appears when there is somewhere to go.
@@ -1319,7 +1388,7 @@ export function SessionPanel({
                 the accessible name still matches what is on screen.
               */
               aria-describedby={noteId}
-              className="shrink-0 rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "shrink-0")}
               disabled={takeoverSent}
               onClick={() => { setSentCommand("takeover"); controller.takeover(sessionId); }}
             >
@@ -1529,7 +1598,7 @@ export function SessionPanel({
             {t("session.sessionPanel.granularityNote")}
           </span>
           {onOpenView ? (
-            <button type="button" className="underline hover:text-foreground" onClick={() => openView("terminal")}>
+            <button type="button" className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`} onClick={() => openView("terminal")}>
               {t("session.sessionPanel.openTerminal")}
             </button>
           ) : null}
@@ -1546,13 +1615,13 @@ export function SessionPanel({
         *other people*. A change here that is not announced leaves a reader composing into a session
         somebody else now holds - so it is a status region too.
 
-        **Deferred, and gated rather than deleted** - see `features.ts` for the decision. The lock
-        itself still runs underneath: turns are stamped, `turn.acquire` still works, and the
-        transcript still says who wrote what. What is off is asking the reader to manage a lease with
-        a countdown before they type. Everything inside this branch, its confirmation strip and its
-        tests are the specification of what comes back, and they come back by flipping one name.
+        **An experiment, off by default** - Settings › Experiments › Turn lock, persisted as
+        `turnLockExperiment` (#752). The alpha ships shared-queue. The lock itself still runs
+        underneath: turns are stamped, `turn.acquire` still works, and the transcript still says who
+        wrote what. What the switch adds is asking the reader to manage a lease with a countdown
+        before they type.
       */}
-      {isFeatureEnabled("turn-lock") && !occupied && !readOnlyChild && status === "running" ? (
+      {turnLockExperiment && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -1564,7 +1633,7 @@ export function SessionPanel({
             reader was waiting for.
           */
           tabIndex={-1}
-          className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+          className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
         >
           {holder ? (
             <span>
@@ -1588,7 +1657,7 @@ export function SessionPanel({
           {iHoldIt ? (
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "h-auto min-h-7 max-w-full whitespace-normal py-1 text-left")}
               onClick={() => controller.releaseTurn(sessionId)}
             >
               {t("session.sessionPanel.release")}
@@ -1622,7 +1691,7 @@ export function SessionPanel({
             */
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "h-auto min-h-7 max-w-full whitespace-normal py-1 text-left")}
               onClick={() => setTakingLease(true)}
             >
               {t("session.sessionPanel.takeKeyboardFrom", { name: holder.name })}
@@ -1630,7 +1699,7 @@ export function SessionPanel({
           ) : (
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "h-auto min-h-7 max-w-full whitespace-normal py-1 text-left")}
               disabled={keyboardSent}
               onClick={() => { setSentCommand("keyboard"); controller.acquireTurn(sessionId); }}
             >
@@ -1685,7 +1754,7 @@ export function SessionPanel({
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
-        onReachedStart={loadOlder}
+        onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >
         {/*
@@ -1740,15 +1809,8 @@ export function SessionPanel({
                 })}
           />
         ) : null}
-        {pending?.event.kind === "permission_request" ? (
-          resolution ? (
-            <PermissionPrompt
-              requestId={requestId}
-              tool={tool}
-              onDecide={() => {}}
-              resolution={resolution}
-            />
-          ) : withdrawal ? (
+        {pending?.event.kind === "permission_request" && !resolution ? (
+          withdrawal ? (
             /*
               Ahead of the `status !== "running"` branch below, which says only "Session ended -
               decision no longer applicable". That line is right about an ended session and says
@@ -1805,17 +1867,22 @@ export function SessionPanel({
           onResume={() => controller.setLoopStatus(sessionId, "active")}
           onStop={() => controller.setLoopStatus(sessionId, "cleared")}
         />
-        {/*
-          Between the loop and the board, by the same rule: the MCP roster is a fact about the
-          session's *equipment*, set at start and rarely changing, so it moves slower than the plan
-          and faster than nothing but the loop. One line — the list is the column it opens.
-        */}
-        <McpStrip events={events} onOpen={() => void openMcpPane()} />
         <AgentBoard sessionId={sessionId} events={events} />
         {/*
-          Below the board: the plan and the Task-tool rows above are what the *model* decided; these are
-          sessions a *person* started from here, each openable beside this chat. Reads the roster, not
-          the transcript. Renders `null` inside a subagent's own pane.
+          Below the board, and **disjoint from it**: the board is the history of what this session
+          delegated, the strip is what is running right now, each row openable beside this chat.
+          They used to overlap -- a running child drew a row on both, one line above the other, and
+          each surface counted it in its own summary -- so `stripOwnsSubagentRow`/`stripOwnsShellRow`
+          in `transcript/board.ts` draw the boundary and the board filters by its negation.
+
+          Needs both inputs: the transcript says what was delegated and whether it is still running,
+          the roster supplies the child session behind the row. A running delegation the roster has
+          not adopted yet therefore stays on the *board* until discovery catches up, rather than
+          falling out of both.
+
+          Both surfaces render inside a **subagent's** pane as well, and must: a subagent of a
+          subagent is real work, and so is its background shell. Suppressing the strip there is what
+          would make the pair leaky, since everything it owns the board no longer draws.
         */}
         <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />
@@ -1845,14 +1912,23 @@ export function SessionPanel({
             {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
             <button
               type="button"
-              className="underline hover:text-foreground"
+              className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`}
               onClick={() => controller.openSession(parentSessionId)}
             >
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
             </button>
           </p>
-        ) : occupied ? (
+        ) : occupied && !(relayOffline && !reachableLocally) ? (
           /*
+            **Not while the relay is unreachable**, which is the one case the overlay must yield.
+
+            The layer's whole content is a take-over — a button that sends `session.takeover` to the
+            machine running the process. That command cannot leave this client during an outage, so
+            the overlay would be an offer nothing could accept, laid over a transcript whose real
+            explanation (the relay is down, this is what it looked like) is the one the composer's
+            own note now carries. `composerReason` ranks the two the same way and for the same
+            reason.
+
             **The composer stays, locked, and the explanation lies over it.** The block this replaced
             removed the composer and stood in its place - sentence, primary button, caveat - so a
             reader looking for "why can I not type" found nothing to not type into, and met the pid
@@ -1869,6 +1945,7 @@ export function SessionPanel({
           */
           <div className="relative">
             <TranscriptComposer
+              leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
               footer={
                 <ComposerModelPicker
                   sessionId={sessionId}
@@ -1997,6 +2074,7 @@ export function SessionPanel({
           <TranscriptComposer
             reason={composerNote}
             problem={composerProblem}
+            leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
             /*
               The model picker, on the composer's own footer row.
 
@@ -2036,15 +2114,13 @@ export function SessionPanel({
               </>
             }
             footer={
-              <>
-                <ComposerModelPicker
-                  sessionId={sessionId}
-                  writable={writable}
-                  busy={turnRunning}
-                  vendorName={vendorName}
-                  openRequest={modelPickerRequest}
-                />
-              </>
+              <ComposerModelPicker
+                sessionId={sessionId}
+                writable={writable}
+                busy={turnRunning}
+                vendorName={vendorName}
+                openRequest={modelPickerRequest}
+              />
             }
           />
           </>

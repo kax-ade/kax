@@ -46,7 +46,9 @@
 //! 5. **The whole command path works end to end** — a stored profile, the owner permit, the
 //!    daemon's own HTTP transport with its platform trust policy — and still writes nothing.
 
-use cadre_protocol::generated::{ClientCommand, DaemonEvent, ProviderAuthMode, ProviderProfileInput, Vendor};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, ProviderAuthMode, ProviderProfileInput, Vendor,
+};
 use cadred::providers::ProvidersStore;
 
 /// The endpoint and credential under test, or `None` with a printed reason.
@@ -56,7 +58,9 @@ fn credentials() -> Option<(String, String)> {
         return None;
     };
     let Ok(token) = std::env::var("ANTHROPIC_AUTH_TOKEN").map(|t| t.trim().to_string()) else {
-        println!("SKIPPED: ANTHROPIC_AUTH_TOKEN is not set, so there is no credential to ask with.");
+        println!(
+            "SKIPPED: ANTHROPIC_AUTH_TOKEN is not set, so there is no credential to ask with."
+        );
         return None;
     };
     if base_url.is_empty() || token.is_empty() {
@@ -83,7 +87,10 @@ impl Drop for Scratch {
 
 /// A state directory holding one claude profile pointed at `base_url` with `token`.
 fn store_with(name: &str, base_url: &str, token: &str) -> (Scratch, ProvidersStore) {
-    let root = std::env::temp_dir().join(format!("cadred-live-discovery-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "cadred-live-discovery-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("a state directory");
     let store = ProvidersStore::new(&root);
@@ -127,7 +134,9 @@ fn now() -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "reaches a real third-party endpoint with a real credential"]
 async fn a_real_endpoint_answers_with_the_ids_it_serves_and_nothing_is_written() {
-    let Some((base_url, token)) = credentials() else { return };
+    let Some((base_url, token)) = credentials() else {
+        return;
+    };
     let (_root, store) = store_with("ok", &base_url, &token);
     let before = store.version(Vendor::Claude);
 
@@ -150,14 +159,24 @@ async fn a_real_endpoint_answers_with_the_ids_it_serves_and_nothing_is_written()
     println!("reported: {} ids", found.reported);
     println!("ids: {:?}", found.model_ids);
 
-    assert!(!found.model_ids.is_empty(), "a live endpoint named no model ids");
+    assert!(
+        !found.model_ids.is_empty(),
+        "a live endpoint named no model ids"
+    );
     assert!(found.endpoint.ends_with("/models"), "{}", found.endpoint);
-    assert!(!found.endpoint.contains(&token), "the endpoint carried the credential");
+    assert!(
+        !found.endpoint.contains(&token),
+        "the endpoint carried the credential"
+    );
     assert_eq!(found.profile_id, "live");
 
     // **Discovery writes nothing.** The digest is what a concurrent write would move, so comparing
     // it is the same check #419's compare-and-swap makes.
-    assert_eq!(store.version(Vendor::Claude), before, "a discovery wrote to providers.json");
+    assert_eq!(
+        store.version(Vendor::Claude),
+        before,
+        "a discovery wrote to providers.json"
+    );
 }
 
 /// **A wrong credential is reported as wrong auth, not as an endpoint with no models.**
@@ -167,7 +186,9 @@ async fn a_real_endpoint_answers_with_the_ids_it_serves_and_nothing_is_written()
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "reaches a real third-party endpoint"]
 async fn a_wrong_credential_is_wrong_auth_rather_than_an_empty_list() {
-    let Some((base_url, _token)) = credentials() else { return };
+    let Some((base_url, _token)) = credentials() else {
+        return;
+    };
     // Not derived from the real one, so nothing here can be a prefix of it.
     let (_root, store) = store_with("bad-token", &base_url, "sk-deliberately-not-a-valid-token");
 
@@ -187,7 +208,11 @@ async fn a_wrong_credential_is_wrong_auth_rather_than_an_empty_list() {
     let message = event
         .event
         .data
-        .and_then(|data| data.get("message").and_then(serde_json::Value::as_str).map(str::to_string))
+        .and_then(|data| {
+            data.get("message")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
         .expect("a message");
     println!("refusal: {message}");
     assert!(

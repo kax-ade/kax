@@ -11,7 +11,7 @@ use std::process::Command;
 ///
 /// Both sides go through `fs::canonicalize`, which is what makes this sound on Windows rather than
 /// merely plausible: it resolves `..`, symlinks and junctions, expands 8.3 short names
-/// (`C:\Users\ADMIN\RUNNIN~1`) and normalises the `\\?\` verbatim prefix, so the two paths are
+/// (`C:\Users\you\RUNNIN~1`) and normalises the `\\?\` verbatim prefix, so the two paths are
 /// compared in one canonical form. The comparison itself is `Path::starts_with`, which matches whole
 /// components — a sibling directory named `<stateDir>-evil` is not "inside" `<stateDir>`, which a
 /// string prefix test would have accepted.
@@ -21,7 +21,9 @@ use std::process::Command;
 /// of leniency that grows holes.
 pub fn contained_path(state_dir: &Path, candidate: &Path) -> Result<PathBuf, String> {
     // Rejected before touching the filesystem, so a UNC or device path cannot even be probed.
-    if candidate.components().any(|part| matches!(part, Component::Prefix(prefix) if is_unc_or_device(prefix.as_os_str()))) {
+    if candidate.components().any(
+        |part| matches!(part, Component::Prefix(prefix) if is_unc_or_device(prefix.as_os_str())),
+    ) {
         return Err("path is not inside the CADRE state directory".into());
     }
     let root = state_dir
@@ -67,7 +69,11 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         // xdg-open on a *file* launches the file's default application, which is not "reveal" and,
         // for an arbitrary state-dir file, is not something the app should be doing. Open the
         // containing directory instead.
-        let target = if is_dir { path } else { path.parent().unwrap_or(path) };
+        let target = if is_dir {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
         let mut command = Command::new("xdg-open");
         command.arg(target);
         command
@@ -92,7 +98,10 @@ mod tests {
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let dir = std::env::temp_dir().join(format!("cadre-reveal-{tag}-{nanos}"));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -146,7 +155,15 @@ mod tests {
         fs::write(&outside, "no").unwrap();
 
         assert!(contained_path(&state_dir, &state_dir.join("..").join("outside.txt")).is_err());
-        assert!(contained_path(&state_dir, &state_dir.join("logs").join("..").join("..").join("outside.txt")).is_err());
+        assert!(contained_path(
+            &state_dir,
+            &state_dir
+                .join("logs")
+                .join("..")
+                .join("..")
+                .join("outside.txt")
+        )
+        .is_err());
     }
 
     #[test]
@@ -200,7 +217,10 @@ mod tests {
         let file = state_dir.join("daemon.lock");
         std::fs::write(&file, "{}").unwrap();
         let verbatim = file.canonicalize().unwrap();
-        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"), "canonicalize changed shape");
+        assert!(
+            verbatim.to_string_lossy().starts_with(r"\\?\"),
+            "canonicalize changed shape"
+        );
         assert!(contained_path(&state_dir, &verbatim).is_ok());
     }
 
@@ -217,6 +237,13 @@ mod tests {
         let secret = outside.join("secret.txt");
         std::fs::write(&secret, "no").unwrap();
         assert!(contained_path(&state_dir, &secret).is_err());
-        assert!(contained_path(&state_dir, &state_dir.join("..").join("another long directory").join("secret.txt")).is_err());
+        assert!(contained_path(
+            &state_dir,
+            &state_dir
+                .join("..")
+                .join("another long directory")
+                .join("secret.txt")
+        )
+        .is_err());
     }
 }

@@ -38,10 +38,19 @@ const IPC_HELPER = resolve(PLUGINS_ROOT, "frame-runtime/service-ipc.mjs");
 const IPC_HELPER_NAME = "cadre-ipc.mjs";
 
 /**
+ * The screenshot capture both Gear Zero services import as `../gear-zero-shared/capture.mjs`. It is
+ * source shared across two packages, so each package carries its own copy at `<package>/gear-zero-
+ * shared/`, where that relative import lands from `service/service.mjs` -- inside the package, so
+ * neither resolves outside itself the way a sibling directory in `plugin-bundles/` would.
+ */
+const GEAR_ZERO_SHARED = { dir: "gear-zero-shared", files: ["capture.mjs", "capture-page.mjs"] };
+
+/**
  * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
  * are paths relative to `service/` whose absence means the package would not run on the target --
  * checked after the install rather than trusted to it. `files` must not name `cadre-ipc.mjs`: the
- * build writes the real helper there, not the checkout's shim.
+ * build writes the real helper there, not the checkout's shim. `shared` is a sibling source
+ * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
   "cadre.asset-studio": {
@@ -49,15 +58,27 @@ const SERVICES = {
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
+  "cadre.gear-zero-help": {
+    files: ["service.mjs"],
+    shared: GEAR_ZERO_SHARED,
+    // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
+    required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
+  },
   "cadre.gear-zero-sync": {
     files: ["service.mjs"],
+    shared: GEAR_ZERO_SHARED,
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
-    required: () => [join("node_modules", "playwright-core", "package.json")],
+    required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
   },
   "cadre.ui-studio": {
     files: ["service.mjs"],
-    // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
-    required: () => [join("node_modules", "ui-studio", "godot", "worker.gd"), join("node_modules", "pngjs", "package.json")],
+    // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot and the script
+    // it runs for a runtime capture.
+    required: () => [
+      join("node_modules", "ui-studio", "godot", "worker.gd"),
+      join("node_modules", "ui-studio", "godot", "capture.gd"),
+      join("node_modules", "pngjs", "package.json"),
+    ],
   },
 };
 
@@ -180,6 +201,12 @@ function buildService(dir, dist, manifest, triple) {
   for (const file of table.files) {
     mkdirSync(dirname(join(out, file)), { recursive: true });
     cpSync(join(dir, file), join(out, file));
+  }
+  if (table.shared !== undefined) {
+    for (const file of table.shared.files) {
+      mkdirSync(join(dist, table.shared.dir), { recursive: true });
+      cpSync(join(PLUGINS_ROOT, table.shared.dir, file), join(dist, table.shared.dir, file));
+    }
   }
   if (!existsSync(IPC_HELPER)) throw new Error(`the shared service IPC helper is missing at ${IPC_HELPER}`);
   cpSync(IPC_HELPER, join(out, IPC_HELPER_NAME));

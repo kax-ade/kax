@@ -131,14 +131,20 @@ pub struct MachineNameStore {
 
 impl std::fmt::Debug for MachineNameStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MachineNameStore").field("state_dir", &self.state_dir).finish_non_exhaustive()
+        f.debug_struct("MachineNameStore")
+            .field("state_dir", &self.state_dir)
+            .finish_non_exhaustive()
     }
 }
 
 impl MachineNameStore {
     #[must_use]
     pub fn new(state_dir: &Path, broadcast: NameBroadcast) -> Self {
-        Self { state_dir: state_dir.to_path_buf(), broadcast, announcing: std::sync::Mutex::new(()) }
+        Self {
+            state_dir: state_dir.to_path_buf(),
+            broadcast,
+            announcing: std::sync::Mutex::new(()),
+        }
     }
 
     /// The configured name, or `None` when this machine advertises none.
@@ -162,7 +168,10 @@ impl MachineNameStore {
         // `unwrap_or_else` on the poison rather than a propagate, matching `lock_config_writes`: the
         // guarded region holds no invariant across a panic, and refusing every later write because
         // one panicked would be the worse outcome.
-        let _ordered = self.announcing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ordered = self
+            .announcing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::paths::set_machine_name(&self.state_dir, name, expected)?;
         // Re-read rather than echo the argument: the file is what the uplinks must agree with, and
         // it is also what normalises a blank to `None`.

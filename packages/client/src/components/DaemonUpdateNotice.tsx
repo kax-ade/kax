@@ -3,6 +3,7 @@ import { useLocalDaemonControls } from "../daemon/context.js";
 import { daemonVersionSkew, restartCost } from "../daemon/status.js";
 import { useT } from "../i18n/index.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
+import { Button } from "./ui/button.js";
 
 /**
  * "This app has installed a newer `cadre`; the daemon is still running the old one."
@@ -79,10 +80,10 @@ export function DaemonUpdateNotice({
                 ? t("connection.daemonUpdate.confirmNone")
                 : t("connection.daemonUpdate.confirmSessions", { count: cost.count })}
           </p>
-          <div className="mt-2 flex gap-2">
-            <button
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
               type="button"
-              className="rounded bg-warn px-2 py-0.5 text-[11px] text-background hover:bg-warn/80"
+              size="xs" variant="destructive"
               aria-busy={daemon.busy === "restart"}
               disabled={daemon.busy !== null}
               onClick={restart}
@@ -90,21 +91,21 @@ export function DaemonUpdateNotice({
               {daemon.busy === "restart"
                 ? t("connection.daemonUpdate.restarting")
                 : t("connection.daemonUpdate.confirmRestart")}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+              size="xs" variant="ghost"
               onClick={() => setConfirming(false)}
             >
               {t("connection.daemonUpdate.cancel")}
-            </button>
+            </Button>
           </div>
         </>
       ) : (
-        <div className="mt-2 flex gap-2">
-          <button
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button
             type="button"
-            className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
+            size="xs" variant="outline"
             aria-busy={daemon.busy === "restart"}
             disabled={daemon.busy !== null}
             // Unconditional. A reported zero is up to one poll interval old, so it is not evidence
@@ -114,14 +115,14 @@ export function DaemonUpdateNotice({
             {daemon.busy === "restart"
               ? t("connection.daemonUpdate.restarting")
               : t("connection.daemonUpdate.restart")}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+            size="xs" variant="ghost"
             onClick={() => setDismissedBoot(boot)}
           >
             {t("connection.daemonUpdate.dismiss")}
-          </button>
+          </Button>
         </div>
       )}
     </div>

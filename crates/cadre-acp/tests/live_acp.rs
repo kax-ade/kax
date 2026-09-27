@@ -56,7 +56,10 @@ fn executable() -> Option<String> {
     // A `lookup_failure` means the walk found nothing spawnable and `command` is the bare-name last
     // resort. Treating that as "found" would make the skip below unreachable and the test fail with
     // a spawn error instead of saying what is missing.
-    resolved.lookup_failure.is_none().then_some(resolved.command)
+    resolved
+        .lookup_failure
+        .is_none()
+        .then_some(resolved.command)
 }
 
 /// Skips when the agent is absent, unless the machine says it should be there.
@@ -157,7 +160,12 @@ async fn live_handshake_and_session() {
         kind == EventKind::Status && data.get("phase") == Some(&Value::String("mode".into()))
     })
     .await;
-    assert_eq!(ended, Ended::Matched, "no mode snapshot arrived; the log was:\n{}", render(&seen));
+    assert_eq!(
+        ended,
+        Ended::Matched,
+        "no mode snapshot arrived; the log was:\n{}",
+        render(&seen)
+    );
 
     let (_, snapshot) = seen
         .iter()
@@ -165,19 +173,31 @@ async fn live_handshake_and_session() {
             *kind == EventKind::Status && data.get("phase") == Some(&Value::String("mode".into()))
         })
         .expect("just asserted present");
-    let current = snapshot["currentModeId"].as_str().expect("an agent in some mode");
+    let current = snapshot["currentModeId"]
+        .as_str()
+        .expect("an agent in some mode");
     let offered = snapshot["availableModes"].as_array().expect("a menu");
-    assert!(!offered.is_empty(), "an agent that sent `modes` sent at least one: {snapshot}");
     assert!(
-        offered.iter().any(|mode| mode["id"] == Value::String(current.to_owned())),
+        !offered.is_empty(),
+        "an agent that sent `modes` sent at least one: {snapshot}"
+    );
+    assert!(
+        offered
+            .iter()
+            .any(|mode| mode["id"] == Value::String(current.to_owned())),
         "the current mode is not on the menu: {snapshot}"
     );
     eprintln!("modes: current={current}, offered={}", offered.len());
 
     // The agent's own session id, which the daemon claims for discovery dedup. Only a live
     // `session/new` can produce one.
-    let vendor_id = session.vendor_session_id().expect("session/new returned an id");
-    assert!(!vendor_id.is_empty(), "an empty vendor session id is not an id");
+    let vendor_id = session
+        .vendor_session_id()
+        .expect("session/new returned an id");
+    assert!(
+        !vendor_id.is_empty(),
+        "an empty vendor session id is not an id"
+    );
     eprintln!("vendor session id: {vendor_id}");
 
     // No `error` event may have arrived: `initialize` is where a version refusal would land, and
@@ -227,7 +247,10 @@ async fn live_unauthenticated_prompt_is_actionable() {
     .await;
     assert_eq!(ready, Ended::Matched, "the handshake did not complete");
 
-    session.send("Reply with the single word: ok").await.expect("send");
+    session
+        .send("Reply with the single word: ok")
+        .await
+        .expect("send");
     let (seen, settled) = collect_until(&mut events, Duration::from_secs(120), |kind, _| {
         matches!(kind, EventKind::Error | EventKind::AssistantText)
     })
@@ -246,11 +269,19 @@ async fn live_unauthenticated_prompt_is_actionable() {
         return;
     }
 
-    let message = data["message"].as_str().expect("an error carries a message");
+    let message = data["message"]
+        .as_str()
+        .expect("an error carries a message");
     eprintln!("--- the sentence a first-run user sees ---\n{message}\n---");
     // The defect, asserted directly: the envelope must not survive into the transcript.
-    assert!(!message.contains('{'), "a JSON envelope reached the user: {message}");
-    assert!(!message.contains('\\'), "an escaped envelope reached the user: {message}");
+    assert!(
+        !message.contains('{'),
+        "a JSON envelope reached the user: {message}"
+    );
+    assert!(
+        !message.contains('\\'),
+        "an escaped envelope reached the user: {message}"
+    );
     assert!(
         !message.contains("spawned_at"),
         "the SDK's task wrapper put a CADRE source location in the transcript: {message}"
@@ -282,7 +313,10 @@ async fn live_unauthenticated_prompt_is_actionable() {
     // first failed turn ended the session, and on an unauthenticated machine that is the *only*
     // turn there is. Asserted by sending another one and getting another answer, which a dead
     // driver cannot give.
-    session.send("Reply with the single word: ok").await.expect("a dead session refuses this");
+    session
+        .send("Reply with the single word: ok")
+        .await
+        .expect("a dead session refuses this");
     let (again, answered) = collect_until(&mut events, Duration::from_secs(120), |kind, _| {
         matches!(kind, EventKind::Error | EventKind::AssistantText)
     })

@@ -33,9 +33,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/altcha"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
 )
 
 // Defaults. The audience names and their env var names are the relay's
@@ -93,6 +94,9 @@ const (
 	EnvRefreshTokenTTL = "CADRE_API_REFRESH_TOKEN_TTL"
 	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
 	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
+	// EnvRequireKeyProof turns on #871's mandatory proof of possession for device keys. See the
+	// field.
+	EnvRequireKeyProof = "CADRE_API_REQUIRE_KEY_PROOF"
 
 	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
 	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
@@ -113,6 +117,10 @@ const (
 	// EnvWebBaseURL is the origin a verification link points at. The relay reads the same name.
 	EnvWebBaseURL = "WEB_BASE_URL"
 
+	// EnvDeployment says who can reach this deployment's registration route: "private" (the
+	// default -- a team or a LAN) or "public" (strangers). See DeploymentPublic.
+	EnvDeployment = "CADRE_API_DEPLOYMENT"
+
 	// The rate limiter (internal/ratelimit). Prefixed, unlike TRUST_PROXY below, because the
 	// *policy* is per service: during a cutover the two are serving different route sets, and a
 	// limit that fits one need not fit the other. The relay has no equivalent variables at all --
@@ -124,6 +132,10 @@ const (
 	// for why it exists and how the number was chosen.
 	EnvCredentialRateLimitMax    = "CADRE_API_AUTH_RATE_LIMIT_MAX"
 	EnvCredentialRateLimitWindow = "CADRE_API_AUTH_RATE_LIMIT_WINDOW"
+
+	// EnvMaxMachinesPerAccount is the soft quota on machines one account may own (#747). A
+	// positive integer; unset takes server.DefaultMaxMachinesPerAccount's value.
+	EnvMaxMachinesPerAccount = "CADRE_API_MAX_MACHINES_PER_ACCOUNT"
 
 	// EnvTrustProxy is the relay's own `TRUST_PROXY`, **unprefixed on purpose** where the two
 	// policy knobs above are prefixed.
@@ -232,18 +244,17 @@ type Config struct {
 	// have no way to express it. The default is the relay's, so a deployment that configures
 	// neither gets one behaviour.
 	RefreshTokenTTL time.Duration
-	// RequireEmailVerification mirrors the relay's `REQUIRE_EMAIL_VERIFICATION`.
-	//
-	// `cadre-api` cannot *perform* verification: it has no `EmailVerification` write and no mail
-	// transport. So this flag does not enable a feature -- it disables a route. With it true,
-	// `POST /auth/register` is not served here at all and answers the same 501 as any unserved
-	// write, which keeps the relay's rule ("an account starts unverified and cannot log in until
-	// it confirms") from being silently dropped by a routing change.
-	//
-	// The alternative was to refuse to boot. Rejected: this process also serves the recovery
-	// routes and the JWKS, and taking those down to object to a register route it is not
-	// necessarily even routed is a larger outage than the thing it is objecting to.
+	// RequireEmailVerification mirrors the relay's `REQUIRE_EMAIL_VERIFICATION`. With it true, a
+	// new account starts unverified, a verification link is mailed through EmailTransport, and
+	// login is refused until the link is followed.
 	RequireEmailVerification bool
+	// RequireKeyProof refuses a device key bound without proof that the caller holds it (#871).
+	// Off by default because clients released before #871 send no proof; see
+	// server.AccountRoutes.RequireKeyProof.
+	RequireKeyProof bool
+	// Deployment is DeploymentPrivate or DeploymentPublic. Public changes no behaviour of its
+	// own; it only makes Load refuse a configuration that leaves open registration unguarded.
+	Deployment string
 	// AltchaHMACKey signs the proof-of-work challenges that `GET /auth/altcha/challenge`
 	// issues and `POST /auth/register` verifies.
 	//
@@ -307,6 +318,9 @@ type Config struct {
 	// credential routes, checked before RateLimit. Defaults to 10/minute; the argument for that
 	// number is on ratelimit.DefaultCredentialMax.
 	CredentialRateLimit ratelimit.Policy
+	// MaxMachinesPerAccount is the enrolment quota (#747). Zero means "the default", which the
+	// route resolves; a stated value is always positive.
+	MaxMachinesPerAccount int
 	// TrustProxy decides whether `X-Forwarded-For` names the rate-limit bucket. **Defaults to
 	// trusting nothing**, which is the relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
@@ -482,8 +496,22 @@ func Load(env Env) (*Config, error) {
 			requireEmailVerification = false
 		default:
 			fail(`%s=%q must be "true" or "false" (the relay parses REQUIRE_EMAIL_VERIFICATION `+
-				`the same way). True means cadre-api does not serve POST /auth/register at all, `+
-				`because it cannot send verification mail`, EnvRequireEmailVerification, raw)
+				`the same way). True means a new account cannot log in until it follows the `+
+				`verification link it is mailed`, EnvRequireEmailVerification, raw)
+		}
+	}
+
+	requireKeyProof := false
+	if raw := read(EnvRequireKeyProof); raw != "" {
+		switch strings.ToLower(raw) {
+		case "true":
+			requireKeyProof = true
+		case "false":
+			requireKeyProof = false
+		default:
+			fail(`%s=%q must be "true" or "false". True refuses to register a device key without `+
+				`proof that the caller holds it, which clients released before #871 do not send`,
+				EnvRequireKeyProof, raw)
 		}
 	}
 
@@ -561,7 +589,7 @@ func Load(env Env) (*Config, error) {
 			fail("%s=%q %v", EnvWebBaseURL, webBaseURL, err)
 		} else {
 			// Trailing slashes trimmed, as the relay does: the route appends
-			// "/auth/verify?token=", and "https://host//auth/verify" is a link that 404s.
+			// "/verify?token=", and "https://host//verify" is a link that 404s.
 			webBaseURL = strings.TrimRight(webBaseURL, "/")
 		}
 	}
@@ -658,9 +686,63 @@ func Load(env Env) (*Config, error) {
 	}
 	redisPrefix := read(EnvRedisPrefix)
 
+	// --- placeholder and weak secrets (#748) ---------------------------------------------
+	//
+	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
+	// unedited copy used to run on them without a word. cadre-relay applies the same rules to
+	// the same variables, so the two binaries cannot disagree about whether a value is usable.
+	// internal/secrets says what counts as weak, why loopback DSNs are exempt, and why no
+	// message quotes a value. The ALTCHA key keeps its own length check above and gets the
+	// placeholder half below. SMTP_URL's password is the provider's to choose, so only a
+	// placeholder is refused there.
+	for _, problem := range []string{
+		secrets.CheckPostgresPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
+		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
+		smtpPasswordProblem(smtpURL),
+	} {
+		if problem != "" {
+			fail("%s", problem)
+		}
+	}
+
+	// Only past the length floor, which the ALTCHA block above already reports on its own.
+	if len(altchaHMACKeyRaw) >= minAltchaKeyLen {
+		if problem := secrets.Check(EnvAltchaHMACKey, altchaHMACKeyRaw, minAltchaKeyLen); problem != "" {
+			fail("%s", problem)
+		}
+	}
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
+
+	// --- soft quotas (#747) -----------------------------------------------------------------
+	//
+	// No "unlimited" spelling, for ratelimit.ParsePolicy's reason: a quota that can be switched
+	// off by a digit is one that gets switched off during an incident and stays that way.
+	var maxMachinesPerAccount int
+	if raw := read(EnvMaxMachinesPerAccount); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			fail("%s=%q is not a positive number of machines", EnvMaxMachinesPerAccount, raw)
+		} else {
+			maxMachinesPerAccount = parsed
+		}
+	}
+
+	// --- public deployment (#747) ------------------------------------------------------------
+	//
+	// Checked last, so it reads the values every rule above has already parsed.
+	deployment := checkDeployment(read(EnvDeployment), publicGuards{
+		altchaKeySet:             altchaHMACKeyRaw != "",
+		requireEmailVerification: requireEmailVerification,
+		emailTransportSet:        read(EnvEmailTransport) != "",
+		emailTransport:           emailTransport,
+		smtpURLSet:               smtpURL != "",
+		emailFromSet:             read(EnvEmailFrom) != "",
+		webBaseURL:               webBaseURL,
+	}, fail)
 
 	if len(problems) > 0 {
 		return nil, &Error{Problems: problems}
@@ -677,6 +759,9 @@ func Load(env Env) (*Config, error) {
 
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
+		RequireKeyProof:          requireKeyProof,
+		Deployment:               deployment,
+		MaxMachinesPerAccount:    maxMachinesPerAccount,
 		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
 		EmailTransport:           emailTransport,
@@ -690,6 +775,20 @@ func Load(env Env) (*Config, error) {
 		RedisURL:                 redisURL,
 		RedisPrefix:              redisPrefix,
 	}, nil
+}
+
+// smtpPasswordProblem refuses a placeholder password in SMTP_URL. The URL's own shape is
+// validated elsewhere; an unparseable one is reported there, not here.
+func smtpPasswordProblem(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	password, _ := parsed.User.Password()
+	return secrets.CheckPlaceholder("the password in "+EnvSMTPURL, password)
 }
 
 // mailboxShaped is the relay's `/[^@\s]@[^@\s]/`, and is as shallow as that on purpose.
@@ -722,7 +821,7 @@ func validateSMTPURL(raw string) error {
 // validateWebBaseURL is the relay's WEB_BASE_URL rule.
 //
 // The query/fragment refusal is not tidiness: the link is built by appending
-// "/auth/verify?token=...", so a base carrying either produces a URL whose token is in the wrong
+// "/verify?token=...", so a base carrying either produces a URL whose token is in the wrong
 // place -- a link that looks right in a log and does nothing when it is clicked.
 func validateWebBaseURL(raw string) error {
 	parsed, err := url.Parse(raw)
@@ -913,3 +1012,129 @@ func validateAddr(addr string) error {
 // below, restated at load so that a deployment finds out at boot rather than on the first
 // registration attempt.
 const minAltchaKeyLen = 32
+
+// The two values of EnvDeployment.
+const (
+	DeploymentPrivate = "private"
+	DeploymentPublic  = "public"
+)
+
+// publicGuards is what checkDeployment needs from the rest of Load.
+type publicGuards struct {
+	altchaKeySet             bool
+	requireEmailVerification bool
+	// emailTransportSet is whether EMAIL_TRANSPORT was stated at all. emailTransport defaults
+	// to console, so it alone cannot tell "console" from "nothing configured", and in a public
+	// deployment those are the difference between a refusal and verification being off.
+	emailTransportSet bool
+	emailTransport    string
+	// smtpURLSet and emailFromSet catch the other half of a half-configured mail server: a
+	// server named without EMAIL_TRANSPORT=smtp to use it.
+	smtpURLSet   bool
+	emailFromSet bool
+	webBaseURL   string
+}
+
+// checkDeployment resolves EnvDeployment and, for a public deployment, refuses to start unless
+// open registration is guarded (#747).
+//
+// # Why a switch rather than stricter defaults
+//
+// Registration is open by design: anyone who can reach the route can create an account. On a
+// team's own relay that is fine with nothing in front of it. On a relay strangers can reach it is
+// not, so a public deployment must carry a proof-of-work on every registration (ALTCHA). Each
+// guard is already configurable and defaults to off so a first boot on a laptop needs no mail
+// server; what the switch adds is a way to say "this one is public" that makes the absence of a
+// guard a boot failure rather than a discovery. It changes nothing by itself; it only refuses the
+// unsafe combinations.
+//
+// # Email verification: required with SMTP, off with no mail at all
+//
+// The owner's decision of 2026-09-26 ("no email verification if no smtp configured") makes the
+// mailbox check conditional on there being a mail server:
+//
+//   - EMAIL_TRANSPORT=smtp (with SMTP_URL and EMAIL_FROM, validated above): verification is
+//     required, exactly as before -- CADRE_API_REQUIRE_EMAIL_VERIFICATION must be true.
+//   - no mail configured at all (EMAIL_TRANSPORT, SMTP_URL and EMAIL_FROM all unset, and the flag
+//     unset or false): verification is off. The deployment starts, and cmd/cadre-api logs a WARN
+//     saying so on every boot.
+//   - anything in between is refused. A half-configured mail server (SMTP_URL without
+//     EMAIL_TRANSPORT=smtp, or the flag true with no transport) is almost always a typo, and
+//     reading it as "verification off" would silently drop a guard the operator meant to have.
+//   - EMAIL_TRANSPORT=console is refused, as it always was here: it prints every verification
+//     link to this process's log, so nobody could verify and anybody reading the log could.
+//
+// `WEB_BASE_URL` is required and must be https in public mode whether or not verification is on:
+// it is the public origin this deployment's links and pages are served from, and an http one sends
+// live tokens (verification, reclaim, device approval) across the network in the clear.
+func checkDeployment(raw string, guards publicGuards, fail func(string, ...any)) string {
+	switch strings.ToLower(raw) {
+	case "", DeploymentPrivate:
+		return DeploymentPrivate
+	case DeploymentPublic:
+	default:
+		fail("%s=%q must be %q or %q", EnvDeployment, raw, DeploymentPrivate, DeploymentPublic)
+		return DeploymentPrivate
+	}
+	why := fmt.Sprintf("%s=%s: registration is open to anyone who can reach it, so ", EnvDeployment, DeploymentPublic)
+	if !guards.altchaKeySet {
+		fail("%s%s is required: every registration must carry a proof of work "+
+			"(generate one with `openssl rand -hex 32`)", why, EnvAltchaHMACKey)
+	}
+
+	switch {
+	case guards.emailTransportSet && guards.emailTransport == EmailTransportSMTP:
+		// A mail server: verification is required. SMTP_URL and EMAIL_FROM were checked with the
+		// transport, so a half-configured smtp one has already been refused by name.
+		if !guards.requireEmailVerification {
+			fail("%s%s must be true: with %s=%q configured, every account must prove it "+
+				"controls its address", why, EnvRequireEmailVerification, EnvEmailTransport, EmailTransportSMTP)
+		}
+	case guards.emailTransportSet:
+		fail("%s%s must be %q (with %s and %s), or unset to run without email verification: %q "+
+			"only prints verification links to this service's log", why, EnvEmailTransport,
+			EmailTransportSMTP, EnvSMTPURL, EnvEmailFrom, guards.emailTransport)
+	case guards.smtpURLSet || guards.emailFromSet:
+		fail("%s%s and %s name a mail server but %s is not %q: set it to use the server, or unset "+
+			"both to run without email verification", why, EnvSMTPURL, EnvEmailFrom,
+			EnvEmailTransport, EmailTransportSMTP)
+	default:
+		// Nothing configured: verification is off. A true flag with no transport was already
+		// refused with the transport rule above, so requireEmailVerification is false here.
+	}
+
+	if guards.webBaseURL == "" {
+		fail("%s%s is required: it is the public https origin of this deployment's pages and links",
+			why, EnvWebBaseURL)
+	} else if !strings.HasPrefix(strings.ToLower(guards.webBaseURL), "https://") {
+		fail("%s%s must be https: it is the origin of every verification and reclaim link, and the "+
+			"link carries a live token", why, EnvWebBaseURL)
+	} else if host := placeholderHost(guards.webBaseURL); host != "" {
+		fail("%s%s names %q, a placeholder: every link this deployment sends would point there",
+			why, EnvWebBaseURL, host)
+	}
+	return DeploymentPublic
+}
+
+// placeholderHost returns the host of raw when it is one no public deployment can be serving
+// from -- a reserved example domain (RFC 2606) or loopback -- and "" otherwise. The template's own
+// `https://relay.example.com` is the case this exists for: it passes every shape check.
+func placeholderHost(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch {
+	case host == "localhost", strings.HasSuffix(host, ".localhost"),
+		host == "127.0.0.1", host == "::1",
+		strings.HasSuffix(host, ".example"), strings.HasSuffix(host, ".invalid"), strings.HasSuffix(host, ".test"):
+		return host
+	}
+	for _, reserved := range []string{"example.com", "example.net", "example.org"} {
+		if host == reserved || strings.HasSuffix(host, "."+reserved) {
+			return host
+		}
+	}
+	return ""
+}

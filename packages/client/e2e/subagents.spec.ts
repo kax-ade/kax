@@ -45,6 +45,90 @@ test.describe.serial("native subagents in buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
+  /**
+   * The child's pane reads as its parent's sibling, which is two claims about one screen.
+   *
+   * **The surface colour.** Buddy mode paints `--card` for "this is a conversation" and leaves
+   * `--background` to mean "this is a file" (`styles.css`), and the child's pane took the second one
+   * - the same `SessionPanel`, a transcript with a header over it, painted as though it were a
+   * source file. Compared against the parent's pane rather than against a literal, because the pair
+   * is the claim: whatever `--card` resolves to in this theme, both panes are on it.
+   *
+   * **The attribution of its brief.** A vendor transcript records no author for a human turn, so the
+   * pane decides one from the session (`ownsUnattributed`); a subagent is discovered, never spawned,
+   * so its brief belongs to the reader exactly as the parent's prompts do. It used to be captioned
+   * with the machine owner's name and drawn as a stranger's message, which is what a fixture
+   * marking the child `tracked: true` buys - a state the daemon never reports for a discovered
+   * session (`cadre-daemon/src/state.rs`).
+   */
+  test("a subagent's pane wears the conversation colour and owns its brief", async ({ page }) => {
+    await gotoScenario(page, "buddy-subagent-open");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`);
+    // Both panes named by session id rather than by `.first()`: a scenario that opened two children
+    // would otherwise let this pass against whichever pane came first in the document while the one
+    // the rest of the case is about stayed white.
+    const bg = (selector: string) =>
+      page.locator(selector).evaluate((el) => {
+        // The React root inside the host, which is where `SessionPanel`'s own `bg-background` sits
+        // and therefore the node whose resolved colour a reader actually sees.
+        const child = el.firstElementChild ?? el;
+        return getComputedStyle(child).backgroundColor;
+      });
+    const chat = await bg(".cadre-session-pane[data-session-id='session-editor']");
+    expect(await bg(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`)).toBe(chat);
+    /*
+      And the pair really is the tinted one, not two panes that agree on white. Both tokens are
+      resolved by a probe rather than named as literals: `--card` and `--background` are theme roles
+      and their values differ between light and dark, so a hard-coded `rgb(247, 247, 248)` would be
+      a second, quieter copy of the palette to keep in step. The inequality is asserted too - it is
+      what makes the equality above worth anything.
+
+      The probe is appended **inside the pane** rather than to `document.body`. Today that is the
+      same answer either way - `theme/apply.ts` writes every token onto `document.documentElement`,
+      which `body` inherits - but the question this asks is "what does `--card` mean *here*", and a
+      theme that ever scoped a token to a subtree would make the body's copy a stale literal with no
+      way to tell. Resolving it where the pane resolves it cannot drift.
+    */
+    const tokens = await page
+      .locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`)
+      .evaluate((host) => {
+        const read = (value: string): string => {
+          const probe = document.createElement("div");
+          probe.style.background = value;
+          host.appendChild(probe);
+          // `finally`, so a throw between these two lines cannot leave a stray node inside the pane
+          // the rest of the case then measures.
+          try {
+            return getComputedStyle(probe).backgroundColor;
+          } finally {
+            probe.remove();
+          }
+        };
+        return { card: read("var(--card)"), background: read("var(--background)") };
+      });
+    expect(tokens.card).not.toBe(tokens.background);
+    expect(chat).toBe(tokens.card);
+
+    /*
+      The speaker headings, not any text that reads "You". `data-turn-speaker` is the element the
+      attribution decides (`transcript/Transcript.tsx`), so asserting on it says what is meant -
+      where a bare `getByText` would also be satisfied by an unrelated node whose whole text is that
+      word. Both directions are asserted because either alone is weak: the count of "You" catches a
+      heading that reverted to the owner's name, and the absence of "Scenario User" catches one that
+      says both.
+    */
+    const speakers = pane.locator("[data-turn-speaker]");
+    const own = speakers.filter({ hasText: /^You$/ });
+    await expect(own).toHaveCount(1);
+    await expect(own).toBeVisible();
+    // A RegExp rather than the substring `"Scenario User"`: `hasText` tests the element's whole text
+    // for a pattern and merely contains a string, so the string form would also fire on a future
+    // fixture named `Scenario User 2` - a name change reported as this regression.
+    await expect(speakers.filter({ hasText: /^\s*Scenario\s+User\s*$/ })).toHaveCount(0);
+  });
+
   test("clicking a strip row opens that subagent beside the chat", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
@@ -67,11 +151,15 @@ test.describe.serial("native subagents in buddy mode", () => {
     await gotoScenario(page, "buddy-subagents-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
-    // Expand the board, then click the delegation whose child the roster holds.
+    // Expand the board, then click the delegation whose child the roster holds. Exactly one row:
+    // the board and the strip are disjoint (`stripOwnsSubagentRow`), so the running child above is
+    // the strip's and this surface keeps the one that has ended.
     await page.locator("[data-testid='agent-board'] > button").click();
     const rows = page.locator("[data-testid='agent-board-subagent']");
-    await expect(rows).toHaveCount(2);
-    await rows.filter({ hasText: "Write the migration" }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.locator("[data-testid='subagent-row']")).toHaveCount(1);
+    await expect(rows).toContainText("Write the migration");
+    await rows.click();
 
     await expect(page.locator(`[data-cadre-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
   });

@@ -14,9 +14,7 @@ use crate::claude_tail::TailSession;
 use crate::mirror::tail::{FileTailer, FileTailerOptions};
 use crate::mirror::{first_line, MirrorLocation, TranscriptNormalizeOptions};
 use crate::queue::{self, Events};
-use crate::types::{
-    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions,
-};
+use crate::types::{AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions};
 
 /// `rollout-<date>-<uuid>.jsonl`. The trailing UUID is the session/thread id — equal to
 /// `session_meta.payload.id` and to the resume id.
@@ -64,21 +62,22 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
                 .map(str::to_owned)
         })
         .flatten();
-    // CADRE's own sessions are never hidden. `codex app-server` takes `originator` from the
-    // `clientInfo.name` of the initialize request and the app-server adapter sends "cadre", so
-    // this already holds; it is stated so the property survives an adapter that moves to an
-    // exec-shaped transport, where the rule below would otherwise swallow it.
-    if payload.get("originator").and_then(|v| v.as_str()) != Some("cadre") {
-        // Not a human at a prompt: `codex resume` hides these unless asked with
-        // --include-non-interactive. A **reject**-list rather than an accept-list, so a
-        // rollout whose `source` is unrecognised or absent stays visible — files written
-        // before the field existed keep working, and a future mode is not silently dropped.
-        // `cli` is the TUI and `vscode` is app-server; both are kept.
-        if matches!(payload.get("source").and_then(|v| v.as_str()), Some("exec" | "mcp")) {
-            return None;
-        }
-    }
-    let cwd = payload.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
+    // What started it (#977). `exec` and `mcp` rollouts used to be **refused** here, which hid them
+    // with no way back; they are adopted now and classified, so the daemon marks them automated and a
+    // client hides them by default behind a setting that can reveal them. `codex resume` hides the
+    // same two unless asked with --include-non-interactive, so the default agrees with the vendor.
+    // CADRE's own sessions (`originator: "cadre"`, the app-server adapter's `clientInfo.name`) are
+    // classified `cadre` whatever transport they used, and are never automated. An unrecognised or
+    // absent `source` is never automated either.
+    let origin = crate::mirror::codex_spawn_origin(
+        payload.get("originator").and_then(|v| v.as_str()),
+        payload.get("source"),
+    );
+    let cwd = payload
+        .get("cwd")?
+        .as_str()
+        .filter(|c| !c.is_empty())?
+        .to_string();
     Some(MirrorLocation {
         vendor: Vendor::Codex,
         session_id: session_id.clone(),
@@ -88,6 +87,8 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         // No sidecar names the parent's call; the join runs the other way, through `spawn_agent`'s
         // `{"agent_id": …}` output, which is this rollout's id.
         parent_tool_call_id: None,
+        spawn_source: origin.as_ref().map(|o| o.source.clone()),
+        spawn_source_detail: origin.and_then(|o| o.detail),
     })
 }
 
@@ -173,11 +174,15 @@ async fn titled_by_event(path: &std::path::Path) -> Option<String> {
 async fn titled_by_persisted_turn(path: &std::path::Path) -> Option<String> {
     let mut found: Option<String> = None;
     crate::mirror::head_lines_until(path, crate::mirror::title::PROMPT_BUDGET, |line| {
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else { return false };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
         if parsed.get("type").and_then(serde_json::Value::as_str) != Some("response_item") {
             return false;
         }
-        let Some(payload) = parsed.get("payload").filter(|p| p.is_object()) else { return false };
+        let Some(payload) = parsed.get("payload").filter(|p| p.is_object()) else {
+            return false;
+        };
         if payload.get("type").and_then(serde_json::Value::as_str) != Some("message")
             || payload.get("role").and_then(serde_json::Value::as_str) != Some("user")
         {
@@ -235,7 +240,10 @@ impl AgentAdapter for CodexTailAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: false, mode: None }
+        AdapterCapabilities {
+            interactive_approvals: false,
+            mode: None,
+        }
     }
 
     async fn start(
@@ -297,12 +305,15 @@ impl AgentAdapter for CodexTailAdapter {
 mod tests {
     use super::*;
     use cadre_protocol::generated::EventKind;
+    use cadre_protocol::generated::SessionSpawnSource;
     use serde_json::json;
 
     #[tokio::test]
     async fn a_rollout_is_normalized_into_conversation() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
+        let path = dir
+            .path()
+            .join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
         let body = [
             json!({ "type": "session_meta", "payload": { "cwd": "/repo" } }),
             json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }),
@@ -313,7 +324,8 @@ mod tests {
         std::fs::write(&path, body).unwrap();
 
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         opts.args.insert("pollMs".into(), json!(10));
         let (session, mut events) = CodexTailAdapter.start(opts).await.unwrap();
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
@@ -322,7 +334,10 @@ mod tests {
             .unwrap();
         assert_eq!(event.kind, EventKind::AssistantText);
         assert_eq!(event.data["text"], json!("done"));
-        assert!(matches!(session.send("no").await, Err(AdapterError::ReadOnlySession)));
+        assert!(matches!(
+            session.send("no").await,
+            Err(AdapterError::ReadOnlySession)
+        ));
     }
 
     /// **The codex mirror's `stop` ends its stream too** (#229).
@@ -338,7 +353,9 @@ mod tests {
     #[tokio::test]
     async fn stopping_a_mirror_ends_its_event_stream() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
+        let path = dir
+            .path()
+            .join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
         let body = [
             json!({ "type": "session_meta", "payload": { "cwd": "/repo" } }),
             json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }),
@@ -348,7 +365,8 @@ mod tests {
         .collect::<String>();
         std::fs::write(&path, body).unwrap();
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args
+            .insert("transcriptPath".into(), json!(path.to_string_lossy()));
         opts.args.insert("pollMs".into(), json!(10));
         let (session, mut events) = CodexTailAdapter.start(opts).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
@@ -370,10 +388,9 @@ mod tests {
 
     /// A rollout holding `records` after its `session_meta` line.
     fn rollout(dir: &std::path::Path, records: &[&str]) -> std::path::PathBuf {
-        let path = dir
-            .join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
-        let mut text =
-            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n".to_string();
+        let path =
+            dir.join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        let mut text = "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n".to_string();
         for record in records {
             text.push_str(record);
             text.push('\n');
@@ -394,7 +411,10 @@ mod tests {
                 "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"and now the other one\"}}",
             ],
         );
-        assert_eq!(codex_title(&path).await.as_deref(), Some("port the CLI smoke test to the new runner"));
+        assert_eq!(
+            codex_title(&path).await.as_deref(),
+            Some("port the CLI smoke test to the new runner")
+        );
     }
 
     /// The AGENTS.md dump Codex prefixes to a real turn is not what the conversation is about.
@@ -414,7 +434,10 @@ mod tests {
     #[tokio::test]
     async fn a_rollout_nobody_has_typed_into_has_no_title() {
         let dir = tempfile::tempdir().unwrap();
-        let path = rollout(dir.path(), &["{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"]);
+        let path = rollout(
+            dir.path(),
+            &["{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"],
+        );
         assert_eq!(codex_title(&path).await, None);
     }
 
@@ -440,7 +463,10 @@ mod tests {
                 "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"and now the other one\"}]}}",
             ],
         );
-        assert_eq!(codex_title(&path).await.as_deref(), Some("port the CLI smoke test to the new runner"));
+        assert_eq!(
+            codex_title(&path).await.as_deref(),
+            Some("port the CLI smoke test to the new runner")
+        );
     }
 
     /// The event tier still wins where both shapes are present, or the 1,036 rollouts that carry the
@@ -455,7 +481,10 @@ mod tests {
                 "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"what the person typed\"}}",
             ],
         );
-        assert_eq!(codex_title(&path).await.as_deref(), Some("what the person typed"));
+        assert_eq!(
+            codex_title(&path).await.as_deref(),
+            Some("what the person typed")
+        );
     }
 
     /// 20 of the 123 have the preamble and nothing else. `None` is the right answer there — the
@@ -496,9 +525,14 @@ mod tests {
     #[tokio::test]
     async fn locate_reads_the_uuid_from_the_name_and_the_cwd_from_session_meta() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
-        std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n")
-            .unwrap();
+        let path = dir
+            .path()
+            .join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n",
+        )
+        .unwrap();
         let found = locate_codex(&path).await.unwrap();
         assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
         assert_eq!(found.cwd, "/repo");
@@ -510,13 +544,18 @@ mod tests {
         // The `type` check: a name is not evidence, and claiming a file whose first record is
         // something else would attach a mirror to a conversation that is not there.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout-x-11111111-2222-3333-4444-555555555555.jsonl");
+        let path = dir
+            .path()
+            .join("rollout-x-11111111-2222-3333-4444-555555555555.jsonl");
         std::fs::write(&path, "{\"type\":\"event_msg\",\"payload\":{}}\n").unwrap();
         assert!(locate_codex(&path).await.is_none());
 
         let wrong_name = dir.path().join("notes.jsonl");
-        std::fs::write(&wrong_name, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/r\"}}\n")
-            .unwrap();
+        std::fs::write(
+            &wrong_name,
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/r\"}}\n",
+        )
+        .unwrap();
         assert!(locate_codex(&wrong_name).await.is_none());
     }
 
@@ -534,11 +573,70 @@ mod tests {
         locate_codex(&path).await
     }
 
+    /// #977: they used to be refused outright, which hid them with no way back. Adopted now, and
+    /// marked automated so a client hides them by default. (`codex resume` hides both unless asked
+    /// with --include-non-interactive, which is the default this agrees with.)
     #[tokio::test]
-    async fn non_interactive_rollouts_are_not_sessions() {
-        // `codex resume` hides both unless asked with --include-non-interactive.
-        assert!(located("\"originator\":\"codex_exec\",\"source\":\"exec\"").await.is_none());
-        assert!(located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"").await.is_none());
+    async fn non_interactive_rollouts_are_adopted_as_automated() {
+        let exec = located("\"originator\":\"codex_exec\",\"source\":\"exec\"")
+            .await
+            .expect("an exec rollout is a session now");
+        assert_eq!(exec.spawn_source, Some(SessionSpawnSource::CodexExec));
+        assert_eq!(
+            exec.spawn_source_detail.as_deref(),
+            Some("codex_exec · exec")
+        );
+        assert!(exec.is_automated());
+        let mcp = located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"")
+            .await
+            .expect("an mcp rollout is a session now");
+        assert_eq!(mcp.spawn_source, Some(SessionSpawnSource::CodexExec));
+        assert!(mcp.is_automated());
+    }
+
+    /// One fixture per value the Codex side can produce.
+    #[tokio::test]
+    async fn every_codex_spawn_source_is_read_from_the_session_meta() {
+        for (meta, want, automated) in [
+            (
+                "\"originator\":\"codex-tui\",\"source\":\"cli\"",
+                SessionSpawnSource::CodexCli,
+                false,
+            ),
+            (
+                "\"originator\":\"codex_vscode\",\"source\":\"vscode\"",
+                SessionSpawnSource::CodexDesktop,
+                false,
+            ),
+            (
+                "\"originator\":\"codex_exec\",\"source\":\"exec\"",
+                SessionSpawnSource::CodexExec,
+                true,
+            ),
+            (
+                "\"originator\":\"cadre\",\"source\":\"vscode\"",
+                SessionSpawnSource::Cadre,
+                false,
+            ),
+            (
+                "\"originator\":\"someone-new\",\"source\":\"brand-new\"",
+                SessionSpawnSource::Other,
+                false,
+            ),
+        ] {
+            let found = located(meta).await.expect(meta);
+            assert_eq!(found.spawn_source, Some(want), "{meta}");
+            assert_eq!(found.is_automated(), automated, "{meta}");
+        }
+    }
+
+    /// Never hide what cannot be classified: a rollout from before these fields existed names no
+    /// source, and is shown.
+    #[tokio::test]
+    async fn a_rollout_naming_no_source_is_unclassified_and_not_automated() {
+        let found = located("\"id\":\"x\"").await.expect("located");
+        assert_eq!(found.spawn_source, None);
+        assert!(!found.is_automated());
     }
 
     /// A `spawn_agent` child is a session of its own, **linked to the thread that spawned it**. It
@@ -554,34 +652,57 @@ mod tests {
         .await
         .expect("a child is located, not refused");
         assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
-        assert_eq!(found.parent_session_id.as_deref(), Some("019ed046-2634-79a1-b736-265fc47c7168"));
-        assert_eq!(found.parent_tool_call_id, None, "no sidecar names the parent's call; the join runs through spawn_agent's output");
+        assert_eq!(
+            found.parent_session_id.as_deref(),
+            Some("019ed046-2634-79a1-b736-265fc47c7168")
+        );
+        assert_eq!(
+            found.parent_tool_call_id, None,
+            "no sidecar names the parent's call; the join runs through spawn_agent's output"
+        );
     }
 
     /// The marker without the spawn record: still a child, simply unparented.
     #[tokio::test]
     async fn a_subagent_rollout_naming_no_parent_is_adopted_unparented() {
-        let found = located("\"thread_source\":\"subagent\"").await.expect("adopted");
+        let found = located("\"thread_source\":\"subagent\"")
+            .await
+            .expect("adopted");
         assert_eq!(found.parent_session_id, None);
     }
 
     #[tokio::test]
     async fn a_conversation_of_its_own_names_no_parent() {
-        assert_eq!(located("\"originator\":\"codex-tui\",\"source\":\"cli\"").await.unwrap().parent_session_id, None);
+        assert_eq!(
+            located("\"originator\":\"codex-tui\",\"source\":\"cli\"")
+                .await
+                .unwrap()
+                .parent_session_id,
+            None
+        );
     }
 
     #[tokio::test]
     async fn interactive_and_unrecognised_rollouts_are_located() {
         // `vscode` is what `codex app-server` writes; the bare originator is a rollout from
         // before these fields existed. A reject-list keeps both.
-        assert!(located("\"originator\":\"codex-tui\",\"source\":\"cli\"").await.is_some());
+        assert!(located("\"originator\":\"codex-tui\",\"source\":\"cli\"")
+            .await
+            .is_some());
         assert!(located("\"source\":\"vscode\"").await.is_some());
         assert!(located("\"originator\":\"codex-tui\"").await.is_some());
     }
 
     #[tokio::test]
     async fn a_cadre_spawned_rollout_survives_the_non_interactive_rule() {
-        assert!(located("\"originator\":\"cadre\",\"source\":\"exec\"").await.is_some());
+        let found = located("\"originator\":\"cadre\",\"source\":\"exec\"")
+            .await
+            .expect("located");
+        assert_eq!(found.spawn_source, Some(SessionSpawnSource::Cadre));
+        assert!(
+            !found.is_automated(),
+            "CADRE's own sessions are never hidden"
+        );
     }
 
     /// The originator exception covers the transport, not the thread kind: a subagent inherits its

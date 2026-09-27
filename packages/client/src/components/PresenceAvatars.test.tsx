@@ -78,9 +78,9 @@ describe("PresenceAvatars", () => {
       { userId: "u-3", name: "Charlie", role: "observer" },
     ]);
 
-    expect(screen.getByText("A").className).toContain("ring-amber-500");
+    expect(screen.getByText("A").className).toContain("ring-warn");
     expect(screen.getByText("C").className).toContain("opacity-60");
-    expect(screen.getByText("C").className).not.toContain("ring-amber-500");
+    expect(screen.getByText("C").className).not.toContain("ring-warn");
   });
 
   /** Each face opens that person's card, which is where the role control and the facts now live. */
@@ -167,5 +167,34 @@ describe("viewers the relay has not verified", () => {
     expect(screen.getByLabelText("about Bea")).toBeTruthy();
     const unverified = screen.getByLabelText("about Bea (not verified by the relay)");
     expect(unverified.querySelector(".grayscale")).toBeTruthy();
+  });
+
+  // A person's verification does not change with their place in the roster: the fourth viewer, in
+  // the overflow list, is marked exactly as the first three are.
+  it("marks an unverified viewer in the overflow list the same way", async () => {
+    const store = createSessionStore();
+    const context = emptyContext("relay", "srv-1");
+    context.relayUrl = "wss://relay.example";
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: "srv-1" });
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-1", name: "Ann", role: "collaborator", verified: true },
+        { userId: "u-2", name: "Ben", role: "collaborator", verified: true },
+        { userId: "u-3", name: "Cat", role: "collaborator", verified: true },
+        { userId: "u-4", name: "Dee", role: "collaborator" },
+      ],
+    });
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <PresenceAvatars sessionId="s-1" />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "1 more viewer" }));
+    const hidden = await screen.findByRole("button", { name: "about Dee (not verified by the relay)" });
+    expect(hidden.querySelector(".grayscale")).toBeTruthy();
   });
 });

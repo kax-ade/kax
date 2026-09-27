@@ -37,6 +37,7 @@ use crate::control::{
 };
 use crate::errors::{Failure, EXIT_OK};
 use crate::format::format_daemon_status;
+use crate::uninstall::UninstallArgs;
 
 /// The one line a bug report can quote, **without the leading `cadre`** — `clap` prints the
 /// command's name before this value, so naming the product here renders `cadre cadre 0.1.0 …`.
@@ -47,14 +48,31 @@ use crate::format::format_daemon_status;
 /// because it runs on whatever `node` the reporter's PATH found. This binary carries its own
 /// runtime, so the honest third field names the target it was built for — and saying `node …` at
 /// all would send a reporter looking for an installation that is not involved.
+///
+/// **The source commit leads the parenthesis** (#742), because the product version alone does not
+/// identify a build: every dispatch between two version bumps, and every local build, carries the
+/// same number. `CADRE_BUILD_COMMIT` is the abbreviated sha `crates/cadred/build.rs` stamped, so
+/// `cadre 0.2.16 (commit 7f36cdaf, …)` maps a bug report straight to a tree. A build made outside
+/// a git checkout has no commit to name and says nothing rather than a placeholder — the same
+/// rule `cadred::build_stamp` follows.
 #[must_use]
 pub fn version_line() -> String {
-    format!(
-        "{} (protocol {}, {} native)",
+    render_version_line(
         cadred::CADRE_VERSION,
+        cadred::CADRE_BUILD_COMMIT,
         cadre_transport::PROTOCOL_VERSION,
-        std::env::consts::OS
+        std::env::consts::OS,
     )
+}
+
+/// The pure half of [`version_line`], so both the stamped and the unstamped shape are testable
+/// from one build.
+fn render_version_line(version: &str, commit: &str, protocol: &str, os: &str) -> String {
+    if commit.is_empty() {
+        format!("{version} (protocol {protocol}, {os} native)")
+    } else {
+        format!("{version} (commit {commit}, protocol {protocol}, {os} native)")
+    }
 }
 
 /// The same string with a `'static` lifetime, which is what `clap` stores.
@@ -123,7 +141,14 @@ pub enum Command {
     /// Add the machine you are on to a workspace, or list what it is already in.
     Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
+    ///
+    /// `cadre account …` is accepted too, because `cadre account export-recovery-key` is how the
+    /// verb reads in prose and the docs that name it.
+    #[command(visible_alias = "account")]
     Accounts(AccountsArgs),
+    /// Remove CADRE from this machine: stop the daemon, remove login auto-start, optionally delete
+    /// the state directory and its keys.
+    Uninstall(UninstallArgs),
     /// Pack a plugin package, publish one to a registry, install one, or list what is installed.
     Plugin(PluginArgs),
 }
@@ -271,6 +296,26 @@ pub enum AccountsVerb {
     /// Stdin rather than an argument because the payload carries a secret key, a usk and a recovery
     /// key, and a command line is readable by every process on the machine.
     Upsert,
+    /// Write this account's recovery key to a file, for a password manager.
+    ///
+    /// The file IS the account: anyone holding it can sign in as you on a new device and read your
+    /// archives. Written owner-only (0600 on Unix); refuses to overwrite an existing file without
+    /// `--force`. The key goes only into the file -- nothing is sent to a relay.
+    ExportRecoveryKey {
+        /// Where to write the file.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Which relay's account, when this machine holds several.
+        #[arg(long = "relay")]
+        relay_url: Option<String>,
+        /// Which user on that relay. Signed-out accounts are included when a user is named,
+        /// because `cadre logout` keeps the key.
+        #[arg(long = "user")]
+        user_id: Option<String>,
+        /// Overwrite `--out` if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// `cadre pair` — retired, and answered rather than deleted.
@@ -601,6 +646,7 @@ impl Command {
             // none. `CADRE_CONFIG_DIR` remains the channel for anything that has to move.
             | Self::Plugin(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
+            Self::Uninstall(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
                 DaemonVerb::Start(args) => args.state_dir.as_ref(),
@@ -617,23 +663,34 @@ impl Command {
 }
 
 fn target(state_dir: Option<&PathBuf>, port: Option<u16>) -> DaemonTarget {
-    DaemonTarget { state_dir: state_dir.cloned(), url: None, port }
+    DaemonTarget {
+        state_dir: state_dir.cloned(),
+        url: None,
+        port,
+    }
 }
 
 /// `cadre daemon stop` and `cadre daemon restart` are **unrestricted** (§7.5): a caller issuing an
 /// explicit order may stop a daemon they did not start, including a foreground one.
 ///
 /// This is now the *only* policy, for the app as well as the terminal. The gate this comment used to
-/// point at bound the app to authorship, and authorship cannot outlive the app session that earned it
-/// - so a daemon the app deliberately outlived became unstoppable from every later app. `StopGate`
+/// point at bound the app to authorship, and authorship cannot outlive the app session that earned it,
+/// so a daemon the app deliberately outlived became unstoppable from every later app. `StopGate`
 /// and `can_stop_daemon` remain for a caller that wants to narrow itself; nothing does today.
 fn terminal_order() -> StopGate {
-    StopGate { observed_nonces: None, unrestricted: true }
+    StopGate {
+        observed_nonces: None,
+        unrestricted: true,
+    }
 }
-
 
 /// Dispatch. Returns the process exit code.
 pub async fn run(command: Command) -> u8 {
+    if matches!(command, Command::Up(_)) {
+        // A detached daemon's stderr goes nowhere; its panics must reach `daemon.log` instead.
+        crate::panic_hook::log_panics_to_daemon_log();
+    }
+    crate::panic_hook::maybe_test_panic();
     match command {
         Command::Up(args) => crate::up::run_up(&args).await,
         Command::Daemon { verb } => match verb {
@@ -654,8 +711,11 @@ pub async fn run(command: Command) -> u8 {
         Command::Restart(args) => run_restart(&args).await,
         Command::Login(args) => crate::verbs::login_verb::run_login(&args).await,
         Command::Logout(args) => {
-            crate::verbs::logout_verb::run_logout(args.relay_url.as_deref(), args.user_id.as_deref())
-                .await
+            crate::verbs::logout_verb::run_logout(
+                args.relay_url.as_deref(),
+                args.user_id.as_deref(),
+            )
+            .await
         }
         Command::Pair(_) => crate::verbs::login_verb::run_pair(),
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
@@ -667,10 +727,13 @@ pub async fn run(command: Command) -> u8 {
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
         Command::Plugin(args) => match &args.verb {
             PluginVerb::Pack(pack) => crate::verbs::plugin_verb::run_pack(pack),
-            PluginVerb::Publish(publish) => crate::verbs::plugin_publish::run_publish(publish).await,
+            PluginVerb::Publish(publish) => {
+                crate::verbs::plugin_publish::run_publish(publish).await
+            }
             PluginVerb::Install(install) => crate::verbs::plugin_verb::run_install(install).await,
             PluginVerb::List(list) => crate::verbs::plugin_verb::run_list(list).await,
         },
+        Command::Uninstall(args) => crate::uninstall::run_uninstall(&args).await,
     }
 }
 
@@ -701,7 +764,10 @@ async fn run_status(args: &StatusArgs) -> u8 {
     let autostart = crate::autostart::autostart_state(
         &crate::autostart::RealHost::detect(),
         &crate::autostart::AutostartOptions {
-            state_dir: args.state_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
+            state_dir: args
+                .state_dir
+                .as_ref()
+                .map(|dir| dir.to_string_lossy().into_owned()),
             port: args.port,
             ..Default::default()
         },
@@ -713,14 +779,17 @@ async fn run_status(args: &StatusArgs) -> u8 {
     // uplink set on `info.bindings` answers the other question -- what the process is carrying -- and
     // is absent whenever the daemon is not `running`, which is what made the app read a stopped
     // daemon as never enrolled and offer to enrol a box that already had a machine row.
-    let configured = crate::verbs::enroll_verb::configured_binding_infos(&cadred::paths::read_bindings(
-        &cadred::paths::default_config_dir(),
-    ));
+    let configured = crate::verbs::enroll_verb::configured_binding_infos(
+        &cadred::paths::read_bindings(&cadred::paths::default_config_dir()),
+    );
     if args.json {
         // `{ ...status, autostart, configuredBindings }`, which is the shape `packages/client` parses.
         let mut payload = serde_json::to_value(&status).unwrap_or_default();
         if let Some(object) = payload.as_object_mut() {
-            object.insert("autostart".into(), serde_json::to_value(&autostart).unwrap_or_default());
+            object.insert(
+                "autostart".into(),
+                serde_json::to_value(&autostart).unwrap_or_default(),
+            );
             object.insert(
                 "configuredBindings".into(),
                 serde_json::to_value(&configured).unwrap_or_default(),
@@ -772,7 +841,9 @@ async fn run_stop(args: &StopArgs) -> u8 {
             } else if result.stopped {
                 println!(
                     "stopped the daemon (pid {}, {})",
-                    result.pid.map_or_else(|| "unknown".to_string(), |pid| pid.to_string()),
+                    result
+                        .pid
+                        .map_or_else(|| "unknown".to_string(), |pid| pid.to_string()),
                     serde_json::to_value(result.method)
                         .ok()
                         .and_then(|v| v.as_str().map(str::to_string))
@@ -815,10 +886,15 @@ async fn run_logs(args: &LogsArgs) -> u8 {
         Ok(resolved) => resolved,
         Err(message) => return report_failure(&Failure::unknown(message), args.json),
     };
-    let (file, lines) =
-        control::read_daemon_logs(&resolved.state_dir, Some(args.lines.unwrap_or(DEFAULT_LOG_LINES)));
+    let (file, lines) = control::read_daemon_logs(
+        &resolved.state_dir,
+        Some(args.lines.unwrap_or(DEFAULT_LOG_LINES)),
+    );
     if args.json {
-        println!("{}", pretty(&serde_json::json!({ "file": file, "lines": lines })));
+        println!(
+            "{}",
+            pretty(&serde_json::json!({ "file": file, "lines": lines }))
+        );
     } else {
         for line in lines {
             println!("{line}");
@@ -860,7 +936,11 @@ pub(crate) fn report_failure(failure: &Failure, json: bool) -> u8 {
     // `conflict` is not printed separately: the offender is already interpolated into the message,
     // and it stays in the `--json` payload as the structured escape a UI needs (§10.1).
     if let Some(tail) = failure.log_tail.as_ref().filter(|tail| !tail.is_empty()) {
-        eprintln!("last {} log line{}:", tail.len(), if tail.len() == 1 { "" } else { "s" });
+        eprintln!(
+            "last {} log line{}:",
+            tail.len(),
+            if tail.len() == 1 { "" } else { "s" }
+        );
         for line in tail {
             eprintln!("  {line}");
         }
@@ -876,16 +956,15 @@ fn pretty<T: serde::Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
 
-
-
-
     /// The verb is wired into clap at all. Every other assertion about `cadre bindings` is on its
     /// formatter, which would keep passing with the subcommand deleted — and a subcommand that does
     /// not parse is exactly the failure this whole change is fixing. (Raised by an independent
     /// review.)
     #[test]
     fn bindings_parses_as_its_own_verb_and_takes_no_arguments() {
-        let Command::Bindings = Cli::try_parse_from(["cadre", "bindings"]).expect("parses").command
+        let Command::Bindings = Cli::try_parse_from(["cadre", "bindings"])
+            .expect("parses")
+            .command
         else {
             panic!("`cadre bindings` must parse as Command::Bindings");
         };
@@ -917,7 +996,10 @@ mod tests {
         // what it lets through still exists here.
         for verb in ["start", "stop", "restart", "status", "logs", "mirror"] {
             assert!(parse(&["daemon", verb]).is_ok(), "daemon {verb}");
-            assert!(parse(&["daemon", verb, "--json"]).is_ok(), "daemon {verb} --json");
+            assert!(
+                parse(&["daemon", verb, "--json"]).is_ok(),
+                "daemon {verb} --json"
+            );
         }
     }
 
@@ -939,16 +1021,22 @@ mod tests {
     #[test]
     fn the_mirror_verb_takes_on_off_or_nothing_at_all() {
         let read = parse(&["daemon", "mirror", "--json"]).expect("read");
-        let Command::Daemon { verb: DaemonVerb::Mirror(args) } = read.command else {
+        let Command::Daemon {
+            verb: DaemonVerb::Mirror(args),
+        } = read.command
+        else {
             panic!("not daemon mirror")
         };
         assert_eq!(args.state, None, "a bare mirror reports rather than writes");
         assert!(args.json);
 
-        for (argv, expected) in [(["daemon", "mirror", "on"], "on"), (["daemon", "mirror", "off"], "off")]
-        {
-            let Command::Daemon { verb: DaemonVerb::Mirror(args) } =
-                parse(&argv).expect("write").command
+        for (argv, expected) in [
+            (["daemon", "mirror", "on"], "on"),
+            (["daemon", "mirror", "off"], "off"),
+        ] {
+            let Command::Daemon {
+                verb: DaemonVerb::Mirror(args),
+            } = parse(&argv).expect("write").command
             else {
                 panic!("not daemon mirror")
             };
@@ -957,8 +1045,9 @@ mod tests {
 
         // An unknown state parses so `crate::mirror` can name the two words that work; `clap` would
         // have said "unexpected argument".
-        let Command::Daemon { verb: DaemonVerb::Mirror(bogus) } =
-            parse(&["daemon", "mirror", "yes"]).expect("bogus").command
+        let Command::Daemon {
+            verb: DaemonVerb::Mirror(bogus),
+        } = parse(&["daemon", "mirror", "yes"]).expect("bogus").command
         else {
             panic!("not daemon mirror")
         };
@@ -971,19 +1060,32 @@ mod tests {
 
     #[test]
     fn the_new_top_level_aliases_exist_and_do_not_replace_the_nested_forms() {
-        assert!(matches!(parse(&["stop"]).expect("stop").command, Command::Stop(_)));
-        assert!(matches!(parse(&["restart"]).expect("restart").command, Command::Restart(_)));
+        assert!(matches!(
+            parse(&["stop"]).expect("stop").command,
+            Command::Stop(_)
+        ));
+        assert!(matches!(
+            parse(&["restart"]).expect("restart").command,
+            Command::Restart(_)
+        ));
         assert!(matches!(
             parse(&["daemon", "stop"]).expect("daemon stop").command,
-            Command::Daemon { verb: DaemonVerb::Stop(_) }
+            Command::Daemon {
+                verb: DaemonVerb::Stop(_)
+            }
         ));
     }
 
     #[test]
     fn up_defaults_to_port_7878_with_mirroring_on() {
-        let Command::Up(args) = parse(&["up"]).expect("up").command else { panic!("not up") };
+        let Command::Up(args) = parse(&["up"]).expect("up").command else {
+            panic!("not up")
+        };
         assert_eq!(args.port, crate::probe::DEFAULT_DAEMON_PORT);
-        assert!(!args.no_mirror, "mirroring is on by default, as it is in the TypeScript");
+        assert!(
+            !args.no_mirror,
+            "mirroring is on by default, as it is in the TypeScript"
+        );
         assert!(args.state_dir.is_none());
     }
 
@@ -993,16 +1095,29 @@ mod tests {
         // argv is the only channel it has to pin a state directory.
         let up = parse(&["up", "--state-dir", "/srv/cadre", "--port", "7900"]).expect("up");
         assert_eq!(up.command.state_dir(), Some(&PathBuf::from("/srv/cadre")));
-        let start = parse(&["daemon", "start", "--state-dir", "/srv/cadre", "--wait", "3000"])
-            .expect("daemon start");
-        assert_eq!(start.command.state_dir(), Some(&PathBuf::from("/srv/cadre")));
+        let start = parse(&[
+            "daemon",
+            "start",
+            "--state-dir",
+            "/srv/cadre",
+            "--wait",
+            "3000",
+        ])
+        .expect("daemon start");
+        assert_eq!(
+            start.command.state_dir(),
+            Some(&PathBuf::from("/srv/cadre"))
+        );
         let logs = parse(&["daemon", "logs", "--state-dir", "/srv/cadre"]).expect("daemon logs");
         assert_eq!(logs.command.state_dir(), Some(&PathBuf::from("/srv/cadre")));
     }
 
     #[test]
     fn an_unknown_verb_or_flag_is_refused_rather_than_ignored() {
-        assert!(parse(&["daemon"]).is_err(), "`daemon` alone needs a subcommand");
+        assert!(
+            parse(&["daemon"]).is_err(),
+            "`daemon` alone needs a subcommand"
+        );
         assert!(parse(&["daemon", "frobnicate"]).is_err());
         assert!(parse(&["daemon", "status", "--nope"]).is_err());
         assert!(parse(&[]).is_err());
@@ -1038,8 +1153,18 @@ mod tests {
         assert!(bare.extra.is_empty());
 
         let Command::Run(split) = parse(&[
-            "run", "claude", "--cwd", "/w", "--model", "opus", "--url", "ws://h:1",
-            "--", "--model", "sonnet", "--dangerously-skip-permissions",
+            "run",
+            "claude",
+            "--cwd",
+            "/w",
+            "--model",
+            "opus",
+            "--url",
+            "ws://h:1",
+            "--",
+            "--model",
+            "sonnet",
+            "--dangerously-skip-permissions",
         ])
         .expect("run with a passthrough")
         .command
@@ -1063,8 +1188,9 @@ mod tests {
     /// — and `clap` has a real `--version` on the root command, so this is not hypothetical.
     #[test]
     fn a_wrapped_clis_own_version_flag_is_not_this_binarys() {
-        let Command::Run(args) =
-            parse(&["run", "claude", "--", "--version"]).expect("run -- --version").command
+        let Command::Run(args) = parse(&["run", "claude", "--", "--version"])
+            .expect("run -- --version")
+            .command
         else {
             panic!("not run")
         };
@@ -1105,8 +1231,15 @@ mod tests {
     #[test]
     fn spawn_carries_every_flag_the_typescript_parses_and_defaults_the_rest() {
         let Command::Spawn(args) = parse(&[
-            "spawn", "--vendor", "codex", "--adapter", "no-such-adapter", "--permissions", "allow",
-            "--url", "ws://h:1",
+            "spawn",
+            "--vendor",
+            "codex",
+            "--adapter",
+            "no-such-adapter",
+            "--permissions",
+            "allow",
+            "--url",
+            "ws://h:1",
         ])
         .expect("spawn")
         .command
@@ -1119,22 +1252,38 @@ mod tests {
         assert_eq!(args.url.as_deref(), Some("ws://h:1"));
         assert!(!args.lock);
         assert!(!args.relay_only);
-        assert_eq!(args.model, None, "absent rather than a default the daemon would record");
+        assert_eq!(
+            args.model, None,
+            "absent rather than a default the daemon would record"
+        );
 
-        let Command::Spawn(binding) =
-            parse(&["spawn", "--vendor", "claude", "--model", "opus", "--endpoint", "https://p.test"])
-                .expect("spawn")
-                .command
+        let Command::Spawn(binding) = parse(&[
+            "spawn",
+            "--vendor",
+            "claude",
+            "--model",
+            "opus",
+            "--endpoint",
+            "https://p.test",
+        ])
+        .expect("spawn")
+        .command
         else {
             panic!("not spawn")
         };
         assert_eq!(binding.model.as_deref(), Some("opus"));
         assert_eq!(binding.endpoint.as_deref(), Some("https://p.test"));
 
-        let Command::Spawn(relay) =
-            parse(&["spawn", "--vendor", "claude", "--machine", "m-1", "--relay-only"])
-                .expect("spawn")
-                .command
+        let Command::Spawn(relay) = parse(&[
+            "spawn",
+            "--vendor",
+            "claude",
+            "--machine",
+            "m-1",
+            "--relay-only",
+        ])
+        .expect("spawn")
+        .command
         else {
             panic!("not spawn")
         };
@@ -1146,8 +1295,15 @@ mod tests {
     #[test]
     fn attach_carries_its_five_options_and_leaves_a_missing_id_to_the_verb() {
         let Command::Attach(args) = parse(&[
-            "attach", "s-1", "--url", "http://relay.test", "--permissions", "deny",
-            "--relay-only", "--name", "Alice",
+            "attach",
+            "s-1",
+            "--url",
+            "http://relay.test",
+            "--permissions",
+            "deny",
+            "--relay-only",
+            "--name",
+            "Alice",
         ])
         .expect("attach")
         .command
@@ -1184,8 +1340,9 @@ mod tests {
     /// reach the verb so it can be answered rather than refused by `clap`.
     #[test]
     fn login_carries_both_positionals_and_its_three_flags() {
-        let Command::Login(device) =
-            parse(&["login", "http://relay.test", "--name", "Yihao"]).expect("login").command
+        let Command::Login(device) = parse(&["login", "http://relay.test", "--name", "Yihao"])
+            .expect("login")
+            .command
         else {
             panic!("not login")
         };
@@ -1195,7 +1352,13 @@ mod tests {
         assert!(!device.machine_only);
 
         let Command::Login(key) = parse(&[
-            "login", "http://relay.test", "--key", "K1", "--name", "dev-box", "--machine-only",
+            "login",
+            "http://relay.test",
+            "--key",
+            "K1",
+            "--name",
+            "dev-box",
+            "--machine-only",
         ])
         .expect("login --key")
         .command
@@ -1206,8 +1369,9 @@ mod tests {
         assert!(key.machine_only);
 
         // The retired form parses, so the verb can print the sentence naming its two replacements.
-        let Command::Login(retired) =
-            parse(&["login", "http://relay.test", "CODE"]).expect("retired").command
+        let Command::Login(retired) = parse(&["login", "http://relay.test", "CODE"])
+            .expect("retired")
+            .command
         else {
             panic!("not login")
         };
@@ -1230,7 +1394,10 @@ mod tests {
             vec!["pair", "http://relay.test", "CODE"],
             vec!["pair", "--anything", "-x"],
         ] {
-            assert!(matches!(parse(&argv).expect("pair").command, Command::Pair(_)), "{argv:?}");
+            assert!(
+                matches!(parse(&argv).expect("pair").command, Command::Pair(_)),
+                "{argv:?}"
+            );
         }
     }
 
@@ -1238,8 +1405,9 @@ mod tests {
     /// `clap`'s `Option<String>` would have silently kept the last one.
     #[test]
     fn a_repeated_invite_flag_reaches_the_verb_as_two_values_rather_than_one() {
-        let Command::Invite(args) =
-            parse(&["invite", "--role", "member", "--role", "admin"]).expect("repeated").command
+        let Command::Invite(args) = parse(&["invite", "--role", "member", "--role", "admin"])
+            .expect("repeated")
+            .command
         else {
             panic!("not invite")
         };
@@ -1251,8 +1419,20 @@ mod tests {
     #[test]
     fn invite_carries_its_verb_and_key_id_as_positionals() {
         let Command::Invite(mint) = parse(&[
-            "invite", "--workspace", "Ops", "--role", "admin", "--uses", "5", "--ttl", "2h",
-            "--name", "bob", "--url", "http://other.test", "--json",
+            "invite",
+            "--workspace",
+            "Ops",
+            "--role",
+            "admin",
+            "--uses",
+            "5",
+            "--ttl",
+            "2h",
+            "--name",
+            "bob",
+            "--url",
+            "http://other.test",
+            "--json",
         ])
         .expect("mint")
         .command
@@ -1279,8 +1459,7 @@ mod tests {
 
     #[test]
     fn workspaces_defaults_to_a_listing_and_carries_create_as_a_positional() {
-        let Command::Workspaces(list) =
-            parse(&["workspaces", "--json"]).expect("list").command
+        let Command::Workspaces(list) = parse(&["workspaces", "--json"]).expect("list").command
         else {
             panic!("not workspaces")
         };
@@ -1308,7 +1487,11 @@ mod tests {
             vec!["workspaces"],
             vec!["pair"],
         ] {
-            assert_eq!(parse(&argv).expect("parse").command.state_dir(), None, "{argv:?}");
+            assert_eq!(
+                parse(&argv).expect("parse").command.state_dir(),
+                None,
+                "{argv:?}"
+            );
         }
         assert!(parse(&["invite", "--state-dir", "/srv/cadre"]).is_err());
     }
@@ -1324,27 +1507,69 @@ mod tests {
     fn the_version_line_names_the_build_the_protocol_and_the_runtime() {
         use clap::CommandFactory;
         let line = Cli::command().render_version();
-        assert_eq!(
-            line,
-            format!(
-                "cadre {} (protocol {}, {} native)\n",
-                cadred::CADRE_VERSION,
+        assert_eq!(line, format!("cadre {}\n", version_line()));
+        // Pinned to the constants rather than only to the function: `version_line` compared with
+        // itself would pass with its fields in any order.
+        assert!(
+            line.starts_with(&format!("cadre {} (", cadred::CADRE_VERSION)),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(&format!(
+                "protocol {}, {} native)\n",
                 cadre_transport::PROTOCOL_VERSION,
                 std::env::consts::OS
-            ),
+            )),
+            "{line}"
+        );
+        // **The commit, when the build has one** (#742). This test runs from a checkout, so
+        // `build.rs` found one; a line without it would send a bug report back to guessing which
+        // of the builds sharing a version number the reporter ran.
+        // This does make `cargo test` fail in a tree with no `.git` (a source tarball); the
+        // release and CI build from checkouts, and a silent pass there is the worse failure.
+        assert!(
+            !cadred::CADRE_BUILD_COMMIT.is_empty(),
+            "built outside a checkout?"
+        );
+        assert!(
+            line.contains(&format!(
+                "(commit {}, protocol ",
+                cadred::CADRE_BUILD_COMMIT
+            )),
+            "the source commit is missing: {line}"
         );
         // The product name once. `clap` supplies it; a `version` value that repeats it prints
         // `cadre cadre 0.1.0 …`, which is what this binary did until the value was trimmed to the
         // three facts after the name.
-        assert!(!line.starts_with("cadre cadre"), "the product is named twice: {line}");
+        assert!(
+            !line.starts_with("cadre cadre"),
+            "the product is named twice: {line}"
+        );
         // **A build, not the placeholder** (#179). Deleting `packages/cli` took the version's third
         // declaration with it, and this workspace's unset `0.0.0` became what `cadre --version`
         // printed — so every bug report quoted the same non-answer. That the number *matches* the
         // app's is `packages/client/src-tauri/src/paths.rs`'s guard, which is the only place that
         // can read both files; what belongs here is that the binary names a build at all.
-        assert!(!line.starts_with("cadre 0.0.0 "), "the product version is unset: {line}");
+        assert!(
+            !line.starts_with("cadre 0.0.0 "),
+            "the product version is unset: {line}"
+        );
         // Never "node": there is none under this binary, and naming one would send a reporter to
         // an installation that is not involved.
         assert!(!line.contains("node"), "{line}");
+    }
+
+    /// Both shapes of the line, pinned as literal text: with a commit, and — for a build from a
+    /// source tarball — without one, where it must say nothing rather than `commit unknown`.
+    #[test]
+    fn the_version_line_names_the_commit_only_when_there_is_one() {
+        assert_eq!(
+            super::render_version_line("0.2.16", "7f36cdaf", "0.1.0", "macos"),
+            "0.2.16 (commit 7f36cdaf, protocol 0.1.0, macos native)"
+        );
+        assert_eq!(
+            super::render_version_line("0.2.16", "", "0.1.0", "macos"),
+            "0.2.16 (protocol 0.1.0, macos native)"
+        );
     }
 }

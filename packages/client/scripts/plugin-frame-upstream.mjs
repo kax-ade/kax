@@ -36,7 +36,7 @@ const PATCHES = {
   // `pbr-render/client`: the engine and every fetch are supplied by CADRE's byte bridge.
   "cadre.3d-previewer": [
     {
-      from: /function loadThree\(\) \{\n      const url =/g,
+      from: /function loadThree\(\) \{\n {6}const url =/g,
       to: "function loadThree() {\n      if (window.__PBRRenderAssets__?.THREE) return Promise.resolve(window.__PBRRenderAssets__);\n      const url =",
       count: 1,
     },
@@ -53,8 +53,23 @@ const PATCHES = {
  * @param {string} source the upstream client script, verbatim
  */
 export function patchUpstream(frame, source) {
-  const patches = PATCHES[frame];
+  const patches = PATCHES[frame === "cadre.gear-zero-assets" ? "cadre.3d-previewer" : frame]?.slice();
   if (patches === undefined) throw new Error(`plugin frame: no upstream patch table for ${frame}`);
+  if (frame === "cadre.gear-zero-assets") patches.push({
+    // FBXLoader resolves the model before embedded textures finish decoding.
+    from: / {10}const fbx = await new FBXLoader\(\)\.loadAsync\(url\);\n {10}root = fbx;/g,
+    to: `          const manager = new THREE.LoadingManager();
+          const texturesReady = new Promise(resolve => { manager.onLoad = resolve; cleanupTasks.push(resolve); });
+          manager.onError = resource => failedResources.add(/^(blob:|data:)/.test(resource) ? "embedded image" : resource.split("/").pop() || resource);
+          const fbx = await new FBXLoader(manager).loadAsync(url);
+          root = fbx;
+          await texturesReady;`,
+    count: 1,
+  }, {
+    from: / {6}onResize\(\);\n\n {6}} catch/g,
+    to: "      onResize();\n      container._pbrSnapshot = () => { renderer.setPixelRatio(1); renderer.setSize(320, 240, false); camera.aspect = 4 / 3; root.updateMatrixWorld(true); root.traverse(object => { if (object.isSkinnedMesh) { object.computeBoundingBox(); object.computeBoundingSphere(); } }); frameScene(THREE, camera, controls, root); renderer.render(scene, camera); return renderer.domElement.toDataURL(\"image/png\"); };\n      cleanupTasks.push(() => { delete container._pbrSnapshot; renderer.forceContextLoss(); });\n\n      } catch",
+    count: 1,
+  });
   let out = source;
   for (const { from, to, count } of patches) {
     const seen = [...out.matchAll(from)].length;

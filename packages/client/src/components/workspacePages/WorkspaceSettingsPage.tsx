@@ -39,6 +39,7 @@ import { GeneralSection } from "../workspace/GeneralSection.js";
 import { InviteSection } from "../workspace/InviteSection.js";
 import { MachinesSection } from "../workspace/MachinesSection.js";
 import type { WorkspaceSettingsAnchor } from "./route.js";
+import { SECTION_LABEL } from "../ui/typography.js";
 
 /*
  * Keys, not the words. The page's title comes from the catalog, so headings left as English
@@ -59,14 +60,11 @@ const LOCAL_SECTIONS: WorkspaceSettingsAnchor[] = ["connection", "machines"];
 export function WorkspaceSettingsPage({
   anchor,
   nonce,
-  fetchImpl,
 }: {
   /** Section to scroll to, from the caller that opened the page. `undefined` means the top. */
   anchor?: WorkspaceSettingsAnchor;
   /** Changes on every open request, so a repeat of the same anchor scrolls again. See `route.ts`. */
   nonce?: number;
-  /** Test seam, threaded to the share panels. */
-  fetchImpl?: typeof fetch;
 }) {
   const t = useT();
   const workspace = useActiveWorkspace();
@@ -99,7 +97,7 @@ export function WorkspaceSettingsPage({
         </div>
         {sections.map((id) => (
           <section key={id} data-workspace-section={id} className="grid gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h2 className={SECTION_LABEL}>
               {t(LABELS[id])}
             </h2>
             {id === "general" ? (

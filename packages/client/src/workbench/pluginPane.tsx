@@ -118,7 +118,17 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (str("sessionId")) out.sessionId = str("sessionId");
   if (str("contextId")) out.contextId = str("contextId");
   if (str("scopeLabel")) out.scopeLabel = str("scopeLabel");
-  return validPluginScope(out) ? out : undefined;
+  if (!validPluginScope(out)) return undefined;
+  if (pluginId === "cadre.gear-zero-sync" && contributionId === "cadre.gear-zero-sync.help") {
+    // Restored inputs bypass openPlugin; the retired lobby now belongs to the machine-scoped Help package.
+    return { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", machineId,
+      contextId: out.contextId, title: "Gear Zero Assistant" };
+  }
+  if (pluginId === "cadre.gear-zero-sync" || pluginId === "cadre.gear-zero-help" || pluginId === "cadre.gear-zero-assets") {
+    const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
+    if (contribution?.kind === "editor") out.title = contribution.title;
+  }
+  return out;
 }
 
 /**
@@ -534,7 +544,7 @@ export class PluginFrameController {
     if (this.disposed || !this.host || this.notice) return;
     const notice = document.createElement("div");
     notice.setAttribute("role", "alert");
-    notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+    notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
     notice.textContent = text;
     this.host.style.position = "relative";
     this.host.appendChild(notice);
@@ -748,7 +758,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       // Over the frame host rather than beside it: the frame host keeps its room while empty, so a
       // sibling would get half the column. The column is positioned for exactly this.
       const host = document.createElement("div");
-      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--vscode-editor-background)";
+      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--background)";
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
@@ -802,7 +812,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         const column = document.createElement("div");
         column.style.cssText = "height:100%;display:flex;flex-direction:column;overflow:hidden";
         const contextLabel = document.createElement("div");
-        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted-foreground";
+        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground";
         contextLabel.setAttribute("data-cadre-plugin-context", "");
         contextLabel.hidden = true;
         const host = document.createElement("div");

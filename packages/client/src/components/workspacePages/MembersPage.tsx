@@ -51,8 +51,10 @@ import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { UserCard } from "../UserCard.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
+import { PAGE_TITLE } from "../ui/typography.js";
 
 /**
  * The roles a member row may be *set* to.
@@ -95,6 +97,15 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const [addUserId, setAddUserId] = useState("");
   const [addRole, setAddRole] = useState<WorkspaceRole>("member");
   const [busy, setBusy] = useState(false);
+  /**
+   * Every write on this page is a relay HTTP call, so an outage locks the lot — folded into one
+   * value rather than added per control, so a control added later cannot be the one that was
+   * forgotten. `busy` is the other half and stays: a write in flight and an unreachable relay both
+   * mean "not now", and the title below distinguishes them.
+   */
+  const relayOffline = useRelayOffline();
+  const locked = busy || relayOffline;
+  const lockTitle = relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined;
   const [error, setError] = useState<string>();
 
   /*
@@ -237,10 +248,10 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const addable = directory.filter((user) => !known.has(user.userId));
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-3">
+    <div className="scrollbar-monaco h-full overflow-y-auto p-6">
       <div className="mx-auto grid max-w-2xl gap-4">
         <div className="grid gap-1">
-          <h2 className="text-sm font-medium">
+          <h2 className={PAGE_TITLE}>
             {t("workspace.members.title", { workspace: workspace.name })}
           </h2>
           {canManage ? null : (
@@ -288,14 +299,14 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     <span className="block truncate text-sm" title={member.userId}>
                       {member.displayName}
                       {member.userId === server?.userId ? (
-                        <span className="ml-1 text-[10px] text-muted-foreground">you</span>
+                        <span className="ml-1 text-2xs text-muted-foreground">you</span>
                       ) : null}
                     </span>
                   </UserCard>
                   {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
                       a column of timestamps to the second is unscannable. */}
                   <span
-                    className="block truncate text-[10px] text-muted-foreground"
+                    className="block truncate text-2xs text-muted-foreground"
                     title={member.createdAt}
                   >
                     joined {member.createdAt.slice(0, 10)}
@@ -313,7 +324,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 ) : (
                   <Select
                     value={member.role}
-                    disabled={busy || !canManage}
+                    disabled={locked || !canManage}
                     onValueChange={(next) =>
                       void run(() =>
                         controller.setWorkspaceMemberRole(
@@ -328,8 +339,14 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                       size="xs"
                       className="shrink-0 disabled:opacity-60"
                       aria-label={`role for ${member.displayName}`}
+                      /*
+                        The role refusal outranks the outage: it is the one that will still be true
+                        when the relay comes back, so it is the more useful thing to have read.
+                      */
                       title={
-                        canManage ? undefined : "Only the workspace owner and admins can change roles."
+                        !canManage
+                          ? "Only the workspace owner and admins can change roles."
+                          : lockTitle
                       }
                     >
                       <SelectValue />
@@ -344,22 +361,25 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   </Select>
                 )}
                 {member.role === "owner" ? null : (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="ghost"
                     aria-label={`remove ${member.displayName}`}
-                    className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-destructive disabled:opacity-60"
-                    disabled={busy || !canManage}
+                    className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
+                    disabled={locked || !canManage}
+                    // The role refusal outranks the outage - see the role picker above.
                     title={
-                      canManage
-                        ? undefined
-                        : "Only the workspace owner and admins can remove people."
+                      !canManage
+                        ? "Only the workspace owner and admins can remove people."
+                        : lockTitle
                     }
                     onClick={() =>
                       void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
                     }
                   >
                     Remove
-                  </button>
+                  </Button>
                 )}
               </li>
             ))}
@@ -423,7 +443,8 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   type="submit"
                   variant="outline"
                   aria-label="add member"
-                  disabled={busy || !addUserId}
+                  disabled={locked || !addUserId}
+                  title={lockTitle}
                 >
                   Add
                 </Button>
@@ -442,7 +463,7 @@ function Capabilities({ role }: { role: WorkspaceRole }) {
   const capabilities = workspaceRoleCapabilities(role);
   if (capabilities.length === 0) return null;
   return (
-    <span className="block truncate text-[10px] text-muted-foreground">
+    <span className="block break-words text-xs text-muted-foreground">
       {t("workspace.members.can")}:{" "}
       {capabilities.map((slug) => t(`workspace.roles.${slug}`)).join(" · ")}
     </span>
@@ -453,7 +474,7 @@ function Capabilities({ role }: { role: WorkspaceRole }) {
 function Reach({ reach }: { reach?: readonly MachineReach[] }) {
   const t = useT();
   return (
-    <span className="block truncate text-[10px] text-muted-foreground">
+    <span className="block break-words text-xs text-muted-foreground">
       {t("workspace.members.machines")}:{" "}
       {reach === undefined || reach.length === 0
         ? t("workspace.members.machinesNone")

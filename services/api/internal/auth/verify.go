@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // signingAlgorithm is the only algorithm this service signs and the only one it verifies.
@@ -288,7 +288,55 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 		}
 	}
 
-	return Principal{Kind: kind, ID: subject, Aze: aze, KeyThumbprint: confirmation}, nil
+	deviceID, err := checkDevice(kind, claims["did"])
+	if err != nil {
+		return Principal{}, err
+	}
+	var deviceAze *int64
+	if deviceID != "" {
+		// #869: revoking a device has to reach the access tokens already minted for it, or a
+		// stolen laptop keeps the account for the rest of the TTL. The same rule as `aze`, against
+		// the device's own floor, and read after the user floor for the reason that one is last:
+		// only a token that passed every other rule costs a query.
+		deviceAze = parseEpoch(claims["dze"])
+		if deviceAze == nil {
+			// Unlike `aze`, required outright: every mint that writes `did` writes `dze` with it,
+			// so a `did` without one is not an old token, it is a malformed one.
+			return Principal{}, reject("a token naming device %q carries no usable dze", deviceID)
+		}
+		deviceFloor, err := v.floor.DeviceFloor(ctx, deviceID)
+		if err != nil {
+			return Principal{}, fmt.Errorf("%w: %w: %w", ErrRejected, ErrFloorUnavailable, err)
+		}
+		if *deviceAze < deviceFloor {
+			return Principal{}, reject("dze %d is below device %q's floor of %d", *deviceAze, deviceID, deviceFloor)
+		}
+	} else if _, present := claims["dze"]; present {
+		return Principal{}, reject("dze without did names no device")
+	}
+
+	return Principal{
+		Kind: kind, ID: subject, Aze: aze, KeyThumbprint: confirmation,
+		DeviceID: deviceID, DeviceAze: deviceAze,
+	}, nil
+}
+
+// checkDevice reads `did` (#869). Absent is a token with no device binding -- a password login's.
+// Present, it must be a non-empty string on a user token: a `did` of the wrong shape, or on a
+// machine token, is refused rather than read as absent, because reading it as absent would turn a
+// malformed binding into an unbound token that no device revocation reaches.
+func checkDevice(kind tokens.Kind, raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if kind != tokens.KindUser {
+		return "", reject("a machine token carries no did")
+	}
+	var deviceID string
+	if err := json.Unmarshal(raw, &deviceID); err != nil || deviceID == "" {
+		return "", reject("did is not a non-empty string")
+	}
+	return deviceID, nil
 }
 
 // checkConfirmation is §4.1's proof-of-possession binding, read as a *pair* like the audience

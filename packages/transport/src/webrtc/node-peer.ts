@@ -1,37 +1,8 @@
 import nodeDataChannel from "node-datachannel";
-import type { IceServer } from "@cadre/protocol";
+import { toNdcIceServers } from "./ice-servers.js";
 import type { PeerFactory, PeerOptions, RtcDataPeer } from "./types.js";
 
-type NdcIceServer =
-  | string
-  | { hostname: string; port: number; username?: string; password?: string; relayType?: "TurnUdp" | "TurnTcp" | "TurnTls" };
-
-/** Convert protocol IceServer (RTCIceServer shape) to node-datachannel's config shape.
- *  TURN uses the object form: coturn usernames contain ":" (expiry:principal), which the
- *  "turn:user:pass@host" string form cannot carry unambiguously. */
-export function toNdcIceServers(servers: IceServer[]): NdcIceServer[] {
-  const out: NdcIceServer[] = [];
-  for (const server of servers) {
-    for (const url of server.urls) {
-      const match = /^(stun|stuns|turn|turns):([^:?/]+)(?::(\d+))?(\?transport=(udp|tcp))?$/.exec(url);
-      if (!match) continue;
-      const [, scheme, hostname, port, , transport] = match;
-      if (scheme === "stun" || scheme === "stuns") {
-        out.push(`stun:${hostname}:${port ?? "3478"}`);
-        continue;
-      }
-      if (!server.username || !server.credential) continue; // TURN without creds is unusable
-      out.push({
-        hostname: hostname!,
-        port: Number(port ?? (scheme === "turns" ? "5349" : "3478")),
-        username: server.username,
-        password: server.credential,
-        relayType: scheme === "turns" ? "TurnTls" : transport === "tcp" ? "TurnTcp" : "TurnUdp",
-      });
-    }
-  }
-  return out;
-}
+export { toNdcIceServers };
 
 /** node-datachannel-backed peer. Fresh PeerConnection per peer (single-use - never
  *  re-offer onto a spent one); pc/dc references are held by the returned closure so V8

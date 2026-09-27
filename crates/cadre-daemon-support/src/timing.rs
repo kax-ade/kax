@@ -21,9 +21,7 @@ use std::time::Instant;
 /// nothing, which is what makes the check cheap enough to leave in place.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("CADRE_TIMING").is_ok_and(|raw| raw != "0" && !raw.is_empty())
-    })
+    *ON.get_or_init(|| std::env::var("CADRE_TIMING").is_ok_and(|raw| raw != "0" && !raw.is_empty()))
 }
 
 /// One timed span, reported when it drops.

@@ -23,7 +23,7 @@ import { afterAll, describe, expect, it } from "vitest";
  * Four cases used to read `.github/workflows/release.yml` and assert things about it — that the
  * `.dmg` was still uploaded beside the tarball, that only the rolling alias was ever pruned, that
  * every manifest was published as `latest.json`. **That workflow moved to
- * `AlayaCapybara/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
+ * `AlayaGear/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
  * a public repository, so this suite can no longer read it.
  *
  * The guard was not dropped with the move: it runs there, as the `guard` job at the top of that
@@ -233,5 +233,38 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
     const { files } = buildSite(1024);
     expect(files).toContain("index.html");
     expect(files).toContain("edgeone.json");
+  });
+});
+
+/**
+ * The download page's legal footer (#753): the non-affiliation disclaimer, and links to the hosted
+ * relay's privacy notice and beta terms.
+ *
+ * The page is static HTML with no build-time templating of the relay's name, so the links are
+ * literals. This is what keeps them on the relay the app actually ships with: a domain switch in
+ * `distribution.env` that forgets the page fails here instead of pointing new users at the old
+ * relay's terms.
+ *
+ * What it cannot see: the releases repository's `release.yml` still builds installers with its own
+ * literal relay URL (distribution.env's header says so), so a switch made only there would pass.
+ */
+describe("the download page's legal footer", () => {
+  const page = readFileSync(path.join(SITE_TEMPLATE, "index.html"), "utf8");
+  const relay = /^CADRE_OFFICIAL_RELAY_URL=(.*)$/m
+    .exec(readFileSync(path.join(REPO_ROOT, "packages/client/distribution.env"), "utf8"))?.[1]
+    ?.trim();
+
+  it("links the official relay's privacy notice and beta terms", () => {
+    expect(relay, "distribution.env names no official relay").toBeTruthy();
+    const origin = new URL(relay!).origin;
+    expect(page).toContain(`href="${origin}/privacy"`);
+    expect(page).toContain(`href="${origin}/terms"`);
+  });
+
+  it("carries the non-affiliation disclaimer", () => {
+    const text = page.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+    );
   });
 });

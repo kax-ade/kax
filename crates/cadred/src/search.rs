@@ -75,7 +75,9 @@ use cadre_daemon::SessionManager;
 use cadre_daemon_support::mirror::TrackedTranscript;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
-use cadre_protocol::generated::{ClientCommand, DaemonEvent, SessionSearchCmd, SessionSearchResult};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, SessionSearchCmd, SessionSearchResult,
+};
 use cadre_transport::{EventHandler, Subscription};
 
 use crate::projects::{machine_role_resolver, ProjectRoleResolver};
@@ -115,7 +117,9 @@ pub struct MirrorIndex(RwLock<Option<TranscriptIndex>>);
 impl std::fmt::Debug for MirrorIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let published = self.0.read().is_ok_and(|slot| slot.is_some());
-        f.debug_struct("MirrorIndex").field("published", &published).finish()
+        f.debug_struct("MirrorIndex")
+            .field("published", &published)
+            .finish()
     }
 }
 
@@ -195,7 +199,9 @@ pub struct SearchService {
 
 impl std::fmt::Debug for SearchService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SearchService").field("budget", &self.budget).finish_non_exhaustive()
+        f.debug_struct("SearchService")
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
     }
 }
 
@@ -271,7 +277,10 @@ impl SearchService {
         // "past it" — recomputing the rings for page two would hand back the same live messages
         // again on every page, and the newest-first ranking would put them at the top each time.
         // Page one carries them; later pages are the file sweep alone.
-        let covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
+        let mut covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
+        // An excluded session counts as covered, so the rings do not bring back what the file scan
+        // was told to leave out (#977).
+        covered.extend(excluded_automated(cmd, &roster));
         let mut seed = if cmd.cursor.is_none() {
             self.ring_hits(cmd, &roster, &covered, now_ms, answering)
         } else {
@@ -292,7 +301,10 @@ impl SearchService {
             // without a fault-injection hook the engine does not otherwise need — so it is
             // defence in depth, and the honest shape is the cheap half of it.
             eprintln!("[cadre] the search scan panicked: {err}");
-            SearchOutcome { truncated: true, ..SearchOutcome::default() }
+            SearchOutcome {
+                truncated: true,
+                ..SearchOutcome::default()
+            }
         });
 
         outcome.into_result(cmd.request_id.clone(), cmd.machine_id.clone())
@@ -305,11 +317,14 @@ impl SearchService {
         roster: &[SearchRosterEntry],
         machine_id: &str,
     ) -> (Vec<SearchTarget>, bool) {
-        let by_id: HashMap<&str, &SearchRosterEntry> =
-            roster.iter().map(|entry| (entry.session_id.as_str(), entry)).collect();
+        let by_id: HashMap<&str, &SearchRosterEntry> = roster
+            .iter()
+            .map(|entry| (entry.session_id.as_str(), entry))
+            .collect();
 
         let mut targets = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        // Seeded with what the caller asked to leave out (#977), so neither pass below adds it.
+        let mut seen: HashSet<String> = excluded_automated(cmd, roster);
 
         // (1) The mirror's index. A tracked transcript whose session is not on the roster yet is
         // still searched: discovery tracks the file before it registers the session, and "adopted a
@@ -358,15 +373,20 @@ impl SearchService {
         // naming one session could spend all sixty-four lookups on sessions the caller did not ask
         // about and then report the one they did as unscanned. Filtering first makes the cap bind
         // on a browse-everything search, which is what it was for.
-        let wanted: Option<HashSet<&str>> =
-            cmd.session_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
+        let wanted: Option<HashSet<&str>> = cmd
+            .session_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect());
         let mut locates = 0usize;
         let mut over_cap = 0usize;
         for entry in roster {
             if seen.contains(&entry.session_id) {
                 continue;
             }
-            if wanted.as_ref().is_some_and(|wanted| !wanted.contains(entry.session_id.as_str())) {
+            if wanted
+                .as_ref()
+                .is_some_and(|wanted| !wanted.contains(entry.session_id.as_str()))
+            {
                 continue;
             }
             if locates >= self.locate_cap {
@@ -376,7 +396,11 @@ impl SearchService {
             locates += 1;
             let Some(path) = self
                 .locate
-                .locate(entry.vendor, &entry.session_id, entry.vendor_session_id.as_deref())
+                .locate(
+                    entry.vendor,
+                    &entry.session_id,
+                    entry.vendor_session_id.as_deref(),
+                )
                 .await
             else {
                 continue;
@@ -444,10 +468,14 @@ impl SearchService {
         answering: &str,
     ) -> SearchOutcome {
         let query = SearchQuery::compile(cmd, now_ms);
-        let wanted: Option<HashSet<&str>> =
-            cmd.session_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
-        let by_id: HashMap<&str, &SearchRosterEntry> =
-            roster.iter().map(|entry| (entry.session_id.as_str(), entry)).collect();
+        let wanted: Option<HashSet<&str>> = cmd
+            .session_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect());
+        let by_id: HashMap<&str, &SearchRosterEntry> = roster
+            .iter()
+            .map(|entry| (entry.session_id.as_str(), entry))
+            .collect();
 
         /*
           **`limit - 1`, not `limit * 8`** — and the old factor did not merely waste memory, it made
@@ -485,41 +513,51 @@ impl SearchService {
 
         let mut out = SearchOutcome::default();
         let mut scanned: HashSet<String> = HashSet::new();
-        self.manager.for_each_buffered_event(covered, &mut |session_id, event| {
-            if out.hits.len() >= ring_cap {
-                out.truncated = true;
-                return;
-            }
-            if wanted.as_ref().is_some_and(|wanted| !wanted.contains(session_id)) {
-                return;
-            }
-            let Some(entry) = by_id.get(session_id).copied() else { return };
-            scanned.insert(session_id.to_owned());
-            let Some(ts_ms) = parse_ms(&event.ts) else { return };
-            // The constructor rather than a struct literal, which is what made this line a merge
-            // hazard: #463 added `occurred_at` to `NormalizedEvent` while this was being written,
-            // and a literal has to name every field, so the two changes compiled apart and not
-            // together. `new` also gives the right answer here — `occurred_at` carries a *vendor
-            // transcript's* own stamp, and this event came off the live replay ring, whose time is
-            // `event.ts`. That is already parsed into `ts_ms` and passed to the matcher below, so
-            // the field would be a second, worse copy of it.
-            let normalized = cadre_adapter::types::NormalizedEvent::new(
-                event.event.kind,
-                event.event.data.clone().unwrap_or(serde_json::Value::Null),
-            );
-            let Some(matched) = query.match_event(&normalized, ts_ms) else { return };
-            out.hits.push(matched.into_hit(
-                HitOrigin {
-                    cwd: Some(entry.cwd.as_str()),
-                    machine_id: answering,
-                    session_id,
-                    session_name: Some(entry.name.as_str()),
-                    vendor: entry.vendor,
-                },
-                event.ts.clone(),
-                Some(event.seq),
-            ));
-        });
+        self.manager
+            .for_each_buffered_event(covered, &mut |session_id, event| {
+                if out.hits.len() >= ring_cap {
+                    out.truncated = true;
+                    return;
+                }
+                if wanted
+                    .as_ref()
+                    .is_some_and(|wanted| !wanted.contains(session_id))
+                {
+                    return;
+                }
+                let Some(entry) = by_id.get(session_id).copied() else {
+                    return;
+                };
+                scanned.insert(session_id.to_owned());
+                let Some(ts_ms) = parse_ms(&event.ts) else {
+                    return;
+                };
+                // The constructor rather than a struct literal, which is what made this line a merge
+                // hazard: #463 added `occurred_at` to `NormalizedEvent` while this was being written,
+                // and a literal has to name every field, so the two changes compiled apart and not
+                // together. `new` also gives the right answer here — `occurred_at` carries a *vendor
+                // transcript's* own stamp, and this event came off the live replay ring, whose time is
+                // `event.ts`. That is already parsed into `ts_ms` and passed to the matcher below, so
+                // the field would be a second, worse copy of it.
+                let normalized = cadre_adapter::types::NormalizedEvent::new(
+                    event.event.kind,
+                    event.event.data.clone().unwrap_or(serde_json::Value::Null),
+                );
+                let Some(matched) = query.match_event(&normalized, ts_ms) else {
+                    return;
+                };
+                out.hits.push(matched.into_hit(
+                    HitOrigin {
+                        cwd: Some(entry.cwd.as_str()),
+                        machine_id: answering,
+                        session_id,
+                        session_name: Some(entry.name.as_str()),
+                        vendor: entry.vendor,
+                    },
+                    event.ts.clone(),
+                    Some(event.seq),
+                ));
+            });
         out.scanned_sessions = i64::try_from(scanned.len()).unwrap_or(i64::MAX);
         out
     }
@@ -538,16 +576,24 @@ fn ring_seed_cap(limit: usize) -> usize {
 
 /// A transcript's mtime in epoch ms, or `0` when the filesystem will not say.
 fn file_modified_ms(path: &Path) -> i64 {
-    let Ok(meta) = std::fs::metadata(path) else { return 0 };
-    let Ok(modified) = meta.modified() else { return 0 };
-    let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH) else { return 0 };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let Ok(modified) = meta.modified() else {
+        return 0;
+    };
+    let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH) else {
+        return 0;
+    };
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// An RFC 3339 instant in epoch ms. `None` for anything unparseable, which drops that one event
 /// rather than filing it under an invented time.
 fn parse_ms(ts: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(ts).ok().map(|dt| dt.timestamp_millis())
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
 }
 
 /// The command, if this is one. Named like `project_command` so `DaemonHost`'s match reads the same.
@@ -621,7 +667,12 @@ impl RelaySearchHost {
         manager: &SessionManager,
         machine_id: String,
     ) -> Self {
-        Self { inner, role_for: machine_role_resolver(manager), search, machine_id }
+        Self {
+            inner,
+            role_for: machine_role_resolver(manager),
+            search,
+            machine_id,
+        }
     }
 }
 
@@ -734,6 +785,19 @@ impl ForwarderHost for RelaySearchHost {
     }
 }
 
+/// The sessions a search asked to `excludeAutomated` leaves out: every roster row the daemon marks
+/// automated (#977). Empty unless asked, so a caller that predates the field searches everything.
+fn excluded_automated(cmd: &SessionSearchCmd, roster: &[SearchRosterEntry]) -> HashSet<String> {
+    if cmd.exclude_automated != Some(true) {
+        return HashSet::new();
+    }
+    roster
+        .iter()
+        .filter(|entry| entry.automated)
+        .map(|entry| entry.session_id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,7 +815,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-search-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -781,7 +848,11 @@ mod tests {
                 vendor: Vendor::Claude,
             }]
         }));
-        SearchService::new(manager.clone(), Arc::new(crate::transcripts::VendorTranscripts), index)
+        SearchService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            index,
+        )
     }
 
     fn cmd(term: &str) -> SessionSearchCmd {
@@ -798,6 +869,7 @@ mod tests {
             session_ids: None,
             terms: vec![term.to_owned()],
             r#type: SessionSearchCmd::TYPE.to_owned(),
+            exclude_automated: None,
         }
     }
 
@@ -823,7 +895,10 @@ mod tests {
 
         let result = service.search(&cmd("deploy"), "m-real").await;
 
-        assert!(!result.hits.is_empty(), "the fixture has a hit to stamp: {result:?}");
+        assert!(
+            !result.hits.is_empty(),
+            "the fixture has a hit to stamp: {result:?}"
+        );
         for hit in &result.hits {
             assert_eq!(
                 hit.machine_id, "m-real",
@@ -852,6 +927,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: Some("b1".to_owned()),
+                    local: false,
                     connection_id: format!("relay:m1:{user_id}"),
                     identity: Some(cadre_protocol::generated::Viewer {
                         name: user_id.to_owned(),
@@ -870,6 +946,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
+                    local: false,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -926,15 +1003,32 @@ mod tests {
         );
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("stranger"))
-            .await;
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
 
         let results = wire.results();
-        assert_eq!(results.len(), 1, "the refusal is a reply, not a silence: {results:?}");
-        assert_eq!(results[0].request_id, "r1", "a refusal must correlate, or it never settles");
+        assert_eq!(
+            results.len(),
+            1,
+            "the refusal is a reply, not a silence: {results:?}"
+        );
+        assert_eq!(
+            results[0].request_id, "r1",
+            "a refusal must correlate, or it never settles"
+        );
         assert_eq!(results[0].machine_id, "m1");
-        assert!(results[0].error.is_some(), "a refusal says why: {:?}", results[0]);
-        assert!(results[0].hits.is_empty(), "a refused search leaks no history");
+        assert!(
+            results[0].error.is_some(),
+            "a refusal says why: {:?}",
+            results[0]
+        );
+        assert!(
+            results[0].hits.is_empty(),
+            "a refused search leaks no history"
+        );
     }
 
     /// The owner's search reaches history that was never opened — the whole point of the feature.
@@ -953,18 +1047,41 @@ mod tests {
         );
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.local_caller(),
+        )
+        .await;
 
         // Spawned here too — this is the `RelaySearchHost`, whichever caller shape reaches it.
         let results = wire.await_result().await;
         assert_eq!(results.len(), 1, "{results:?}");
-        assert!(results[0].error.is_none(), "the owner is not refused: {:?}", results[0]);
-        assert_eq!(results[0].hits.len(), 1, "the mirrored transcript matched: {:?}", results[0]);
+        assert!(
+            results[0].error.is_none(),
+            "the owner is not refused: {:?}",
+            results[0]
+        );
+        assert_eq!(
+            results[0].hits.len(),
+            1,
+            "the mirrored transcript matched: {:?}",
+            results[0]
+        );
         let hit = &results[0].hits[0];
         assert_eq!(hit.session_id, "s-mirrored");
-        assert_eq!(hit.machine_id, "m1", "the reply echoes the machine the caller addressed");
-        assert!(hit.excerpt.contains("deploy"), "the excerpt is a window on the match: {:?}", hit.excerpt);
-        assert!(!hit.ranges.is_empty(), "the client highlights from ranges, so there must be some");
+        assert_eq!(
+            hit.machine_id, "m1",
+            "the reply echoes the machine the caller addressed"
+        );
+        assert!(
+            hit.excerpt.contains("deploy"),
+            "the excerpt is a window on the match: {:?}",
+            hit.excerpt
+        );
+        assert!(
+            !hit.ranges.is_empty(),
+            "the client highlights from ranges, so there must be some"
+        );
     }
 
     /// A relay caller the machine *is* shared with gets the same answer the owner got — the gate is
@@ -982,14 +1099,21 @@ mod tests {
         );
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("guest"))
-            .await;
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.relay_caller("guest"),
+        )
+        .await;
 
         // Awaited separately: the relay surface spawns the search, so `handle` returns before the
         // answer exists. That is the point of the change, not an inconvenience of the test.
         let results = wire.await_result().await;
         assert_eq!(results.len(), 1, "{results:?}");
-        assert!(results[0].error.is_none(), "an observer reads: {:?}", results[0]);
+        assert!(
+            results[0].error.is_none(),
+            "an observer reads: {:?}",
+            results[0]
+        );
         assert_eq!(results[0].hits.len(), 1);
     }
 
@@ -1024,8 +1148,11 @@ mod tests {
         );
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("owner"))
-            .await;
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.relay_caller("owner"),
+        )
+        .await;
 
         let results = wire.await_result().await;
         assert_eq!(results.len(), 1, "the spawned search answered: {results:?}");
@@ -1049,15 +1176,29 @@ mod tests {
             "m1".to_owned(),
         );
         // No machine role for this caller: `machine_role_resolver` answers `None`.
-        let host = RelaySearchHost { role_for: Arc::new(|_| None), ..host };
+        let host = RelaySearchHost {
+            role_for: Arc::new(|_| None),
+            ..host
+        };
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("nobody"))
-            .await;
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.relay_caller("nobody"),
+        )
+        .await;
 
         let results = wire.results();
-        assert_eq!(results.len(), 1, "the refusal was already on the wire when handle returned");
-        assert!(results[0].error.is_some(), "and it is a refusal: {:?}", results[0]);
+        assert_eq!(
+            results.len(),
+            1,
+            "the refusal was already on the wire when handle returned"
+        );
+        assert!(
+            results[0].error.is_some(),
+            "and it is a refusal: {:?}",
+            results[0]
+        );
     }
 
     /// Everything this decorator does not own still reaches the host beneath it.
@@ -1081,7 +1222,10 @@ mod tests {
         )
         .await;
 
-        assert!(wire.results().is_empty(), "a session.list is not a search result");
+        assert!(
+            wire.results().is_empty(),
+            "a session.list is not a search result"
+        );
         assert!(
             !wire.events.lock().unwrap().is_empty(),
             "the inner host answered session.list, so the passthrough is real"
@@ -1123,7 +1267,11 @@ mod tests {
         // returning a future cannot express that the borrow outlives the future without HRTB gymnastics.
         async fn answered(host: &RelaySearchHost) -> SessionSearchResult {
             let wire = Arc::new(Wire::default());
-            host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
+            host.handle(
+                ClientCommand::SessionSearchCmd(cmd("deploy")),
+                &wire.local_caller(),
+            )
+            .await;
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     if let Some(result) = wire.results().into_iter().next() {
@@ -1140,8 +1288,16 @@ mod tests {
         let from_b = answered(&host_b).await;
 
         assert!(!from_a.hits.is_empty(), "the fixture has a hit: {from_a:?}");
-        assert!(from_a.hits.iter().all(|h| h.machine_id == "m-alpha"), "{:?}", from_a.hits);
-        assert!(from_b.hits.iter().all(|h| h.machine_id == "m-beta"), "{:?}", from_b.hits);
+        assert!(
+            from_a.hits.iter().all(|h| h.machine_id == "m-alpha"),
+            "{:?}",
+            from_a.hits
+        );
+        assert!(
+            from_b.hits.iter().all(|h| h.machine_id == "m-beta"),
+            "{:?}",
+            from_b.hits
+        );
         // And the envelopes still echo the caller, on both.
         assert_eq!(from_a.machine_id, "m1");
         assert_eq!(from_b.machine_id, "m1");
@@ -1180,7 +1336,10 @@ mod tests {
             Arc::new(|| unreachable!("daemon.info is not asked for here")),
             Arc::new(|| {}),
         )
-        .with_search(service(&manager, claude_transcript(&dir, "the deploy is wedged")), "m1".to_owned());
+        .with_search(
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            "m1".to_owned(),
+        );
 
         let channel = Arc::new(Collector::default());
         let ctx = Arc::new(cadre_transport::ReplyContext::new(
@@ -1194,10 +1353,15 @@ mod tests {
         // than slept on, so a regression is a named timeout instead of a flake.
         let reply = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let found = channel.events.lock().unwrap().iter().find_map(|event| match event {
-                    DaemonEvent::SessionSearchResult(r) => Some(r.clone()),
-                    _ => None,
-                });
+                let found = channel
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|event| match event {
+                        DaemonEvent::SessionSearchResult(r) => Some(r.clone()),
+                        _ => None,
+                    });
                 if let Some(found) = found {
                     return found;
                 }
@@ -1205,11 +1369,17 @@ mod tests {
             }
         })
         .await
-        .expect("the local socket must answer session.search; a dropped command reads as a timeout");
+        .expect(
+            "the local socket must answer session.search; a dropped command reads as a timeout",
+        );
 
         assert_eq!(reply.request_id, "r1");
         assert!(reply.error.is_none(), "{reply:?}");
-        assert_eq!(reply.hits.len(), 1, "the same engine answers on both surfaces: {reply:?}");
+        assert_eq!(
+            reply.hits.len(),
+            1,
+            "the same engine answers on both surfaces: {reply:?}"
+        );
     }
 
     /* -------------------------------------------------------------- *
@@ -1277,6 +1447,7 @@ mod tests {
                 }),
                 &cadre_daemon::ReplyContext {
                     binding_id: None,
+                    local: false,
                     connection_id: "c1".to_owned(),
                     identity: None,
                     reply: Arc::new(|_| {}),
@@ -1296,8 +1467,14 @@ mod tests {
     fn the_ring_seed_always_leaves_room_for_a_file_hit() {
         for limit in 2..=cadre_adapter::search::SEARCH_LIMIT_MAX {
             let cap = ring_seed_cap(limit);
-            assert!(cap < limit, "a seed of {cap} fills a page of {limit} and can cost a file hit");
-            assert!(cap >= 1, "a cap of zero would make a live message unfindable");
+            assert!(
+                cap < limit,
+                "a seed of {cap} fills a page of {limit} and can cost a file hit"
+            );
+            assert!(
+                cap >= 1,
+                "a cap of zero would make a live message unfindable"
+            );
         }
         // The residual case, recorded rather than hidden: a one-wide page cannot both rank the ring
         // against the files and promise not to drop one of them.
@@ -1328,12 +1505,18 @@ mod tests {
         let first = service.search(&cmd("deploy"), "m1").await;
         assert_eq!(first.hits.len(), 1, "the ring is searched: {first:?}");
         assert_eq!(first.hits[0].session_id, "s-live");
-        assert!(first.hits[0].seq.is_some(), "a ring hit knows its position in the stream");
+        assert!(
+            first.hits[0].seq.is_some(),
+            "a ring hit knows its position in the stream"
+        );
 
         let mut paged = cmd("deploy");
         paged.cursor = Some("0:0:0:".to_owned());
         let second = service.search(&paged, "m1").await;
-        assert!(second.hits.is_empty(), "page two is the file sweep alone: {second:?}");
+        assert!(
+            second.hits.is_empty(),
+            "page two is the file sweep alone: {second:?}"
+        );
     }
 
     /* -------------------------------------------------------------- *
@@ -1376,8 +1559,12 @@ mod tests {
         });
 
         let service = Arc::new(
-            SearchService::unshared(manager.clone(), Arc::clone(&locate) as Arc<dyn LocateTranscript>, MirrorIndex::new())
-                .with_locate_cap(1),
+            SearchService::unshared(
+                manager.clone(),
+                Arc::clone(&locate) as Arc<dyn LocateTranscript>,
+                MirrorIndex::new(),
+            )
+            .with_locate_cap(1),
         );
 
         let mut only_second = cmd("deploy");
@@ -1389,9 +1576,74 @@ mod tests {
             ["s-second"],
             "the one lookup goes to the session the caller named"
         );
-        assert_eq!(result.hits.len(), 1, "which means it is searched: {result:?}");
+        assert_eq!(
+            result.hits.len(),
+            1,
+            "which means it is searched: {result:?}"
+        );
         assert_eq!(result.hits[0].session_id, "s-second");
         assert!(!result.truncated, "nothing was left out: {result:?}");
+    }
+
+    /// #977: `excludeAutomated` leaves an agent's run out **before** the limit, so the reader's own
+    /// conversations are not crowded off the page - and out of the rings too. Without the flag the
+    /// same run is searched, so a client that predates it loses nothing.
+    #[tokio::test]
+    async fn exclude_automated_leaves_agents_runs_out_before_the_limit() {
+        let dir = tempdir("exclude-automated");
+        let manager = live_manager_with("nothing to match here", &["s-person"]).await;
+        manager.register_deferred_mirror_with_origin(
+            "agent-run",
+            "m1",
+            Vendor::Claude,
+            "/x",
+            Arc::new(|_offset| {
+                Box::pin(async { Err(cadre_daemon::AgentError::new("not attached in this test")) })
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Ended,
+            Some(cadre_daemon::MirrorSpawnOrigin {
+                source: cadre_protocol::generated::SessionSpawnSource::ClaudeSdk,
+                detail: None,
+            }),
+        );
+        let locate = Arc::new(CountingLocate {
+            asked: Mutex::new(Vec::new()),
+            path: claude_transcript(&dir, "the deploy is wedged"),
+        });
+        let service = Arc::new(SearchService::unshared(
+            manager.clone(),
+            Arc::clone(&locate) as Arc<dyn LocateTranscript>,
+            MirrorIndex::new(),
+        ));
+
+        let mut hide = cmd("deploy");
+        hide.exclude_automated = Some(true);
+        hide.limit = Some(1);
+        let hidden = service.search(&hide, "m1").await;
+        let ids: Vec<&str> = hidden.hits.iter().map(|h| h.session_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["s-person"],
+            "the one slot goes to the person's session: {hidden:?}"
+        );
+
+        let everything = service.search(&cmd("deploy"), "m1").await;
+        let mut ids: Vec<&str> = everything
+            .hits
+            .iter()
+            .map(|h| h.session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            ["agent-run", "s-person"],
+            "unasked, nothing is left out"
+        );
     }
 
     /* -------------------------------------------------------------- *

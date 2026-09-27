@@ -178,7 +178,9 @@ impl Loop {
             // `everySeconds` is required by the schema and always present here, which is the whole
             // reason `Cadence` is an enum rather than an `Option` beside a flag: "interval with no
             // period" would have serialised as `null` and failed the artifact.
-            Cadence::Every(period) => json!({ "mode": "interval", "everySeconds": period.as_secs() }),
+            Cadence::Every(period) => {
+                json!({ "mode": "interval", "everySeconds": period.as_secs() })
+            }
             Cadence::Dynamic(delay) => {
                 json!({ "mode": "dynamic", "delaySeconds": delay.map(|d| d.as_secs()) })
             }
@@ -242,7 +244,9 @@ impl Automation {
     /// than waiting another full period, so being busy costs the fire's *punctuality* and not the
     /// fire.
     pub fn on_idle(&mut self) -> Action {
-        let Some(l) = &mut self.loop_ else { return Action::Nothing };
+        let Some(l) = &mut self.loop_ else {
+            return Action::Nothing;
+        };
         if l.status != LoopStatus::Active || l.exhausted() {
             return Action::Nothing;
         }
@@ -267,7 +271,9 @@ impl Automation {
     /// A fire that lands mid-turn is **skipped, not queued** — see [`Self::on_idle`] — but it is
     /// remembered as `overdue` so the next idle does not also wait a full period.
     pub fn on_fire(&mut self, busy: bool, now: &str) -> Action {
-        let Some(l) = &mut self.loop_ else { return Action::Nothing };
+        let Some(l) = &mut self.loop_ else {
+            return Action::Nothing;
+        };
         if l.status != LoopStatus::Active || l.exhausted() {
             return Action::Nothing;
         }
@@ -278,7 +284,10 @@ impl Automation {
         l.fires += 1;
         l.last_fire_at = Some(now.to_string());
         let text = l.prompt.clone();
-        Action::Inject { text, origin: ORIGIN_LOOP_FIRE }
+        Action::Inject {
+            text,
+            origin: ORIGIN_LOOP_FIRE,
+        }
     }
 
     /// The fire's prompt actually reached the agent.
@@ -317,7 +326,9 @@ impl Automation {
     /// the session went `occupied` stays stopped until the session comes back, or the engine would
     /// inject turns into a conversation another process is executing.
     pub fn request_status(&mut self, want: LoopStatus) -> bool {
-        let Some(l) = &mut self.loop_ else { return false };
+        let Some(l) = &mut self.loop_ else {
+            return false;
+        };
         match want {
             LoopStatus::Paused => {
                 l.status = LoopStatus::Paused;
@@ -345,7 +356,9 @@ impl Automation {
     /// Pauses rather than clears: the objective and the schedule are the operator's and are not the
     /// daemon's to discard. Returns whether anything moved, so a caller only publishes on a change.
     pub fn lost_session(&mut self) -> bool {
-        let Some(l) = &mut self.loop_ else { return false };
+        let Some(l) = &mut self.loop_ else {
+            return false;
+        };
         if l.status != LoopStatus::Active {
             return false;
         }
@@ -359,7 +372,9 @@ impl Automation {
 
     /// The engine owns the session again. Does **not** resume: see [`Self::lost_session`].
     pub fn regained_session(&mut self) -> bool {
-        let Some(l) = &mut self.loop_ else { return false };
+        let Some(l) = &mut self.loop_ else {
+            return false;
+        };
         if l.pause_cause != Some(PauseCause::LostSession) {
             return false;
         }
@@ -382,15 +397,15 @@ impl Automation {
 #[must_use]
 pub fn read_schedule(schedule: &LoopSchedule) -> Option<Cadence> {
     match schedule {
-        LoopSchedule::LoopScheduleInterval(LoopScheduleInterval { every_seconds, .. }) => {
-            Some(Cadence::Every(Duration::from_secs(positive(*every_seconds)?)))
-        }
+        LoopSchedule::LoopScheduleInterval(LoopScheduleInterval { every_seconds, .. }) => Some(
+            Cadence::Every(Duration::from_secs(positive(*every_seconds)?)),
+        ),
         LoopSchedule::LoopScheduleDynamic(LoopScheduleDynamic { delay_seconds, .. }) => {
             match delay_seconds {
                 None => Some(Cadence::Dynamic(None)),
-                Some(seconds) => {
-                    Some(Cadence::Dynamic(Some(Duration::from_secs(positive(*seconds)?))))
-                }
+                Some(seconds) => Some(Cadence::Dynamic(Some(Duration::from_secs(positive(
+                    *seconds,
+                )?)))),
             }
         }
     }
@@ -409,16 +424,26 @@ mod tests {
     const NOW: &str = "2026-09-01T12:00:00.000Z";
 
     fn interval(secs: u64) -> Loop {
-        Loop::new("check CI".into(), Cadence::Every(Duration::from_secs(secs)), None, None)
+        Loop::new(
+            "check CI".into(),
+            Cadence::Every(Duration::from_secs(secs)),
+            None,
+            None,
+        )
     }
 
     #[test]
     fn an_idle_session_arms_the_period_and_a_fire_injects_the_prompt() {
-        let mut a = Automation { loop_: Some(interval(300)) };
+        let mut a = Automation {
+            loop_: Some(interval(300)),
+        };
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(300)));
         assert_eq!(
             a.on_fire(false, NOW),
-            Action::Inject { text: "check CI".into(), origin: ORIGIN_LOOP_FIRE }
+            Action::Inject {
+                text: "check CI".into(),
+                origin: ORIGIN_LOOP_FIRE
+            }
         );
         assert_eq!(a.loop_.as_ref().unwrap().fires, 1);
     }
@@ -427,21 +452,34 @@ mod tests {
     /// an event cannot advertise a period the engine silently ignores.
     #[test]
     fn a_period_below_the_floor_is_clamped_once_at_construction() {
-        let mut a = Automation { loop_: Some(interval(2)) };
+        let mut a = Automation {
+            loop_: Some(interval(2)),
+        };
         assert_eq!(a.loop_.as_ref().unwrap().cadence, Cadence::Every(MIN_DELAY));
         assert_eq!(a.on_idle(), Action::Arm(MIN_DELAY));
 
-        let over = Automation { loop_: Some(interval(999_999)) };
-        assert_eq!(over.loop_.as_ref().unwrap().cadence, Cadence::Every(MAX_DELAY));
+        let over = Automation {
+            loop_: Some(interval(999_999)),
+        };
+        assert_eq!(
+            over.loop_.as_ref().unwrap().cadence,
+            Cadence::Every(MAX_DELAY)
+        );
     }
 
     /// A fire during a turn is skipped rather than queued, or a loop over a slow task builds a
     /// backlog it can never clear.
     #[test]
     fn a_fire_that_lands_mid_turn_is_skipped_and_the_next_idle_fires_at_once() {
-        let mut a = Automation { loop_: Some(interval(60)) };
+        let mut a = Automation {
+            loop_: Some(interval(60)),
+        };
         assert_eq!(a.on_fire(true, NOW), Action::Nothing);
-        assert_eq!(a.loop_.as_ref().unwrap().fires, 0, "a skipped fire is not a fire");
+        assert_eq!(
+            a.loop_.as_ref().unwrap().fires,
+            0,
+            "a skipped fire is not a fire"
+        );
         // Overdue: the next idle arms immediately rather than waiting another full period.
         assert_eq!(a.on_idle(), Action::Arm(Duration::ZERO));
         // …and the flag is consumed, so the period resumes afterwards.
@@ -452,7 +490,12 @@ mod tests {
     #[test]
     fn a_one_shot_loop_fires_once_and_then_clears() {
         let mut a = Automation {
-            loop_: Some(Loop::new("once".into(), Cadence::Every(MIN_DELAY), Some(1), None)),
+            loop_: Some(Loop::new(
+                "once".into(),
+                Cadence::Every(MIN_DELAY),
+                Some(1),
+                None,
+            )),
         };
         assert!(matches!(a.on_fire(false, NOW), Action::Inject { .. }));
         // Still active until the send is known to have landed — see `note_fire_sent`.
@@ -472,7 +515,12 @@ mod tests {
     #[test]
     fn a_one_shot_whose_send_failed_stays_resumable() {
         let mut a = Automation {
-            loop_: Some(Loop::new("once".into(), Cadence::Every(MIN_DELAY), Some(1), None)),
+            loop_: Some(Loop::new(
+                "once".into(),
+                Cadence::Every(MIN_DELAY),
+                Some(1),
+                None,
+            )),
         };
         assert!(matches!(a.on_fire(false, NOW), Action::Inject { .. }));
         // No `note_fire_sent`: the send failed, so the caller pauses it.
@@ -485,7 +533,9 @@ mod tests {
 
     #[test]
     fn a_paused_loop_neither_arms_nor_fires() {
-        let mut a = Automation { loop_: Some(interval(60)) };
+        let mut a = Automation {
+            loop_: Some(interval(60)),
+        };
         assert!(a.request_status(LoopStatus::Paused));
         assert_eq!(a.on_idle(), Action::Nothing);
         assert_eq!(a.on_fire(false, NOW), Action::Nothing);
@@ -497,10 +547,15 @@ mod tests {
     /// holds may run — and a human cannot override that by clicking resume.
     #[test]
     fn a_loop_paused_by_losing_the_session_cannot_be_resumed_by_a_human() {
-        let mut a = Automation { loop_: Some(interval(60)) };
+        let mut a = Automation {
+            loop_: Some(interval(60)),
+        };
         assert!(a.lost_session());
         assert_eq!(a.loop_.as_ref().unwrap().status, LoopStatus::Paused);
-        assert!(!a.request_status(LoopStatus::Active), "refused while the session is not ours");
+        assert!(
+            !a.request_status(LoopStatus::Active),
+            "refused while the session is not ours"
+        );
         assert_eq!(a.on_idle(), Action::Nothing);
 
         // Getting the session back makes it resumable, but does **not** resume it: nothing runs
@@ -515,7 +570,9 @@ mod tests {
     /// A fire owed from before the session was taken away is not owed afterwards.
     #[test]
     fn losing_the_session_forgets_an_overdue_fire() {
-        let mut a = Automation { loop_: Some(interval(60)) };
+        let mut a = Automation {
+            loop_: Some(interval(60)),
+        };
         assert_eq!(a.on_fire(true, NOW), Action::Nothing);
         assert!(a.loop_.as_ref().unwrap().overdue);
         a.lost_session();
@@ -540,7 +597,11 @@ mod tests {
             loop_: Some(Loop::new("poll".into(), Cadence::Dynamic(None), None, None)),
         };
         assert_eq!(a.on_idle(), Action::Arm(MIN_DELAY));
-        assert_ne!(a.on_idle(), Action::Arm(Duration::ZERO), "zero here is a hot loop");
+        assert_ne!(
+            a.on_idle(),
+            Action::Arm(Duration::ZERO),
+            "zero here is a hot loop"
+        );
         a.set_dynamic_delay(Duration::from_secs(270));
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(270)));
         // Clamped like any other delay, so an agent asking for two seconds does not get it.
@@ -551,19 +612,27 @@ mod tests {
     /// An interval loop must not be re-paced by an agent: the period is the user's.
     #[test]
     fn an_agent_cannot_repace_an_interval_loop() {
-        let mut a = Automation { loop_: Some(interval(300)) };
+        let mut a = Automation {
+            loop_: Some(interval(300)),
+        };
         a.set_dynamic_delay(Duration::from_secs(60));
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(300)));
     }
 
     #[test]
     fn a_cleared_loop_is_inert_and_setting_a_new_one_replaces_it() {
-        let mut a = Automation { loop_: Some(interval(60)) };
+        let mut a = Automation {
+            loop_: Some(interval(60)),
+        };
         assert!(a.request_status(LoopStatus::Cleared));
         assert_eq!(a.on_idle(), Action::Nothing);
         a.set_loop(interval(120));
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(120)));
-        assert_eq!(a.loop_.as_ref().unwrap().fires, 0, "a replacement starts its own count");
+        assert_eq!(
+            a.loop_.as_ref().unwrap().fires,
+            0,
+            "a replacement starts its own count"
+        );
     }
 
     /// A negative on the wire is refused, not made positive. The schema says these are positive and
@@ -580,13 +649,19 @@ mod tests {
             mode: "interval".into(),
             every_seconds: -300,
         });
-        assert!(read_schedule(&bad).is_none(), "a negative period describes no cadence");
+        assert!(
+            read_schedule(&bad).is_none(),
+            "a negative period describes no cadence"
+        );
 
         let good = LoopSchedule::LoopScheduleInterval(LoopScheduleInterval {
             mode: "interval".into(),
             every_seconds: 300,
         });
-        assert_eq!(read_schedule(&good), Some(Cadence::Every(Duration::from_secs(300))));
+        assert_eq!(
+            read_schedule(&good),
+            Some(Cadence::Every(Duration::from_secs(300)))
+        );
     }
 
     #[test]
@@ -611,7 +686,11 @@ mod tests {
             )),
         };
         a.on_fire(false, NOW);
-        let data = a.loop_.as_ref().unwrap().to_event_data(Some("2026-09-01T12:05:00.000Z"));
+        let data = a
+            .loop_
+            .as_ref()
+            .unwrap()
+            .to_event_data(Some("2026-09-01T12:05:00.000Z"));
         assert_eq!(data["status"], "active");
         assert_eq!(data["source"], "cadre");
         assert_eq!(data["schedule"]["mode"], "interval");
@@ -621,6 +700,9 @@ mod tests {
         assert_eq!(data["maxFires"], 10);
         assert_eq!(data["setBy"], "alice");
         assert_eq!(data["nextFireAt"], "2026-09-01T12:05:00.000Z");
-        assert_eq!(data["lastFireAt"], NOW, "the caller's clock, stored on the fire");
+        assert_eq!(
+            data["lastFireAt"], NOW,
+            "the caller's clock, stored on the fire"
+        );
     }
 }

@@ -10,6 +10,9 @@ import {
   deriveRecoveryKey,
   sealWithRecoveryCode,
   openWithRecoveryCode,
+  deriveRootKeyFromPassword,
+  sealRootWithPassword,
+  openRootWithPassword,
 } from "./index.js";
 
 describe("codecs", () => {
@@ -286,5 +289,73 @@ describe("recovery code KDF", () => {
     expect(wrap.ciphertext).toBeTruthy();
     expect(await openWithRecoveryCode(wrap, code)).toEqual(usk);
     expect(await openWithRecoveryCode(wrap, generateRecoveryCode())).toBeNull();
+  });
+});
+
+describe("root wrap under an account password", () => {
+  it("round-trips a root through the password wrap", async () => {
+    const usk = generateSymmetricKey();
+    const wrap = await sealRootWithPassword(usk, "correct horse battery staple");
+    expect(await openRootWithPassword(wrap, "correct horse battery staple")).toEqual(usk);
+    expect(await openRootWithPassword(wrap, "Correct horse battery staple")).toBeNull();
+  });
+
+  /*
+   * The bug this whole function exists to avoid.
+   *
+   * `deriveRecoveryKey` strips hyphens, because a recovery code is rendered in hyphenated groups.
+   * Route a *password* through it and every password containing "-" seals under a wrap it cannot
+   * reopen -- and the user is told their correct password is wrong, which is indistinguishable
+   * from having genuinely forgotten it. Two passwords differing only by hyphens must derive
+   * different keys.
+   */
+  it("does not strip hyphens, unlike the recovery-code KDF", async () => {
+    const salt = "c2FsdHNhbHRzYWx0c2E=";
+    expect(await deriveRootKeyFromPassword("a-b-c", salt))
+      .not.toEqual(await deriveRootKeyFromPassword("abc", salt));
+
+    // And the recovery-code KDF really does conflate them, so the line above is guarding against
+    // a live hazard rather than a hypothetical one.
+    expect(await deriveRecoveryKey("a-b-c", salt)).toEqual(await deriveRecoveryKey("abc", salt));
+  });
+
+  /*
+   * Domain separation: the same string is a different key as a password than as a code, so a wrap
+   * of one kind cannot be opened by a passphrase of the other. The two live side by side in
+   * `UserRootWrap`, and a confused caller should get null rather than a plausible success on the
+   * wrong key.
+   */
+  it("derives a different key from the recovery-code KDF for the same input", async () => {
+    const salt = "c2FsdHNhbHRzYWx0c2E=";
+    const shared = "ABCDEFGHJKLMNPQR";
+    expect(await deriveRootKeyFromPassword(shared, salt))
+      .not.toEqual(await deriveRecoveryKey(shared, salt));
+  });
+
+  it("derives a stable key, and a different one per salt", async () => {
+    const a = "c2FsdHNhbHRzYWx0c2E=";
+    const b = "dDJsdHNhbHRzYWx0c2E=";
+    expect(await deriveRootKeyFromPassword("pw", a)).toEqual(await deriveRootKeyFromPassword("pw", a));
+    // Two accounts with the same password must not share a wrapping key.
+    expect(await deriveRootKeyFromPassword("pw", a)).not.toEqual(await deriveRootKeyFromPassword("pw", b));
+  });
+
+  it("resolves null for a corrupt wrap rather than rejecting", async () => {
+    const wrap = { salt: "!!!not-base64!!!", nonce: "", ciphertext: "" };
+    await expect(openRootWithPassword(wrap, "pw")).resolves.toBeNull();
+  });
+
+  /*
+   * A fresh salt per seal. Two seals of the same root under the same password must differ, or the
+   * wrap column would leak that a password change was a no-op.
+   */
+  it("uses a fresh salt for every seal", async () => {
+    const usk = generateSymmetricKey();
+    const first = await sealRootWithPassword(usk, "pw");
+    const second = await sealRootWithPassword(usk, "pw");
+    expect(first.salt).not.toEqual(second.salt);
+    expect(first.ciphertext).not.toEqual(second.ciphertext);
+    // Both still open, so the freshness is in the salt and not in a lost key.
+    expect(await openRootWithPassword(second, "pw")).toEqual(usk);
   });
 });

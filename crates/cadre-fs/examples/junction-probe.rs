@@ -24,7 +24,11 @@ fn main() {
     /// mangled path.
     fn mklink(link: &Path, target: &Path) -> String {
         let line = format!(r#"mklink /J "{}" "{}""#, link.display(), target.display());
-        let out = Command::new("cmd").arg("/c").raw_arg(&line).output().unwrap();
+        let out = Command::new("cmd")
+            .arg("/c")
+            .raw_arg(&line)
+            .output()
+            .unwrap();
         format!(
             "status={} err={}",
             out.status,
@@ -44,8 +48,14 @@ fn main() {
     );
 
     let link = base.join("project/escape");
-    println!("junction to an existing dir: {}", mklink(&link, &base.join("elsewhere")));
-    println!("  read through it:  {:?}", fs::read_to_string(link.join("secret.txt")));
+    println!(
+        "junction to an existing dir: {}",
+        mklink(&link, &base.join("elsewhere"))
+    );
+    println!(
+        "  read through it:  {:?}",
+        fs::read_to_string(link.join("secret.txt"))
+    );
     println!("  canonicalize:     {:?}", fs::canonicalize(&link));
     println!(
         "  is_symlink:       {:?}",
@@ -59,11 +69,19 @@ fn main() {
         "junction to a MISSING dir: {}",
         mklink(&dangling, &base.join("elsewhere/absent"))
     );
-    println!("  canonicalize:     {:?}", fs::canonicalize(&dangling).map_err(|e| e.kind()));
-    println!("  metadata:         {:?}", fs::metadata(&dangling).map_err(|e| e.kind()));
+    println!(
+        "  canonicalize:     {:?}",
+        fs::canonicalize(&dangling).map_err(|e| e.kind())
+    );
+    println!(
+        "  metadata:         {:?}",
+        fs::metadata(&dangling).map_err(|e| e.kind())
+    );
     println!(
         "  symlink_metadata: {:?}",
-        fs::symlink_metadata(&dangling).map(|m| m.is_symlink()).map_err(|e| e.kind())
+        fs::symlink_metadata(&dangling)
+            .map(|m| m.is_symlink())
+            .map_err(|e| e.kind())
     );
 
     let _ = fs::remove_dir_all(&base);

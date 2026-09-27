@@ -41,6 +41,9 @@ tokio = { workspace = true }
 uuid = { workspace = true }
 # `SinkExt`/`StreamExt` over the split WebSocket, and `select` in the connection driver.
 futures = { workspace = true }
+# The loopback token is compared in constant time (#883). Already in the workspace via
+# `cadre-crypto`, so this adds no new crate to the build.
+subtle = { workspace = true }
 base64 = { workspace = true }
 
 # Pinned here rather than in `[workspace.dependencies]`, following the precedent

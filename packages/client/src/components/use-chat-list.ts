@@ -1,24 +1,36 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
-import { buildChatListModel, type ChatListModel, type PendingLocalMachine } from "./session-list.js";
+import { buildChatListModel, type ChatListModel } from "./session-list.js";
+import { inferredFoldersFor } from "./localFolders.js";
+import { useAutomatedFilter } from "./use-automated-filter.js";
 
 /**
  * The one model both the project switcher and the chat list read, so the dropdown can never offer
  * a project the list below it would not fill.
  *
- * `pendingLocalMachine` is passed in rather than read here because it comes with actions attached:
- * `useEnrolThisMachine` owns both the offer and the click that fulfils it, and calling that hook from
- * this one would give the chat list and the switcher two copies of its state — so the banner in one
- * would not know about a restart deferred by the other. The switcher reads only `entries`/`active`
- * and passes nothing.
+ * Enrollment is intentionally outside this model. An unregistered box is setup state, not a
+ * machine with sessions or liveness, and therefore must not enter a machine roster model.
  */
-export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): ChatListModel {
+export function useChatListModel(): ChatListModel {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   // What each machine was last called, for rows the roster no longer covers; see `nameFor`.
   const machineNames = useSessionState((s) => s.machineNames);
+  // Which rows are a cached report rather than live; see `HostGroup.seeded`. A stable `Set`
+  // identity per publish, so this does not defeat the memo below.
+  const seededMachines = useSessionState((s) => s.seededMachines);
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  /*
+    The worktree listing, which is what folds a **sibling** checkout into the project it was cut
+    from rather than listing it as a look-alike of its own (`projectIdForCwd`).
+
+    Easy to leave out and impossible to notice from a unit test: every test of the fold calls
+    `buildChatListModel` directly and passes the listing itself, so omitting it here is green
+    everywhere and inert in the running app. `e2e/sidebar-grouping.spec.ts` is what actually holds
+    this line down.
+  */
+  const worktrees = useSessionState((s) => s.worktrees);
   const transcripts = useSessionState((s) => s.transcripts);
   // Which held events are witnesses to activity, which is what the row order is sorted on; see
   // `lastActivityAt`.
@@ -43,20 +55,31 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
   const contextKind = useSessionState((s) =>
     s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" as const : "local" as const,
   );
+  /*
+    Which unclaimed folders the local workspace lists (#944): none on a fresh install, the kept ones
+    on an upgraded one. Without this line the app would go on auto-importing every folder, and every
+    unit test of the model would still pass, because they call `buildChatListModel` directly.
+  */
+  const inferredFolders = inferredFoldersFor(useSessionState((s) => s.localKeptFolders));
+  // Sessions scripts and agents started, hidden unless the setting says otherwise (#977).
+  const automated = useAutomatedFilter();
   return useMemo(
     () => buildChatListModel({
       machines,
       machineNames,
+      seededMachines,
       sessions,
       projects,
+      worktrees,
       transcripts,
       liveEventAt,
       activeKey,
       org,
       workspaceId,
       contextKind,
-      ...(pendingLocalMachine === undefined ? {} : { pendingLocalMachine }),
+      inferredFolders,
+      automated,
     }),
-    [machines, machineNames, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, pendingLocalMachine],
+    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders, automated],
   );
 }

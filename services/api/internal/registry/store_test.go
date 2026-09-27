@@ -31,9 +31,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	registrymigrations "github.com/AlayaCapybara/gear-cadre/services/api/migrations/registry"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	registrymigrations "github.com/AlayaGear/gear-cadre/services/api/migrations/registry"
 )
 
 // requireDatabaseURL fails -- it does not skip -- when there is no Postgres configured. See the

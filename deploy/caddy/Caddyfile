@@ -10,6 +10,17 @@
 # socket. Traefik's label-based discovery does, and handing the internet-facing container
 # root-equivalent control of the daemon to save a few lines of routing config is a bad trade.
 
+# Optional pieces, imported by glob so that none of them has to exist (#748). A glob that
+# matches nothing is a warning, not an error, so the default stack mounts nothing here and
+# this file behaves exactly as it did. docker-compose.turn-tls.yml mounts the two files in
+# caddy/turn-tls/: a global option that accepts the PROXY protocol from its SNI edge, and a
+# site block that makes caddy obtain and renew the TURN name's certificate for coturn.
+{
+	import /etc/caddy/global.d/*.caddy
+}
+
+import /etc/caddy/sites.d/*.caddy
+
 {$CADRE_RELAY_DOMAIN} {
 	# Empty by default, and that default is the production path: with no `tls` directive
 	# Caddy provisions a publicly-trusted certificate over ACME for the name above.
@@ -24,6 +35,46 @@
 	# an empty argument is a parse error ("wrong argument count or unexpected line
 	# ending after 'tls'") - so an unset variable has to erase the line, not blank it.
 	{$CADDY_TLS_DIRECTIVE}
+
+	# ---------------------------------------------------------------------------------
+	# CORS, for the desktop app.
+	#
+	# The Go services emit no Access-Control-* headers, because the architecture assumes a client
+	# sees one origin. The browser sign-in pages are served from this name, so for them it is true.
+	# For the desktop app it is not. The app fetches from its webview, whose origin is
+	# http://localhost:3000 under `tauri dev` and tauri.localhost once packaged, so every relay
+	# request it makes is cross-origin. Without these headers the webview refuses the request
+	# before it reaches Go, and the user sees probeRelay's "couldn't reach", which says nothing
+	# about CORS. The nginx vhost in deploy/nginx/ added this list itself, and a stack whose caddy
+	# faces clients directly needs the same list here.
+	#
+	# The client authenticates with a bearer token it attaches itself, and neither service sets a
+	# cookie, so there are no ambient credentials here and no Allow-Credentials. Letting an origin
+	# read responses grants it nothing it could not already get with curl. It is still an
+	# allow-list rather than '*', so that a cookie added to either service later does not become
+	# readable from every page on the web without anyone deciding it should. The `header` matcher
+	# compares values exactly, so the origins below match literally and nothing else does.
+	#
+	# There is one line per origin, and that is on purpose. The one-line form
+	# `header Origin a b c` does not list three values: it reads the arguments as field/value
+	# pairs, so its `c` becomes a header name. Repeated lines on the same field are OR-ed.
+	@cors_origin {
+		header Origin http://localhost:3000
+		header Origin http://tauri.localhost
+		header Origin https://tauri.localhost
+		header Origin tauri://localhost
+	}
+	@cors_preflight {
+		method OPTIONS
+		header Origin http://localhost:3000
+		header Origin http://tauri.localhost
+		header Origin https://tauri.localhost
+		header Origin tauri://localhost
+	}
+	header @cors_origin Access-Control-Allow-Origin {header.Origin}
+	# Vary is sent on every response, including refused ones, so a shared cache cannot give one
+	# origin's allowed response to another origin. `+` appends it, leaving upstream values in place.
+	header +Vary Origin
 
 	# ---------------------------------------------------------------------------------
 	# The path split.
@@ -88,6 +139,31 @@
 	#
 	# No `request_body max_size` either. Both services cap their own bodies, and a second
 	# limit here would be one more number to drift from theirs.
+	# Readiness, one path per service (#749): 503 while Postgres or Redis is down. This is what
+	# an external uptime monitor checks and pages on -- see docs/runbooks/incident.md. `/health`
+	# stays unrouted: it is liveness, it is 200 through an outage by design, and the two services
+	# answer it with different bodies.
+	#
+	# The CORS preflight is answered here, first. A browser sends it without credentials before any
+	# request that is not "simple", and Go would answer an OPTIONS with 405. Caddy sorts `handle`
+	# blocks that have no path matcher ahead of those that do, and it keeps them in the order they
+	# appear in this file. `caddy adapt` puts this route ahead of every path route.
+	handle @cors_preflight {
+		header {
+			Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+			Access-Control-Allow-Headers "Authorization, Content-Type, Accept, X-Requested-With"
+			Access-Control-Max-Age 86400
+		}
+		respond 204
+	}
+	handle /ready/api {
+		rewrite * /ready
+		reverse_proxy cadre-api:8788
+	}
+	handle /ready/relay {
+		rewrite * /ready
+		reverse_proxy cadre-relay:8790
+	}
 	handle @api {
 		reverse_proxy cadre-api:8788
 	}
@@ -105,7 +181,7 @@
 		reverse_proxy cadre-registry:8792
 	}
 
-	# /, /login, /register, /verify, /device - the sign-in surface, and the fallthrough.
+	# /, /login, /register, /verify, /device, /account - the sign-in surface, and the fallthrough.
 	# Unmatched last so that a path neither service claims lands on the SPA rather than on
 	# a Go mux: a human who mistypes a URL gets a page instead of `{"error":"not found"}`.
 	handle {

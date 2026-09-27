@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,16 +18,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/challenge"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/email"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -50,6 +52,86 @@ type accountHarness struct {
 	ctx      context.Context
 	database *db.DB
 	mailer   *recordingMailer
+	// logs is what AccountRoutes.Logger wrote, as JSON lines.
+	logs *logCapture
+	// events records what `DELETE /auth/account` fans out.
+	events *recordingEvents
+	// routes is the configuration the handler was built with, for a test that drives a route's
+	// transaction body directly.
+	routes *AccountRoutes
+}
+
+// logCapture is an io.Writer for a JSON slog handler that a test can read back. Locked because
+// the concurrent-redemption test logs from two goroutines.
+type logCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *logCapture) raw() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// reuseLines returns the issue #95 audit records written so far.
+func (c *logCapture) reuseLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(c.raw()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is not JSON: %q: %v", line, err)
+		}
+		if record["msg"] == "cadre-api: refresh token reuse refused" {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// assertOneReuseLine pins the audit line's shape: exactly one written after the first `since`
+// reuse lines, at warn, naming the user and the device, and carrying nothing of the token --
+// neither the raw value nor its lookup hash. `since` is how many reuse lines existed before the
+// request under test, so a table of cases does not depend on its order.
+func (h *accountHarness) assertOneReuseLine(t *testing.T, since int, userID, deviceID, rawToken string) {
+	t.Helper()
+	lines := h.logs.reuseLines(t)[since:]
+	if len(lines) != 1 {
+		t.Fatalf("%d refresh-token reuse log lines, want 1. Everything logged:\n%s",
+			len(lines), h.logs.raw())
+	}
+	line := lines[0]
+	if line["level"] != "WARN" {
+		t.Errorf("reuse logged at %v, want WARN", line["level"])
+	}
+	if line["userId"] != userID {
+		t.Errorf("reuse line userId = %v, want %q", line["userId"], userID)
+	}
+	if line["deviceId"] != deviceID {
+		t.Errorf("reuse line deviceId = %v, want %q", line["deviceId"], deviceID)
+	}
+	h.assertTokenNotLogged(t, rawToken)
+}
+
+// assertTokenNotLogged checks the whole log, not just the reuse lines, for a refresh token or
+// the hash it is stored and looked up by.
+func (h *accountHarness) assertTokenNotLogged(t *testing.T, rawToken string) {
+	t.Helper()
+	for _, secret := range []string{rawToken, hashBearerToken(rawToken)} {
+		if strings.Contains(h.logs.raw(), secret) {
+			t.Errorf("the log carries the refresh token or its hash: %s", h.logs.raw())
+		}
+	}
 }
 
 type harnessOptions struct {
@@ -61,6 +143,8 @@ type harnessOptions struct {
 	// what every other test in this file runs as -- so a test that forgets to set this is
 	// asserting the ungated route, not silently passing a gated one.
 	altchaKey string
+	// requireKeyProof turns on #871's mandatory device-key proof.
+	requireKeyProof bool
 }
 
 // recordingMailer is the mail transport the verifying harness sends through.
@@ -110,9 +194,13 @@ const testWebBaseURL = "https://cadre.example"
 
 // verificationTokenFrom pulls the raw token out of a link, which is the only place it exists:
 // the route keeps a hash and mails the token.
+//
+// The prefix is the web app's `/verify` page, not the API's `GET /auth/verify`: a browser that
+// opens the JSON route shows `{"ok":true}` and nothing else (#787). Every test that registers
+// goes through here, so each one asserts the mailed URL.
 func verificationTokenFrom(t *testing.T, message email.Message) string {
 	t.Helper()
-	const prefix = testWebBaseURL + "/auth/verify?token="
+	const prefix = testWebBaseURL + "/verify?token="
 	if !strings.HasPrefix(message.Text, prefix) {
 		t.Fatalf("the mail body %q does not carry a %s link", message.Text, prefix)
 	}
@@ -170,10 +258,32 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	}
 
 	var writes *accounts.Writer
+	var erase *org.Writer
 	if !options.writesUnconfigured {
 		writes = accounts.NewWriter(database.Writer)
+		erase = org.NewWriter(database.Writer)
 	}
 	mailer := &recordingMailer{}
+	logs := &logCapture{}
+	events := &recordingEvents{}
+	accountRoutes := &AccountRoutes{
+		Verifier:                 verifier,
+		Identity:                 identity.NewRepository(database.Reader),
+		Issuer:                   issuer,
+		Epoch:                    epochFloor,
+		Lifecycle:                lifecycleStore,
+		Challenges:               challenge.New(challenge.Config{}),
+		Writes:                   writes,
+		Erase:                    erase,
+		Events:                   events,
+		RefreshTokenTTL:          30 * 24 * time.Hour,
+		RequireEmailVerification: options.requireEmailVerification,
+		RequireKeyProof:          options.requireKeyProof,
+		Email:                    mailer,
+		WebBaseURL:               testWebBaseURL,
+		AltchaHMACKey:            []byte(options.altchaKey),
+		Logger:                   slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
 	handler := New(Config{
 		Signer: signer,
 		// The limiter is deliberately turned up here rather than left at the production default.
@@ -186,23 +296,11 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			Global:     ratelimit.Policy{Max: 100_000, Window: time.Minute},
 			Credential: ratelimit.Policy{Max: 100_000, Window: time.Minute},
 		},
-		Accounts: &AccountRoutes{
-			Verifier:                 verifier,
-			Identity:                 identity.NewRepository(database.Reader),
-			Issuer:                   issuer,
-			Epoch:                    epochFloor,
-			Lifecycle:                lifecycleStore,
-			Challenges:               challenge.New(challenge.Config{}),
-			Writes:                   writes,
-			RefreshTokenTTL:          30 * 24 * time.Hour,
-			RequireEmailVerification: options.requireEmailVerification,
-			Email:                    mailer,
-			WebBaseURL:               testWebBaseURL,
-			AltchaHMACKey:            []byte(options.altchaKey),
-		},
+		Accounts: accountRoutes,
 	})
 	return &accountHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
+		logs: logs, events: events, routes: accountRoutes,
 	}
 }
 
@@ -408,6 +506,11 @@ func TestRegisterCreatesAnUnverifiedAccountAndMailsTheLinkWhenVerificationIsRequ
 		t.Errorf("the mail is to=%q subject=%q, want the relay's", message.To, message.Subject)
 	}
 	token := verificationTokenFrom(t, message)
+	// The whole body is the link, and the link is the web page on the configured origin (#787).
+	// `GET /auth/verify` is the JSON route that page calls; a browser opening it sees raw JSON.
+	if want := testWebBaseURL + "/verify?token=" + token; message.Text != want {
+		t.Errorf("the mailed link is %q, want the web page %q", message.Text, want)
+	}
 	row := dbtest.ReadEmailVerification(t, h.dsn, hashBearerToken(token))
 	if !row.Found {
 		t.Fatal("no EmailVerification row is keyed by the hash of the mailed token, so the link " +
@@ -799,6 +902,9 @@ func TestTwoSimultaneousRedemptionsOfOneRefreshTokenYieldOneSession(t *testing.T
 	if live != 1 {
 		t.Errorf("%d live refresh tokens after one rotation, want 1", live)
 	}
+	// The loser was a reuse, and issue #95 makes it a noticed one: one line, not two, and not
+	// zero. A password-login token has no device binding, hence the empty deviceId.
+	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
 	if recorder := h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": successors[0],
 	}); recorder.Code != http.StatusOK {
@@ -821,6 +927,10 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 	first := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": logged.RefreshToken,
 	}), http.StatusOK)
+	// An honest rotation is not a reuse.
+	if lines := h.logs.reuseLines(t); len(lines) != 0 {
+		t.Fatalf("a first redemption logged %d reuse lines: %v", len(lines), lines)
+	}
 
 	replayed := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": logged.RefreshToken})
 	if replayed.Code != http.StatusUnauthorized {
@@ -828,6 +938,8 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 			"  This is issue #93: the relay discards revokeRefreshToken's return value and hands "+
 			"out a second session.", replayed.Code, replayed.Body.String())
 	}
+	// Issue #95: the replay is refused *and noticed*.
+	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
 
 	// Conservative: the family survives. The successor issued by the legitimate rotation is
 	// still usable, so a stale token is not a way to log somebody out of everything.
@@ -847,20 +959,40 @@ func TestRefreshRefusesAnExpiredOrUnknownToken(t *testing.T) {
 	expired := "expired-refresh-token"
 	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(expired), "u-exp", "",
 		time.Now().Add(-time.Hour).UTC(), false)
+	// Bound to a device, so the reuse line's deviceId is asserted non-empty somewhere.
+	dbtest.SeedDevice(t, h.dsn, "d-exp", "u-exp", "pk-exp", "desktop", "Laptop", false)
 	revoked := "revoked-refresh-token"
-	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revoked), "u-exp", "",
+	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revoked), "u-exp", "d-exp",
 		time.Now().Add(time.Hour).UTC(), true)
+	// Spent *and* lapsed. Still a reuse: revocation is checked before expiry.
+	revokedExpired := "revoked-and-expired-refresh-token"
+	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revokedExpired), "u-exp", "",
+		time.Now().Add(-time.Hour).UTC(), true)
 
-	for _, testCase := range []struct{ name, token string }{
-		{"expired", expired},
-		{"already revoked", revoked},
-		{"never issued", "no-such-token"},
+	// Issue #95: only the revoked token is a reuse. An expired or unknown token is an ordinary
+	// 401 and must not log, or the audit line drowns in idle clients.
+	for _, testCase := range []struct {
+		name, token string
+		reuse       bool
+		deviceID    string
+	}{
+		{"expired", expired, false, ""},
+		{"already revoked", revoked, true, "d-exp"},
+		{"never issued", "no-such-token", false, ""},
+		{"revoked and expired", revokedExpired, true, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			since := len(h.logs.reuseLines(t))
 			recorder := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": testCase.token})
 			if recorder.Code != http.StatusUnauthorized {
 				t.Errorf("status %d, want 401: %s", recorder.Code, recorder.Body.String())
 			}
+			if testCase.reuse {
+				h.assertOneReuseLine(t, since, "u-exp", testCase.deviceID, testCase.token)
+			} else if lines := h.logs.reuseLines(t)[since:]; len(lines) != 0 {
+				t.Errorf("the %q case logged a reuse line: %v", testCase.name, lines)
+			}
+			h.assertTokenNotLogged(t, testCase.token)
 		})
 	}
 }
@@ -1122,9 +1254,14 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 		name      string
 		publicKey string
 		sign      func(nonce string) string
+		// What the refusal says. A revoked device is told so (#203 §F): only the holder of its
+		// secret key can get this far, so the distinction leaks nothing to anyone else, and it is
+		// what lets the desktop say "this device was signed out" instead of "sign-in failed".
+		wantStatus int
+		wantError  string
 	}{
-		{"a key nobody has enrolled", strangerPublic, strangerSign},
-		{"a revoked device's key", revokedPublic, revokedSign},
+		{"a key nobody has enrolled", strangerPublic, strangerSign, http.StatusUnauthorized, "unauthorized"},
+		{"a revoked device's key", revokedPublic, revokedSign, http.StatusForbidden, "device revoked"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			issued := decode[struct {
@@ -1133,13 +1270,28 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 			}](t, h.post(t, "/auth/challenge", "", map[string]any{
 				"publicKey": testCase.publicKey,
 			}), http.StatusOK)
-			recorder := h.post(t, "/auth/verify", "", map[string]any{
+			refused := decode[struct {
+				Error string  `json:"error"`
+				Token *string `json:"token"`
+			}](t, h.post(t, "/auth/verify", "", map[string]any{
 				"challengeId": issued.ChallengeID, "signature": testCase.sign(issued.Nonce),
-			})
-			if recorder.Code != http.StatusUnauthorized {
-				t.Errorf("status %d, want 401: %s", recorder.Code, recorder.Body.String())
+			}), testCase.wantStatus)
+			if refused.Error != testCase.wantError || refused.Token != nil {
+				t.Errorf("answered %+v, want error %q and no token", refused, testCase.wantError)
 			}
 		})
+	}
+
+	// A bad signature over a revoked device's key is still the anonymous 401: being told "revoked"
+	// requires proving possession of the key, or the route would become an enrolment oracle.
+	forged := decode[struct {
+		ChallengeID string `json:"challengeId"`
+		Nonce       string `json:"nonce"`
+	}](t, h.post(t, "/auth/challenge", "", map[string]any{"publicKey": revokedPublic}), http.StatusOK)
+	if recorder := h.post(t, "/auth/verify", "", map[string]any{
+		"challengeId": forged.ChallengeID, "signature": strangerSign(forged.Nonce),
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("a forged signature over a revoked key answered %d, want 401: %s", recorder.Code, recorder.Body.String())
 	}
 
 	// A replay of a successful verification, which the challenge store refuses by consuming.
@@ -1373,5 +1525,29 @@ func TestChallengeRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Errorf("status %d, want 400: an oversized key must not be retained for the whole TTL",
 			recorder.Code)
+	}
+}
+
+// The mint's re-read (#869) catches a revocation that commits between the device lookup and the
+// epoch read. Driven here by handing the mint the stale, un-revoked copy the first lookup would
+// have held, while the row is already revoked: the answer must be the same `device revoked` 403
+// that `verify` gives (#203 §F), not the anonymous 401, and no token.
+func TestAMintRacingItsOwnRevocationIsToldTheDeviceWasRevoked(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_revoke_race", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
+	public, _ := testKeyPair(t)
+	dbtest.SeedDevice(t, h.dsn, "d-racing", "u-1", public, "desktop", "laptop", true)
+
+	stale := identity.Device{ID: "d-racing", UserID: "u-1", PublicKey: public}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/auth/verify", nil).WithContext(h.ctx)
+	(&accountHandlers{routes: h.routes}).mintDeviceAndWrite(recorder, request, public, stale)
+
+	refused := decode[struct {
+		Error string  `json:"error"`
+		Token *string `json:"token"`
+	}](t, recorder, http.StatusForbidden)
+	if refused.Error != "device revoked" || refused.Token != nil {
+		t.Errorf("answered %+v, want device revoked and no token", refused)
 	}
 }

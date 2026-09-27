@@ -101,7 +101,13 @@ impl Drop for Daemon<'_> {
     fn drop(&mut self) {
         let _ = cadre(
             self.state_dir.path(),
-            &["daemon", "stop", "--port", &self.port.to_string(), "--force"],
+            &[
+                "daemon",
+                "stop",
+                "--port",
+                &self.port.to_string(),
+                "--force",
+            ],
         );
     }
 }
@@ -122,7 +128,11 @@ fn a_stopped_daemon_is_reported_as_stopped_in_json_and_in_copy_and_exits_zero() 
     assert_eq!(human.code, 0, "{}", human.stderr);
     assert!(human.stdout.contains("stopped"), "{}", human.stdout);
     // The copy has to name the next command; "stopped" alone is a diagnosis with no remedy.
-    assert!(human.stdout.contains("cadre daemon start"), "{}", human.stdout);
+    assert!(
+        human.stdout.contains("cadre daemon start"),
+        "{}",
+        human.stdout
+    );
 }
 
 #[test]
@@ -159,13 +169,29 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
     let dir = StateDir::new("lifecycle");
     let port = free_port();
     let port_s = port.to_string();
-    let _guard = Daemon { state_dir: &dir, port };
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
 
     let start = cadre(
         dir.path(),
-        &["daemon", "start", "--port", &port_s, "--wait", "30000", "--no-mirror", "--json"],
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
     );
-    assert_eq!(start.code, 0, "stdout: {} stderr: {}", start.stdout, start.stderr);
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
     let status = start.json();
     assert_eq!(status["state"], "running");
     assert_eq!(status["info"]["port"], i64::from(port));
@@ -174,17 +200,30 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
     let daemon_pid = status["info"]["pid"].as_i64().expect("pid");
 
     // A second start over a running daemon is refused, with the holder named.
-    let again = cadre(dir.path(), &["daemon", "start", "--port", &port_s, "--json"]);
-    assert_eq!(again.code, 3, "stdout: {} stderr: {}", again.stdout, again.stderr);
+    let again = cadre(
+        dir.path(),
+        &["daemon", "start", "--port", &port_s, "--json"],
+    );
+    assert_eq!(
+        again.code, 3,
+        "stdout: {} stderr: {}",
+        again.stdout, again.stderr
+    );
     let error = &again.error_json()["error"];
     assert_eq!(error["kind"], "already-running");
     assert!(
-        error["message"].as_str().expect("message").contains(&daemon_pid.to_string()),
+        error["message"]
+            .as_str()
+            .expect("message")
+            .contains(&daemon_pid.to_string()),
         "{error}"
     );
 
     // A *separate process* sees it, which is the whole claim of a detached start.
-    let seen = cadre(dir.path(), &["daemon", "status", "--port", &port_s, "--json"]);
+    let seen = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port_s, "--json"],
+    );
     assert_eq!(seen.code, 0, "{}", seen.stderr);
     assert_eq!(seen.json()["info"]["pid"], daemon_pid);
     // This process did not start it, so the gate says no even though `daemon stop` may.
@@ -195,21 +234,185 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
     assert_eq!(logs.code, 0, "{}", logs.stderr);
     let lines = logs.json()["lines"].as_array().expect("lines").clone();
     assert!(
-        lines.iter().any(|line| line.as_str().is_some_and(|line| line.contains("=== start ==="))),
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains("=== start ==="))),
         "{lines:?}"
     );
 
     // Graceful, not force: `daemon.shutdown` runs the real shutdown path.
     let stop = cadre(dir.path(), &["daemon", "stop", "--port", &port_s, "--json"]);
-    assert_eq!(stop.code, 0, "stdout: {} stderr: {}", stop.stdout, stop.stderr);
+    assert_eq!(
+        stop.code, 0,
+        "stdout: {} stderr: {}",
+        stop.stdout, stop.stderr
+    );
     assert_eq!(stop.json()["stopped"], true);
     assert_eq!(stop.json()["method"], "shutdown");
     assert_eq!(stop.json()["pid"], daemon_pid);
 
     // …and the lock went with it, so the state dir is startable again (§7.6).
-    assert!(!dir.path().join("daemon.lock").exists(), "the lock outlived the daemon");
-    let after = cadre(dir.path(), &["daemon", "status", "--port", &port_s, "--json"]);
+    assert!(
+        !dir.path().join("daemon.lock").exists(),
+        "the lock outlived the daemon"
+    );
+    let after = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port_s, "--json"],
+    );
     assert_eq!(after.json()["state"], "stopped");
+}
+
+/// #755, end to end: a file pre-created at `0644` is `0600` after one daemon start, a temp file
+/// left by a dead writer is gone, and what was changed is in `daemon.log` where the acceptance
+/// asks a person to be able to see it.
+#[cfg(unix)]
+#[test]
+fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = StateDir::new("harden");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+
+    // Pre-existing state: a database at the mode SQLite leaves it, and debris named after a writer
+    // that has exited -- a child spawned and reaped here, so its pid is certainly not alive. Marked
+    // with the notice every earlier start leaves, since hardening only walks a marked dir (#882).
+    std::fs::write(
+        dir.path().join("CLAUDE.md"),
+        format!("{}\n", cadred::paths::AGENT_NOTICE_HEADER),
+    )
+    .expect("notice");
+    let db = dir.path().join("cadre.db");
+    std::fs::write(&db, "").expect("db");
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let mut writer = Command::new("true").spawn().expect("spawn");
+    let dead = writer.id();
+    writer.wait().expect("wait");
+    drop(writer);
+    let debris_name = format!("fence.json.{dead}.tmp");
+    let debris = dir.path().join(&debris_name);
+    std::fs::write(&debris, "{}").expect("debris");
+
+    let start = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
+
+    let mode = std::fs::metadata(&db).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "mode {mode:o} after a daemon start");
+    assert!(
+        !debris.exists(),
+        "a dead writer's temp file survived the start"
+    );
+
+    // And the change reached the log, which is the only place a user could find it: the daemon is
+    // detached, so its stderr goes nowhere.
+    let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
+    let lines = logs.json()["lines"].as_array().expect("lines").clone();
+    assert!(
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains("tightened") && line.contains("cadre.db"))),
+        "no tightening line in {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains(&debris_name))),
+        "no sweep line in {lines:?}"
+    );
+}
+
+/// #755 item 6 end to end: one daemon start prunes `accounts.bak-*` down to the newest, logs what
+/// went, and leaves everything that is not a well-formed backup alone.
+#[cfg(unix)]
+#[test]
+fn a_daemon_start_prunes_older_account_backups_and_says_so_in_the_log() {
+    let dir = StateDir::new("prune-backups");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+
+    let backup = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).expect("backup dir");
+        std::fs::write(path.join("a.json"), r#"{"usk":"a plaintext root"}"#).expect("account");
+        path
+    };
+    let oldest = backup("accounts.bak-20260101");
+    let middle = backup("accounts.bak-20260601");
+    let newest = backup("accounts.bak-20260901");
+    // Not a backup: the name only resembles one.
+    let aside = dir.path().join("accounts.bak-20260101.txt");
+    std::fs::write(&aside, "{}").expect("aside");
+
+    let start = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
+
+    assert!(newest.exists(), "the newest backup must survive a start");
+    assert!(!oldest.exists(), "an older backup survived a start");
+    assert!(!middle.exists(), "an older backup survived a start");
+    assert!(
+        aside.exists(),
+        "a file that is not a backup directory was removed"
+    );
+
+    let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
+    let lines = logs.json()["lines"].as_array().expect("lines").clone();
+    let text = lines
+        .iter()
+        .filter_map(|line| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("accounts.bak-20260101"),
+        "no line naming what went:\n{text}"
+    );
+    assert!(
+        text.contains("accounts.bak-20260601"),
+        "no line naming what went:\n{text}"
+    );
+    assert!(
+        text.contains("keeping"),
+        "no line naming what was kept:\n{text}"
+    );
 }
 
 #[test]
@@ -218,16 +421,36 @@ fn the_top_level_stop_alias_drives_the_same_path_as_the_nested_one() {
     let dir = StateDir::new("alias");
     let port = free_port();
     let port_s = port.to_string();
-    let _guard = Daemon { state_dir: &dir, port };
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
 
     let start = cadre(
         dir.path(),
-        &["daemon", "start", "--port", &port_s, "--wait", "30000", "--no-mirror", "--json"],
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
     );
-    assert_eq!(start.code, 0, "stdout: {} stderr: {}", start.stdout, start.stderr);
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
 
     let stop = cadre(dir.path(), &["stop", "--port", &port_s, "--json"]);
-    assert_eq!(stop.code, 0, "stdout: {} stderr: {}", stop.stdout, stop.stderr);
+    assert_eq!(
+        stop.code, 0,
+        "stdout: {} stderr: {}",
+        stop.stdout, stop.stderr
+    );
     assert_eq!(stop.json()["method"], "shutdown");
 }
 
@@ -236,22 +459,52 @@ fn restart_replaces_a_running_daemon_with_a_fresh_boot() {
     let dir = StateDir::new("restart");
     let port = free_port();
     let port_s = port.to_string();
-    let _guard = Daemon { state_dir: &dir, port };
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
 
     let first = cadre(
         dir.path(),
-        &["daemon", "start", "--port", &port_s, "--wait", "30000", "--no-mirror", "--json"],
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
     );
-    assert_eq!(first.code, 0, "stdout: {} stderr: {}", first.stdout, first.stderr);
-    let before = first.json()["info"]["nonce"].as_str().expect("nonce").to_string();
+    assert_eq!(
+        first.code, 0,
+        "stdout: {} stderr: {}",
+        first.stdout, first.stderr
+    );
+    let before = first.json()["info"]["nonce"]
+        .as_str()
+        .expect("nonce")
+        .to_string();
 
-    let restarted =
-        cadre(dir.path(), &["daemon", "restart", "--port", &port_s, "--wait", "30000", "--json"]);
-    assert_eq!(restarted.code, 0, "stdout: {} stderr: {}", restarted.stdout, restarted.stderr);
+    let restarted = cadre(
+        dir.path(),
+        &[
+            "daemon", "restart", "--port", &port_s, "--wait", "30000", "--json",
+        ],
+    );
+    assert_eq!(
+        restarted.code, 0,
+        "stdout: {} stderr: {}",
+        restarted.stdout, restarted.stderr
+    );
     assert_eq!(restarted.json()["state"], "running");
     // The nonce is minted per boot, so a changed one is proof this is a different daemon rather
     // than the same one that survived. A pid could be recycled; a nonce cannot.
-    assert_ne!(restarted.json()["info"]["nonce"].as_str().expect("nonce"), before);
+    assert_ne!(
+        restarted.json()["info"]["nonce"].as_str().expect("nonce"),
+        before
+    );
 }
 
 #[test]
@@ -259,9 +512,15 @@ fn restart_starts_a_daemon_when_none_is_running_rather_than_failing_on_the_stop_
     let dir = StateDir::new("restart-cold");
     let port = free_port();
     let port_s = port.to_string();
-    let _guard = Daemon { state_dir: &dir, port };
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
 
-    let run = cadre(dir.path(), &["restart", "--port", &port_s, "--wait", "30000", "--json"]);
+    let run = cadre(
+        dir.path(),
+        &["restart", "--port", &port_s, "--wait", "30000", "--json"],
+    );
     assert_eq!(run.code, 0, "stdout: {} stderr: {}", run.stdout, run.stderr);
     assert_eq!(run.json()["state"], "running");
 }
@@ -309,14 +568,19 @@ fn state_dir_actually_redirects_what_a_daemon_verb_reads() {
     let dir = StateDir::new("state-dir");
     let elsewhere = StateDir::new("elsewhere");
     let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
-        .args(["daemon", "logs", "--json", "--state-dir", &dir.path().to_string_lossy()])
+        .args([
+            "daemon",
+            "logs",
+            "--json",
+            "--state-dir",
+            &dir.path().to_string_lossy(),
+        ])
         .env("CADRE_CONFIG_DIR", elsewhere.path())
         .stdin(Stdio::null())
         .output()
         .expect("spawn cadre");
     assert_eq!(output.status.code(), Some(0));
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("json");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(
         json["file"].as_str().expect("file"),
         dir.path().join("logs").join("daemon.log").to_string_lossy()

@@ -71,7 +71,12 @@ impl FileLogSink {
     ///
     /// The log directory could not be created, or the file could not be opened for append.
     pub fn open(state_dir: &Path) -> std::io::Result<Self> {
-        Self::open_at(cadred::paths::log_path(state_dir), DEFAULT_MAX_BYTES, DEFAULT_GENERATIONS, true)
+        Self::open_at(
+            cadred::paths::log_path(state_dir),
+            DEFAULT_MAX_BYTES,
+            DEFAULT_GENERATIONS,
+            true,
+        )
     }
 
     /// # Errors
@@ -93,7 +98,14 @@ impl FileLogSink {
         }
         let file = open_append(&path)?;
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        Ok(Self { path, file: Some(file), bytes, max_bytes, generations, mirror_to_console })
+        Ok(Self {
+            path,
+            file: Some(file),
+            bytes,
+            max_bytes,
+            generations,
+            mirror_to_console,
+        })
     }
 
     #[must_use]
@@ -144,8 +156,14 @@ impl FileLogSink {
     /// The last `lines` records, for the §8.4 failure report.
     #[must_use]
     pub fn tail(&self, lines: usize) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
-        let all: Vec<String> = text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let all: Vec<String> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
         all[all.len().saturating_sub(lines)..].to_vec()
     }
 
@@ -156,13 +174,19 @@ impl FileLogSink {
         // Dropped rather than closed explicitly: on Windows the rename below fails while the handle
         // is open, which would silently turn rotation into unbounded growth.
         self.file = None;
-        let generation_path = |n: u32| self.path.with_file_name(format!(
-            "{}.{n}",
-            self.path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let generation_path = |n: u32| {
+            self.path.with_file_name(format!(
+                "{}.{n}",
+                self.path.file_name().unwrap_or_default().to_string_lossy()
+            ))
+        };
         let _ = std::fs::remove_file(generation_path(self.generations));
         for generation in (0..self.generations).rev() {
-            let from = if generation == 0 { self.path.clone() } else { generation_path(generation) };
+            let from = if generation == 0 {
+                self.path.clone()
+            } else {
+                generation_path(generation)
+            };
             if from.exists() {
                 let _ = std::fs::rename(&from, generation_path(generation + 1));
             }
@@ -207,7 +231,10 @@ mod tests {
         assert_eq!(text.lines().count(), 1, "{text}");
         let line = text.lines().next().expect("a line");
         let mut fields = line.splitn(4, ' ');
-        assert!(chrono::DateTime::parse_from_rfc3339(fields.next().expect("stamp")).is_ok(), "{line}");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(fields.next().expect("stamp")).is_ok(),
+            "{line}"
+        );
         assert_eq!(fields.next(), Some("INFO"));
         assert_eq!(fields.next(), Some("cadred"));
         assert_eq!(fields.next(), Some("listening"));
@@ -233,7 +260,11 @@ mod tests {
         let dir = temp_dir("rotate");
         let mut sink = sink(&dir, 200);
         for i in 0..40 {
-            sink.write(LogLevel::Info, "cadred", &format!("record {i} padded out to force rotation"));
+            sink.write(
+                LogLevel::Info,
+                "cadred",
+                &format!("record {i} padded out to force rotation"),
+            );
         }
         drop(sink);
         let generations: Vec<String> = std::fs::read_dir(&dir)
@@ -241,10 +272,19 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(generations.contains(&"daemon.log".to_string()), "{generations:?}");
-        assert!(generations.contains(&"daemon.log.1".to_string()), "{generations:?}");
+        assert!(
+            generations.contains(&"daemon.log".to_string()),
+            "{generations:?}"
+        );
+        assert!(
+            generations.contains(&"daemon.log.1".to_string()),
+            "{generations:?}"
+        );
         // 3 generations means nothing beyond `.3` survives — the whole point of a ceiling.
-        assert!(!generations.contains(&"daemon.log.4".to_string()), "{generations:?}");
+        assert!(
+            !generations.contains(&"daemon.log.4".to_string()),
+            "{generations:?}"
+        );
         assert!(generations.len() <= 4, "{generations:?}");
     }
 
@@ -258,8 +298,9 @@ mod tests {
         let tail = sink.tail(2);
         assert_eq!(tail.len(), 2);
         assert!(tail[1].ends_with("line 4"), "{tail:?}");
-        let empty = FileLogSink::open_at(dir.join("never-written.log"), DEFAULT_MAX_BYTES, 3, false)
-            .expect("open");
+        let empty =
+            FileLogSink::open_at(dir.join("never-written.log"), DEFAULT_MAX_BYTES, 3, false)
+                .expect("open");
         assert!(empty.tail(20).is_empty());
     }
 }

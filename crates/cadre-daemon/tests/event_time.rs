@@ -12,7 +12,10 @@ use serde_json::json;
 
 /// The `ts` of the first event of `kind`.
 fn ts_of(out: &Sink, kind: EventKind) -> String {
-    out.session_events(kind).first().map(|e| e.ts.clone()).expect("the event was emitted")
+    out.session_events(kind)
+        .first()
+        .map(|e| e.ts.clone())
+        .expect("the event was emitted")
 }
 
 async fn live() -> (Harness, cadre_daemon::testing::EventQueue) {
@@ -32,13 +35,23 @@ async fn a_replayed_line_is_dated_when_the_vendor_wrote_it_not_when_we_read_it()
     let (h, queue) = live().await;
 
     queue.push(
-        NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "three weeks ago" }))
-            .at(Some("2026-05-19T08:14:02.500Z".to_string())),
+        NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": "three weeks ago" }),
+        )
+        .at(Some("2026-05-19T08:14:02.500Z".to_string())),
     );
     h.settle().await;
 
-    assert_eq!(ts_of(&h.out, EventKind::AssistantText), "2026-05-19T08:14:02.500Z");
-    assert_ne!(ts_of(&h.out, EventKind::AssistantText), T, "the read clock is not the answer");
+    assert_eq!(
+        ts_of(&h.out, EventKind::AssistantText),
+        "2026-05-19T08:14:02.500Z"
+    );
+    assert_ne!(
+        ts_of(&h.out, EventKind::AssistantText),
+        T,
+        "the read clock is not the answer"
+    );
     h.manager.stop_all().await;
 }
 
@@ -49,7 +62,10 @@ async fn a_replayed_line_is_dated_when_the_vendor_wrote_it_not_when_we_read_it()
 async fn a_live_adapter_that_carries_no_stamp_keeps_its_real_arrival_time() {
     let (h, queue) = live().await;
 
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "just now" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "just now" }),
+    ));
     h.settle().await;
 
     assert_eq!(ts_of(&h.out, EventKind::AssistantText), T);
@@ -95,7 +111,9 @@ async fn a_backwards_stamp_moves_no_event_in_the_stream() {
     // The stamps, in emission order, with the middle one earlier than the one before it — the
     // transcript's own disorder, reproduced rather than smoothed over.
     assert_eq!(
-        seen.iter().map(|(_, text, ts)| (text.as_str(), ts.as_str())).collect::<Vec<_>>(),
+        seen.iter()
+            .map(|(_, text, ts)| (text.as_str(), ts.as_str()))
+            .collect::<Vec<_>>(),
         vec![
             ("first", "2026-05-19T10:00:00.000Z"),
             ("second", "2026-05-19T09:00:00.000Z"),
@@ -105,6 +123,9 @@ async fn a_backwards_stamp_moves_no_event_in_the_stream() {
     // …and `seq` still counts emissions. Not "0, 1, 2": the spawn's own events are numbered in the
     // same stream, so what is asserted is that these three ascend in the order they were pushed.
     let seqs: Vec<i64> = seen.iter().map(|(seq, _, _)| *seq).collect();
-    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "seq follows emission, not the clock: {seqs:?}");
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "seq follows emission, not the clock: {seqs:?}"
+    );
     h.manager.stop_all().await;
 }

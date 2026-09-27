@@ -80,6 +80,10 @@ pub struct PathSearchDeps {
     pub env: std::collections::BTreeMap<String, String>,
     /// True when `path` names an existing file this process could execute.
     pub is_executable: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// How each vendor's program is to be found, keyed by its `CADRE_*_PATH` variable. A vendor
+    /// absent from the map keeps the original rule (the variable if set, else `PATH`). See
+    /// [`ConfiguredExecutable`] and [`configured_override`].
+    pub configured: std::collections::BTreeMap<String, ConfiguredExecutable>,
 }
 
 impl std::fmt::Debug for PathSearchDeps {
@@ -99,6 +103,7 @@ impl PathSearchDeps {
             platform: Platform::host(),
             env: std::env::vars().collect(),
             is_executable: Box::new(is_executable_file),
+            configured: configured_executables(),
         }
     }
 
@@ -218,14 +223,18 @@ impl SpawnVia {
     #[must_use]
     pub fn refuses_path(self, path: &str, platform: Platform) -> bool {
         let lower = path.trim_end_matches([' ', '.']).to_lowercase();
-        self.refuses(platform).iter().any(|ext| lower.ends_with(ext))
+        self.refuses(platform)
+            .iter()
+            .any(|ext| lower.ends_with(ext))
     }
 }
 
 /// Normalized, de-duplicated `PATHEXT` entries — leading dot added, order preserved.
 #[must_use]
 pub fn path_extensions(deps: &PathSearchDeps) -> Vec<String> {
-    let raw = deps.env_any(&["PATHEXT", "PathExt", "pathext"]).unwrap_or(DEFAULT_PATHEXT);
+    let raw = deps
+        .env_any(&["PATHEXT", "PathExt", "pathext"])
+        .unwrap_or(DEFAULT_PATHEXT);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for entry in raw.split(';') {
@@ -233,7 +242,11 @@ pub fn path_extensions(deps: &PathSearchDeps) -> Vec<String> {
         if ext.is_empty() {
             continue;
         }
-        let normalized = if ext.starts_with('.') { ext.to_string() } else { format!(".{ext}") };
+        let normalized = if ext.starts_with('.') {
+            ext.to_string()
+        } else {
+            format!(".{ext}")
+        };
         if seen.insert(normalized.to_lowercase()) {
             out.push(normalized);
         }
@@ -260,7 +273,10 @@ fn candidate_names(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<S
     let extensions = path_extensions(deps);
     // A name that already carries one of the extensions is used verbatim, exactly as `cmd.exe`
     // does — `claude.exe` must not become `claude.exe.com`.
-    if extensions.iter().any(|ext| !ext.is_empty() && lower.ends_with(&ext.to_lowercase())) {
+    if extensions
+        .iter()
+        .any(|ext| !ext.is_empty() && lower.ends_with(&ext.to_lowercase()))
+    {
         return if excluded.iter().any(|ext| lower.ends_with(ext)) {
             Vec::new()
         } else {
@@ -317,7 +333,10 @@ pub(crate) fn find_refused_shim(
 }
 
 fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String> {
-    let raw = deps.env_any(&["PATH", "Path", "path"]).unwrap_or("").to_string();
+    let raw = deps
+        .env_any(&["PATH", "Path", "path"])
+        .unwrap_or("")
+        .to_string();
     let names = candidate_names(name, deps, exclude);
     if names.is_empty() {
         return None;
@@ -332,7 +351,11 @@ fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String>
         }
         for candidate in &names {
             let full = deps.platform.join(dir, candidate);
-            let key = if windows { full.to_lowercase() } else { full.clone() };
+            let key = if windows {
+                full.to_lowercase()
+            } else {
+                full.clone()
+            };
             if !seen.insert(key) {
                 continue;
             }
@@ -360,7 +383,9 @@ fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String>
 /// user their session, and this cannot make it.
 #[must_use]
 pub fn is_executable_file(path: &str) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
     if !meta.is_file() {
         return false;
     }
@@ -431,6 +456,151 @@ pub fn to_path(path: &str) -> PathBuf {
 
 // ------------------------------------------------ resolving one vendor's program
 
+/// **How the machine's owner chose to find one vendor's program** — the Providers page's
+/// "Executable / CLI" section, as the resolvers see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfiguredExecutable {
+    /// Search `PATH`, and **ignore** the `CADRE_*_PATH` variable even when it is set: a person who
+    /// picked "auto-detect" and still got the variable's program would have no way to see why.
+    Search,
+    /// Launch exactly this path. Held to the rules an override is held to.
+    Path(String),
+    /// Launch what the `CADRE_*_PATH` variable names, and **only** that — an unset variable is a
+    /// failure that says so, not a quiet fall back to `PATH`.
+    Env,
+}
+
+type ConfiguredTable = std::sync::RwLock<std::collections::BTreeMap<String, ConfiguredExecutable>>;
+
+/// The process-wide choices.
+///
+/// Process-wide because the resolvers are reached from a dozen call sites that each build their
+/// own [`PathSearchDeps::host`], and the owner's choice has to reach every one of them — a spawn
+/// that ignored it while the settings page honoured it would be worse than having no setting.
+/// Set by the daemon from its `config.json` at boot and after every write. Not by a test of the
+/// resolvers themselves, which build their deps by hand: in this crate's tests exactly one writes
+/// it, `availability::tests::a_changed_method_drops_a_path_that_is_still_on_disk`, on a key no
+/// resolver reads. Writing it also moves [`configured_generation`] for every probe in the process,
+/// so a test that needs a stable generation pins its own (`AvailabilityProbe::with_generation`)
+/// rather than adding a second writer here.
+fn configured_table() -> &'static ConfiguredTable {
+    static TABLE: std::sync::OnceLock<ConfiguredTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new(std::collections::BTreeMap::new()))
+}
+
+/// Moves whenever the table does. See [`configured_generation`].
+static CONFIGURED_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Record how `override_env`'s vendor is to be found; `None` restores the original rule.
+///
+/// Bumps [`configured_generation`] only when the choice actually changes, which is what makes a
+/// memoised path ([`crate::availability::AvailabilityProbe`]) drop itself exactly when it must.
+pub fn set_configured_executable(override_env: &str, choice: Option<ConfiguredExecutable>) {
+    let mut table = configured_table()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = match &choice {
+        Some(choice) => {
+            table
+                .insert(override_env.to_string(), choice.clone())
+                .as_ref()
+                != Some(choice)
+        }
+        None => table.remove(override_env).is_some(),
+    };
+    if changed {
+        CONFIGURED_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A snapshot of every configured choice, for [`PathSearchDeps::host`].
+#[must_use]
+pub fn configured_executables() -> std::collections::BTreeMap<String, ConfiguredExecutable> {
+    configured_table()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Moves whenever [`set_configured_executable`] changes anything.
+#[must_use]
+pub fn configured_generation() -> u64 {
+    CONFIGURED_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Where an explicit program came from, so a refusal names the thing the reader can change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideSource {
+    /// The `CADRE_*_PATH` variable.
+    Env,
+    /// The path chosen on the Providers page.
+    Configured,
+}
+
+impl OverrideSource {
+    /// The subject of a sentence about the value: the variable's name, or the setting's.
+    #[must_use]
+    pub fn subject(self, override_env: &str) -> String {
+        match self {
+            Self::Env => override_env.to_string(),
+            Self::Configured => "The path chosen in Providers › Executable / CLI".to_string(),
+        }
+    }
+
+    /// How to go back to searching, phrased for where the value lives.
+    #[must_use]
+    pub fn undo(self, override_env: &str) -> String {
+        match self {
+            Self::Env => format!("unset {override_env} to search PATH instead"),
+            Self::Configured => "choose auto-detect to search PATH instead".to_string(),
+        }
+    }
+}
+
+/// **The explicit program to launch for a vendor, if the chosen method names one.**
+///
+/// `Ok(None)` means *search `PATH`*; `Ok(Some(..))` is a value to hold to the override rules;
+/// `Err` is a method that cannot find anything by construction, said in a sentence rather than
+/// papered over by a search the person did not ask for. The one place the three methods are
+/// interpreted, so claude's resolver and the generic one cannot drift apart.
+///
+/// # Errors
+///
+/// [`ConfiguredExecutable::Env`] with the variable unset or blank, and
+/// [`ConfiguredExecutable::Path`] with no path.
+pub fn configured_override(
+    override_env: &str,
+    label: &str,
+    deps: &PathSearchDeps,
+) -> Result<Option<(String, OverrideSource)>, String> {
+    let from_env = || {
+        deps.env
+            .get(override_env)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    match deps.configured.get(override_env) {
+        Some(ConfiguredExecutable::Search) => Ok(None),
+        Some(ConfiguredExecutable::Path(path)) if !path.trim().is_empty() => {
+            Ok(Some((path.trim().to_string(), OverrideSource::Configured)))
+        }
+        Some(ConfiguredExecutable::Path(_)) => Err(format!(
+            "No path has been chosen for the {label} executable. Enter one in Providers › \
+             Executable / CLI, or choose auto-detect."
+        )),
+        Some(ConfiguredExecutable::Env) => from_env()
+            .map(|value| Some((value, OverrideSource::Env)))
+            .ok_or_else(|| {
+                format!(
+                    "{override_env} is not set in the CADRE daemon's environment, so there is no \
+                     {label} executable to launch. Set it and restart the daemon, or choose \
+                     another method in Providers › Executable / CLI."
+                )
+            }),
+        None => Ok(from_env().map(|value| (value, OverrideSource::Env))),
+    }
+}
+
 /// The three facts that distinguish one vendor's executable lookup from another's.
 ///
 /// Everything else about the search — the override, the shim exclusion, the bare-spawn last
@@ -483,14 +653,20 @@ pub fn resolve_vendor_command(
     deps: &PathSearchDeps,
     via: SpawnVia,
 ) -> std::result::Result<ResolvedCommand, String> {
-    if let Some(override_path) = deps.env.get(spec.override_env).map(|value| value.trim()) {
-        if !override_path.is_empty() {
-            return check_override(spec, override_path, deps, via)
-                .map(|command| ResolvedCommand { command, lookup_failure: None });
-        }
+    if let Some((override_path, source)) = configured_override(spec.override_env, spec.label, deps)?
+    {
+        return check_override(spec, &override_path, source, deps, via).map(|command| {
+            ResolvedCommand {
+                command,
+                lookup_failure: None,
+            }
+        });
     }
     if let Some(on_path) = find_executable_on_path(spec.command, deps, via) {
-        return Ok(ResolvedCommand { command: on_path, lookup_failure: None });
+        return Ok(ResolvedCommand {
+            command: on_path,
+            lookup_failure: None,
+        });
     }
     Ok(ResolvedCommand {
         command: spec.command.to_string(),
@@ -504,9 +680,16 @@ pub fn resolve_vendor_command(
 /// A `PATH` whose only hit is one `via` refuses gets its own wording: "not found" would send
 /// someone to reinstall the thing they have already installed.
 fn not_found_message(spec: VendorCommand, deps: &PathSearchDeps, via: SpawnVia) -> String {
-    let VendorCommand { command, override_env, label, install_url } = spec;
+    let VendorCommand {
+        command,
+        override_env,
+        label,
+        install_url,
+    } = spec;
     if let Some(shim) = find_refused_shim(command, deps, via) {
-        let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
+        let ext = shim
+            .rfind('.')
+            .map_or_else(String::new, |i| shim[i..].to_string());
         return format!(
             "The only {label} on PATH is {shim}, and this session runs its program in a terminal. \
              Windows starts a {ext} by handing the command line to cmd.exe, which re-parses the \
@@ -531,27 +714,33 @@ fn not_found_message(spec: VendorCommand, deps: &PathSearchDeps, via: SpawnVia) 
 fn check_override(
     spec: VendorCommand,
     override_path: &str,
+    source: OverrideSource,
     deps: &PathSearchDeps,
     via: SpawnVia,
 ) -> std::result::Result<String, String> {
-    let VendorCommand { override_env, label, .. } = spec;
+    let VendorCommand {
+        override_env,
+        label,
+        ..
+    } = spec;
+    let subject = source.subject(override_env);
     if !is_absolute(override_path, deps.platform) {
         return Err(format!(
-            "{override_env} must be an absolute path to the {label} executable (got \
-             {override_path})."
+            "{subject} must be an absolute path to the {label} executable (got {override_path})."
         ));
     }
     if via.refuses_path(override_path, deps.platform) {
         return Err(format!(
-            "{override_env} points at {override_path}; a batch shim cannot be spawned into a \
+            "{subject} points at {override_path}; a batch shim cannot be spawned into a \
              terminal safely — Windows runs it through cmd.exe, which re-parses the arguments \
-             (CVE-2024-24576). Set it to the executable the shim invokes."
+             (CVE-2024-24576). Point it at the executable the shim invokes."
         ));
     }
     if !(deps.is_executable)(override_path) {
         return Err(format!(
-            "{override_env} points at {override_path}, which is not an executable file. Correct \
-             it, or unset {override_env} to search PATH instead."
+            "{subject} points at {override_path}, which is not an executable file. Correct it, \
+             or {}.",
+            source.undo(override_env)
         ));
     }
     Ok(override_path.to_string())
@@ -565,7 +754,13 @@ pub(crate) mod testing {
     pub fn fake(platform: Platform, path_var: &str, files: &[&str]) -> PathSearchDeps {
         let owned: HashSet<String> = files
             .iter()
-            .map(|f| if platform == Platform::Windows { f.to_lowercase() } else { (*f).to_string() })
+            .map(|f| {
+                if platform == Platform::Windows {
+                    f.to_lowercase()
+                } else {
+                    (*f).to_string()
+                }
+            })
             .collect();
         let mut env = std::collections::BTreeMap::new();
         env.insert("PATH".to_string(), path_var.to_string());
@@ -573,10 +768,14 @@ pub(crate) mod testing {
             platform,
             env,
             is_executable: Box::new(move |p| {
-                let key =
-                    if platform == Platform::Windows { p.to_lowercase() } else { p.to_string() };
+                let key = if platform == Platform::Windows {
+                    p.to_lowercase()
+                } else {
+                    p.to_string()
+                };
                 owned.contains(&key)
             }),
+            configured: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -612,7 +811,11 @@ mod tests {
 
     #[test]
     fn within_one_directory_a_real_exe_beats_a_shim() {
-        let deps = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe", r"C:\a\claude.cmd"]);
+        let deps = fake(
+            Platform::Windows,
+            r"C:\a",
+            &[r"C:\a\claude.exe", r"C:\a\claude.cmd"],
+        );
         assert_eq!(
             find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
             Some(r"C:\a\claude.exe".into())
@@ -638,7 +841,10 @@ mod tests {
     #[test]
     fn a_pty_spawn_still_refuses_an_npm_shim() {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
-        assert_eq!(find_executable_on_path("gemini", &deps, SpawnVia::PortablePty), None);
+        assert_eq!(
+            find_executable_on_path("gemini", &deps, SpawnVia::PortablePty),
+            None
+        );
         assert_eq!(
             find_refused_shim("gemini", &deps, SpawnVia::PortablePty),
             Some(r"C:\npm\gemini.cmd".into())
@@ -652,7 +858,10 @@ mod tests {
     fn nothing_is_refused_off_windows() {
         for via in [SpawnVia::StdProcess, SpawnVia::PortablePty] {
             assert!(via.refuses(Platform::Posix).is_empty(), "{via:?}");
-            assert!(!via.refuses_path("/opt/agent/gemini.cmd", Platform::Posix), "{via:?}");
+            assert!(
+                !via.refuses_path("/opt/agent/gemini.cmd", Platform::Posix),
+                "{via:?}"
+            );
         }
     }
 
@@ -684,7 +893,10 @@ mod tests {
     #[test]
     fn a_stdio_spawn_has_no_refused_shim_to_report() {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
-        assert_eq!(find_refused_shim("gemini", &deps, SpawnVia::StdProcess), None);
+        assert_eq!(
+            find_refused_shim("gemini", &deps, SpawnVia::StdProcess),
+            None
+        );
     }
 
     #[test]
@@ -694,7 +906,11 @@ mod tests {
         let deps = fake(
             Platform::Windows,
             r".;node_modules\.bin;C:\real",
-            &[r".\claude.exe", r"node_modules\.bin\claude.exe", r"C:\real\claude.exe"],
+            &[
+                r".\claude.exe",
+                r"node_modules\.bin\claude.exe",
+                r"C:\real\claude.exe",
+            ],
         );
         assert_eq!(
             find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
@@ -711,7 +927,10 @@ mod tests {
         );
         // …and the pathological `claude.exe.com` is never tried, which a naive append would.
         let deps2 = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe.com"]);
-        assert_eq!(find_executable_on_path("claude.exe", &deps2, SpawnVia::StdProcess), None);
+        assert_eq!(
+            find_executable_on_path("claude.exe", &deps2, SpawnVia::StdProcess),
+            None
+        );
     }
 
     /// A name that already carries `.cmd` is used verbatim — and a PTY caller must still not get
@@ -723,13 +942,19 @@ mod tests {
             find_executable_on_path("gemini.cmd", &deps, SpawnVia::StdProcess),
             Some(r"C:\npm\gemini.cmd".into())
         );
-        assert_eq!(find_executable_on_path("gemini.cmd", &deps, SpawnVia::PortablePty), None);
+        assert_eq!(
+            find_executable_on_path("gemini.cmd", &deps, SpawnVia::PortablePty),
+            None
+        );
     }
 
     #[test]
     fn posix_does_not_apply_pathext() {
         let deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude.exe"]);
-        assert_eq!(find_executable_on_path("claude", &deps, SpawnVia::StdProcess), None);
+        assert_eq!(
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
+            None
+        );
         let deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]);
         assert_eq!(
             find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
@@ -763,7 +988,9 @@ mod tests {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
         let resolved = resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::PortablePty).unwrap();
         assert_eq!(resolved.command, "gemini");
-        let reason = resolved.lookup_failure.expect("a refused shim is a prepared diagnosis");
+        let reason = resolved
+            .lookup_failure
+            .expect("a refused shim is a prepared diagnosis");
         assert!(reason.contains(r"C:\npm\gemini.cmd"), "{reason}");
         assert!(reason.contains(".cmd"), "{reason}");
         assert!(reason.contains("cmd.exe"), "{reason}");
@@ -776,9 +1003,14 @@ mod tests {
     #[test]
     fn an_override_at_a_shim_follows_the_spawn_method() {
         let mut deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
-        deps.env.insert("CADRE_GEMINI_PATH".to_string(), r"C:\npm\gemini.cmd".to_string());
+        deps.env.insert(
+            "CADRE_GEMINI_PATH".to_string(),
+            r"C:\npm\gemini.cmd".to_string(),
+        );
         assert_eq!(
-            resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::StdProcess).unwrap().command,
+            resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::StdProcess)
+                .unwrap()
+                .command,
             r"C:\npm\gemini.cmd"
         );
         let error = resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::PortablePty).unwrap_err();
@@ -790,15 +1022,25 @@ mod tests {
     fn pathext_is_deduplicated_and_dotted() {
         let mut env = std::collections::BTreeMap::new();
         env.insert("PATHEXT".to_string(), ".EXE;exe;;.CMD".to_string());
-        let deps =
-            PathSearchDeps { platform: Platform::Windows, env, is_executable: Box::new(|_| false) };
-        assert_eq!(path_extensions(&deps), vec![".EXE".to_string(), ".CMD".to_string()]);
+        let deps = PathSearchDeps {
+            platform: Platform::Windows,
+            env,
+            is_executable: Box::new(|_| false),
+            configured: std::collections::BTreeMap::new(),
+        };
+        assert_eq!(
+            path_extensions(&deps),
+            vec![".EXE".to_string(), ".CMD".to_string()]
+        );
     }
 
     #[test]
     fn dirname_and_basename_follow_the_named_platform_not_the_host() {
         // The whole reason these exist: `Path::new(r"C:\a\b").parent()` is `None` on Linux.
-        assert_eq!(dirname(r"C:\a\bin\codex.exe", Platform::Windows), r"C:\a\bin");
+        assert_eq!(
+            dirname(r"C:\a\bin\codex.exe", Platform::Windows),
+            r"C:\a\bin"
+        );
         assert_eq!(basename(r"C:\a\bin", Platform::Windows), "bin");
         assert_eq!(dirname("/a/bin/codex", Platform::Posix), "/a/bin");
         assert_eq!(basename("/a/bin/", Platform::Posix), "bin");

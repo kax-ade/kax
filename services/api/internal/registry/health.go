@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
 )
 
 // `GET /health`, with internal/relay/health.go's posture rather than a fresh opinion. That file

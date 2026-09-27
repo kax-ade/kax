@@ -10,7 +10,6 @@ import type {
 } from "@cadre/protocol";
 import {
   ORG_PROJECT_PREFIX,
-  PENDING_LOCAL_MACHINE_ID,
   UNTITLED_SESSION,
   applyMachineSessionView,
   buildChatListModel,
@@ -118,6 +117,64 @@ const SPANNED_SESSIONS: SessionSummary[] = [
 
 const SPANNED_MACHINES = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
 
+/**
+ * A row that came out of the offline snapshot.
+ *
+ * The assertion that matters is `known: false`, because that is what already does the work — it
+ * files the row under OFFLINE and refuses the `+`, so a cached machine inherits the treatment a
+ * synthetic one gets rather than needing a second condition threaded through every reader. `seeded`
+ * is what earns the row a date to show; see `HostGroup.seeded`.
+ */
+describe("buildChatListModel with cached machines", () => {
+  it("treats a seeded machine as not known, and says it is cached", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      seededMachines: new Set(["m-1"]),
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    const cached = model.hosts.find((host) => host.machineId === "m-1")!;
+    expect(cached.known).toBe(false);
+    expect(cached.seeded).toBe(true);
+    // And its neighbour is untouched: the set is per machine, not per context.
+    const live = model.hosts.find((host) => host.machineId === "m-2")!;
+    expect(live.known).toBe(true);
+    expect(live.seeded).toBe(false);
+  });
+
+  it("files a cached machine under offline whatever the snapshot said about its liveness", () => {
+    const model = buildChatListModel({
+      // `online: true` is what a snapshot taken while the relay was answering records - and it is
+      // exactly the claim that has since stopped being checkable.
+      machines: SPANNED_MACHINES,
+      seededMachines: new Set(["m-1", "m-2"]),
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    const { online, offline } = categorizeHosts(model.hosts);
+    expect(online).toEqual([]);
+    expect(offline.map((host) => host.machineId).sort()).toEqual(["m-1", "m-2"]);
+  });
+
+  it("reports nothing seeded when no set is supplied, which is every existing caller", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    expect(model.hosts.every((host) => host.seeded === false)).toBe(true);
+  });
+});
+
 describe("buildChatListModel with an org tree", () => {
   it("gives one entry to a project whose checkouts span two machines, with both hosts under it", () => {
     const model = buildChatListModel({
@@ -144,6 +201,38 @@ describe("buildChatListModel with an org tree", () => {
    * to ask whether this user owns it, so the row must not claim the project can be *started* there -
    * which is what `known` is read for: a virtual project offers a `+` on a real machine only.
    */
+  it("matches unresolved declared projects by checkout path", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;
+    const model = buildChatListModel({ machines: SPANNED_MACHINES,
+      sessions: [SPANNED_SESSIONS[0]!], projects: [], transcripts: new Map(),
+      org, workspaceId: "ws-core" });
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
+  });
+
+  it("excludes unresolved declared projects belonging to another workspace by path", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;
+    org.workspaces.push({ workspaceId: "ws-other", name: "Other", role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z", projects: [] });
+    const model = buildChatListModel({ machines: SPANNED_MACHINES,
+      sessions: [SPANNED_SESSIONS[0]!], projects: [], transcripts: new Map(),
+      org, workspaceId: "ws-other" });
+    expect(model.hosts.flatMap((host) => host.sessions)).toEqual([]);
+  });
+
+  it("shows saved sessions by checkout id before project snapshots arrive", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-early", { projectId: "daemon-a", cwd: "/different/actual/root" })],
+      projects: [],
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    expect(model.hosts.find((host) => host.machineId === "m-1")?.sessions.map((s) => s.sessionId)).toEqual(["s-early"]);
+  });
+
   it("marks a host the roster does not name, so nothing offers to spawn on it", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
@@ -1395,146 +1484,6 @@ describe("relativeTime", () => {
 });
 
 /**
- * Requirement #51: a user who joins a server and a workspace has no machine on it, because signing in
- * registers a credential and a machine is a separate relay row. The list is where they are offered one,
- * so these cases pin *when* the offer appears -- and, more importantly, when it must not.
- */
-describe("buildChatListModel, the pending local machine", () => {
-  const emptyWorkspace = () => orgTree([{
-    workspaceId: "ws-core",
-    name: "Core",
-    projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
-  }]);
-
-  it("offers this machine when the workspace roster is empty", () => {
-    const model = buildChatListModel({
-      machines: [],
-      sessions: [],
-      projects: [],
-      transcripts: new Map(),
-      org: emptyWorkspace(),
-      workspaceId: "ws-core",
-      pendingLocalMachine: { name: "This machine" },
-    });
-
-    expect(model.hosts).toHaveLength(1);
-    expect(model.hosts[0]).toMatchObject({
-      machineId: PENDING_LOCAL_MACHINE_ID,
-      name: "This machine",
-      pending: true,
-      // The roster does not name it, and the relay has never seen it: a green dot here would claim a
-      // reachability that does not exist until the enrolment and the restart have both happened.
-      known: false,
-      online: false,
-    });
-    expect(model.hosts[0]!.paths).toEqual([]);
-  });
-
-  it("offers it beside the machines that are already there", () => {
-    const model = buildChatListModel({
-      machines: SPANNED_MACHINES,
-      sessions: [],
-      projects: [],
-      transcripts: new Map(),
-      org: emptyWorkspace(),
-      workspaceId: "ws-core",
-      pendingLocalMachine: { name: "This machine" },
-    });
-
-    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop", "This machine"]);
-    expect(model.hosts.filter((host) => host.pending)).toHaveLength(1);
-  });
-
-  /**
-   * The case the whole flow turns on. Once the daemon carries a binding for this relay the hook stops
-   * supplying `pendingLocalMachine`, and the row must be gone rather than sitting beside the real one
-   * offering to enrol a machine that is already enrolled.
-   */
-  it("is absent the moment nothing is passed, leaving only the real roster row", () => {
-    const input = {
-      machines: [machine("m-1", "Studio")],
-      sessions: [],
-      projects: [],
-      transcripts: new Map<string, SessionEventMsg[]>(),
-      org: emptyWorkspace(),
-      workspaceId: "ws-core",
-    };
-
-    expect(buildChatListModel({ ...input, pendingLocalMachine: { name: "This machine" } }).hosts)
-      .toHaveLength(2);
-    expect(buildChatListModel(input).hosts.map((host) => host.machineId)).toEqual(["m-1"]);
-  });
-
-  /**
-   * A box enrolled for a *sibling* workspace on the same relay is `"unbound"` for this one, so the
-   * hook still offers it. It is already on screen under its relay name, and drawing it twice would
-   * read as two machines -- so the ids it does hold suppress the offer.
-   *
-   * **The roster row has to carry the sibling scope for this to be the case it names.** It used to be
-   * built unscoped, and `machineForWorkspace` admits an unscoped row into every workspace -- so the
-   * machine was listed by the plainest arm there is and the test passed without ever reaching the
-   * filter it was written about. Scoped to `ws-other`, the workspace arm now rejects it and it is on
-   * screen only because it holds a checkout of this workspace's project, which is the listing arm
-   * `machineForWorkspace` does not gate. That is the shape the suppression actually meets.
-   */
-  it("does not offer a machine that is already listed under another workspace's binding", () => {
-    const sibling = { ...machine("m-1", "Studio"), workspaceId: "ws-other" };
-    const model = buildChatListModel({
-      machines: [sibling],
-      sessions: [],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
-      transcripts: new Map(),
-      org: orgTree([{
-        workspaceId: "ws-core",
-        name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
-        ])],
-      }]),
-      workspaceId: "ws-core",
-      pendingLocalMachine: { name: "This machine", enrolledMachineIds: ["m-1"] },
-    });
-
-    expect(model.hosts.map((host) => host.machineId)).toEqual(["m-1"]);
-  });
-
-  /**
-   * Gated on the same `orgProject` the workspace arm uses. "Add this machine and start working" needs
-   * a project to start *in*; with only a local registered project there is nothing the offer could
-   * finish, and `MachinesSection` is where a workspace with no projects gets its button.
-   */
-  it("is not offered under a local project, which has no workspace to join", () => {
-    const model = buildChatListModel({
-      machines: [machine("m-1", "Studio")],
-      sessions: [],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
-      transcripts: new Map(),
-      activeKey: "daemon-a",
-      pendingLocalMachine: { name: "This machine" },
-    });
-
-    expect(model.hosts.every((host) => host.pending === undefined)).toBe(true);
-  });
-
-  /** The fallback pass re-runs the whole model, so the offer has to survive it rather than be dropped. */
-  it("survives the re-run the model does when the persisted project key names nothing", () => {
-    const model = buildChatListModel({
-      machines: [],
-      sessions: [],
-      projects: [],
-      transcripts: new Map(),
-      org: emptyWorkspace(),
-      workspaceId: "ws-core",
-      activeKey: "a-project-that-was-removed",
-      pendingLocalMachine: { name: "This machine" },
-    });
-
-    expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
-    expect(model.hosts.map((host) => host.machineId)).toEqual([PENDING_LOCAL_MACHINE_ID]);
-  });
-});
-
-/**
  * The horizon and the order, which are deliberately independent of each other.
  *
  * `now` is a parameter rather than the clock, so every case here is arithmetic on fixed instants and
@@ -1544,7 +1493,8 @@ describe("applyMachineSessionView", () => {
   const NOW = Date.parse("2026-08-27T12:00:00.000Z");
   const DAY = 24 * 60 * 60 * 1000;
   const at = (daysAgo: number): string => new Date(NOW - daysAgo * DAY).toISOString();
-  const view = (over: Partial<MachineSessionView> = {}): MachineSessionView =>
+  // The two fields `applyMachineSessionView` reads; `groupBy` decides headings, not contents.
+  const view = (over: Partial<MachineSessionView> = {}): Pick<MachineSessionView, "sort" | "window"> =>
     ({ sort: "activity", window: "7d", ...over });
   const noTranscripts = new Map<string, SessionEventMsg[]>();
   const ids = (result: SessionSummary[]): string[] => result.map((s) => s.sessionId);
@@ -1679,7 +1629,7 @@ describe("applyMachineSessionView", () => {
 */
 describe("categorizeHosts", () => {
   function group(over: Partial<HostGroup> = {}): HostGroup {
-    return { machineId: "m-1", name: "Studio", online: true, sessions: [], paths: [], known: true, ...over };
+    return { machineId: "m-1", name: "Studio", online: true, sessions: [], paths: [], known: true, seeded: false, ...over };
   }
   const names = (hosts: HostGroup[]) => hosts.map((h) => h.name);
 
@@ -1701,22 +1651,6 @@ describe("categorizeHosts", () => {
     const { online, offline } = categorizeHosts([group({ name: "Checkout", online: false, known: false })]);
     expect(online).toEqual([]);
     expect(names(offline)).toEqual(["Checkout"]);
-  });
-
-  /*
-    The enrol offer is in neither category. It offers to add *this* box to the server, so it is not a
-    roster machine and has no liveness to report -- `online: false` on it means "no relay identity",
-    not "unreachable", and filing it under OFFLINE would state something untrue about a box that is by
-    definition the one running the window.
-  */
-  it("keeps the enrol offer out of both categories", () => {
-    const { online, offline, pending } = categorizeHosts([
-      group({ machineId: PENDING_LOCAL_MACHINE_ID, name: "This machine", online: false, pending: true }),
-      group({ machineId: "m-2", name: "Studio" }),
-    ]);
-    expect(names(pending)).toEqual(["This machine"]);
-    expect(names(online)).toEqual(["Studio"]);
-    expect(offline).toEqual([]);
   });
 
   /*
@@ -1752,5 +1686,170 @@ describe("categorizeHosts", () => {
     const hosts = [group({ machineId: "m-1", name: "Zed" }), group({ machineId: "m-2", name: "Air" })];
     categorizeHosts(hosts);
     expect(names(hosts)).toEqual(["Zed", "Air"]);
+  });
+});
+
+describe("local projects with several folders (#914)", () => {
+  const machines = [machine("m-1", "Studio")];
+  const filed = (id: string, name: string, path: string, parent?: string): ProjectInfo =>
+    ({ ...project(id, name, path), ...(parent === undefined ? {} : { parentProjectId: parent }) });
+
+  it("lists a folder filed under a project as a folder of that project, not as a project", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
+      sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "D:/scratch/api" })],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+
+    // The emptied project is gone: `api` held only its own folder, and that folder moved.
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre"]);
+    const cadre = model.entries[0]!;
+    expect(cadre.checkouts.map((held) => held.project.path)).toEqual(["C:/work/cadre", "D:/scratch/api"]);
+    expect(cadre.sessionCount).toBe(2);
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-cadre"]);
+  });
+
+  it("keeps a project that still has a folder of its own", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [
+        filed("p-cadre", "cadre", "C:/work/cadre"),
+        filed("p-docs", "docs", "C:/work/docs"),
+        filed("p-api", "api", "D:/scratch/api", "p-cadre"),
+      ],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-docs"]);
+  });
+
+  it("files nothing in a shared workspace, whose grouping is the org tree", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "relay",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-api"]);
+  });
+
+  it("lists a folder whose parent this client has not been told about as its own project", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-api", "api", "D:/scratch/api", "p-gone")],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-api"]);
+  });
+
+  it("offers a worktree session's repository as the detected folder, not the worktree", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [],
+      sessions: [
+        session("a", { cwd: "E:/wt/api-feature", repoRoot: "D:/scratch/api" }),
+        session("b", { cwd: "D:/scratch/api/.claude/worktrees/fix", repoRoot: "D:/scratch/api" }),
+      ],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => [entry.name, entry.path, entry.sessionCount]))
+      .toEqual([["api", "D:/scratch/api", 2]]);
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/scratch/api", 2]]);
+  });
+});
+
+describe("repository grouping is the local workspace's rule (#914)", () => {
+  it("keeps matching a shared workspace's checkout of a worktree by the directory it names", () => {
+    // An org checkout *of a worktree*: keyed on the repository instead, its session would stop
+    // matching the checkout and fall out of the project it belongs to.
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { cwd: "C:/work/api-feature", repoRoot: "C:/work/api" })],
+      projects: [],
+      transcripts: new Map(),
+      contextKind: "relay",
+      workspaceId: "ws-core",
+      activeKey: `${ORG_PROJECT_PREFIX}op-feature`,
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [
+          orgProject("op-api", "ws-core", "api", [checkout("op-api", "m-1", "C:/work/api", null)]),
+          orgProject("op-feature", "ws-core", "feature", [checkout("op-feature", "m-1", "C:/work/api-feature", null)]),
+        ],
+      }]),
+    });
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual([`${ORG_PROJECT_PREFIX}op-feature`]);
+  });
+
+  it("files a worktree inside another project's directory under its own repository", () => {
+    // `api`'s worktree lives inside `mono`'s checkout. The cwd prefix names `mono`; git names `api`.
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { cwd: "C:/work/mono/wt-api", repoRoot: "C:/work/api" })],
+      projects: [project("p-mono", "mono", "C:/work/mono"), project("p-api", "api", "C:/work/api")],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-api"]);
+  });
+
+  it("keeps an unregistered repository together when one of its worktrees sits inside a project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("in-mono", { cwd: "C:/work/mono/wt-api", repoRoot: "C:/work/api" }),
+        session("main", { cwd: "C:/work/api", repoRoot: "C:/work/api" }),
+        session("own", { cwd: "C:/work/mono/src", repoRoot: "C:/work/mono" }),
+      ],
+      projects: [project("p-mono", "mono", "C:/work/mono")],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    const byEntry = Object.fromEntries(model.buckets.map((bucket) => [bucket.entryKey, bucket.sessions.map((s) => s.sessionId).sort()]));
+    expect(byEntry).toEqual({ "p-mono": ["own"], "cwd:c:/work/api": ["in-mono", "main"] });
+  });
+});
+
+/**
+ * #977: sessions scripts and agents started leave the list, the groupings and the import's count
+ * together, because they are filtered before any of those is built.
+ */
+describe("buildChatListModel automated sessions", () => {
+  const input = {
+    machines: [machine("m-1", "Studio")],
+    projects: [],
+    transcripts: new Map(),
+    contextKind: "local" as const,
+  };
+  const sessions = [
+    session("s-person", { cwd: "D:/work/cadre" }),
+    session("s-agent-1", { cwd: "D:/work/cadre", automated: true }),
+    // A folder only agents ever ran in: not offered for import at all while they are hidden.
+    session("s-agent-2", { cwd: "D:/scratch/review", automated: true }),
+  ];
+
+  it("excludes them from the discovered folders the import counts, and says how many it hid", () => {
+    const model = buildChatListModel({ ...input, sessions, automated: { show: false } });
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/work/cadre", 1]]);
+    expect(model.hiddenAutomated).toBe(2);
+    const listed = model.buckets.flatMap((bucket) => bucket.sessions.map((row) => row.sessionId));
+    expect(listed).toEqual(["s-person"]);
+  });
+
+  it("lists them once the setting is on", () => {
+    const model = buildChatListModel({ ...input, sessions, automated: { show: true } });
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([
+      ["D:/work/cadre", 2],
+      ["D:/scratch/review", 1],
+    ]);
+    expect(model.hiddenAutomated).toBe(0);
   });
 });

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BUILTIN_MODELS,
+  type CustomModelInput,
   type MachineModel,
   type MachineModelHarvest,
   type MachineProvider,
   type ProviderAuthMode,
+  type ProviderExecutable,
+  type ProviderExecutableMethod,
   type ProviderProfile,
   type Vendor,
 } from "@cadre/protocol";
@@ -14,6 +17,11 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
+import { PathPicker } from "../PathPicker.js";
+import { Trans } from "react-i18next";
+import { useLocalDaemonControls } from "../../daemon/context.js";
+import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
@@ -29,6 +37,9 @@ import {
   valueForItem,
 } from "../ui/select.js";
 import { cn } from "../../lib/utils.js";
+import { ExperimentalBadge } from "../ExperimentalBadge.js";
+import { EXPERIMENTAL_VENDORS } from "./sections.js";
+import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 
 /**
  * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
@@ -382,6 +393,61 @@ export function ProvidersSection({
 
   const snapshot = loaded.snapshot;
 
+  /*
+    **Re-read when this machine's daemon is a new boot** — after the variable method's restart link,
+    or any other restart. The variable is read from the daemon's environment, which only a new
+    process can change, so the page's old answer ("not set") is exactly the thing a restart exists to
+    replace. Keyed on the boot nonce rather than on the click, so a restart from Settings or the
+    command line refreshes the page too. Only for this box: the nonce is a loopback fact.
+  */
+  const localDaemon = useLocalDaemonControls();
+  const localMachineId = useLocalMachineId();
+  const boot = localMachineId === machineId ? localDaemon.status?.info?.nonce : undefined;
+  const seenBoot = useRef(boot);
+  useEffect(() => {
+    if (boot === undefined) return;
+    if (seenBoot.current === undefined || seenBoot.current === boot) {
+      seenBoot.current = boot;
+      return;
+    }
+    seenBoot.current = boot;
+    /*
+      **Retried, because the nonce can arrive before the transport can carry a read.** The status
+      poll sees the new process on the loopback socket, which says nothing about the client's own
+      connection to it — that is still re-establishing, and `readMachineProviders` *rejects* when
+      there is no connection rather than queueing. One attempt would therefore leave the page on a
+      load error after exactly the restart this exists to follow. A bounded retry, and it stops the
+      moment a read is answered.
+    */
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (): void => {
+      attempts += 1;
+      const mine = ++generation.current;
+      void controller
+        .readMachineProviders(machineId)
+        .then((snapshot) => {
+          if (generation.current === mine) setLoaded({ snapshot });
+        })
+        .catch((err: unknown) => {
+          if (attempts >= RESTART_READ_ATTEMPTS) {
+            if (generation.current === mine) {
+              setLoaded({
+                snapshot: undefined,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+            return;
+          }
+          timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
+        });
+    };
+    timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [boot, controller, machineId]);
+
   /** Which vendor's harvest is running, so one button spins and the others only disable. */
   const [refreshing, setRefreshing] = useState<Vendor | undefined>();
   /**
@@ -467,8 +533,23 @@ export function ProvidersSection({
     if (snapshot !== undefined) rememberEndpointModels(machineId, snapshot);
   }, [machineId, snapshot]);
 
+  /**
+   * Adopt a snapshot a child settled — today, the answer to a **Test** press.
+   *
+   * Deliberately **not** behind the `generation` guard the read and write paths use. Those guard
+   * against an *older* answer landing after a newer request; a probe's reply is by construction the
+   * newest reading of the file, because the daemon files its verdicts and then reads. Guarding it
+   * would mean a Test pressed while a routine re-read was in flight silently discarded the verdict
+   * the reader had just paid for.
+   *
+   * The push to the pickers happens by way of the effect above rather than here: one place settles a
+   * snapshot for this page and one place hands it on, so a future third caller cannot forget the
+   * second half.
+   */
+  const settle = useCallback((next: MachineProvidersSnapshot) => setLoaded({ snapshot: next }), []);
+
   const writeModels = useCallback(
-    async (forVendor: Vendor, ids: readonly string[], defaultModel?: string) => {
+    async (forVendor: Vendor, models: readonly CustomModelInput[], defaultModel?: string) => {
       // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
       // reaches this is disabled, so arriving here means an access answer changed under a form that
       // was already open.
@@ -490,7 +571,7 @@ export function ProvidersSection({
       */
       const expected = versionFor(loaded.snapshot?.modelVersions, forVendor);
       try {
-        const written = await controller.writeMachineModels(machineId, forVendor, ids, expected, defaultModel);
+        const written = await controller.writeMachineModels(machineId, forVendor, models, expected, defaultModel);
         // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
         // reported, so echoing the request would show a row the machine does not hold. The auth half
         // is untouched by a models write, so it is carried over rather than re-read.
@@ -587,6 +668,77 @@ export function ProvidersSection({
     [writable, controller, machineId, t, loaded.snapshot?.providerVersions, read],
   );
 
+  const writeExecutable = useCallback(
+    async (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => {
+      if (!writable) return;
+      setNotice(undefined);
+      setBusy(true);
+      const mine = ++generation.current;
+      // The token the choice on screen came with, so a second editor's change is refused rather
+      // than overwritten — the same rule every other write on this page keeps.
+      const expected = loaded.snapshot?.providers.find((entry) => entry.vendor === forVendor)?.executable
+        ?.configVersion;
+      try {
+        const next = await controller.writeMachineProviderExecutable(machineId, forVendor, choice, expected);
+        if (generation.current === mine) setLoaded({ snapshot: next });
+      } catch (err) {
+        if (generation.current === mine) {
+          setNotice(
+            t("machine.providers.executable.saveFailed", {
+              vendor: VENDOR_LABELS[forVendor],
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+        read();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [writable, controller, machineId, t, loaded.snapshot, read],
+  );
+
+  const executable = snapshot?.providers.find((entry) => entry.vendor === vendor)?.executable;
+  /*
+    **Re-read while the machine is still dating what it found.** The daemon answers this page
+    synchronously from a memo and runs `--version` in the background on a miss, so a freshly chosen
+    path is `unverified` with nothing read for the ~100ms that takes. A handful of quiet re-reads
+    turns that into the real verdict without a button; bounded, because a program that never
+    answers is reported as `unverified` for good and must not be polled for ever.
+  */
+  const checks = useRef(0);
+  const stillChecking = executableStillChecking(executable);
+  /*
+    **Keyed on the program being dated**, so picking another path restarts the allowance rather than
+    inheriting an exhausted one and leaving "Checking…" on screen until something else re-reads.
+  */
+  const checkingFor = `${vendor}/${executable?.path ?? ""}`;
+  useEffect(() => {
+    if (!stillChecking) {
+      checks.current = 0;
+      return;
+    }
+    if (checks.current >= 8 || busy) return;
+    const timer = setTimeout(() => {
+      checks.current += 1;
+      /*
+        **Guarded by the same generation the writes use.** A poll is dispatched while the reader may
+        be changing the method, and the daemon answers commands in the order it receives them — so
+        an unguarded reply could land *after* a write's and put the pre-write method back on screen,
+        which would then send a stale token on the next save and be refused.
+      */
+      const mine = generation.current;
+      void controller
+        .readMachineProviders(machineId)
+        .then((next) => {
+          if (generation.current !== mine) return;
+          setLoaded((current) => (current.snapshot === undefined ? current : { snapshot: next }));
+        })
+        .catch(() => undefined);
+    }, 750);
+    return () => clearTimeout(timer);
+  }, [stillChecking, checkingFor, snapshot, busy, controller, machineId]);
+
   if (offline) {
     return (
       <div className="flex flex-col gap-4 text-sm">
@@ -602,6 +754,14 @@ export function ProvidersSection({
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex flex-col text-xs text-muted-foreground">
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
+        {/* #752: Claude and Codex are the alpha's agents. Said on the page itself, not only by the
+            chip in the rail, because this is where somebody sets Gemini up and then relies on it. */}
+        {EXPERIMENTAL_VENDORS.has(vendor) ? (
+          <p className="mt-1 flex items-center gap-1.5">
+            <ExperimentalBadge />
+            <span>{t("machine.providers.experimentalVendor", { vendor: VENDOR_LABELS[vendor] })}</span>
+          </p>
+        ) : null}
         {/* Once for the whole page when none of it can be changed: a greyed-out control with no
             sentence beside it reads as a bug rather than as a permission. */}
         <MachineAccessNotice machineId={machineId} />
@@ -633,6 +793,34 @@ export function ProvidersSection({
           list is a consequence of the auth above it and reads as one.
         */
         <div className="flex flex-col gap-5">
+          {/*
+            **Which binary, and which build** — first on the page, above the auth it is the subject
+            of. Everything below describes how *this* program signs in, and a reader who has several
+            `claude` installations (or has just upgraded one) cannot tell which from anything else
+            here. See `ProviderExecutable`.
+          */}
+          <ExecutableSection
+            vendor={vendor}
+            machineId={machineId}
+            machineName={machineName}
+            executable={executable}
+            busy={busy}
+            readOnly={!writable}
+            onWrite={writeExecutable}
+          />
+          {/*
+            **Nothing below is shown until there is a program to describe.** Auth and models are
+            properties of the CLI this machine launches, so with none found they would be settings
+            for nothing — and a person would configure a login, press Test, and meet the missing
+            executable as a failed turn instead of as the one thing to fix. See
+            `executableBlocksPage` for why `unverified` does not count.
+          */}
+          {executableBlocksPage(executable) ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t("machine.providers.executable.configureFirst", { vendor: VENDOR_LABELS[vendor] })}
+            </p>
+          ) : (
+          <>
           <AuthGroup
             vendor={vendor}
             machineId={machineId}
@@ -641,6 +829,10 @@ export function ProvidersSection({
             busy={busy}
             readOnly={!writable}
             onNotice={setNotice}
+            // The page's own snapshot, replaced wholesale — the verdicts land on it beside every
+            // other vendor's, so the panel that did not probe reads the same frame as the one that
+            // did. `settle` is what a write's answer goes through too.
+            onProbed={settle}
             onWrite={writeProviders}
           />
           <ModelsGroup
@@ -672,6 +864,8 @@ export function ProvidersSection({
             onNotice={setNotice}
             onWrite={writeModels}
           />
+          </>
+          )}
         </div>
       )}
 
@@ -680,6 +874,509 @@ export function ProvidersSection({
           {notice}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * **The command each vendor is started with**, as a person would type it. Untranslated: it is a
+ * program name, and the placeholder and hint are about finding exactly this string.
+ */
+const VENDOR_COMMANDS: Record<Vendor, string> = { claude: "claude", codex: "codex", gemini: "gemini" };
+
+/** How many times the post-restart re-read is retried, and how long it waits between tries. */
+const RESTART_READ_ATTEMPTS = 6;
+const RESTART_READ_INTERVAL_MS = 500;
+
+/** The three methods, in the order a person picks between them: the default, then the explicit two. */
+const METHODS: readonly ProviderExecutableMethod[] = ["auto", "path", "env"];
+
+/**
+ * A `Map`, deliberately not an object literal: the key is whatever method a newer daemon sends, and
+ * a literal would answer `"toString"` or `"constructor"` with a function rather than `undefined` —
+ * so an unknown method named like an `Object.prototype` member would render as a crash instead of as
+ * its own word.
+ */
+const METHOD_KEYS = new Map<string, { label: MessageKey; hint: MessageKey }>([
+  ["auto", { label: "machine.providers.executable.methodAuto", hint: "machine.providers.executable.methodAutoHint" }],
+  ["path", { label: "machine.providers.executable.methodPath", hint: "machine.providers.executable.methodPathHint" }],
+  ["env", { label: "machine.providers.executable.methodEnv", hint: "machine.providers.executable.methodEnvHint" }],
+]);
+
+/**
+ * **Whether the rest of the page is hidden until the executable is fixed.**
+ *
+ * Only on the daemon's word that nothing usable was found — `missing`, or `rejected` because
+ * `--version` failed outright. Never on `unverified`, which the daemon uses for exactly the cases a
+ * correct CLI can be in (not asked yet, slow, a reworded banner): hiding auth there would lock a
+ * person out of a working program. An older daemon sends no `state`, and the only fact it offers is
+ * whether a path resolved; a daemon older than the whole field hides nothing, because it says
+ * nothing.
+ */
+export function executableBlocksPage(executable: ProviderExecutable | undefined): boolean {
+  if (executable === undefined) return false;
+  if (executable.state === undefined) return executable.path === undefined;
+  return executable.state === "missing" || executable.state === "rejected";
+}
+
+/**
+ * Whether the daemon has yet to run `--version` on what it found, so a re-read will say more.
+ *
+ * Its own wire state rather than a shape read off the other fields: an accepted-but-undated program
+ * and one whose `--version` timed out are both "unverified", and only the first one is worth polling.
+ * An older daemon sends no `state` at all and this is `false` for it, which is right — nothing about
+ * it is going to change on a re-read.
+ */
+export function executableStillChecking(executable: ProviderExecutable | undefined): boolean {
+  return executable?.state === "checking";
+}
+
+/**
+ * **"Executable / CLI" — which program this machine launches for one vendor, and how it is found.**
+ *
+ * # Why it is first on the page
+ *
+ * Because nothing else here identifies what is being configured, and because nothing else here can
+ * work without it. `claude` **updates itself in place** and a machine may carry several
+ * installations, so "which one, which build" is the question a reader asks first — and when the
+ * answer is "none", the auth and models below it describe a program that is not there. So this
+ * section decides whether they are shown at all (see {@link executableBlocksPage}).
+ *
+ * # Three methods, picked like an auth mode
+ *
+ * The same radio list the auth modes use, so the two choices on this page read as one kind of thing:
+ *
+ * - **Auto-detect** searches `PATH`, and ignores `CADRE_*_PATH` — choosing it means *search*;
+ * - **Path** launches one file, typed or chosen with {@link PathPicker};
+ * - **Environment variable** launches what the daemon's `CADRE_*_PATH` names, and only that.
+ *
+ * `PathPicker` rather than a native dialog because it browses **the machine being configured**,
+ * over the protocol. A native dialog would browse the computer this window runs on, which for a
+ * machine reached over the relay is the wrong filesystem entirely.
+ *
+ * # What it says about what was found
+ *
+ * The daemon's verdict, which is deliberately one-sided (`ProviderExecutableState`): refused only on
+ * evidence no genuine CLI can produce, accepted otherwise. The identity doubt — the program names
+ * neither the vendor in its banner nor in its file name — arrives as `warning` and is shown as one,
+ * beside a program that is still used.
+ *
+ * # An older daemon
+ *
+ * No `method` means a daemon that predates the choice: the card renders as it always did, with no
+ * radios, because offering a control the machine would ignore is worse than offering none. The
+ * whole object absent renders nothing — guessing would put a wrong path on the page.
+ */
+function ExecutableSection({
+  vendor,
+  machineId,
+  machineName,
+  executable,
+  busy,
+  readOnly,
+  onWrite,
+}: {
+  vendor: Vendor;
+  machineId: string;
+  machineName: string;
+  executable: ProviderExecutable | undefined;
+  busy: boolean;
+  readOnly: boolean;
+  onWrite: (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => Promise<void>;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const command = VENDOR_COMMANDS[vendor];
+  const [path, setPath] = useState(executable?.configuredPath ?? "");
+  const [browsing, setBrowsing] = useState(false);
+  /*
+    The field follows the machine whenever the machine's answer moves — a save, another window's
+    save, a re-read — rather than only on mount. Keyed on the stored value so a person's typing is
+    not overwritten by a re-read that carries the same stored path.
+  */
+  const stored = executable?.configuredPath ?? "";
+  useEffect(() => setPath(stored), [stored, vendor]);
+  /*
+    The path row the reader has opened but not yet committed. `null` is "show whatever the machine
+    says"; `"path"` is "this form is open". See the radio's `onChange`.
+  */
+  const [pendingMethod, setPendingMethod] = useState<string | undefined>(undefined);
+  const restartable = useRestartableDaemon(machineId);
+
+  // An older daemon. Nothing is rendered rather than a row that says "unknown", which would be a
+  // claim about the machine when the truth is a claim about the daemon.
+  if (executable === undefined) return null;
+  const method = executable.method;
+  const trimmed = path.trim();
+  const locked = busy || readOnly;
+
+  return (
+    <section className="flex flex-col gap-2">
+      <h4 className={SECTION_LABEL}>
+        {t("machine.providers.executable.heading")}
+      </h4>
+
+      {method === undefined ? null : (
+        <div
+          role="radiogroup"
+          aria-label={t("machine.providers.executable.methodAria", { vendor: label })}
+          className="flex flex-col gap-1"
+        >
+          <p className={EYEBROW}>
+            {t("machine.providers.executable.methodHeading")}
+          </p>
+          {[...METHODS, ...(METHODS.includes(method) ? [] : [method])].map((candidate) => {
+            const keys = METHOD_KEYS.get(candidate);
+            const name =
+              keys === undefined
+                ? t("machine.providers.executable.methodUnknown", { method: candidate })
+                : t(keys.label);
+            const envName = executable.envVar ?? "";
+            const hint =
+              keys === undefined ? null : t(keys.hint, { command, name: envName });
+            return (
+              <div key={candidate} className="flex flex-col gap-1">
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    type="radio"
+                    className="mt-0.5"
+                    name={`provider-executable-${vendor}`}
+                    value={candidate}
+                    checked={pendingMethod === undefined ? candidate === method : candidate === pendingMethod}
+                    /*
+                      Refused rather than hidden, as the auth modes refuse theirs: an unknown method
+                      cannot be *chosen* from here, only shown as current; and the variable method
+                      with the variable unset would commit a choice that finds nothing — the sentence
+                      under the row says so and what to do, which a missing row could not.
+                    */
+                    disabled={
+                      locked
+                      || keys === undefined
+                      || (candidate === "env" && executable.envValue === undefined && method !== "env")
+                    }
+                    onChange={() => {
+                      /*
+                        Path is the one method that **is not committed by choosing it**. It needs a
+                        file that has not been named yet, and committing "path" with none would send
+                        the daemon a method it cannot resolve — which hides auth and models, and stops
+                        new sessions, until somebody finishes the form. So the row opens here and the
+                        commit is the Save or the picker (see `pendingMethod`).
+                      */
+                      if (candidate === "path") return setPendingMethod("path");
+                      setPendingMethod(undefined);
+                      void onWrite(vendor, { method: candidate });
+                    }}
+                  />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-medium">{name}</span>
+                    {hint === null ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
+                    {candidate === "env" && envName !== "" ? (
+                      <span className="break-all text-xs text-muted-foreground">
+                        {executable.envValue === undefined
+                          ? t(
+                              restartable === undefined
+                                ? "machine.providers.executable.methodEnvUnset"
+                                : "machine.providers.executable.methodEnvUnsetHere",
+                              { name: envName },
+                            )
+                          : t("machine.providers.executable.methodEnvValue", {
+                              name: envName,
+                              value: executable.envValue,
+                            })}
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+
+                {/* Beside the label rather than inside it: the confirmation holds buttons, and
+                    interactive content inside a `<label>` is a second way to hit the radio. */}
+                {candidate === "env" && restartable !== undefined ? (
+                  <DaemonRestartLine daemon={restartable} />
+                ) : null}
+
+                {/* The path controls belong to their row, so a reader never has to work out which
+                    method a button applies to — `NodeRuntimeSettings`' layout, for the same reason. */}
+                {candidate === "path" && (method === "path" || pendingMethod === "path") ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2 pl-5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (trimmed === "") return;
+                      setPendingMethod(undefined);
+                      void onWrite(vendor, { method: "path", path: trimmed });
+                    }}
+                  >
+                    <Input
+                      aria-label={t("machine.providers.executable.pathAria", { vendor: label })}
+                      placeholder={t("machine.providers.executable.pathPlaceholder", { command })}
+                      value={path}
+                      disabled={locked}
+                      className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
+                      onChange={(event) => setPath(event.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("machine.providers.executable.browseAria", { vendor: label })}
+                      disabled={locked}
+                      onClick={() => setBrowsing(true)}
+                    >
+                      {t("machine.providers.executable.browse")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("machine.providers.executable.saveAria", { vendor: label })}
+                      disabled={
+                        locked
+                        || trimmed === ""
+                        // Already the program in use: nothing to save, and saying so is better than
+                        // a button that looks live and does nothing.
+                        || (trimmed === stored && method === "path" && pendingMethod === undefined)
+                      }
+                    >
+                      {t("machine.providers.executable.save")}
+                    </Button>
+                  </form>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <ExecutableStatus vendor={vendor} executable={executable} />
+
+      {browsing ? (
+        <PathPicker
+          machineId={machineId}
+          machineName={machineName}
+          select="file"
+          {...(trimmed === "" ? {} : { initialPath: trimmed })}
+          onSelect={(chosen) => {
+            setBrowsing(false);
+            /*
+              A picked file is **used at once**, unlike a typed one. Browsing to a file and pressing
+              Select is already the deliberate act — asking for a second confirmation would be the
+              only thing between the person and the answer to "is this the right program?", which
+              the daemon gives in the reply.
+            */
+            setPath(chosen);
+            setPendingMethod(undefined);
+            void onWrite(vendor, { method: "path", path: chosen });
+          }}
+          onCancel={() => setBrowsing(false)}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * **This machine's own daemon, when this page is about it and the app can restart it** — else
+ * `undefined`, and the page offers no link.
+ *
+ * Three conditions, each a reason the link would otherwise lie:
+ *
+ * - **the page is about this box.** Restart is `cadre daemon restart`, a loopback control of the
+ *   process on the computer this window runs on. Offered on a remote machine's page it would restart
+ *   *this* daemon and leave the machine being configured exactly as it was. `useLocalMachineId`
+ *   answers conservatively — a missing link on a multi-bound box is the smaller wrong.
+ * - **the platform has one to manage** (`available`), which the web build does not.
+ * - **it is running** — or is being restarted from here. "Restart" with nothing running is an
+ *   instruction nobody can follow; the start control lives in Settings › Connection. The exception is
+ *   our own restart in flight, during which the daemon is briefly *not* running: dropping the line
+ *   then would unmount "Restarting…" and swap the sentence above back to its long form, which reads as
+ *   though the restart had failed.
+ */
+function useRestartableDaemon(machineId: string): LocalDaemonControls | undefined {
+  const daemon = useLocalDaemonControls();
+  const localMachineId = useLocalMachineId();
+  if (!daemon.available || localMachineId === undefined || localMachineId !== machineId) return undefined;
+  if (daemon.status?.state !== "running" && daemon.busy !== "restart") return undefined;
+  return daemon;
+}
+
+/**
+ * The variable method's "restart the daemon" link, and the confirmation it opens.
+ *
+ * **Why a restart is needed at all:** the daemon reads `CADRE_*_PATH` from its own environment,
+ * which is fixed when the process starts — so setting or changing the variable does nothing until
+ * the daemon is started again.
+ *
+ * **And what a restart from here can and cannot deliver**, which the copy says out loud: the new
+ * daemon is spawned by `cadre daemon restart`, which inherits *the app's* environment
+ * (`crates/cadre-cli/src/control.rs`, `spawn_detached`, adds only `CADRE_STARTED_BY`). An app opened
+ * from the Dock or the Start menu never reads a shell's rc files, so a variable exported in a
+ * terminal after launch does not reach it — the app has to be started with the variable too. That
+ * is why the page re-reads afterwards (see `ProvidersSection`) and shows what the new daemon actually
+ * has, instead of assuming the value arrived.
+ *
+ * **Why it confirms, when Settings › Connection's Restart does not:** a link inside a sentence is
+ * far easier to hit by accident than a labelled button in a panel about the daemon, and a restart
+ * ends every session the daemon is running. So it asks, with the count in front of the reader — the
+ * rule `restartCost` states for `DaemonUpdateNotice`: a reported zero is up to one poll old, so even
+ * "nothing is running" is shown and confirmed rather than skipped.
+ */
+function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
+  const t = useT();
+  const [confirming, setConfirming] = useState(false);
+  const restarting = daemon.busy === "restart";
+  const link = useRef<HTMLButtonElement | null>(null);
+  /*
+    **A new boot closes the prompt.** The daemon can be restarted from Settings or the command line
+    while this is open, and a confirmation left over from that would ask about a restart that has
+    already happened — ending sessions the reader has no reason to expect.
+  */
+  const boot = daemon.status?.info?.nonce;
+  useEffect(() => {
+    if (!confirming) return;
+    setConfirming(false);
+    link.current?.focus();
+    // Only the nonce: the other fields move on every poll, and this must not toggle on them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the boot nonce, see above
+  }, [boot]);
+  if (restarting) {
+    // `tabIndex={-1}` and focused, because the button that was just pressed is gone: without this a
+    // keyboard reader is returned to the top of the document.
+    return (
+      <p
+        role="status"
+        tabIndex={-1}
+        ref={(node) => node?.focus()}
+        className="-mt-1 pl-5 text-xs text-muted-foreground"
+      >
+        {t("machine.providers.executable.restarting")}
+      </p>
+    );
+  }
+  const running = daemon.status?.info?.activeSessions;
+  return (
+    <div className="-mt-1 flex flex-col gap-1 pl-5 text-xs text-muted-foreground">
+      <p>
+        <Trans
+          i18nKey="machine.providers.executable.methodEnvRestart"
+          components={{
+            // No `aria-label`: the visible words are the name, which is what voice control matches
+            // on (WCAG 2.5.3). The link's position in the sentence is the context, and `aria-expanded`
+            // says whether the confirmation below it is open.
+            restart: (
+              <button
+                type="button"
+                ref={link}
+                aria-expanded={confirming}
+                disabled={daemon.busy !== null}
+                className={cn("underline underline-offset-2 hover:text-foreground", FOCUS_RING)}
+                onClick={() => setConfirming((open) => !open)}
+              />
+            ),
+          }}
+        />
+      </p>
+      {confirming ? (
+        <div
+          role="group"
+          aria-label={t("machine.providers.executable.restartConfirmAria")}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span>
+            {running === undefined
+              ? t("machine.providers.executable.restartConfirmUnknown")
+              : running === 0
+                ? t("machine.providers.executable.restartConfirmNone")
+                : t("machine.providers.executable.restartConfirmKnown", { count: running })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={daemon.busy !== null}
+            onClick={() => {
+              // Nothing focuses the "Restarting…" line here: the daemon is still up, so the busy
+              // branch does not render yet and the button would vanish into an empty frame.
+              setConfirming(false);
+              daemon.restart();
+            }}
+          >
+            {t("machine.providers.executable.restartConfirm")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setConfirming(false);
+              link.current?.focus();
+            }}
+          >
+            {t("machine.providers.executable.restartCancel")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * What the chosen method found: the path and build, or why there is nothing usable.
+ *
+ * The card that used to be the whole section. The path is `break-all` with the full string on
+ * `title`, because a Windows npm path is longer than this column and the interesting half is the end.
+ */
+function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: ProviderExecutable }) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const blocked = executableBlocksPage(executable);
+  const rejected = executable.state === "rejected";
+  return (
+    <div
+      role={blocked ? "alert" : undefined}
+      className={cn("flex flex-col gap-0.5 rounded-md px-3 py-2", blocked ? "bg-destructive/10" : "bg-accent")}
+    >
+      {executable.path === undefined ? (
+        <p className="text-xs text-destructive">{t("machine.providers.executable.notFound", { vendor: label })}</p>
+      ) : (
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span className="min-w-0 flex-1 break-all font-mono text-xs" title={executable.path}>
+            {executable.path}
+          </span>
+          {executable.version === undefined ? (
+            executableStillChecking(executable) ? (
+              <span className="shrink-0 text-2xs text-muted-foreground">
+                {t("machine.providers.executable.checking")}
+              </span>
+            ) : null
+          ) : (
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              {t("machine.providers.executable.version", { version: executable.version })}
+            </span>
+          )}
+        </div>
+      )}
+      {/* The `--version` line verbatim where it says more than the number — `claude` names the
+          product in it — and only when it is not simply the version repeated. */}
+      {executable.raw !== undefined && executable.raw !== executable.version ? (
+        <p className="truncate text-xs text-muted-foreground" title={executable.raw}>
+          {executable.raw}
+        </p>
+      ) : null}
+      {rejected ? (
+        <p className="text-xs text-destructive">
+          {t("machine.providers.executable.rejected", { vendor: label, detail: executable.detail ?? "" })}
+        </p>
+      ) : executable.detail === undefined || executableStillChecking(executable) ? null : (
+        <p className={cn("text-xs", blocked ? "text-destructive" : "text-muted-foreground")}>
+          {executable.detail}
+        </p>
+      )}
+      {executable.state === "unverified" && !executableStillChecking(executable) ? (
+        <p className="text-xs text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
+      ) : null}
+      {executable.warning === undefined ? null : (
+        <p className="text-xs text-warn">{executable.warning}</p>
+      )}
     </div>
   );
 }
@@ -693,6 +1390,7 @@ function AuthGroup({
   busy,
   readOnly,
   onNotice,
+  onProbed,
   onWrite,
 }: {
   vendor: Vendor;
@@ -704,6 +1402,14 @@ function AuthGroup({
   busy: boolean;
   readOnly: boolean;
   onNotice: (message: string | undefined) => void;
+  /**
+   * A probe settled and this is what the machine now says.
+   *
+   * Handed up rather than held here because the verdict lands on the *page's* snapshot: every other
+   * vendor's panel reads from it, and a copy kept in this component would leave the page showing one
+   * vendor's fresh answer beside a stale reading of the rest.
+   */
+  onProbed: (snapshot: MachineProvidersSnapshot) => void;
   onWrite: (
     vendor: Vendor,
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfile[] },
@@ -733,6 +1439,41 @@ function AuthGroup({
    * exactly the "background with the page usable" this feature is allowed to be.
    */
   const [asking, setAsking] = useState<string | undefined>();
+  /**
+   * Is a turn being spent on **this vendor** right now?
+   *
+   * Per vendor rather than the page-wide `busy`, for the reason {@link asking} is per profile: the
+   * wait is seconds against a vendor CLI, and greying the whole page out for it would be
+   * indistinguishable from the page having broken.
+   */
+  const [probing, setProbing] = useState(false);
+  const test = useCallback(async () => {
+    setProbing(true);
+    onNotice(undefined);
+    try {
+      // `force`, always. A Test that answered from the daemon's cache would report the verdict the
+      // reader is disputing without having re-tested — which is the one thing this button must not
+      // do. `vendors` names this one, so pressing Test on Codex does not bill the reader for Claude.
+      const snapshot = await controller.probeMachineProviders(machineId, {
+        vendors: [vendor],
+        force: true,
+      });
+      // The page adopts it, and the page's own effect is what hands it to every mounted picker — so
+      // the new-chat menu's gate moves with this button rather than waiting for its own next read.
+      onProbed(snapshot);
+    } catch (error) {
+      onNotice(
+        t("machine.providers.auth.testFailed", {
+          vendor: label,
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      // Unconditionally: a latch left set by a failure would leave the button dead for the rest of
+      // the page's life, which is the state a reader most wants to retry from.
+      setProbing(false);
+    }
+  }, [controller, label, machineId, onNotice, onProbed, t, vendor]);
   /**
    * What the last endpoint said, on the row that was asked.
    *
@@ -911,7 +1652,7 @@ function AuthGroup({
 
   return (
     <section className="flex flex-col gap-3">
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <h4 className={SECTION_LABEL}>
         {t("machine.providers.auth.heading")}
       </h4>
 
@@ -920,10 +1661,28 @@ function AuthGroup({
         aria-label={t("machine.providers.auth.activeAria", { vendor: label })}
         className="flex flex-col gap-1 rounded bg-accent px-3 py-2"
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.activeHeading", { vendor: label })}
         </p>
         <ActiveAuthCard vendor={vendor} provider={provider} mode={mode} />
+        {/*
+          **And whether any of it works** — the one question this card could not answer.
+
+          Placed here rather than in a section of its own because it is the same subject: the card
+          above says what the active mode *supplies*, and every sentence in it is about configuration.
+          A verdict is the only thing on this page derived from a real turn, so it belongs against the
+          configuration it tested and nowhere else.
+
+          `readOnly` hides the button rather than disabling it: pressing Test spends the machine
+          owner's credential, which is the same capability rule the daemon applies (`may_write`), so a
+          viewer on a shared machine is not shown a control the machine would refuse.
+        */}
+        <ProbeRow
+          vendor={vendor}
+          provider={provider}
+          busy={probing}
+          {...(readOnly ? {} : { onTest: () => void test() })}
+        />
       </div>
 
       <div
@@ -931,7 +1690,7 @@ function AuthGroup({
         aria-label={t("machine.providers.auth.modeAria", { vendor: label })}
         className="flex flex-col gap-1"
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.modeHeading")}
         </p>
         {offered.map((candidate) => {
@@ -988,7 +1747,7 @@ function AuthGroup({
               />
               <span className="flex min-w-0 flex-col">
                 <span className="font-medium">{name}</span>
-                <span className="text-[10px] text-muted-foreground">{blocked ? blockedReason : hint}</span>
+                <span className="text-xs text-muted-foreground">{blocked ? blockedReason : hint}</span>
               </span>
             </label>
           );
@@ -996,14 +1755,14 @@ function AuthGroup({
       </div>
 
       <div className="flex flex-col gap-1">
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.profilesHeading")}
         </p>
         {/* Only where it is about to be acted on. On a vendor with no profiles and the form shut
             it is a paragraph explaining a thing that is not on screen, and the space it costs is
             paid for by the models half of the page. */}
         {profiles.length === 0 && !adding ? null : (
-          <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+          <p className="text-xs text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
         )}
         {profiles.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -1012,7 +1771,9 @@ function AuthGroup({
         ) : (
           <ul className="flex flex-col gap-1">
             {profiles.map((profile) => (
-              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded-md bg-accent px-2 py-1">
+                {/* One label around the radio and the profile it picks: the name was not a target. */}
+                <label className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-start gap-2">
                 <input
                   type="radio"
                   name={`provider-profile-${vendor}`}
@@ -1020,13 +1781,12 @@ function AuthGroup({
                   checked={profile.id === activeProfileId}
                   disabled={busy || readOnly}
                   onChange={() => send({ activeProfileId: profile.id })}
+                  className="mt-0.5"
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{profile.name}</span>
-                    <span className="truncate text-[10px] text-muted-foreground">{profile.baseUrl}</span>
-                  </span>
-                  <span className="block truncate text-[10px] text-muted-foreground">
+                  <span className="block min-w-0 break-words font-medium">{profile.name}</span>
+                  <span className="block min-w-0 break-all font-mono text-xs text-muted-foreground">{profile.baseUrl}</span>
+                  <span className="block break-words text-xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
                         secret itself has no field on the read shape at all. Its own element rather
                         than a sibling text node, so it is addressable on its own. */}
@@ -1043,6 +1803,7 @@ function AuthGroup({
                     </span>
                   </span>
                 </span>
+                </label>
                 {/*
                   **The one control on this page that leaves the machine** (#450). Offered per
                   profile because the endpoint is per profile, and disabled — with its reason on
@@ -1058,7 +1819,7 @@ function AuthGroup({
                   variant="ghost"
                   size="sm"
                   disabled={readOnly || asking !== undefined || profile.baseUrl === undefined}
-                  title={profile.baseUrl === undefined ? t("machine.providers.auth.discoverNeedsUrl") : undefined}
+                  aria-describedby={profile.baseUrl === undefined ? `discover-why-${profile.id}` : undefined}
                   aria-label={t("machine.providers.auth.discoverAria", { name: profile.name })}
                   onClick={() => askEndpoint(profile)}
                 >
@@ -1081,6 +1842,8 @@ function AuthGroup({
                 >
                   {t("machine.providers.auth.remove")}
                 </Button>
+                {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+                {profile.baseUrl === undefined ? <p id={`discover-why-${profile.id}`} className="basis-full text-xs text-muted-foreground">{t("machine.providers.auth.discoverNeedsUrl")}</p> : null}
                 {/*
                   **What the endpoint said, on the row that was asked.** `basis-full` so it wraps
                   onto its own line rather than squeezing the name and the URL beside it; `role`
@@ -1090,7 +1853,7 @@ function AuthGroup({
                 {report?.profileId === profile.id ? (
                   <span
                     role={report.failed ? "alert" : "status"}
-                    className={cn("basis-full text-[10px]", report.failed ? "text-destructive" : "text-muted-foreground")}
+                    className={cn("basis-full text-xs", report.failed ? "text-destructive" : "text-muted-foreground")}
                   >
                     {report.text}
                   </span>
@@ -1111,7 +1874,7 @@ function AuthGroup({
           one it never advertised, so the claim runs in both directions.
         */}
         {profiles.length === 0 ? null : (
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t("machine.providers.auth.discoverLead", { machine: machineName })}
           </p>
         )}
@@ -1141,45 +1904,54 @@ function AuthGroup({
           addProfile();
         }}
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.addHeading")}
         </p>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            value={draft.name}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.nameLabel")}
-            placeholder={t("machine.providers.auth.namePlaceholder")}
-            className="h-7 w-32 text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
-          />
-          <Input
-            value={draft.baseUrl}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.baseUrlLabel")}
-            placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
-            className="h-7 w-44 text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
-          />
-          <Input
-            // `type="password"`, because the one field on this page that takes a secret is the one
-            // field a screenshot, a screen share or a shoulder must not carry.
-            type="password"
-            value={draft.token}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.tokenLabel")}
-            placeholder={t("machine.providers.auth.tokenPlaceholder")}
-            className="h-7 w-40 text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
-          />
-          <Input
-            value={draft.models}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.modelsLabel")}
-            placeholder={t("machine.providers.auth.modelsPlaceholder")}
-            className="h-7 w-52 text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
-          />
+        {/* Labelled fields: a placeholder alone vanished once the field was filled. */}
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.nameLabel")}
+            <Input
+              value={draft.name}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.namePlaceholder")}
+              className="h-8 w-32 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.baseUrlLabel")}
+            <Input
+              value={draft.baseUrl}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
+              className="h-8 w-44 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.tokenLabel")}
+            <Input
+              // `type="password"`, because the one field on this page that takes a secret is the one
+              // field a screenshot, a screen share or a shoulder must not carry.
+              type="password"
+              value={draft.token}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.tokenPlaceholder")}
+              className="h-8 w-40 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.modelsLabel")}
+            <Input
+              value={draft.models}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.modelsPlaceholder")}
+              className="h-8 w-52 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
+            />
+          </label>
           <Button
             type="submit"
             variant="outline"
@@ -1190,8 +1962,8 @@ function AuthGroup({
             {t("machine.providers.auth.add")}
           </Button>
         </div>
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
+        <p className="text-xs text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
+        <p className="text-xs text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
       </form>
 
       {/*
@@ -1206,7 +1978,7 @@ function AuthGroup({
         worse than no note at all.
       */}
       {mode === "profile" && profileSupplies ? (
-        <p role="note" className="text-[10px] text-muted-foreground">
+        <p role="note" className="text-xs text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
       ) : null}
@@ -1218,7 +1990,7 @@ function AuthGroup({
         otherwise read as "and therefore obeys the permissions in it".
       */}
       {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
-        <p role="note" className="text-[10px] text-muted-foreground">
+        <p role="note" className="text-xs text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
@@ -1261,8 +2033,8 @@ function settingsFileSupplies(provider: MachineProvider | undefined): boolean {
 function AuthFact({ term, value }: { term: string; value: string }) {
   return (
     <div className="flex min-w-0 items-baseline gap-2">
-      <dt className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{term}</dt>
-      <dd className="min-w-0 truncate font-medium">{value}</dd>
+      <dt className={`${EYEBROW} shrink-0`}>{term}</dt>
+      <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">{value}</dd>
     </div>
   );
 }
@@ -1344,7 +2116,7 @@ function ActiveAuthCard({
           />
         </dl>
         {file.paths.length === 0 ? null : (
-          <p className="truncate text-[10px] text-muted-foreground" title={file.paths.join(", ")}>
+          <p className="truncate text-xs text-muted-foreground" title={file.paths.join(", ")}>
             {t("machine.providers.auth.settingsFilePath", {
               paths: file.paths.join(", "),
               count: file.paths.length,
@@ -1387,6 +2159,63 @@ function ActiveAuthCard({
   }
 
   return <ProviderReferenceCard vendor={vendor} provider={provider} />;
+}
+
+/**
+ * **The verdict, and the button that produces one** — the only thing on this page derived from a
+ * real turn rather than from a file.
+ *
+ * # The four states, and why none of them is silence
+ *
+ * - **absent** — this daemon predates probing. Said plainly, because a Test button over a daemon
+ *   that will drop the command is a button that reports a timeout for a missing feature.
+ * - **`unprobed`** — nobody has asked. Offered, not accused.
+ * - **`pass` / `fail`** — the route that answered, when it was checked, and for a failure the
+ *   vendor's **own** error text. Never a sentence composed here: it is the only thing on the page
+ *   that tells a person what to fix.
+ * - **in flight** — the button says so and is disabled, so a second press cannot start a rival turn.
+ *
+ * The route is reported beside the verdict because a `pass` is a claim about *one* of `cli`,
+ * `settings-file` and `profile`. Switching the mode invalidates it — the daemon's cache key covers
+ * the route — and showing which one was tested is what makes that legible instead of surprising.
+ */
+function ProbeRow({
+  vendor,
+  provider,
+  busy,
+  onTest,
+}: {
+  vendor: Vendor;
+  provider: MachineProvider | undefined;
+  busy: boolean;
+  /** Absent for a reader who may not spend this machine's credential. */
+  onTest?: () => void;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const probe = provider?.probe;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`provider-probe-${vendor}`}>
+      {/* A status region, so the result is heard when the test finishes; a failure is drawn as one. */}
+      <span role="status" className={`min-w-0 max-w-full text-xs [overflow-wrap:anywhere] ${probe?.state === "fail" && !busy ? "text-destructive" : "text-muted-foreground"}`}>
+        {busy || probe?.state === "probing"
+          ? t("machine.providers.auth.testRunning", { vendor: label })
+          : probe === undefined
+            ? t("machine.providers.auth.testUnsupported")
+            : probe.state === "pass"
+              ? t("machine.providers.auth.testPass", { route: probe.route, at: probe.checkedAt ?? "" })
+              : probe.state === "fail"
+                ? t("machine.providers.auth.testFail", { route: probe.route, reason: probe.error ?? "" })
+                : t("machine.providers.auth.testUntested")}
+      </span>
+      {onTest === undefined || probe === undefined ? null : (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onTest}>
+          {t("machine.providers.auth.test")}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /** The chosen mode injects nothing, so the vendor signs in as itself — said, and then shown. */
@@ -1439,7 +2268,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
         })}
       </dl>
       {reference.path === undefined ? null : (
-        <p className="truncate text-[10px] text-muted-foreground" title={reference.path}>
+        <p className="truncate text-xs text-muted-foreground" title={reference.path}>
           {t("machine.providers.auth.referencePath", { path: reference.path })}
         </p>
       )}
@@ -1495,12 +2324,26 @@ function ModelsGroup({
    */
   readOnly: boolean;
   onNotice: (message: string | undefined) => void;
-  onWrite: (vendor: Vendor, ids: readonly string[], defaultModel?: string) => Promise<void>;
+  onWrite: (vendor: Vendor, models: readonly CustomModelInput[], defaultModel?: string) => Promise<void>;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState({ id: "", name: "" });
   const label = VENDOR_LABELS[vendor];
   const customIds = rows.custom.map((row) => row.id);
+  /**
+   * The custom list as the command wants it — **id and name**, which is what makes every write on
+   * this page carry the names rather than flattening them.
+   *
+   * Reconstructed from the rows rather than held in state, and that is what keeps a *removal* or a
+   * *default change* from silently unnaming everything else: those writes send the whole list too,
+   * so a list of bare ids would erase every name the machine holds. `ModelRow.label` is the name
+   * the daemon read back, and a row whose label is its id had none — which is exactly the round
+   * trip `ModelsStore::custom` performs in the other direction.
+   */
+  const customModels: CustomModelInput[] = rows.custom.map((row) => ({
+    id: row.id,
+    ...(row.label === row.id ? {} : { name: row.label }),
+  }));
 
   /**
    * The ids the default may be set to, **as advertised strings rather than as display ids**.
@@ -1547,7 +2390,8 @@ function ModelsGroup({
   }
 
   const submit = () => {
-    const id = draft.trim();
+    const id = draft.id.trim();
+    const name = draft.name.trim();
     if (id === "") return;
     /*
       A duplicate is not an error and is not sent. Checked against every **advertised string**, and
@@ -1567,10 +2411,13 @@ function ModelsGroup({
       return;
     }
     onNotice(undefined);
-    setDraft("");
+    setDraft({ id: "", name: "" });
     // No `defaultModel`: absent means *keep*, so adding an id cannot disturb the default. That
     // asymmetry is the whole reason the command's field is three-valued.
-    void onWrite(vendor, [...customIds, id]);
+    //
+    // The name is spread rather than sent as `""`, because absent and empty are the same statement
+    // here and the wire spells that absence — see `CustomModelInput`.
+    void onWrite(vendor, [...customModels, { id, ...(name === "" ? {} : { name }) }]);
   };
 
   return (
@@ -1578,7 +2425,7 @@ function ModelsGroup({
       {/* The heading and the refresh share a row: the control acts on this list, and a button under
           the three explanatory lines below would read as acting on the *editor* at the bottom. */}
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h4 className={SECTION_LABEL}>
           {t("machine.providers.models.heading")}
         </h4>
         {/*
@@ -1590,22 +2437,25 @@ function ModelsGroup({
           `busy` still disables it, because a write in flight is computed from the list on screen and
           a refresh replaces that list underneath it.
         */}
-        <button
+        <Button
           type="button"
+          size="xs"
+          variant="ghost"
           disabled={refreshing || busy}
           onClick={onRefresh}
           title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
+          // Hoverable while disabled: the title is what says why Refresh cannot run.
+          className="shrink-0 text-muted-foreground disabled:pointer-events-auto disabled:cursor-not-allowed"
         >
           {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
-        </button>
+        </Button>
       </div>
-      <p className="text-[10px] text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
       </p>
       {/* Never a validity claim. `set_model` answers success for an id that does not exist, so the
           turn is where a wrong pick surfaces -- and an id is accepted or refused per *endpoint*. */}
-      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
+      <p className="text-xs text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
 
       {notice === undefined ? null : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -1618,28 +2468,29 @@ function ModelsGroup({
 
       {rows.offered.length === 0 ? null : (
         <>
-          <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <p className={`${EYEBROW} mt-1`}>
             {t("machine.providers.models.offeredHeading")}
           </p>
           <ul className="flex flex-col gap-1">
             {rows.offered.map((row) => (
-              <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   {/* The id beside the label — the complete one where something *corroborates* it,
                       and otherwise the string a spawn sends. See `shownModelId`: the row's own `id`
                       is a fold key that runs through a table this endpoint contradicts. */}
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{row.label}</span>
-                    <span className="truncate text-[10px] text-muted-foreground">
+                  {/* Wraps rather than truncates: the suffix of an id is often what tells two apart. */}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="min-w-0 break-all font-medium">{row.label}</span>
+                    <span className="break-all font-mono text-xs text-muted-foreground">
                       {shownModelId(vendor, row, endpoint)}
                     </span>
                   </span>
                   {row.description ? (
-                    <span className="block truncate text-[10px] text-muted-foreground">{row.description}</span>
+                    <span className="block break-words text-xs text-muted-foreground">{row.description}</span>
                   ) : null}
                 </span>
                 {/* One badge per provenance, because a model really can be both. */}
-                <span className="flex shrink-0 items-baseline gap-1 text-[10px] text-muted-foreground">
+                <span className="flex shrink-0 items-baseline gap-1 text-2xs text-muted-foreground">
                   {row.longContext ? (
                     <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
                       {t("machine.providers.models.longContextBadge")}
@@ -1652,7 +2503,7 @@ function ModelsGroup({
             ))}
           </ul>
           {rows.offered.some((row) => row.builtin) ? (
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {t("machine.providers.models.floorLead", { vendor: label })}
             </p>
           ) : null}
@@ -1692,7 +2543,7 @@ function ModelsGroup({
                 command's *clear*, and never `undefined`, which would be *keep* and make this control
                 do nothing.
               */
-              void onWrite(vendor, customIds, valueForItem(next));
+              void onWrite(vendor, customModels, valueForItem(next));
             }}
           >
             <SelectTrigger
@@ -1725,14 +2576,14 @@ function ModelsGroup({
           non-obvious half: this is the machine's own answer, so it applies to a session somebody
           else starts on it and to `cadre run` in a terminal, not only to this app's composer.
         */}
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {defaultModel === ""
             ? t("machine.providers.models.defaultHintNone", { machine: machineName, vendor: label })
             : t("machine.providers.models.defaultHint", { machine: machineName, vendor: label })}
         </p>
       </div>
 
-      <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+      <p className={`${EYEBROW} mt-1`}>
         {t("machine.providers.models.customHeading")}
       </p>
       {rows.custom.length === 0 ? (
@@ -1740,15 +2591,27 @@ function ModelsGroup({
       ) : (
         <ul className="flex flex-col gap-1">
           {rows.custom.map((row) => (
-            <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
-              <span className="min-w-0 flex-1 break-all font-medium">{row.id}</span>
+            <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
+              {/*
+                **Name and id, in the offered list's layout** — which is the whole point of storing
+                a name. A row that carries none is its own label, so the `id` line beside it would
+                be the same string twice and is dropped rather than repeated.
+              */}
+              <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                <span className="min-w-0 break-all font-medium">{row.label}</span>
+                {row.label === row.id ? null : (
+                  <span className="min-w-0 break-all text-xs text-muted-foreground">{row.id}</span>
+                )}
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={busy || readOnly}
                 aria-label={t("machine.providers.models.removeAria", { id: row.id, vendor: label })}
                 onClick={() =>
-                  void onWrite(vendor, rows.custom.filter((other) => other.id !== row.id).map((other) => other.id))
+                  // The whole list minus this one, **names and all**: a removal that sent bare ids
+                  // would strip every other row's name on its way past.
+                  void onWrite(vendor, customModels.filter((other) => other.id !== row.id))
                 }
               >
                 {t("machine.providers.models.remove")}
@@ -1757,7 +2620,7 @@ function ModelsGroup({
           ))}
         </ul>
       )}
-      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.customLead")}</p>
+      <p className="text-xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
 
       <form
         className="mt-1 flex items-center gap-2"
@@ -1766,24 +2629,39 @@ function ModelsGroup({
           submit();
         }}
       >
+        {/*
+          **The name first, then the id**, in the order the row reads. It is the narrower of the two
+          because a model id is as long as it is and the field that must not wrap is that one.
+        */}
         <Input
-          value={draft}
+          value={draft.name}
+          disabled={busy || readOnly}
+          aria-label={t("machine.providers.models.addNameAria", { vendor: label })}
+          placeholder={t("machine.providers.models.addNamePlaceholder")}
+          className="h-8 w-32 text-xs md:text-xs"
+          onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
+        />
+        <Input
+          value={draft.id}
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addAria", { vendor: label })}
           placeholder={t("machine.providers.models.addPlaceholder")}
-          className="h-7 flex-1 text-xs"
-          onChange={(event) => setDraft(event.target.value)}
+          className="h-8 flex-1 text-xs md:text-xs"
+          onChange={(event) => setDraft((d) => ({ ...d, id: event.target.value }))}
         />
         {/*
           An `aria-label`, because the visible word is "Add" on more than one form on this page: a
           screen reader's button list would otherwise hold two controls with one name and no way to
           tell which of them belongs to the model field.
+
+          **Gated on the id alone**, because the name is optional: an id is a perfectly good thing
+          to call a model, and requiring a name would make this form refuse a paste.
         */}
         <Button
           type="submit"
           variant="outline"
           size="sm"
-          disabled={busy || readOnly || draft.trim() === ""}
+          disabled={busy || readOnly || draft.id.trim() === ""}
           aria-label={t("machine.providers.models.addSubmitAria", { vendor: label })}
         >
           {t("machine.providers.models.add")}

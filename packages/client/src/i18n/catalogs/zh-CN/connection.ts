@@ -52,6 +52,14 @@ export const connection = {
   },
 
 
+  keyTrust: {
+    ariaLabel: "已拒绝向设备提供密钥",
+    title: "本机拒绝与某台设备共享密钥",
+    body: "中继列出的某台设备未经其账户恢复密钥认证，或该账户的密钥与本机记录的不一致。它不会获得任何会话密钥。如果是你自己的设备，请在其上重新登录；如果你不认识它，请将该中继视为不可信。",
+    more: "另有 {{count}} 条",
+    dismiss: "关闭",
+  },
+
   staleEngine: {
     ariaLabel: "引擎版本早于本应用",
     title: "本机引擎比应用旧",
@@ -100,6 +108,9 @@ export const connection = {
     installing: "正在安装...",
     failed: "该更新未能安装。下次启动应用时会再次提示。",
     dismiss: "稍后",
+    checkFailedAria: "检查更新失败",
+    checkFailed: "无法检查更新：{{reason}}。如果你处于离线状态，这是正常的；CADRE 会在一小时后重试。",
+    checkFailedDismiss: "关闭",
   },
 
   engineStarting: {
@@ -179,10 +190,31 @@ export const connection = {
     advice409: "它与中继上已有的内容冲突；请刷新后重试",
     advice429: "请求过于频繁；请稍候再试",
     advice5xx: "中继当前不可用；请稍后再试",
+    requestId: "请求 ID：{{id}}",
   },
 
   enrolment: {
     deviceRegistrationFailed: "设备注册失败（{{status}}）",
     fetchDevicesFailed: "获取设备列表失败（{{status}}）",
+  },
+
+  relayOffline: {
+    title: "中继网络已断开",
+    asOf: "显示的是 {{when}} 的机器与会话",
+    noSnapshot: "此工作区没有缓存的机器或会话",
+    retry: "重试",
+    retryAria: "重试连接中继网络",
+    controlTooltip: "中继网络断开时此功能不可用",
+    cachedMark: "缓存",
+    cachedMarkTitle: "来自中继最后一次响应时（{{when}}）",
+    localStillWorks: "本机仍可直接访问。",
+    localUnreachable: "本机的守护进程也无法访问。",
+  },
+  machineKeyChanged: {
+    what: "{{machine}} 使用了与之前不同的密钥",
+    detail:
+      "{{machine}} 的一个密钥由 {{offered}} 签发，但本应用最初信任的是 {{pinned}}。" +
+      "机器的密钥不会改变，因此中继可能在替换为它自己的密钥。由新密钥签发的内容均未被接受。" +
+      "如果 {{machine}} 是重新设置的，它会作为一台新机器出现。",
   },
 };

@@ -84,12 +84,12 @@ test.describe("the plugin registry's catalog", () => {
     ]);
 
     /*
-      **The assertion this file is for.** The Installed strip is `isPluginInstalled`, which is the
+      **The assertion this file is for.** A card's Uninstall is `isPluginInstalled`, which is the
       app-wide record; a Get that installed on the machine and skipped it leaves the package offered
       by nothing at all, with no visible difference from a failed install.
     */
-    const installed = page.getByRole("region", { name: "Installed plugins", exact: true });
-    await expect(installed.getByRole("button", { name: "Sprite Tools, installed. View details" })).toBeVisible();
+    const machineCatalog = page.getByRole("list", { name: "Plugin Store", exact: true });
+    await expect(machineCatalog.getByRole("button", { name: "Uninstall Sprite Tools" })).toBeVisible();
   });
 
   test("an unreachable registry costs one quiet line and nothing else", async ({ page }) => {
@@ -103,10 +103,9 @@ test.describe("the plugin registry's catalog", () => {
       buttons still act* -- the Store is fully usable while the registry is not.
     */
     await expect(page.getByRole("alert")).toHaveCount(0);
-    const installed = page.getByRole("region", { name: "Installed plugins", exact: true });
-    await expect(installed.getByText("2D Asset Studio", { exact: true })).toBeVisible();
     const machineCatalog = page.getByRole("list", { name: "Plugin Store", exact: true });
-    await expect(machineCatalog.getByRole("listitem")).toHaveCount(7);
+    await expect(machineCatalog.getByText("2D Asset Studio", { exact: true })).toBeVisible();
+    await expect(machineCatalog.getByRole("listitem")).toHaveCount(9);
     await machineCatalog.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
     await expect(machineCatalog.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
   });

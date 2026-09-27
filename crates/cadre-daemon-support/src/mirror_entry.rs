@@ -91,6 +91,13 @@ pub struct MirrorEntryRecord {
     /// The parent's tool call that started this child, when the vendor records one. See
     /// `cadre_adapter::mirror::MirrorLocation::parent_tool_call_id`.
     pub parent_tool_call_id: Option<String>,
+    /// What started the conversation, in the protocol's own spelling (`claude-sdk`, `codex-exec`, …),
+    /// when `locate` could tell. Cached for `parent_session_id`'s reason: a hit rebuilds the location
+    /// from this row alone, and a hit that forgot this would list an agent's `claude -p` run as if a
+    /// person had started it, on every boot after the first. Issue #977.
+    pub spawn_source: Option<String>,
+    /// The raw vendor word behind `spawn_source`; display only.
+    pub spawn_source_detail: Option<String>,
     /// Which [`LOCATE_RULES`] produced this verdict.
     ///
     /// The cache remembers **refusals**, keyed by size and mtime - and a refused file that never
@@ -107,7 +114,10 @@ pub struct MirrorEntryRecord {
 /// seen. **2** (2026-09-03): subagent transcripts, refused since the cache existed, are adopted as
 /// children of their parent - so every cached refusal has to be re-asked once. The cost is one cold
 /// walk of the refused set, which is the boot a fresh install pays anyway.
-pub const LOCATE_RULES: u32 = 2;
+///
+/// **3** (2026-09-26, #977): `codex exec` / `mcp` rollouts, refused until now, are adopted and
+/// classified as automated, and every located row gains a spawn source it was cached without.
+pub const LOCATE_RULES: u32 = 3;
 
 impl MirrorEntryRecord {
     /// Whether this row still describes the file on disk **under the rules this build applies**.
@@ -153,8 +163,11 @@ pub trait MirrorEntryStore: Send + Sync {
     ///
     /// Whatever the write failed with. Losing one costs a re-read of that file on the next boot, so
     /// callers log rather than fail.
-    async fn put(&self, record: &MirrorEntryRecord, cap: usize)
-        -> Result<(), MirrorEntryStoreError>;
+    async fn put(
+        &self,
+        record: &MirrorEntryRecord,
+        cap: usize,
+    ) -> Result<(), MirrorEntryStoreError>;
 
     /// Forget these paths. Paths that are not in the table are not an error.
     ///
@@ -202,7 +215,10 @@ impl Default for MirrorEntrySet {
 impl MirrorEntrySet {
     #[must_use]
     pub fn with_cap(cap: usize) -> Self {
-        Self { entries: std::collections::HashMap::new(), cap }
+        Self {
+            entries: std::collections::HashMap::new(),
+            cap,
+        }
     }
 
     /// Hydrate from the table, trimming to `cap` if it holds more.
@@ -315,6 +331,8 @@ mod tests {
             parent_session_id: None,
             parent_tool_call_id: None,
             rules: Some(LOCATE_RULES),
+            spawn_source: None,
+            spawn_source_detail: None,
         }
     }
 
@@ -326,13 +344,25 @@ mod tests {
         let mut old = record("a.jsonl", "T1");
         old.rules = None;
         set.insert(old);
-        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_none(), "before the column");
+        assert!(
+            set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000)
+                .is_none(),
+            "before the column"
+        );
         let mut older = record("a.jsonl", "T1");
         older.rules = Some(LOCATE_RULES - 1);
         set.insert(older);
-        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_none(), "an older version");
+        assert!(
+            set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000)
+                .is_none(),
+            "an older version"
+        );
         set.insert(record("a.jsonl", "T1"));
-        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "this build's own");
+        assert!(
+            set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000)
+                .is_some(),
+            "this build's own"
+        );
     }
 
     /// A row is reusable only while **both** halves of the key still match.
@@ -346,16 +376,22 @@ mod tests {
         let mut set = MirrorEntrySet::with_cap(8);
         set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
 
-        assert!(set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000).is_some());
+        assert!(set
+            .fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_some());
         assert!(
-            set.fresh("/t/a.jsonl", "claude", 101, 1_700_000_000_000).is_none(),
+            set.fresh("/t/a.jsonl", "claude", 101, 1_700_000_000_000)
+                .is_none(),
             "it grew, so the row no longer describes it"
         );
         assert!(
-            set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_001).is_none(),
+            set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_001)
+                .is_none(),
             "it was rewritten at the same length"
         );
-        assert!(set.fresh("/t/other.jsonl", "claude", 100, 1_700_000_000_000).is_none());
+        assert!(set
+            .fresh("/t/other.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_none());
     }
 
     /// **A refusal is a remembered answer, not a missing one.**
@@ -373,8 +409,13 @@ mod tests {
             ..record("/t/subagent.jsonl", "2026-08-30T00:00:00.000Z")
         });
 
-        let found = set.fresh("/t/subagent.jsonl", "claude", 100, 1_700_000_000_000).expect("a row");
-        assert_eq!(found.session_id, None, "the refusal itself is what was stored");
+        let found = set
+            .fresh("/t/subagent.jsonl", "claude", 100, 1_700_000_000_000)
+            .expect("a row");
+        assert_eq!(
+            found.session_id, None,
+            "the refusal itself is what was stored"
+        );
     }
 
     #[test]
@@ -385,8 +426,12 @@ mod tests {
         set.insert(record("/t/new.jsonl", "2026-08-30T00:00:02.000Z"));
 
         assert_eq!(set.len(), 2);
-        assert!(set.fresh("/t/old.jsonl", "claude", 100, 1_700_000_000_000).is_none());
-        assert!(set.fresh("/t/new.jsonl", "claude", 100, 1_700_000_000_000).is_some());
+        assert!(set
+            .fresh("/t/old.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_none());
+        assert!(set
+            .fresh("/t/new.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_some());
     }
 
     /// Re-reading the same path **replaces** its row rather than pushing another in, so a file being
@@ -405,20 +450,39 @@ mod tests {
         }
 
         assert_eq!(set.len(), 2);
-        assert!(set.fresh("/t/b.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "the neighbour survived");
-        assert!(set.fresh("/t/a.jsonl", "claude", 209, 1_700_000_000_000).is_some(), "at its latest length");
+        assert!(
+            set.fresh("/t/b.jsonl", "claude", 100, 1_700_000_000_000)
+                .is_some(),
+            "the neighbour survived"
+        );
+        assert!(
+            set.fresh("/t/a.jsonl", "claude", 209, 1_700_000_000_000)
+                .is_some(),
+            "at its latest length"
+        );
     }
 
     #[test]
     fn hydration_trims_a_table_bigger_than_the_cap() {
         let records = (0..5)
-            .map(|i| record(&format!("/t/{i}.jsonl"), &format!("2026-08-30T00:00:0{i}.000Z")))
+            .map(|i| {
+                record(
+                    &format!("/t/{i}.jsonl"),
+                    &format!("2026-08-30T00:00:0{i}.000Z"),
+                )
+            })
             .collect();
         let set = MirrorEntrySet::from_records(records, 3);
 
         assert_eq!(set.len(), 3);
-        assert!(set.fresh("/t/0.jsonl", "claude", 100, 1_700_000_000_000).is_none());
-        assert!(set.fresh("/t/4.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "the newest survived");
+        assert!(set
+            .fresh("/t/0.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_none());
+        assert!(
+            set.fresh("/t/4.jsonl", "claude", 100, 1_700_000_000_000)
+                .is_some(),
+            "the newest survived"
+        );
     }
 
     #[test]
@@ -441,9 +505,12 @@ mod tests {
         let mut set = MirrorEntrySet::with_cap(8);
         set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
 
-        assert!(set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000).is_some());
+        assert!(set
+            .fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000)
+            .is_some());
         assert!(
-            set.fresh("/t/a.jsonl", "codex", 100, 1_700_000_000_000).is_none(),
+            set.fresh("/t/a.jsonl", "codex", 100, 1_700_000_000_000)
+                .is_none(),
             "the same file, asked about as a different vendor, is a miss and costs a read"
         );
     }

@@ -3,8 +3,11 @@ import { cn } from "../lib/utils.js";
 import { useT } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { Avatar } from "./Avatar.js";
+import { useRelayOffline } from "./relayOffline.js";
 import { UserCard } from "./UserCard.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * Who else is in this conversation, as faces on the session header.
@@ -46,6 +49,19 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
     answers `"local"` before consulting anything else.
   */
   const relayScoped = useSessionState((s) => s.relayScoped);
+  /*
+    **Hidden while the relay is unreachable, not greyed** — the one surface in the offline set that
+    is not disabled in place.
+
+    The rule everywhere else is that a control which will work again should stay visible and say
+    why. This is not a control: it is a live claim *about other people*, made from a list that
+    stopped being able to refresh the moment the relay went away. Held across an outage it would go
+    on naming colleagues who have since closed the session, for as long as the window stays open —
+    which is exactly the reasoning `forgetPresence` records for dropping the list on a drop, applied
+    to the render. There is nothing to grey out and nothing true to say.
+  */
+  const relayOffline = useRelayOffline();
+  if (relayOffline) return null;
   if (viewers.length === 0) return null;
 
   const visible = viewers.slice(0, 3);
@@ -62,6 +78,8 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
           key={viewer.userId}
           userId={viewer.userId}
           sessionId={sessionId}
+          // A 24px box to hit around the 20px face, like the overflow count beside it.
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full"
           label={t(
             relayScoped && viewer.verified !== true
               ? "session.profile.openCardUnverifiedAria"
@@ -78,7 +96,7 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
             className={cn(
               // The only ring the sweep left, and at this size it is the whole of the owner marker
               // rather than a decoration on one: there is no room for a second fill or a label.
-              viewer.role === "owner" && "ring-1 ring-amber-500",
+              viewer.role === "owner" && "ring-1 ring-warn",
               viewer.role === "observer" && "opacity-60",
               /*
                 An *unverified* viewer is marked, rather than a verified one.
@@ -111,6 +129,7 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
       */}
       {overflow > 0 ? <OverflowViewers
           sessionId={sessionId}
+          relayScoped={relayScoped}
           viewers={viewers.slice(visible.length)}
           {...(fetchImpl === undefined ? {} : { fetchImpl })}
         /> : null}
@@ -133,9 +152,11 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
  * rather than dismissing it, the same property {@link UserCard} relies on to open inside the machine
  * settings modal.
  */
-function OverflowViewers({ sessionId, viewers, fetchImpl }: {
+function OverflowViewers({ sessionId, relayScoped, viewers, fetchImpl }: {
   sessionId: string;
-  viewers: readonly { userId: string; name: string; avatar?: string; role?: string }[];
+  /** Whether "unverified" means anything here; see the same condition on the visible faces. */
+  relayScoped: boolean;
+  viewers: readonly { userId: string; name: string; avatar?: string; role?: string; verified?: boolean }[];
   fetchImpl?: typeof fetch;
 }) {
   const t = useT();
@@ -146,19 +167,31 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
       <PopoverTrigger
         type="button"
         aria-label={label}
-        className="rounded px-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+        className={`inline-flex min-w-6 justify-center rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
         onClick={(event) => event.stopPropagation()}
       >
         +{viewers.length}
       </PopoverTrigger>
-      <PopoverContent align="start" aria-label={label} className="w-52 p-1">
+      <PopoverContent
+        align="start"
+        aria-label={label}
+        // Bounded like the dropdown menus: a long roster scrolls instead of running off the window.
+        className="max-h-[var(--radix-popover-content-available-height)] w-52 overflow-y-auto p-1 scrollbar-monaco"
+      >
         <ul className="flex flex-col">
           {viewers.map((viewer) => (
             <li key={viewer.userId}>
               <UserCard
                 userId={viewer.userId}
                 sessionId={sessionId}
-                label={t("session.profile.openCardAria", { name: viewer.name })}
+                // The same trust presentation as the three visible faces: a person's verification does
+                // not change with their position in the roster.
+                label={t(
+                  relayScoped && viewer.verified !== true
+                    ? "session.profile.openCardUnverifiedAria"
+                    : "session.profile.openCardAria",
+                  { name: viewer.name },
+                )}
                 className="flex w-full items-center gap-2 rounded px-2 py-1 hover:bg-accent"
               >
                 <Avatar
@@ -168,8 +201,9 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
                   size={20}
                   {...(fetchImpl === undefined ? {} : { fetchImpl })}
                   className={cn(
-                    viewer.role === "owner" && "ring-1 ring-amber-500",
+                    viewer.role === "owner" && "ring-1 ring-warn",
                     viewer.role === "observer" && "opacity-60",
+                    relayScoped && viewer.verified !== true && "grayscale",
                   )}
                 />
                 {/* Named in text here, unlike the header, because a list has the room the strip

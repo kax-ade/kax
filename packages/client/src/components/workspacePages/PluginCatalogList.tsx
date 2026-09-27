@@ -148,12 +148,12 @@ function CatalogRow({
           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <span className="[overflow-wrap:anywhere]">{t("workspace.pluginStore.catalogPublisher", { publisher: entry.publisher })}</span>
             <span>{t("workspace.pluginStore.catalogVersion", { version: entry.latest.version })}</span>
-            {upToDate ? <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px]">{t("workspace.pluginStore.catalogOnMachine")}</span> : null}
+            {upToDate ? <span className="rounded-full bg-accent px-1.5 py-0.5 text-2xs">{t("workspace.pluginStore.catalogOnMachine")}</span> : null}
             {compatible ? null : (
               <span
                 role="note"
                 aria-label={t("workspace.pluginStore.catalogIncompatibleAria", { plugin: entry.displayName, version: entry.latest.version })}
-                className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-destructive"
+                className="rounded-full bg-accent px-1.5 py-0.5 text-2xs text-destructive"
               >
                 {t("workspace.pluginStore.catalogIncompatible")}
               </span>

@@ -9,9 +9,9 @@ import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
  * ever send. Now the entries are the real package manifests; this is the check that they parse.
  */
 describe("BUNDLED_PLUGIN_ROSTER", () => {
-  it("lists the seven bundled packages once each, by id", () => {
+  it("lists the nine bundled packages once each, by id", () => {
     expect(BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.id).sort()).toEqual([
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
     ]);
   });
 

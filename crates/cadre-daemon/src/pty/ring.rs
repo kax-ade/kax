@@ -217,7 +217,10 @@ impl PtyRing {
             next_seq: 0,
             first_abs: 0,
             total_abs: 0,
-            boundary: Boundary { at: 0, modes: Vec::new() },
+            boundary: Boundary {
+                at: 0,
+                modes: Vec::new(),
+            },
             candidate: None,
             before_alt: None,
             state: ScanState::Ground,
@@ -235,7 +238,10 @@ impl PtyRing {
     /// A ring bounded by bytes and nothing else — the shape most call sites want.
     #[must_use]
     pub fn with_limit(limit_bytes: usize) -> Self {
-        Self::new(PtyRingOptions { limit_bytes, ..PtyRingOptions::default() })
+        Self::new(PtyRingOptions {
+            limit_bytes,
+            ..PtyRingOptions::default()
+        })
     }
 
     /// Forget everything retained, keeping the sequence numbering.
@@ -250,7 +256,10 @@ impl PtyRing {
         // The boundary is now level with everything retained, which is deliberately *not* the
         // `truncated` case: there is nothing left to replay and nothing was dropped from under a
         // boundary a viewer could have used. A snapshot after a clear is an empty screen, honestly.
-        self.boundary = Boundary { at: self.first_abs, modes: Vec::new() };
+        self.boundary = Boundary {
+            at: self.first_abs,
+            modes: Vec::new(),
+        };
         self.candidate = None;
         self.before_alt = None;
     }
@@ -304,7 +313,10 @@ impl PtyRing {
         self.next_seq += 1;
         self.scan(chunk);
         let at = (self.now)();
-        self.chunks.push_back(Chunk { bytes: chunk.to_vec(), at });
+        self.chunks.push_back(Chunk {
+            bytes: chunk.to_vec(),
+            at,
+        });
         self.retained += chunk.len();
         self.total_abs += chunk.len() as u64;
         self.evict();
@@ -323,8 +335,11 @@ impl PtyRing {
         // preamble is the state *there*. When the boundary was evicted there is no such guarantee
         // and the current state is the best available answer — which is what `truncated` is warning
         // about.
-        let mut bytes =
-            mode_preamble(if truncated { &self.modes } else { &self.boundary.modes });
+        let mut bytes = mode_preamble(if truncated {
+            &self.modes
+        } else {
+            &self.boundary.modes
+        });
         let mut cursor = self.first_abs;
         for chunk in &self.chunks {
             let end = cursor + chunk.bytes.len() as u64;
@@ -334,7 +349,11 @@ impl PtyRing {
             }
             cursor = end;
         }
-        PtySnapshotBytes { bytes, seq: self.seq(), truncated }
+        PtySnapshotBytes {
+            bytes,
+            seq: self.seq(),
+            truncated,
+        }
     }
 
     fn evict(&mut self) {
@@ -357,7 +376,9 @@ impl PtyRing {
     /// exception would keep the last line of an `env` dump indefinitely, which is the one line most
     /// likely to be the secret.
     fn evict_aged(&mut self) {
-        let Some(max_age_ms) = self.max_age_ms else { return };
+        let Some(max_age_ms) = self.max_age_ms else {
+            return;
+        };
         let cutoff = (self.now)() - max_age_ms;
         while self.chunks.front().is_some_and(|chunk| chunk.at <= cutoff) {
             if !self.drop_oldest() {
@@ -367,7 +388,9 @@ impl PtyRing {
     }
 
     fn drop_oldest(&mut self) -> bool {
-        let Some(dropped) = self.chunks.pop_front() else { return false };
+        let Some(dropped) = self.chunks.pop_front() else {
+            return false;
+        };
         self.retained -= dropped.bytes.len();
         self.first_abs += dropped.bytes.len() as u64;
         true
@@ -465,7 +488,13 @@ impl PtyRing {
         let values: Vec<i64> = self
             .params
             .split(';')
-            .map(|part| if part.is_empty() { 0 } else { part.parse::<i64>().unwrap_or(0) })
+            .map(|part| {
+                if part.is_empty() {
+                    0
+                } else {
+                    part.parse::<i64>().unwrap_or(0)
+                }
+            })
             .collect();
         if self.private_mode && (final_byte == SET || final_byte == RESET) {
             let set = final_byte == SET;
@@ -497,8 +526,10 @@ impl PtyRing {
         // alone, so it is not a boundary — treating it as one would drop bytes that are still on
         // screen.
         if final_byte == ED && values.contains(&2) {
-            self.candidate =
-                Some(Boundary { at: self.sequence_start_abs, modes: self.modes.clone() });
+            self.candidate = Some(Boundary {
+                at: self.sequence_start_abs,
+                modes: self.modes.clone(),
+            });
         }
     }
 
@@ -507,7 +538,10 @@ impl PtyRing {
         if self.before_alt.is_none() {
             self.before_alt = Some(self.boundary.clone());
         }
-        self.candidate = Some(Boundary { at: self.sequence_start_abs, modes: self.modes.clone() });
+        self.candidate = Some(Boundary {
+            at: self.sequence_start_abs,
+            modes: self.modes.clone(),
+        });
     }
 
     /// Leaving it restores the main screen's contents, which only the bytes *before* the switch
@@ -516,7 +550,9 @@ impl PtyRing {
     /// (starting at the switch) renders the restored screen as blank while every other viewer sees
     /// it.
     fn leave_alt_screen(&mut self) {
-        let Some(before) = self.before_alt.take() else { return };
+        let Some(before) = self.before_alt.take() else {
+            return;
+        };
         self.boundary = before;
         self.candidate = None;
     }
@@ -561,7 +597,10 @@ mod tests {
     }
 
     /// A clock a test moves by hand, plus the ring options that read it.
-    fn clocked(limit_bytes: usize, max_age_ms: Option<i64>) -> (PtyRing, Arc<std::sync::Mutex<i64>>) {
+    fn clocked(
+        limit_bytes: usize,
+        max_age_ms: Option<i64>,
+    ) -> (PtyRing, Arc<std::sync::Mutex<i64>>) {
         let now = Arc::new(std::sync::Mutex::new(1_000_i64));
         let read = Arc::clone(&now);
         let ring = PtyRing::new(PtyRingOptions {
@@ -585,10 +624,16 @@ mod tests {
     #[test]
     fn starts_the_snapshot_at_the_last_full_screen_clear_not_at_the_beginning() {
         let mut ring = PtyRing::default();
-        fill(&mut ring, &["scrolled away", &format!("{E}[2J{E}[1;1H"), "on screen"]);
+        fill(
+            &mut ring,
+            &["scrolled away", &format!("{E}[2J{E}[1;1H"), "on screen"],
+        );
         // Everything before the erase has left the screen, so replaying it would show a joiner
         // history that the viewer beside them cannot see.
-        assert_eq!(text(&ring.snapshot().bytes), format!("{E}[2J{E}[1;1Hon screen"));
+        assert_eq!(
+            text(&ring.snapshot().bytes),
+            format!("{E}[2J{E}[1;1Hon screen")
+        );
     }
 
     #[test]
@@ -599,14 +644,20 @@ mod tests {
         assert_eq!(bare.boundary_at(), 0);
 
         let mut placed = PtyRing::default();
-        fill(&mut placed, &["abc", &format!("{E}[2J"), &format!("{E}[4;7H"), "x"]);
+        fill(
+            &mut placed,
+            &["abc", &format!("{E}[2J"), &format!("{E}[4;7H"), "x"],
+        );
         assert_eq!(text(&placed.snapshot().bytes), format!("{E}[2J{E}[4;7Hx"));
     }
 
     #[test]
     fn does_not_treat_an_erase_of_the_scrollback_as_a_screen_clear() {
         let mut ring = PtyRing::default();
-        fill(&mut ring, &["still visible", &format!("{E}[3J{E}[1;1H"), "more"]);
+        fill(
+            &mut ring,
+            &["still visible", &format!("{E}[3J{E}[1;1H"), "more"],
+        );
         assert!(text(&ring.snapshot().bytes).contains("still visible"));
     }
 
@@ -615,7 +666,12 @@ mod tests {
         let mut ring = PtyRing::default();
         fill(
             &mut ring,
-            &["main screen text", &format!("{E}[?1049h"), &format!("{E}[1;1H"), "TUI"],
+            &[
+                "main screen text",
+                &format!("{E}[?1049h"),
+                &format!("{E}[1;1H"),
+                "TUI",
+            ],
         );
         let snapshot = text(&ring.snapshot().bytes);
         assert!(snapshot.contains(&format!("{E}[?1049h")));
@@ -648,7 +704,14 @@ mod tests {
         let mut ring = PtyRing::default();
         // 7 (autowrap) is on by default, so a stream that turned it off must say so or the joiner
         // wraps.
-        fill(&mut ring, &[&format!("{E}[?2004h{E}[?7l"), &format!("{E}[2J{E}[1;1H"), "body"]);
+        fill(
+            &mut ring,
+            &[
+                &format!("{E}[?2004h{E}[?7l"),
+                &format!("{E}[2J{E}[1;1H"),
+                "body",
+            ],
+        );
         let snapshot = text(&ring.snapshot().bytes);
         assert!(snapshot.starts_with(&format!("{E}[?2004h{E}[?7l")));
         assert_eq!(ring.mode_state(), vec![(2004, true), (7, false)]);
@@ -679,14 +742,27 @@ mod tests {
     #[test]
     fn tracks_the_latest_state_of_a_mode_that_was_toggled() {
         let mut ring = PtyRing::default();
-        fill(&mut ring, &[&format!("{E}[?25l"), "x", &format!("{E}[?25h")]);
+        fill(
+            &mut ring,
+            &[&format!("{E}[?25l"), "x", &format!("{E}[?25h")],
+        );
         assert_eq!(ring.mode_state(), vec![(25, true)]);
     }
 
     #[test]
     fn reassembles_an_escape_sequence_split_across_chunks() {
         let mut ring = PtyRing::default();
-        fill(&mut ring, &["before", &format!("{E}["), "2", "J", &format!("{E}[1;1H"), "after"]);
+        fill(
+            &mut ring,
+            &[
+                "before",
+                &format!("{E}["),
+                "2",
+                "J",
+                &format!("{E}[1;1H"),
+                "after",
+            ],
+        );
         assert_eq!(text(&ring.snapshot().bytes), format!("{E}[2J{E}[1;1Hafter"));
         let mut split = PtyRing::default();
         fill(&mut split, &["x", &format!("{E}[?10"), "49h", "TUI"]);
@@ -696,7 +772,15 @@ mod tests {
     #[test]
     fn restarts_on_an_esc_that_interrupts_a_sequence_rather_than_swallowing_the_next_one() {
         let mut ring = PtyRing::default();
-        fill(&mut ring, &["before", &format!("{E}[1;"), &format!("{E}[2J{E}[1;1H"), "after"]);
+        fill(
+            &mut ring,
+            &[
+                "before",
+                &format!("{E}[1;"),
+                &format!("{E}[2J{E}[1;1H"),
+                "after",
+            ],
+        );
         assert_eq!(text(&ring.snapshot().bytes), format!("{E}[2J{E}[1;1Hafter"));
     }
 
@@ -705,7 +789,11 @@ mod tests {
         let mut ring = PtyRing::default();
         fill(
             &mut ring,
-            &[&format!("{E}]0;{}", "a".repeat(5000)), &format!("{E}[2J{E}[1;1H"), "after"],
+            &[
+                &format!("{E}]0;{}", "a".repeat(5000)),
+                &format!("{E}[2J{E}[1;1H"),
+                "after",
+            ],
         );
         assert_eq!(text(&ring.snapshot().bytes), format!("{E}[2J{E}[1;1Hafter"));
     }
@@ -715,7 +803,11 @@ mod tests {
         let mut ring = PtyRing::default();
         fill(
             &mut ring,
-            &[&format!("{E}]0;title{E}{E}\\"), &format!("{E}[2J{E}[1;1H"), "after"],
+            &[
+                &format!("{E}]0;title{E}{E}\\"),
+                &format!("{E}[2J{E}[1;1H"),
+                "after",
+            ],
         );
         assert_eq!(text(&ring.snapshot().bytes), format!("{E}[2J{E}[1;1Hafter"));
     }
@@ -738,7 +830,11 @@ mod tests {
         // until BEL or ST, so what looks like an erase in there is *title text* to the renderer.
         fill(
             &mut ring,
-            &["keep me", &format!("{E}]0;title {E}[2J still title\u{7}"), "and me"],
+            &[
+                "keep me",
+                &format!("{E}]0;title {E}[2J still title\u{7}"),
+                "and me",
+            ],
         );
         let snapshot = text(&ring.snapshot().bytes);
         assert!(snapshot.contains("keep me"));
@@ -761,7 +857,10 @@ mod tests {
     #[test]
     fn bounds_what_it_retains_and_says_so_when_the_boundary_was_evicted() {
         let mut ring = PtyRing::with_limit(16);
-        fill(&mut ring, &[&format!("{E}[2J"), "aaaaaaaa", "bbbbbbbb", "cccccccc"]);
+        fill(
+            &mut ring,
+            &[&format!("{E}[2J"), "aaaaaaaa", "bbbbbbbb", "cccccccc"],
+        );
         assert!(ring.bytes_retained() <= 16);
         let snapshot = ring.snapshot();
         assert!(snapshot.truncated);
@@ -786,7 +885,10 @@ mod tests {
     fn hands_an_empty_snapshot_to_a_viewer_who_arrives_before_any_output() {
         let mut ring = PtyRing::default();
         let snapshot = ring.snapshot();
-        assert_eq!((snapshot.seq, snapshot.bytes.len(), snapshot.truncated), (-1, 0, false));
+        assert_eq!(
+            (snapshot.seq, snapshot.bytes.len(), snapshot.truncated),
+            (-1, 0, false)
+        );
     }
 
     // ------------------------------------------------------- age bound (shell)
@@ -939,7 +1041,13 @@ mod tests {
             let body = if is_private { &params[1..] } else { params };
             let values: Vec<i64> = body
                 .split(';')
-                .map(|p| if p.is_empty() { 0 } else { p.parse().unwrap_or(0) })
+                .map(|p| {
+                    if p.is_empty() {
+                        0
+                    } else {
+                        p.parse().unwrap_or(0)
+                    }
+                })
                 .collect();
             if is_private && (final_ch == 'h' || final_ch == 'l') {
                 if values.contains(&7) {
@@ -949,7 +1057,10 @@ mod tests {
                     return;
                 }
                 if final_ch == 'h' && self.alt.is_none() {
-                    self.alt = Some(std::mem::replace(&mut self.grid, blank(self.cols, self.rows)));
+                    self.alt = Some(std::mem::replace(
+                        &mut self.grid,
+                        blank(self.cols, self.rows),
+                    ));
                     self.row = 0;
                     self.col = 0;
                 } else if final_ch == 'l' {
@@ -964,8 +1075,10 @@ mod tests {
                 return;
             }
             if final_ch == 'H' {
-                self.row = (values.first().copied().unwrap_or(1).max(1) as usize - 1).min(self.rows - 1);
-                self.col = (values.get(1).copied().unwrap_or(1).max(1) as usize - 1).min(self.cols - 1);
+                self.row =
+                    (values.first().copied().unwrap_or(1).max(1) as usize - 1).min(self.rows - 1);
+                self.col =
+                    (values.get(1).copied().unwrap_or(1).max(1) as usize - 1).min(self.cols - 1);
             }
         }
 
@@ -1082,7 +1195,11 @@ mod tests {
         // And the render really does depend on the mode: with wrap on, the text spills onto a
         // second row.
         assert_eq!(
-            from_start.render().lines().filter(|l| !l.is_empty()).count(),
+            from_start
+                .render()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .count(),
             1,
             "the reference emulator did not honour DECAWM, so this test proves nothing"
         );

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use cadre_protocol::builtin_models::{builtin_models, BUILTIN_MODELS};
-use cadre_protocol::{artifact_path, BUILTIN_MODELS_ARTIFACT};
 use cadre_protocol::generated::{ModelSource, Vendor};
+use cadre_protocol::{artifact_path, BUILTIN_MODELS_ARTIFACT};
 
 /// One row as the artifact spells it. `description` is absent rather than null when unset, exactly
 /// as the TypeScript spreads it, so a hand-written `Some("")` here would fail rather than pass.
@@ -56,8 +56,10 @@ fn the_rust_table_is_the_committed_artifact() {
     // one side only would otherwise pass on whichever half happened to be checked.
     let mut theirs: Vec<&String> = artifact.builtin_models.keys().collect();
     theirs.sort();
-    let mut ours: Vec<String> =
-        BUILTIN_MODELS.iter().map(|(vendor, _)| (*vendor).to_string()).collect();
+    let mut ours: Vec<String> = BUILTIN_MODELS
+        .iter()
+        .map(|(vendor, _)| (*vendor).to_string())
+        .collect();
     ours.sort();
     assert_eq!(
         theirs.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
@@ -78,9 +80,18 @@ fn the_rust_table_is_the_committed_artifact() {
                 // The floor is `vendor`-sourced on purpose — a third `ModelSource` variant would
                 // make a newer daemon's advertisement unparseable to an older client. Asserted
                 // here rather than only in TypeScript because this is the copy the daemon sends.
-                assert_eq!(model.source, ModelSource::Vendor, "{vendor_name}/{}", model.id);
+                assert_eq!(
+                    model.source,
+                    ModelSource::Vendor,
+                    "{vendor_name}/{}",
+                    model.id
+                );
                 assert_eq!(model.vendor, vendor, "{vendor_name}/{}", model.id);
-                Row { id: model.id, label: model.label, description: model.description }
+                Row {
+                    id: model.id,
+                    label: model.label,
+                    description: model.description,
+                }
             })
             .collect();
         assert_eq!(
@@ -101,7 +112,10 @@ fn every_vendor_has_a_floor_and_leads_with_default() {
     for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
         let floor = builtin_models(vendor);
         assert!(!floor.is_empty(), "{vendor:?} has no floor");
-        assert_eq!(floor[0].id, "default", "{vendor:?} does not lead with the default sentinel");
+        assert_eq!(
+            floor[0].id, "default",
+            "{vendor:?} does not lead with the default sentinel"
+        );
     }
 }
 
@@ -124,7 +138,11 @@ fn every_entry_is_wire_safe() {
     for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
         for model in builtin_models(vendor) {
             assert!(!model.id.is_empty(), "{vendor:?} has an empty id");
-            assert!(!model.label.is_empty(), "{vendor:?}/{} has an empty label", model.id);
+            assert!(
+                !model.label.is_empty(),
+                "{vendor:?}/{} has an empty label",
+                model.id
+            );
             for value in [&model.id, &model.label] {
                 assert!(
                     value.len() <= 512 && !value.chars().any(char::is_control),

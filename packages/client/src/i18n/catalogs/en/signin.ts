@@ -28,8 +28,10 @@ export const signin = {
      * "Checking..." over no context reads as the app being slow. */
     checkingRelay: "Contacting {{host}}...",
     retryCta: "Try again",
-    /** `cadre://join?relay=` is the scheme this app registers, and `relay.example.com` is the
-     * reserved example domain: neither is translatable, only the "or" between them is. */
+    /** `cadre://join?relay=` is the app's own link shape (`relay/invite.ts`) - a string to paste,
+     * not a scheme registered with the OS, so clicking one does not open the app (#138) - and
+     * `relay.example.com` is the reserved example domain: neither is translatable, only the "or"
+     * between them is. */
     urlPlaceholder: "cadre://join?relay=... or relay.example.com",
     insecureTitle: "This connection is not encrypted",
     /**
@@ -48,6 +50,18 @@ export const signin = {
     errorNotCadre: "{{host}} answered, but it isn't a CADRE relay.",
     errorIncompatible:
       "{{host}} needs a newer version of CADRE. This is {{version}}; it needs at least {{minimum}}.",
+  },
+
+  /**
+   * The hosted relay's beta terms and privacy notice (#753), linked from the sign-in dialog and the
+   * About box. `<terms>` and `<privacy>` are the two links; where they fall is the language's.
+   */
+  legal: {
+    consent:
+      "By creating an account you agree to the <terms>beta terms</terms> and confirm you have read the <privacy>privacy notice</privacy>.",
+    footer: "<terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
+    hosted: "Hosted relay ({{host}}): <terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
+    openFailed: "Could not open your browser. The page is at {{url}}",
   },
 
   credentialsStep: {
@@ -93,12 +107,26 @@ export const signin = {
     proofVerifying: "Verifying you're not a bot",
   },
 
+  /**
+   * The joiner's screen while it waits to be let in. `codeLabel` says *compare*, not *enter*: the
+   * digits are a fingerprint of this machine's own key, read off this screen and checked by eye on
+   * the other one, and a sentence that invites the user to type them somewhere would describe a
+   * mechanism that does not exist.
+   */
+  awaitApproval: {
+    title: "Add this machine from one you already use",
+    body: "Open Settings > Account on a machine that's already signed in to this account, and approve this one.",
+    codeLabel: "Check this code matches the one shown there",
+    waiting: "Waiting for approval. You can leave this open; it'll continue on its own.",
+  },
   recoveryStep: {
     saveTitle: "Save this recovery code",
     saveBody:
       "Save this recovery code. It's the only way to recover your sessions if you lose all devices.",
     copyAria: "copy recovery code",
     copyCta: "Copy",
+    saveAria: "save recovery code to a file",
+    saveCta: "Save to file",
     acknowledgeCta: "I saved it",
     copyUnavailable: "copy unavailable",
     copied: "copied",
@@ -108,11 +136,36 @@ export const signin = {
       "This account already has a recovery key. Use your recovery code to unlock recovery on this device.",
     recoverStartCta: "Recover with code",
     skipCta: "Continue without recovery",
+    /*
+     * What skipping now costs, said before it is chosen.
+     *
+     * It used to cost only recovery -- the machine still drove sessions, because key grants are
+     * sealed per device and do not involve the account root. Daemons now refuse to seal to a device
+     * with no certificate once any device on the account has one, and only a device holding the root
+     * can be certified, so skipping is the choice to stay outside that. Leaving it unsaid would be a
+     * silent degradation: sessions would simply stop arriving, on a machine whose sign-in succeeded.
+     */
+    skipCost:
+      "Skipping keeps you signed in, but this machine won't be able to open your sessions' data once another machine is set up properly. You can come back to this from Settings > Account.",
     codeLabel: "Recovery code",
     codeAria: "recovery code",
     incorrectCode: "incorrect recovery code",
     recoveringCta: "Recovering...",
     recoverCta: "Recover",
+    /*
+     * The exported key file (#755) -- the route for a user who kept the key in a password manager.
+     * Offered beside the code rather than behind it: it is the stronger artefact, not a fallback.
+     */
+    useKeyCta: "Use a recovery key instead",
+    useCodeCta: "Use a recovery code instead",
+    keyLabel: "Recovery key",
+    keyAria: "recovery key",
+    keyPlaceholder: "Paste the exported recovery key file, or only its Recovery key line",
+    noKeyFound:
+      "No recovery key found in that text. Paste the whole exported file, or the line that starts with \"Recovery key:\".",
+    severalKeys: "That text holds more than one recovery key. Paste one exported file, once.",
+    wrongKey:
+      "That is not the recovery key for this account. Check it was exported from this account on this server.",
   },
 
   recoveryCeremony: {
@@ -127,6 +180,7 @@ export const signin = {
   },
 
   recoveryConfig: {
+    needTwo: "Choose at least two devices to hold shares.",
     title: "Workspace recovery",
     modeAria: "recovery mode",
     modeNone: "none",
@@ -138,6 +192,7 @@ export const signin = {
     deviceAria: "{{label}} {{name}}",
     thresholdLabel: "Threshold",
     thresholdAria: "{{label}} threshold",
+    noDevices: "No device can hold a share yet. Recovery needs at least two of this workspace's signed-in devices; sign in on another device first.",
     savingCta: "Saving",
     saveCta: "Save",
     saved: "Saved",

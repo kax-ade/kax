@@ -52,9 +52,7 @@
 
 use serde::Serialize;
 
-use crate::generated::{
-    EventKind, PlanEntryPriority, PlanEntryStatus, ToolCallStatus, ToolKind,
-};
+use crate::generated::{EventKind, PlanEntryPriority, PlanEntryStatus, ToolCallStatus, ToolKind};
 
 /* ------------------------------------------------------------------ *
  * The closed projection domain
@@ -100,7 +98,10 @@ pub enum Domain {
         loses: &'static [&'static str],
     },
     /// Excluded by design, with the reason and the sentence a reader needs.
-    Excluded { reason: ExclusionReason, why: &'static str },
+    Excluded {
+        reason: ExclusionReason,
+        why: &'static str,
+    },
 }
 
 /// The closed projection domain, as an exhaustive match.
@@ -529,20 +530,24 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
     if seq == OUT_OF_BAND_SEQ {
         return None;
     }
-    let Domain::Projected { .. } = domain(kind) else { return None };
+    let Domain::Projected { .. } = domain(kind) else {
+        return None;
+    };
     match kind {
-        EventKind::AssistantText => {
-            Some(SessionUpdate::AgentMessageChunk { content: ContentBlock::text(text_of(data)?) })
-        }
-        EventKind::AgentThoughtChunk => {
-            Some(SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(text_of(data)?) })
-        }
+        EventKind::AssistantText => Some(SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(text_of(data)?),
+        }),
+        EventKind::AgentThoughtChunk => Some(SessionUpdate::AgentThoughtChunk {
+            content: ContentBlock::text(text_of(data)?),
+        }),
         EventKind::UserMessage => {
             // `text` — what the person typed — rather than `fullText`. The two differ when the
             // CLI folded machine material into the turn, and projecting the payload verbatim
             // would attribute a `<system-reminder>` to a human on a peer that has no way to
             // mark it. See the loss rules.
-            Some(SessionUpdate::UserMessageChunk { content: ContentBlock::text(text_of(data)?) })
+            Some(SessionUpdate::UserMessageChunk {
+                content: ContentBlock::text(text_of(data)?),
+            })
         }
         EventKind::ToolCall => {
             let id = string_of(data, "toolCallId")?;
@@ -554,7 +559,9 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
             Some(SessionUpdate::ToolCall(AcpToolCall {
                 tool_call_id: id,
                 title,
-                kind: parse_field::<ToolKind>(data, "kind").as_ref().map(Narrowing::tool_kind),
+                kind: parse_field::<ToolKind>(data, "kind")
+                    .as_ref()
+                    .map(Narrowing::tool_kind),
                 status: parse_field::<ToolCallStatus>(data, "status")
                     .as_ref()
                     .map(Narrowing::tool_call_status),
@@ -572,7 +579,9 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
             let content = match data.get("output") {
                 None | Some(serde_json::Value::Null) => Vec::new(),
                 Some(serde_json::Value::String(text)) => {
-                    vec![AcpToolCallContent::Content { content: ContentBlock::text(text.clone()) }]
+                    vec![AcpToolCallContent::Content {
+                        content: ContentBlock::text(text.clone()),
+                    }]
                 }
                 // Rendered rather than dropped: v1's tool-call content is text, a diff or a
                 // terminal, and a structured result has no third home. The shape is the loss.
@@ -643,7 +652,10 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
 /// Wrap a projected update as the `session/update` notification a peer receives.
 #[must_use]
 pub fn notification(session_id: impl Into<String>, update: SessionUpdate) -> SessionNotification {
-    SessionNotification { session_id: session_id.into(), update }
+    SessionNotification {
+        session_id: session_id.into(),
+        update,
+    }
 }
 
 fn text_of(data: &serde_json::Value) -> Option<String> {
@@ -716,7 +728,11 @@ mod tests {
         // 20 since `agent_question` and `question_answered`, both classified `Excluded` above: a
         // question is a *request*, so the argument that keeps `permission_request` out of a
         // notification-shaped projection keeps this out too.
-        assert_eq!(members.len(), 20, "the vocabulary changed; classify the new kinds");
+        assert_eq!(
+            members.len(),
+            20,
+            "the vocabulary changed; classify the new kinds"
+        );
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -725,7 +741,10 @@ mod tests {
             let kind: EventKind = serde_json::from_value(member.clone())
                 .unwrap_or_else(|_| panic!("`{wire}` is in the artifact but not in EventKind"));
             match domain(kind) {
-                Domain::Projected { session_update, loses } => {
+                Domain::Projected {
+                    session_update,
+                    loses,
+                } => {
                     assert!(!session_update.is_empty(), "{wire}: empty discriminant");
                     assert!(
                         !loses.is_empty(),
@@ -735,7 +754,10 @@ mod tests {
                     projected.push(wire);
                 }
                 Domain::Excluded { why, .. } => {
-                    assert!(why.len() > 40, "{wire}: an exclusion needs a reason, not a label");
+                    assert!(
+                        why.len() > 40,
+                        "{wire}: an exclusion needs a reason, not a label"
+                    );
                     excluded.push(wire);
                 }
             }
@@ -803,7 +825,10 @@ mod tests {
             let Domain::Projected { session_update, .. } = domain(kind) else {
                 panic!("{kind:?} must project");
             };
-            assert!(V1.contains(&session_update), "{session_update} is not a v1 SessionUpdate");
+            assert!(
+                V1.contains(&session_update),
+                "{session_update} is not a v1 SessionUpdate"
+            );
         }
     }
 
@@ -890,8 +915,18 @@ mod tests {
         )
         .expect("a user turn projects");
         let wire = serde_json::to_string(&notification("s1", update)).unwrap();
-        for forbidden in ["u-alice", "Alice", "userId", "fullText", "injected", "system-reminder"] {
-            assert!(!wire.contains(forbidden), "`{forbidden}` leaked into {wire}");
+        for forbidden in [
+            "u-alice",
+            "Alice",
+            "userId",
+            "fullText",
+            "injected",
+            "system-reminder",
+        ] {
+            assert!(
+                !wire.contains(forbidden),
+                "`{forbidden}` leaked into {wire}"
+            );
         }
         assert!(wire.contains("run the tests"));
     }
@@ -900,7 +935,10 @@ mod tests {
     #[test]
     fn an_out_of_band_event_projects_to_nothing() {
         let refusal = json!({ "text": "observer role is read-only" });
-        assert_eq!(project(OUT_OF_BAND_SEQ, EventKind::AssistantText, &refusal), None);
+        assert_eq!(
+            project(OUT_OF_BAND_SEQ, EventKind::AssistantText, &refusal),
+            None
+        );
         // …and the same payload at a real position does project, so the refusal is about the
         // position rather than about the payload.
         assert!(project(0, EventKind::AssistantText, &refusal).is_some());
@@ -987,7 +1025,14 @@ mod tests {
     #[test]
     fn usage_projects_with_and_without_a_cost() {
         assert_eq!(
-            json_of(&project(5, EventKind::UsageUpdate, &json!({ "used": 12, "size": 200_000 })).unwrap()),
+            json_of(
+                &project(
+                    5,
+                    EventKind::UsageUpdate,
+                    &json!({ "used": 12, "size": 200_000 })
+                )
+                .unwrap()
+            ),
             json!({ "sessionUpdate": "usage_update", "used": 12, "size": 200_000 })
         );
         assert_eq!(
@@ -1020,7 +1065,10 @@ mod tests {
         let wire = json_of(&update);
         assert_eq!(wire["kind"], json!("other"));
         assert_eq!(wire["status"], json!("pending"));
-        assert!(!wire.to_string().contains("sandbox_exec"), "the original must not be smuggled");
+        assert!(
+            !wire.to_string().contains("sandbox_exec"),
+            "the original must not be smuggled"
+        );
 
         let plan = project(
             4,
@@ -1036,23 +1084,47 @@ mod tests {
     /// A **required** field that is absent or ill-typed gives up the whole event.
     #[test]
     fn an_unreadable_required_field_projects_to_nothing_rather_than_to_a_default() {
-        assert_eq!(project(1, EventKind::AssistantText, &json!({ "body": "oops" })), None);
-        assert_eq!(project(2, EventKind::ToolCall, &json!({ "name": "Bash" })), None);
-        assert_eq!(project(4, EventKind::Plan, &json!({ "entries": "all of them" })), None);
-        assert_eq!(project(5, EventKind::UsageUpdate, &json!({ "used": 1 })), None);
-        // A plan entry missing a required `status` gives up the plan rather than inventing
-        // `pending` for it — the contradiction an independent review found in the first version.
         assert_eq!(
-            project(4, EventKind::Plan, &json!({ "entries": [{ "content": "x", "priority": "high" }] })),
+            project(1, EventKind::AssistantText, &json!({ "body": "oops" })),
             None
         );
         assert_eq!(
-            project(4, EventKind::Plan, &json!({ "entries": [{ "content": "x", "priority": 7, "status": "pending" }] })),
+            project(2, EventKind::ToolCall, &json!({ "name": "Bash" })),
+            None
+        );
+        assert_eq!(
+            project(4, EventKind::Plan, &json!({ "entries": "all of them" })),
+            None
+        );
+        assert_eq!(
+            project(5, EventKind::UsageUpdate, &json!({ "used": 1 })),
+            None
+        );
+        // A plan entry missing a required `status` gives up the plan rather than inventing
+        // `pending` for it — the contradiction an independent review found in the first version.
+        assert_eq!(
+            project(
+                4,
+                EventKind::Plan,
+                &json!({ "entries": [{ "content": "x", "priority": "high" }] })
+            ),
+            None
+        );
+        assert_eq!(
+            project(
+                4,
+                EventKind::Plan,
+                &json!({ "entries": [{ "content": "x", "priority": 7, "status": "pending" }] })
+            ),
             None
         );
         // "The tool succeeded" is not a safe thing to invent from a malformed flag.
         assert_eq!(
-            project(3, EventKind::ToolResult, &json!({ "toolCallId": "t1", "isError": "yes" })),
+            project(
+                3,
+                EventKind::ToolResult,
+                &json!({ "toolCallId": "t1", "isError": "yes" })
+            ),
             None
         );
     }
@@ -1086,14 +1158,21 @@ mod tests {
     #[test]
     fn a_token_count_accepts_every_spelling_zod_would_and_no_more() {
         for spelling in [json!(1000), json!(1000.0), json!(1e3)] {
-            let update =
-                project(5, EventKind::UsageUpdate, &json!({ "used": spelling, "size": 200_000 }))
-                    .unwrap_or_else(|| panic!("{spelling} is an integer to a JavaScript peer"));
+            let update = project(
+                5,
+                EventKind::UsageUpdate,
+                &json!({ "used": spelling, "size": 200_000 }),
+            )
+            .unwrap_or_else(|| panic!("{spelling} is an integer to a JavaScript peer"));
             assert_eq!(json_of(&update)["used"], json!(1000));
         }
         for bad in [json!(1.5), json!(-1), json!(1e30), json!("12")] {
             assert_eq!(
-                project(5, EventKind::UsageUpdate, &json!({ "used": bad, "size": 1 })),
+                project(
+                    5,
+                    EventKind::UsageUpdate,
+                    &json!({ "used": bad, "size": 1 })
+                ),
                 None,
                 "{bad} is not a token count"
             );
@@ -1113,9 +1192,16 @@ mod tests {
     #[test]
     fn a_cost_that_cannot_be_encoded_is_dropped_and_the_counts_survive() {
         assert!(serde_json::from_str::<serde_json::Value>("1e400").is_err());
-        assert_eq!(serde_json::Value::from(f64::INFINITY), serde_json::Value::Null);
+        assert_eq!(
+            serde_json::Value::from(f64::INFINITY),
+            serde_json::Value::Null
+        );
 
-        for bad in [json!({}), json!({ "amount": null, "currency": "USD" }), json!("free")] {
+        for bad in [
+            json!({}),
+            json!({ "amount": null, "currency": "USD" }),
+            json!("free"),
+        ] {
             let update = project(
                 5,
                 EventKind::UsageUpdate,
@@ -1140,9 +1226,14 @@ mod tests {
             EventKind::Plan,
             EventKind::UsageUpdate,
         ] {
-            let Domain::Projected { loses, .. } = domain(kind) else { panic!("{kind:?}") };
+            let Domain::Projected { loses, .. } = domain(kind) else {
+                panic!("{kind:?}")
+            };
             for rule in loses {
-                assert!(rule.len() > 30, "{kind:?}: `{rule}` is a label, not a loss rule");
+                assert!(
+                    rule.len() > 30,
+                    "{kind:?}: `{rule}` is a label, not a loss rule"
+                );
             }
         }
     }

@@ -18,6 +18,8 @@ export const BUILTIN_PLUGIN_ID_RENAMES: Readonly<Record<string, string>> = Objec
   "3d-previewer": "cadre.3d-previewer",
   "asset-studio": "cadre.asset-studio",
   "desktop-pet": "cadre.desktop-pet",
+  "gear-zero-assets": "cadre.gear-zero-assets",
+  "gear-zero-help": "cadre.gear-zero-help",
   "gear-zero-sync": "cadre.gear-zero-sync",
   "godot-play": "cadre.godot-play",
   "ui-studio": "cadre.ui-studio",

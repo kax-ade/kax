@@ -55,7 +55,8 @@ pub struct ShellProcessRegistryDeps {
 
 impl std::fmt::Debug for ShellProcessRegistryDeps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellProcessRegistryDeps").finish_non_exhaustive()
+        f.debug_struct("ShellProcessRegistryDeps")
+            .finish_non_exhaustive()
     }
 }
 
@@ -140,7 +141,11 @@ pub fn default_booted_at() -> i64 {
     let now = chrono::Utc::now().timestamp_millis();
     #[cfg(unix)]
     if let Ok(text) = std::fs::read_to_string("/proc/uptime") {
-        if let Some(seconds) = text.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()) {
+        if let Some(seconds) = text
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+        {
             #[allow(clippy::cast_possible_truncation)]
             return now - (seconds * 1000.0) as i64;
         }
@@ -178,9 +183,18 @@ pub fn default_booted_at() -> i64 {
 /// reboot gate reaps nothing — the same fail-closed direction as an unreadable clock.
 #[cfg(windows)]
 fn parse_net_statistics_since(text: &str) -> Option<i64> {
-    let line = text.lines().find(|l| l.trim_start().starts_with("Statistics since"))?;
-    let stamp = line.trim_start().trim_start_matches("Statistics since").trim();
-    for format in ["%m/%d/%Y %I:%M:%S %p", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("Statistics since"))?;
+    let stamp = line
+        .trim_start()
+        .trim_start_matches("Statistics since")
+        .trim();
+    for format in [
+        "%m/%d/%Y %I:%M:%S %p",
+        "%d/%m/%Y %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(stamp, format) {
             return Some(naive.and_utc().timestamp_millis());
         }
@@ -299,7 +313,11 @@ pub fn image_matches(pid: u32, image: &str) -> bool {
     if wanted.is_empty() {
         return false;
     }
-    let reported = if cfg!(windows) { tasklist_images(pid) } else { ps_images(pid) };
+    let reported = if cfg!(windows) {
+        tasklist_images(pid)
+    } else {
+        ps_images(pid)
+    };
     reported.contains(&wanted)
 }
 
@@ -346,6 +364,8 @@ fn ps_images(_pid: u32) -> Vec<String> {
 /// A line without a leading quote is not a record — it is `INFO: No tasks are running…`, or
 /// `ERROR: …`, both of which `tasklist` writes to stdout and exits 0 for. Requiring the quote is
 /// what makes "no rows" mean "no such process". See [`default_is_alive`] for the measurement.
+// Called only by the Windows `tasklist_images`, but its tests run on every platform.
+#[cfg(any(windows, test))]
 fn csv_images(out: &str) -> Vec<String> {
     out.lines()
         .filter_map(|line| line.trim().strip_prefix('"'))
@@ -396,7 +416,11 @@ impl ShellProcessRegistry {
 
     #[must_use]
     pub fn with_deps(path: impl Into<PathBuf>, deps: ShellProcessRegistryDeps) -> Self {
-        Self { path: path.into(), records: Mutex::new(BTreeMap::new()), deps }
+        Self {
+            path: path.into(),
+            records: Mutex::new(BTreeMap::new()),
+            deps,
+        }
     }
 
     /// Record a shell this daemon has just started.
@@ -490,7 +514,9 @@ impl ShellProcessRegistry {
             .values()
             .cloned()
             .collect();
-        let Ok(text) = serde_json::to_string(&snapshot) else { return };
+        let Ok(text) = serde_json::to_string(&snapshot) else {
+            return;
+        };
         // A daemon that cannot write this still runs terminals correctly; what it loses is the
         // ability to clean up after a crash. Failing the open instead would trade a rare leak for a
         // common outage.
@@ -521,7 +547,10 @@ mod tests {
         let record_kill = Arc::clone(&killed);
         let deps = ShellProcessRegistryDeps {
             read_file: Arc::new(move |_| {
-                read.lock().unwrap().clone().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                read.lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
             }),
             write_file: Arc::new(move |_, contents| {
                 *write.lock().unwrap() = Some(contents.to_string());
@@ -603,7 +632,10 @@ mod tests {
         let boot = Arc::new(AtomicI64::new(9_000_000));
         let h = harness(true, true, Arc::clone(&boot), Some(&stored(1_000_000)));
         assert!(h.registry.reconcile().is_empty());
-        assert!(h.killed.lock().unwrap().is_empty(), "a pre-reboot pid was killed");
+        assert!(
+            h.killed.lock().unwrap().is_empty(),
+            "a pre-reboot pid was killed"
+        );
     }
 
     #[test]
@@ -625,7 +657,10 @@ mod tests {
         let boot = Arc::new(AtomicI64::new(1_000_000));
         let h = harness(true, false, boot, Some(&stored(1_000_000)));
         assert!(h.registry.reconcile().is_empty());
-        assert!(h.killed.lock().unwrap().is_empty(), "somebody else's process was killed");
+        assert!(
+            h.killed.lock().unwrap().is_empty(),
+            "somebody else's process was killed"
+        );
     }
 
     #[test]
@@ -653,11 +688,15 @@ mod tests {
     fn add_and_remove_round_trip_through_the_file() {
         let boot = Arc::new(AtomicI64::new(1_000_000));
         let h = harness(true, true, boot, None);
-        h.registry.add("t1", 4242, "cmd.exe", "2026-08-15T00:00:00.000Z");
+        h.registry
+            .add("t1", 4242, "cmd.exe", "2026-08-15T00:00:00.000Z");
         let written = h.file.lock().unwrap().clone().expect("add must persist");
         let parsed: Vec<ShellProcessRecord> = serde_json::from_str(&written).unwrap();
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].booted_at, 1_000_000, "the boot stamp is taken at add time");
+        assert_eq!(
+            parsed[0].booted_at, 1_000_000,
+            "the boot stamp is taken at add time"
+        );
         h.registry.remove("t1");
         assert_eq!(h.file.lock().unwrap().as_deref(), Some("[]"));
         // Removing what is not there must not rewrite the file — an idempotent close happens on
@@ -697,15 +736,25 @@ mod tests {
         assert!(csv_images("ERROR: The search filter cannot be recognized.\r\n").is_empty());
         assert!(csv_images("").is_empty());
         // …and a real row still parses, or the fix would have made every pid read as dead.
-        assert_eq!(csv_images("\"System\",\"4\",\"Services\",\"0\",\"22,740 K\"\r\n").len(), 1);
+        assert_eq!(
+            csv_images("\"System\",\"4\",\"Services\",\"0\",\"22,740 K\"\r\n").len(),
+            1
+        );
     }
 
     #[cfg(windows)]
     #[test]
-    fn the_windows_liveness_probe_answers_yes_for_this_process_and_no_for_a_pid_that_cannot_exist() {
+    fn the_windows_liveness_probe_answers_yes_for_this_process_and_no_for_a_pid_that_cannot_exist()
+    {
         // The end-to-end form of the assertion above, against the real `tasklist` on this machine.
-        assert!(default_is_alive(std::process::id()), "this process is not running?");
-        assert!(!default_is_alive(999_999), "a nonexistent pid read as alive");
+        assert!(
+            default_is_alive(std::process::id()),
+            "this process is not running?"
+        );
+        assert!(
+            !default_is_alive(999_999),
+            "a nonexistent pid read as alive"
+        );
         assert!(!default_is_alive(0));
     }
 
@@ -723,7 +772,9 @@ mod tests {
                       Bytes received                     0\r\n";
         let at = parse_net_statistics_since(sample).expect("the US format must parse");
         assert_eq!(
-            chrono::DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),
+            chrono::DateTime::from_timestamp_millis(at)
+                .unwrap()
+                .to_rfc3339(),
             "2026-08-14T09:15:03+00:00"
         );
         // An unrecognised locale answers None, which makes the caller fall back to "now" and the
@@ -747,7 +798,10 @@ mod tests {
             stale.registry.reconcile().is_empty(),
             "a pid whose start time is not the record's must not be killed"
         );
-        assert!(stale.killed.lock().unwrap().is_empty(), "nothing may be signalled");
+        assert!(
+            stale.killed.lock().unwrap().is_empty(),
+            "nothing may be signalled"
+        );
 
         // And the guard is not simply refusing everything: the same record with a matching start is
         // still reaped, which is what the reconciler is for.
@@ -762,17 +816,31 @@ mod tests {
     fn an_unverifiable_start_is_not_treated_as_a_match() {
         assert!(!started_at_matches("2026-08-15T00:00:00.000Z", None));
         // Nor is a record this build cannot parse.
-        assert!(!started_at_matches("not a timestamp", Some(1_755_216_000_000)));
+        assert!(!started_at_matches(
+            "not a timestamp",
+            Some(1_755_216_000_000)
+        ));
         assert!(!started_at_matches("", None));
     }
 
     #[test]
     fn a_start_time_matches_only_within_the_tolerance() {
         let recorded = "2026-08-15T00:00:00.000Z";
-        let at = chrono::DateTime::parse_from_rfc3339(recorded).unwrap().timestamp_millis();
-        assert!(started_at_matches(recorded, Some(at)), "the same instant matches");
-        assert!(started_at_matches(recorded, Some(at + START_TOLERANCE_MS)), "the edge matches");
-        assert!(started_at_matches(recorded, Some(at - START_TOLERANCE_MS)), "and on the other side");
+        let at = chrono::DateTime::parse_from_rfc3339(recorded)
+            .unwrap()
+            .timestamp_millis();
+        assert!(
+            started_at_matches(recorded, Some(at)),
+            "the same instant matches"
+        );
+        assert!(
+            started_at_matches(recorded, Some(at + START_TOLERANCE_MS)),
+            "the edge matches"
+        );
+        assert!(
+            started_at_matches(recorded, Some(at - START_TOLERANCE_MS)),
+            "and on the other side"
+        );
         // A pid recycled a minute later is a different process, whatever it is running.
         assert!(!started_at_matches(recorded, Some(at + 60_000)));
         assert!(!started_at_matches(recorded, Some(at - 60_000)));
@@ -783,7 +851,11 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn etime_is_parsed_in_every_shape_ps_writes_and_no_others() {
-        assert_eq!(parse_etime("05"), None, "seconds alone is not a shape ps writes");
+        assert_eq!(
+            parse_etime("05"),
+            None,
+            "seconds alone is not a shape ps writes"
+        );
         assert_eq!(parse_etime("01:05"), Some(65));
         assert_eq!(parse_etime("02:01:05"), Some(2 * 3600 + 65));
         assert_eq!(parse_etime("3-02:01:05"), Some(3 * 86_400 + 2 * 3600 + 65));
@@ -792,5 +864,4 @@ mod tests {
             assert_eq!(parse_etime(bad), None, "{bad} is not a valid etime");
         }
     }
-
 }

@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::availability::AvailabilityProbe;
 use crate::path_search::{
-    basename, dirname, resolve_vendor_command, PathSearchDeps, Platform, SpawnVia,
-    VendorCommand,
+    basename, dirname, resolve_vendor_command, PathSearchDeps, Platform, SpawnVia, VendorCommand,
 };
 
 /// The override. Same variable the `codex-sdk` driver honoured, so an override set because `codex`
@@ -102,7 +101,11 @@ pub fn sidecar_path_dirs(executable_path: &str, deps: &PathSearchDeps) -> Vec<St
         "codex" => "path",
         _ => return Vec::new(),
     };
-    let sep = if deps.platform == Platform::Windows { '\\' } else { '/' };
+    let sep = if deps.platform == Platform::Windows {
+        '\\'
+    } else {
+        '/'
+    };
     let dir = format!("{root}{sep}{candidate}");
     if crate::path_search::is_directory(&dir) {
         vec![dir]
@@ -148,9 +151,16 @@ fn env_with_path_dirs(
     if path_dirs.is_empty() {
         return out;
     }
-    let separator = if platform == Platform::Windows { ';' } else { ':' };
-    let keys: Vec<String> =
-        out.keys().filter(|k| k.eq_ignore_ascii_case("path")).cloned().collect();
+    let separator = if platform == Platform::Windows {
+        ';'
+    } else {
+        ':'
+    };
+    let keys: Vec<String> = out
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case("path"))
+        .cloned()
+        .collect();
     let path_key = if platform != Platform::Windows {
         "PATH".to_string()
     } else if keys.iter().any(|k| k == "Path") {
@@ -211,7 +221,10 @@ mod tests {
         let deps = fake(Platform::Posix, "/usr/bin", &[]);
         let resolved = resolve_codex_app_server_command(&deps).unwrap();
         assert_eq!(resolved.command, "codex");
-        assert!(resolved.lookup_failure.unwrap().contains("was not found on PATH"));
+        assert!(resolved
+            .lookup_failure
+            .unwrap()
+            .contains("was not found on PATH"));
     }
 
     /// Codex CLI is npm-distributed too (`npm i -g @openai/codex`), so on Windows the only `codex`
@@ -229,7 +242,8 @@ mod tests {
     #[test]
     fn a_bad_override_is_fatal_rather_than_falling_through_to_the_bare_spawn() {
         let mut deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/codex"]);
-        deps.env.insert(CODEX_PATH_ENV.to_string(), "/nope/codex".to_string());
+        deps.env
+            .insert(CODEX_PATH_ENV.to_string(), "/nope/codex".to_string());
         assert!(resolve_codex_app_server_command(&deps)
             .unwrap_err()
             .contains("is not an executable file"));
@@ -243,11 +257,7 @@ mod tests {
         assert!(sidecar_path_dirs("/usr/local/bin/codex", &deps).is_empty());
         // A vendored layout whose sidecar directory does not exist on disk also yields nothing —
         // this is asserted through the real filesystem check, so the negative is the honest one.
-        assert!(sidecar_path_dirs(
-            "/pkg/vendor/x86_64-apple-darwin/bin/codex",
-            &deps
-        )
-        .is_empty());
+        assert!(sidecar_path_dirs("/pkg/vendor/x86_64-apple-darwin/bin/codex", &deps).is_empty());
     }
 
     #[test]
@@ -262,9 +272,16 @@ mod tests {
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("codex-path")).unwrap();
         let deps = fake(Platform::host(), "", &[]);
-        let exe = root.join("bin").join("codex").to_string_lossy().into_owned();
+        let exe = root
+            .join("bin")
+            .join("codex")
+            .to_string_lossy()
+            .into_owned();
         let found = sidecar_path_dirs(&exe, &deps);
-        assert_eq!(found, vec![root.join("codex-path").to_string_lossy().into_owned()]);
+        assert_eq!(
+            found,
+            vec![root.join("codex-path").to_string_lossy().into_owned()]
+        );
     }
 
     #[test]
@@ -278,11 +295,18 @@ mod tests {
     fn a_binding_override_forces_an_environment_and_beats_the_daemons_own() {
         // §11's per-conversation endpoint switching, which had no channel here before.
         let env: BTreeMap<String, String> =
-            [("OPENAI_BASE_URL".to_string(), "http://daemon".to_string())].into_iter().collect();
+            [("OPENAI_BASE_URL".to_string(), "http://daemon".to_string())]
+                .into_iter()
+                .collect();
         let overrides: BTreeMap<String, String> =
-            [("OPENAI_BASE_URL".to_string(), "http://binding".to_string())].into_iter().collect();
+            [("OPENAI_BASE_URL".to_string(), "http://binding".to_string())]
+                .into_iter()
+                .collect();
         let built = codex_app_server_env(&[], &env, Platform::Posix, &overrides).unwrap();
-        assert_eq!(built.get("OPENAI_BASE_URL").map(String::as_str), Some("http://binding"));
+        assert_eq!(
+            built.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("http://binding")
+        );
     }
 
     /// **One override must not cost the child its environment.**
@@ -306,14 +330,21 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let overrides: BTreeMap<String, String> =
-            [("OPENAI_API_KEY".to_string(), "sk-from-a-profile".to_string())].into_iter().collect();
+        let overrides: BTreeMap<String, String> = [(
+            "OPENAI_API_KEY".to_string(),
+            "sk-from-a-profile".to_string(),
+        )]
+        .into_iter()
+        .collect();
         let built = codex_app_server_env(&[], &env, Platform::Posix, &overrides)
             .expect("an override forces an environment to be built");
         assert_eq!(built.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
         assert_eq!(built.get("HOME").map(String::as_str), Some("/home/ada"));
         assert_eq!(built.get("LANG").map(String::as_str), Some("en_GB.UTF-8"));
-        assert_eq!(built.get("OPENAI_API_KEY").map(String::as_str), Some("sk-from-a-profile"));
+        assert_eq!(
+            built.get("OPENAI_API_KEY").map(String::as_str),
+            Some("sk-from-a-profile")
+        );
         assert_eq!(built.len(), env.len() + overrides.len());
     }
 
@@ -334,7 +365,16 @@ mod tests {
             &BTreeMap::new(),
         )
         .unwrap();
-        assert_eq!(built.keys().filter(|k| k.eq_ignore_ascii_case("path")).count(), 1);
-        assert_eq!(built.get("Path").map(String::as_str), Some(r"C:\pkg\codex-path;C:\Windows"));
+        assert_eq!(
+            built
+                .keys()
+                .filter(|k| k.eq_ignore_ascii_case("path"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            built.get("Path").map(String::as_str),
+            Some(r"C:\pkg\codex-path;C:\Windows")
+        );
     }
 }

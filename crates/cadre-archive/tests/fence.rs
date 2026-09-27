@@ -4,8 +4,6 @@
 //! parsed: this file is read by whichever implementation starts next, so a Rust daemon that
 //! wrote a subtly different shape would be invisible until a Node daemon read it back.
 
-
-
 use cadre_archive::fence::{
     claim_writer_lease, fence_counter_path, publish_writer_lease, record_observed_epoch,
     revoke_writer_lease, writer_lease_for, ClaimOptions, MAX_FENCE_EPOCH,
@@ -13,11 +11,7 @@ use cadre_archive::fence::{
 use cadre_protocol::generated::WriterLease;
 
 fn temp_counter(name: &str) -> ClaimOptions {
-    let dir = std::env::temp_dir().join(format!(
-        "cadre-fence-{}-{}",
-        std::process::id(),
-        name
-    ));
+    let dir = std::env::temp_dir().join(format!("cadre-fence-{}-{}", std::process::id(), name));
     std::fs::create_dir_all(&dir).expect("temp dir");
     ClaimOptions {
         path: Some(dir.join("fence.json")),
@@ -47,7 +41,10 @@ async fn bumps_monotonically_with_a_fresh_writer_id() {
     assert_eq!(second.fence_epoch, 2);
     assert_ne!(second.writer_id, first.writer_id);
     assert_eq!(
-        claim_writer_lease(&options).await.expect("claim").fence_epoch,
+        claim_writer_lease(&options)
+            .await
+            .expect("claim")
+            .fence_epoch,
         3
     );
 }
@@ -56,7 +53,11 @@ async fn bumps_monotonically_with_a_fresh_writer_id() {
 async fn treats_a_missing_empty_or_corrupt_counter_as_never_claimed() {
     let options = temp_counter("corrupt");
     let path = options.path.clone().unwrap();
-    for content in ["{not json", "{\"fenceEpoch\":-4}", "{\"fenceEpoch\":\"seven\"}"] {
+    for content in [
+        "{not json",
+        "{\"fenceEpoch\":-4}",
+        "{\"fenceEpoch\":\"seven\"}",
+    ] {
         std::fs::write(&path, content).expect("write");
         assert_eq!(
             claim_writer_lease(&options)
@@ -144,6 +145,30 @@ async fn refuses_to_mint_an_epoch_the_protocol_would_reject() {
     .expect("write");
     let err = claim_writer_lease(&options).await.expect_err("exhausted");
     assert!(err.to_string().contains("exhausted"), "{err}");
+}
+
+/// #755: a failed write must not leave `fence.json.<pid>.tmp` behind. A live `~/.cadre` had eight,
+/// one per daemon that had died or errored between `create` and `rename`. The rename is made to
+/// fail by putting a non-empty directory where the counter goes -- no platform renames a file over
+/// one -- which exercises the error return rather than a crash, the half a drop guard can cover.
+#[tokio::test]
+async fn a_failed_write_leaves_no_temp_file_behind() {
+    let options = temp_counter("failed-rename");
+    let path = options.path.clone().unwrap();
+    std::fs::create_dir_all(path.join("occupied")).expect("directory in the counter's place");
+
+    claim_writer_lease(&options)
+        .await
+        .expect_err("renaming over a directory must fail");
+
+    let parent = path.parent().unwrap();
+    let debris: Vec<_> = std::fs::read_dir(parent)
+        .expect("list")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(debris.is_empty(), "left behind: {debris:?}");
 }
 
 #[tokio::test]

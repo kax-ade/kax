@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
+  CustomModelInput,
   PermissionMode,
   MachineInfo,
   MachineModel,
@@ -25,6 +26,7 @@ import type {
   OrgWorkspaceNode,
   ProjectInfo,
   ProviderAuthMode,
+  ProviderExecutableMethod,
   ProviderProfileInput,
   RedeemableRole,
   PtyOutputMsg,
@@ -33,6 +35,7 @@ import type {
   DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
+  SessionSummary,
   SessionTaskOutputResultMsg,
   SlashCommand,
   SpawnTargetMsg,
@@ -53,8 +56,19 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
-import type { KeyAccessFailure } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
+import {
+  localHello,
+  resolveLoopbackToken,
+  type LoopbackTokenSource,
+} from "../daemon/loopbackToken.js";
+import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
+import {
+  SNAPSHOT_MAX_SESSIONS,
+  SNAPSHOT_VERSION,
+  startedAtMs,
+  type RelaySnapshotStore,
+} from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import {
@@ -74,6 +88,7 @@ import {
  * constructed once and outlives every locale switch the reader makes.
  */
 import { t as translate } from "../i18n/index.js";
+import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import {
   clearAllMachinePlugins as clearAllMirroredMachinePlugins,
@@ -81,7 +96,14 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
-import { selectActiveServer, selectLocalMachineId, type ActiveScope, type ContextId } from "./context.js";
+import {
+  selectActiveServer,
+  selectLocalMachineId,
+  selectLoopbackMachineId,
+  selectRelayOffline,
+  type ActiveScope,
+  type ContextId,
+} from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
@@ -488,6 +510,35 @@ export interface Controller {
    */
   interrupt(sessionId: string): void;
   /**
+   * Ask the vendor for a session's MCP roster again — the refresh control in the MCP column.
+   *
+   * A **re-query, not a reconnect**: it reports where the servers stand, and a server that failed
+   * to start is still failed afterwards. Only `codex` can be asked at all
+   * ({@link vendorCanRequeryMcp}), which the panel checks before drawing the control rather than
+   * discovering from a refusal — the daemon's answer arrives as a transcript error, not as a
+   * resolved promise, so a button that learns from the refusal is a button that looks broken.
+   *
+   * Nothing here is optimistic, for the reason {@link interrupt} gives: the roster moves when the
+   * daemon publishes an `mcp_status`, never on the click.
+   */
+  refreshMcp(sessionId: string): void;
+  /**
+   * Restart the agent process on the binding it already has, resuming the conversation — what the
+   * MCP column offers where a re-query is impossible, because starting the CLI again is the only
+   * thing that reconnects a failed MCP server.
+   *
+   * `restart: true` with `acceptTier: "T1"`, and both halves are load-bearing. The flag exists
+   * because a rebind that changes nothing is priced `null` and does nothing, so a restart cannot be
+   * expressed by sending a binding back to itself. The tier is the client asserting that the user
+   * was told the agent restarts — the daemon computes the real tier and refuses anything above what
+   * the caller consented to, so this must not be sent without a confirmation in front of it.
+   *
+   * Deliberately not `interrupt: true`: a rebind requires idle, and stopping a turn somebody is
+   * waiting on is a second destructive act that needs its own consent. The daemon refuses with a
+   * reason the transcript shows.
+   */
+  restartAgent(sessionId: string): void;
+  /**
    * Change the model a live conversation uses, in place — the composer's model picker.
    *
    * `session.setModel` and not `session.rebind`, and that is the whole reason this is one line: the
@@ -593,7 +644,18 @@ export interface Controller {
     query: SearchQuery,
     opts?: SearchRunOptions,
   ): Promise<SearchProgress>;
-  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  /**
+   * Register `path` on `machineId` and answer with the project that holds it.
+   *
+   * With `parentProjectId`, also file the folder under that project -- the local workspace's "add
+   * folder to project" (#914) -- moving it out of whichever project held it. Without, a folder that is
+   * already filed stays where it is.
+   */
+  addDaemonProject(
+    machineId: string,
+    path: string,
+    parentProjectId?: string,
+  ): Promise<{ projectId: string; path: string; parentProjectId?: string }>;
   /**
    * One machine's whole model advertisement: the vendor-harvested entries and the user-added ids
    * together, exactly as `MachineModel.source` distinguishes them.
@@ -688,7 +750,14 @@ export interface Controller {
   writeMachineModels(
     machineId: string,
     vendor: Vendor,
-    ids: readonly string[],
+    /**
+     * The complete set of user-added models for `vendor`. An empty array removes them all.
+     *
+     * **Models rather than ids**, because a custom row now carries a name — see
+     * {@link CustomModelInput}. The command is sent with `ids` beside them, derived from this list,
+     * so a daemon older than the `models` field stores exactly what it always did.
+     */
+    models: readonly CustomModelInput[],
     expectedVersion?: string,
     /**
      * The model this machine should start `vendor` with when a spawn names none.
@@ -718,6 +787,26 @@ export interface Controller {
    */
   readMachineProviders(machineId: string): Promise<MachineProvidersSnapshot>;
   /**
+   * **Spend a turn per vendor to find out which of them actually work on this machine.**
+   *
+   * Answers with the same {@link MachineProvidersSnapshot} a read does, because the verdict rides
+   * `MachineProvider.probe` — so a caller that already renders providers needs no second shape, and
+   * the daemon broadcasts an uncorrelated copy so every other window's picker updates too.
+   *
+   * `force` is what a **Test** button sends and the only thing that should: without it a verdict
+   * still valid for the inputs that decided it is answered from the daemon's cache and costs
+   * nothing, which is what lets the home page, the provider menu and the Providers page all ask on
+   * mount between them spending at most one turn per vendor.
+   *
+   * `vendors` absent means every vendor the machine says it can launch. Naming one is how a Test
+   * press on a single row is expressed — including for a vendor the machine reports as
+   * *unavailable*, where the attempt and its error are what the reader asked for.
+   */
+  probeMachineProviders(
+    machineId: string,
+    options?: { vendors?: readonly Vendor[]; force?: boolean },
+  ): Promise<MachineProvidersSnapshot>;
+  /**
    * Replace one vendor's provider configuration, and return the state after the write.
    *
    * **Whole-list, exactly like {@link writeMachineModels}**, and with one addition that only
@@ -737,6 +826,20 @@ export interface Controller {
     machineId: string,
     vendor: Vendor,
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfileInput[] },
+    expectedVersion?: string,
+  ): Promise<MachineProvidersSnapshot>;
+  /**
+   * **Choose how one vendor's program is found on a machine** — auto-detect, a path, or the
+   * `CADRE_*_PATH` variable — and return the providers state after the machine has re-resolved it.
+   *
+   * `path` absent keeps the stored path, so switching methods never loses one; `""` clears it.
+   * `expectedVersion` is that vendor's `executable.configVersion`, with the usual meaning: the
+   * daemon refuses rather than overwriting a choice somebody else changed.
+   */
+  writeMachineProviderExecutable(
+    machineId: string,
+    vendor: Vendor,
+    choice: { method: ProviderExecutableMethod; path?: string },
     expectedVersion?: string,
   ): Promise<MachineProvidersSnapshot>;
   /**
@@ -940,10 +1043,29 @@ export interface Controller {
    * on one wire both see every event, and only their ids keep them apart.
    */
   dispose?(): void;
+  /**
+   * Forget everything cached for one relay membership — its roster snapshot and every conversation
+   * kept against it (`relaySnapshot.ts`).
+   *
+   * Called on sign-out, where the alternative is a cache of somebody's project paths and session
+   * names surviving the membership it belonged to. Deliberately **not** part of the sign-out that
+   * keeps the device keypair: archives stay readable because their grants are sealed to that key,
+   * but this is a copy of data the relay will hand over again on the next sign-in.
+   *
+   * Optional for {@link dispose}'s reason, and a no-op when no cache was supplied.
+   */
+  forgetRelayCache?(serverId: string): Promise<void>;
 }
 
 export interface ControllerOptions {
   fsTimeoutMs?: number;
+  /**
+   * Where the local daemon's loopback capability token comes from (#746) - the desktop host, which
+   * reads it from `daemon.lock`. The daemon requires it by default, so a controller with no source
+   * dials without one and is refused by any daemon that was not started with
+   * `CADRE_REQUIRE_TOKEN=0`. `undefined` in a browser tab, which has no local daemon to reach.
+   */
+  loopbackToken?: LoopbackTokenSource;
   /**
    * The deadline on {@link Controller.discoverProviderModels}. Defaults to 20s.
    *
@@ -953,6 +1075,16 @@ export interface ControllerOptions {
    * report a client timeout for a case the machine was about to explain properly.
    */
   discoveryTimeoutMs?: number;
+  /**
+   * The deadline on {@link Controller.probeMachineProviders}. Defaults to 2 minutes.
+   *
+   * Its own knob, and much longer than {@link fsTimeoutMs}, because the daemon's work here is up to
+   * three **vendor turns** run in sequence, each with its own 30s deadline (`PROBE_TIMEOUT`) —
+   * so the machine's own worst case is 90s plus the cold start of each CLI. A client deadline
+   * shorter than that would report a timeout for verdicts the daemon was about to file, and the
+   * next read would then show them arriving from nowhere.
+   */
+  providerProbeTimeoutMs?: number;
   /**
    * The deadline on {@link Controller.installMachineNode}. Defaults to 15 minutes -- a ~30 MiB
    * download from nodejs.org on whatever link the *daemon's* machine has, verified and unpacked
@@ -1007,6 +1139,17 @@ export interface ControllerOptions {
    */
   onKeyAccessLog?: (line: string) => void;
   /**
+   * Where machine key pins are kept, per relay (issue #876). Test hook: absent means
+   * `localStorage`, see `relay/machineKeyPins.ts`.
+   */
+  machineKeyPins?: (relayUrl: string) => MachineKeyPinStore;
+  /**
+   * The relay transport's own telemetry lines (#750) -- chunk drops, refused frames, data-path
+   * changes. Handed to every `RelayTransportClient` as its `log` sink, which otherwise defaults to
+   * `console.error`: a place nobody can look in a packaged build. Absent keeps that default.
+   */
+  onRelayLog?: (line: string) => void;
+  /**
    * Redial policy after a connection drops on its own. Test hook; the defaults are
    * {@link RECONNECT_BASE_MS} / {@link RECONNECT_MAX_MS}.
    */
@@ -1031,6 +1174,16 @@ export interface ControllerOptions {
    * and for the same reason: a test that wants to watch the wire supplies its own.
    */
   searchClient?: SearchClient;
+  /**
+   * Where a relay context's roster and conversations are remembered, so an outage can still show
+   * them (`relaySnapshot.ts`).
+   *
+   * A seam rather than a `ConfigStore` import, for {@link onProblem}'s reason: nothing else in the
+   * store layer holds a reference to a storage implementation, and a controller in a test must be
+   * constructible without one. **Absent means no caching at all** - nothing is written, nothing is
+   * seeded - which is exactly what a hand-written controller in a test should get.
+   */
+  snapshots?: RelaySnapshotStore;
 }
 
 /**
@@ -1054,6 +1207,16 @@ export const LOCAL_MACHINE: MachineInfo = {
 
 /** The only string `TransportClient.connect()` ever rejects with; carries no diagnostic value. */
 const EMPTY_TRANSPORT_ERROR = "websocket connection error";
+
+/**
+ * How long the roster snapshot and a conversation wait before being written.
+ *
+ * Both are leading-edge and are not re-armed (see `scheduleSnapshotWrite`), so these are "at most one
+ * write per N ms" rather than "N ms of quiet first" - the difference matters because the busiest
+ * moment is the one most worth having a copy of.
+ */
+const SNAPSHOT_WRITE_DEBOUNCE_MS = 2_000;
+const TRANSCRIPT_WRITE_DEBOUNCE_MS = 3_000;
 
 /**
  * The pseudo-session `cadred` reports project and worktree failures on.
@@ -1179,9 +1342,16 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  // Two minutes: the daemon's own worst case is three 30s vendor turns in sequence plus their cold
+  // starts, and a client that gave up first would report a timeout for verdicts it was about to be
+  // handed. See {@link ControllerOptions.providerProbeTimeoutMs}.
+  const providerProbeTimeoutMs = options.providerProbeTimeoutMs ?? 120_000;
   const installTimeoutMs = options.installTimeoutMs ?? 15 * 60_000;
   const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
+  // Where the loopback capability token comes from (#746). Injected rather than imported so the
+  // store layer keeps knowing nothing about the platform, and so a test can hand it a fixed source.
+  const loopbackToken = options.loopbackToken;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
   // engine cannot mint the same correlation id. A supplied client belongs to its supplier and is
   // not disposed here.
@@ -1288,6 +1458,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /** Which server {@link orgRetryAttempt} is counting for; see `scheduleOrgRetry`. */
   let orgRetryServerId: string | undefined;
   const pendingFanoutAdds = new Set<string>();
+  /**
+   * Machines the pool is holding over a **loopback** client rather than a relay one.
+   *
+   * The route lives in the client object - `clientFactory` is consulted once per dial - so this is
+   * what lets the reconciler know a member needs *replacing* when the relay comes back, rather than
+   * leaving it on a socket that bypasses the relay for the life of the window.
+   *
+   * Belongs to the pool being held, so it is cleared by `disposeFanoutReconciler` alongside the dial
+   * failures and the outstanding questions: the next pool starts from nothing known.
+   */
+  const loopbackMembers = new Set<string>();
+  /** Where a relay context's roster and conversations are remembered, when a caller supplied one. */
+  const snapshots = options.snapshots;
+  let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+  /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
+  const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
    * The sessions a panel is currently subscribed to, so they can be re-subscribed after a drop.
@@ -1630,6 +1816,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     (line) => options.onKeyAccessLog?.(line),
     (machineId, reason) => store.getState().setMachineKeyRefusal(machineId, reason),
   );
+  /** Every relay client's telemetry sink. See {@link ControllerOptions.onRelayLog}. */
+  const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
+
+  /**
+   * Machine key pinning for every relay client (issue #876): trust on first use, and a problem
+   * notice the moment a grant this app could open comes from a key other than the one it trusts.
+   * The transport refuses that grant either way; this is what makes the refusal visible.
+   */
+  function machineKeyPinning(relayUrl: string): {
+    machineKeyPins: MachineKeyPinStore;
+    onMachineKeyChanged: (change: MachineKeyChange) => void;
+  } {
+    return {
+      machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl),
+      onMachineKeyChanged: (change) => {
+        const machine = machineName(change.machineId);
+        reportProblem(
+          translate("connection.machineKeyChanged.what", { machine }),
+          translate("connection.machineKeyChanged.detail", {
+            machine, pinned: keyFingerprint(change.pinned), offered: keyFingerprint(change.offered),
+          }),
+        );
+      },
+    };
+  }
 
   /**
    * Why a command addressed to this machine cannot arrive, in the reader's language, or nothing.
@@ -1872,6 +2083,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Every roster was one connection's answer, and so was every failure to give one. Forgotten
     // together, so the redial re-asks from nothing known: a plugin installed during the outage is
     // seen, and a read that failed against the socket we lost is not held against the next one.
+    /*
+      **The roster is deliberately *not* marked stale here**, and that is a correction.
+
+      It was, and it was a defect with a much larger blast radius than the feature: the transport
+      dropping and the relay being unreachable are independent axes. A relay restart - or just the
+      one pooled machine's daemon restarting - runs this teardown while the relay is perfectly
+      reachable, and marking every row seeded here made the reconciler decline to dial any of them.
+      Only a roster snapshot clears that set, and the registry socket's reconnect does not fetch one,
+      so the end state was a green relay, a full sidebar, nothing dialled, and no bar on screen to
+      explain it. Raised by an independent review.
+
+      `setRelayReachability("offline")` owns the marking now, which is the axis that actually means
+      "what you are looking at is a report". The rows stay either way: emptying them is what an
+      outage used to amount to, and an empty sidebar answers none of the questions a reader has at
+      that moment.
+    */
     forgetAllMachinePlugins();
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
@@ -1911,6 +2138,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     fanoutListUnsubscribe = undefined;
     cancelFanoutRetry();
     pendingFanoutAdds.clear();
+    // The loopback routing belongs to the pool being let go. Left behind it would have the next
+    // pool's reconciler try to "swap back" a member that pool never dialled.
+    loopbackMembers.clear();
     // The unreachable set belongs to the pool being let go. Left behind, it would mark rows
     // unreachable for a transport that no longer exists - and the next pool starts from nothing
     // known, not from another pool's verdict.
@@ -2004,14 +2234,61 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (!transport) return;
     const state = store.getState();
     const connected = new Set(transport.connectedMachines());
-    for (const machine of state.machines.values()) {
-      if (!machine.online || connected.has(machine.machineId) || pendingFanoutAdds.has(machine.machineId)) continue;
+    const offline = selectRelayOffline(state);
+    // The same selector the `clientFactory` consults, so the two cannot disagree about which member
+    // is on which route - see `selectLoopbackMachineId`.
+    const bound = selectLoopbackMachineId(state);
+    /*
+      **Which machines are worth dialling, which is a different question in each of the two states.**
+
+      While the relay is reachable: its online rows, minus anything still marked seeded (a roster
+      push clears that set, so the exclusion only covers the instant between reachability flipping
+      and the new roster landing).
+
+      While it is not: **exactly one machine, and it need not be in the roster at all.** That last
+      part is the whole reason this is a list rather than a filter over `state.machines` - on a first
+      boot with the relay down there is no snapshot and therefore no roster, and a filter would have
+      found nothing to dial and left the reader with a daemon that was running and unreachable.
+
+      And no *other* machine is dialled while offline, seeded or not: it is relay-unreachable by
+      definition, so a dial can only fail - once per backoff window, for as long as the window is
+      open, stamping a cached row with a failure it did not earn.
+    */
+    const targets: string[] = offline
+      ? (bound === undefined ? [] : [bound])
+      : [...state.machines.values()]
+          .filter((row) => row.online && !state.seededMachines.has(row.machineId))
+          .map((row) => row.machineId);
+    /*
+      **The relay came back, and this machine is in the pool on the wrong route.**
+
+      `removeMachine` then a fresh dial, because the route lives in the client object: the factory is
+      consulted once per dial, so the only way back onto the relay is to build another one.
+
+      **Before the add loop, not after it.** After it, `connected` still held this member when the
+      loop ran, so the add was skipped and the re-dial waited on some *later* store update - which on
+      an otherwise-idle, fully-disconnected client may never come. Removing first means the loop
+      below sees it absent and re-adds it on this same pass. Raised by an independent review.
+
+      Deliberately **not** `forgetMachine`: the machine id is identical on either route, the sessions
+      are the same sessions, and dropping them would blank the sidebar at the exact moment the outage
+      ended.
+    */
+    for (const machineId of [...loopbackMembers]) {
+      if (offline && machineId === bound) continue;
+      loopbackMembers.delete(machineId);
+      pendingFanoutAdds.delete(machineId);
+      connected.delete(machineId);
+      transport.removeMachine(machineId);
+    }
+    for (const machineId of targets) {
+      if (connected.has(machineId) || pendingFanoutAdds.has(machineId)) continue;
       // Asking on every store update is deliberate and no longer a hot loop: this runs for every
       // transcript line, and `addMachine` is the single place that decides whether a dial is due -
       // a machine inside its backoff window is declined there rather than dialled here. Guarding it
       // a second time from this side would only duplicate the rule, in the file that cannot enforce
       // it.
-      pendingFanoutAdds.add(machine.machineId);
+      pendingFanoutAdds.add(machineId);
       /*
         The question, recorded where it is asked. `addMachine` sends `session.list` to the machine the
         moment its dial succeeds, so this is the point at which an answer becomes outstanding - and
@@ -2025,14 +2302,65 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         loop a store subscription drives, and that re-entry destabilised the fan-out suite when it was
         tried. A machine with no standing failure is one `addMachine` will really dial.
       */
-      if (!state.machineDialFailures.has(machine.machineId)) {
-        store.getState().awaitSessionList(machine.machineId);
+      if (!state.machineDialFailures.has(machineId)) {
+        store.getState().awaitSessionList(machineId);
       }
-      void transport.addMachine(machine.machineId).finally(() => {
-        pendingFanoutAdds.delete(machine.machineId);
+      /*
+        Which route this dial is taking, recorded where the *decision* is made.
+
+        The `clientFactory` is what actually builds the client, and recording it there would be the
+        obvious place - but the factory is only consulted when a dial really happens, so the record
+        would be unobservable to anything that has not opened a socket. Here it is a straight
+        consequence of `bound`, which the factory reads through the same selector, so the two agree
+        by construction rather than by bookkeeping.
+
+        A disagreement is possible in principle (the state could move between this line and the
+        dial) and is harmless: the next pass removes the member and re-adds it once.
+      */
+      if (machineId === bound) loopbackMembers.add(machineId);
+      void transport.addMachine(machineId).finally(() => {
+        pendingFanoutAdds.delete(machineId);
       });
     }
+    /*
+      **The machine we are actually talking to is live, and its row has to say so.**
+
+      Two things went wrong without this, and they contradicted each other on screen. The offline
+      marking covers every row including this one, so the box the reader is sitting at was drawn as a
+      dated cached row whose `+` refused - while `SessionPanel` correctly left its composer *enabled*,
+      because that surface asks about the machine rather than about the roster. And on a boot with no
+      snapshot there is no row at all, so it arrived as a synthetic group (`known: false`) with the
+      same refusal, in the one case where nothing else works either. Both raised by an independent
+      review; the scenario had been hand-correcting the first, which is how it stayed hidden.
+
+      One rule fixes both: a machine this client has a working connection to is not a report about
+      the past. `markMachineReached` writes the row if the roster lacks it and takes it out of the
+      seeded set either way — a store action rather than a helper here, so the offline scenario can
+      pose this state by invoking the rule instead of imitating it.
+
+      **`machineReady`, not `bound !== undefined`, and not `connectedMachines`.** The row claims
+      `online: true`, and that claim has to be backed by a socket. A binding only says the daemon
+      *said* it is enrolled here; the dial that follows is async and can fail (a refused socket, the
+      wrong port, a daemon that is starting). Marking on the binding alone put the reader's own
+      machine under ONLINE with a live `+` and no date, for a machine nothing could reach — the same
+      two-surfaces-disagreeing defect this code exists to remove, moved into the failed-dial case.
+      `connectedMachines` is no better: the pool claims a slot the instant it starts dialling, which
+      is why it has a second question. Raised by a second review, of the fix that introduced it.
+    */
+    if (bound !== undefined && transport.machineReady(bound)) {
+      store.getState().markMachineReached(state.active.contextId, bound, state.machineNames[bound]);
+    }
     for (const machineId of connected) {
+      /*
+        The loopback member is exempt from eviction while the relay is down.
+
+        This loop reads the roster's `online`, and the roster is exactly what cannot be trusted during
+        an outage: a seeded row may say `false` (recorded as the relay went away) or the machine may
+        not be in the roster at all (a first boot with no snapshot). Either way `machine?.online` is
+        falsy and this loop would drop the one connection that is actually working - immediately after
+        the loop above dialled it, on the same pass.
+      */
+      if (offline && machineId === bound) continue;
       const machine = state.machines.get(machineId);
       if (machine?.online) continue;
       pendingFanoutAdds.delete(machineId);
@@ -2044,6 +2372,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // loop above cannot reach it, because it never made it into the pool. Without this its dial
     // failure outlives it and the row keeps reporting a dial nobody is attempting any more.
     for (const failure of transport.machineDialFailures()) {
+      // Same exemption as above: while offline the roster cannot say whether this box is reachable,
+      // and this one is - a failed loopback dial is retried by the pool's own backoff, not forgotten.
+      if (offline && failure.machineId === bound) continue;
       if (state.machines.get(failure.machineId)?.online) continue;
       pendingFanoutAdds.delete(failure.machineId);
       forgetMachine(transport, failure.machineId);
@@ -2246,6 +2577,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function scheduleOrgRetry(serverId: string, error: unknown): void {
     if (disposed || !orgRetryEnabled) return;
+    // A revoked device or a suspended account (#203 §F) is final: asking again cannot change the
+    // answer, and "The workspace list could not be loaded" would sit beside the notice that says
+    // what actually happened, which the machine-list registry raises for the same server.
+    if (error instanceof RelayCredentialRefusedError) {
+      // And a retry an earlier outage armed goes too, or it would sign in again regardless.
+      cancelOrgRetry(serverId);
+      return;
+    }
     // A failure that landed after a switch elsewhere is nobody's problem any more: the sidebar it
     // would have filled is not on screen, and switching back reconnects and asks again. Arming for
     // it here would hand the current server's counter to a context nobody is looking at.
@@ -2698,13 +3037,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     machineId: string,
     what: string,
     command: (requestId: string) => ClientCommandMsg,
+    /**
+     * Longer than `fsTimeoutMs` for the one `machine.providers.*` command whose work is a **vendor
+     * turn** rather than a file read — see {@link ControllerOptions.providerProbeTimeoutMs}. Every
+     * other caller here wants the shared deadline and says so by omitting this, exactly as
+     * {@link askModels}' callers do.
+     */
+    timeoutMs: number = fsTimeoutMs,
   ): Promise<MachineProvidersSnapshot> {
     return new Promise<MachineProvidersSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingProviders.delete(requestId);
         reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
+      }, timeoutMs);
       pendingProviders.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
       if (!engine.send(command(requestId))) {
         pendingProviders.delete(requestId);
@@ -2748,7 +3094,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
-    // existing user keeps the plugins they had enabled, and a fresh install records an empty answer.
+    // existing user keeps the plugins they had enabled, and a fresh install records the defaults
+    // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
     // Nothing after that first answer re-seeds (spec §3).
     store.getState().seedInstalledPlugins(snapshot.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     mirrorMachinePlugins(machineId, snapshot.plugins);
@@ -3045,6 +3392,133 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * whole of the cost in the steady state: one `Map` lookup per online machine, no allocation, and
    * no command.
    */
+  /**
+   * Whether what the active context holds is **the relay's own answer**, and so worth recording.
+   *
+   * Three conditions, and the third is the one that is easy to miss. Reachability being `online` is
+   * not enough on its own: between the relay answering and its roster landing, the store still holds
+   * whatever the *cache* put there, and saving that back would stamp a week-old roster with a fresh
+   * `takenAt` — the bar would then report it as seconds old, which is a confident wrong answer and
+   * exactly what the marking path already refuses to do. `snapshotTakenAt` is the marker: `setMachines`
+   * clears it when a live roster lands, so its absence means everything held came from the relay.
+   * Raised by an independent review.
+   */
+  function worthSaving(state: SessionState): boolean {
+    const context = state.contexts.get(state.active.contextId);
+    return context?.kind === "relay"
+      && context.relayReachability === "online"
+      && context.machines.size > 0
+      && context.snapshotTakenAt === undefined;
+  }
+
+  /**
+   * Record the active relay context to disk, debounced, so an outage has something to show.
+   *
+   * **Never while offline**, which is the load-bearing half. The store then holds the *cache's own*
+   * contents - that is what seeding did - so writing it back would stamp a fresh `takenAt` on data
+   * from the last time the relay answered, and the bar would report a week-old roster as seconds old.
+   *
+   * Leading-edge debounce with no re-arm: this runs from the same store subscription as the plugin
+   * reconciler, which means once per transcript line, and re-arming on each would push the write out
+   * indefinitely while an agent was talking - the case where there is most worth saving.
+   */
+  function scheduleSnapshotWrite(): void {
+    if (disposed || snapshots === undefined || snapshotTimer !== undefined) return;
+    if (!worthSaving(store.getState())) return;
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = undefined;
+      const now = store.getState();
+      const ctx = now.contexts.get(now.active.contextId);
+      // Re-read rather than closed over: the window has moved on by a couple of seconds, and the
+      // context may have switched or the relay gone away inside it.
+      if (ctx === undefined || !worthSaving(now)) return;
+      const sessions: Record<string, SessionSummary[]> = {};
+      for (const session of ctx.sessions.values()) {
+        (sessions[session.machineId] ??= []).push(session);
+      }
+      const projects: Record<string, ProjectInfo[]> = {};
+      for (const project of ctx.projects.values()) {
+        (projects[project.machineId] ??= []).push(project);
+      }
+      const serverId = ctx.contextId;
+      void snapshots.save(serverId, {
+        version: SNAPSHOT_VERSION,
+        takenAt: Date.now(),
+        machines: [...ctx.machines.values()],
+        sessions,
+        projects,
+        org: ctx.org,
+      });
+      /*
+        Bound the transcript family to the sessions the roster still names, **most recent first**.
+
+        Sorted rather than taken in Map order, which is insertion order: the roster arrives in
+        whatever order the relay listed it, so slicing that would keep an arbitrary fifty and could
+        prune the conversation the reader had open a minute ago. `startedAt` is the sort key because
+        it is the one timestamp every summary carries — `lastActivityAt` would be better and is not
+        available for a session this window never attached to, which is most of them.
+
+        Not awaited by the save and deliberately after it: an unpruned document costs disk, not
+        correctness, so this must never be the thing that delays or fails a snapshot write.
+      */
+      const keep = [...ctx.sessions.values()]
+        // `startedAtMs`, not `Date.parse`: a cached summary may carry a malformed date, and a `NaN`
+        // makes the comparator inconsistent rather than merely wrong. See its own note.
+        .sort((a, b) => startedAtMs(b) - startedAtMs(a))
+        .slice(0, SNAPSHOT_MAX_SESSIONS)
+        .map((session) => [session.machineId, session.sessionId] as const);
+      void snapshots.prune(serverId, keep);
+    }, SNAPSHOT_WRITE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Keep a copy of one conversation, so an outage can still show it.
+   *
+   * Debounced per session and **not** re-armed, for `scheduleSnapshotWrite`'s reason: this is called
+   * as events arrive, and re-arming on each would mean a busy agent's conversation was never written
+   * at all. Skipped while the relay is unreachable, because the events held then may themselves have
+   * come out of this cache.
+   */
+  function scheduleTranscriptWrite(sessionId: string): void {
+    if (disposed || snapshots === undefined || transcriptTimers.has(sessionId)) return;
+    const state = store.getState();
+    const context = state.contexts.get(state.active.contextId);
+    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
+    transcriptTimers.set(sessionId, setTimeout(() => {
+      transcriptTimers.delete(sessionId);
+      const now = store.getState();
+      const ctx = now.contexts.get(now.active.contextId);
+      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online") return;
+      const events = ctx.transcripts.get(sessionId);
+      const machineId = ctx.sessions.get(sessionId)?.machineId;
+      if (events === undefined || events.length === 0 || machineId === undefined) return;
+      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, { takenAt: Date.now(), events });
+    }, TRANSCRIPT_WRITE_DEBOUNCE_MS));
+  }
+
+  /**
+   * Put a cached conversation in the pane when there is no live connection to attach to.
+   *
+   * Only when the pane would otherwise be **empty**: a session this window has already been watching
+   * holds the real thing, and overwriting it with an older copy would lose the end of the
+   * conversation on a re-open. Checked here and again inside `seedTranscript`, because this check
+   * happens before an await and a live attach can land inside it.
+   */
+  function seedCachedTranscript(sessionId: string): void {
+    if (snapshots === undefined) return;
+    const state = store.getState();
+    if (!selectRelayOffline(state)) return;
+    if ((state.transcripts.get(sessionId)?.length ?? 0) > 0) return;
+    const context = state.contexts.get(state.active.contextId);
+    const machineId = context?.sessions.get(sessionId)?.machineId;
+    if (context === undefined || machineId === undefined) return;
+    const serverId = context.contextId;
+    void snapshots.loadTranscript(serverId, machineId, sessionId).then((held) => {
+      if (held === undefined) return;
+      store.getState().seedTranscript(serverId, sessionId, held.events);
+    });
+  }
+
   function reconcileMachinePlugins(): void {
     if (disposed || suppressPluginReconcile) return;
     const state = store.getState();
@@ -3090,7 +3564,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the only thing that may stop it - a disconnect must *keep* watching, since the row going offline
    * is what forgets a machine's roster.
    */
-  const unsubscribePlugins = store.subscribe(() => reconcileMachinePlugins());
+  const unsubscribePlugins = store.subscribe(() => {
+    reconcileMachinePlugins();
+    scheduleSnapshotWrite();
+  });
   /*
     And once for the state that is already there, which no subscription will ever announce. A
     controller built over a store that was seeded first - a scenario, a restored context, a second
@@ -3216,6 +3693,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingSessionEvents = [];
     pendingSessionContext = undefined;
     store.getState().applySessionEvents(batch, contextId);
+    /*
+      And keep a copy of every conversation this batch touched.
+
+      Here rather than per frame, because this is the one funnel every buffered event passes through
+      and it already knows which sessions changed. `scheduleTranscriptWrite` is itself debounced and
+      declines while offline, so a replay burst costs one `Set` per flush and no disk at all.
+    */
+    if (snapshots !== undefined) {
+      const touched = new Set<string>();
+      for (const event of batch) {
+        if (event.type === "session.event") touched.add(event.sessionId);
+      }
+      for (const sessionId of touched) scheduleTranscriptWrite(sessionId);
+    }
   }
 
   /**
@@ -3928,6 +4419,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     cancelReconnect();
   }
 
+  /**
+   * The last loopback token read, per URL.
+   *
+   * A cache, not a value carried in a closure, and that is what makes a `client.hello` (#746)
+   * correct for a connection the controller did not open: a transport may open another socket of
+   * its own accord (an automatic re-establish, a pool member's retry), and the hello supplier then
+   * runs *later* than the dial that read the token. Reading the newest entry at that moment means
+   * such a socket carries the token of the daemon that is answering now; the entry is refreshed on
+   * every dial the controller does make, and a new token always accompanies a new handshake the
+   * controller itself initiates.
+   *
+   * It is also what lets the fan-out pool's `clientFactory` - which is synchronous, so it cannot
+   * await anything - hand its loopback client a token at all.
+   */
+  const loopbackTokens = new Map<string, string | undefined>();
+
+  async function readLoopbackToken(url: string): Promise<string | undefined> {
+    if (!loopbackToken) return undefined;
+    const token = await resolveLoopbackToken(loopbackToken, url);
+    loopbackTokens.set(url, token);
+    return token;
+  }
+
+  /** The `client.hello` for a direct dial of `url`, with whatever token is current for it. */
+  function loopbackHello(url: string, identity: { userId: string; name: string }) {
+    return () => localHello(identity, loopbackTokens.get(url));
+  }
+
   async function connectLocal(): Promise<void> {
     const isCurrent = beginConnectAttempt();
     const { daemonUrl, userId, name, setConnection } = store.getState();
@@ -3941,8 +4460,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * microtask ahead of this line. The UI renders before the socket exists, so a command sent
        * during those milliseconds would arrive on a connection with no identity - which the daemon's
        * authorizers refuse outright and permanently, blaming the caller for not having said hello.
+       *
+       * The token is read *before* the dial and captured here, so the hello the supplier builds is
+       * the one the daemon is handed - and read every time rather than cached, because the daemon
+       * mints a fresh one per boot (#746).
        */
-      await engine.connect(daemonUrl, { handshake: () => ({ type: "client.hello", userId, name }) });
+      if (loopbackToken) {
+        await readLoopbackToken(daemonUrl);
+        if (!isCurrent()) return;
+      }
+      // The supplier reads the cache at each socket open rather than closing over this one value,
+      // so a socket the transport re-establishes later still carries the token daemon.lock holds.
+      await engine.connect(daemonUrl, { handshake: loopbackHello(daemonUrl, { userId, name }) });
       if (!isCurrent()) return;
       connectSucceeded(connectLocal);
       setConnection("connected");
@@ -3997,6 +4526,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
         ...keyAccess,
+        ...machineKeyPinning(server.relayUrl),
+        ...relayLog,
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
@@ -4037,6 +4568,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       */
       void refreshOrgTree();
       disposeFanoutReconciler();
+      // Only consulted if the relay drops and this machine's own daemon is dialled directly; read
+      // now so the first such dial has it. Skipped outright where there is no host to ask (a
+      // browser tab), so that path does not gain even a microtask of delay before the pool.
+      if (loopbackToken) {
+        await readLoopbackToken(store.getState().daemonUrl);
+        if (!isCurrent()) return;
+      }
       const pool = new MultiMachineTransport({
         relayUrl: server.relayUrl,
         identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
@@ -4044,7 +4582,42 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        /*
+          **The one machine reachable without the relay, while the relay cannot be reached.**
+
+          Read at dial time rather than decided when the pool is built, because the answer moves: the
+          same machine id must go back onto a `RelayTransportClient` the moment the relay returns, and
+          a captured decision would pin it to loopback for the life of the pool. `undefined` for every
+          other machine takes the pool's own relay client.
+
+          The hello rides the dial (`handshake`) for the reason `connectLocal` gives: a broadcast
+          issued while this socket is still CONNECTING is buffered and flushed inside the socket's own
+          `open` listener, a microtask ahead of the pool's `client.hello` - so it would reach the
+          daemon on a connection with no identity, which its authorizers refuse outright. The pool
+          then sends its own hello too; a repeated hello carrying the same identity is a no-op by
+          design (`crates/cadre-daemon/src/manager.rs` - "a hello arrives on every connect").
+        */
+        clientFactory: (machineId) => {
+          const current = store.getState();
+          if (machineId !== selectLoopbackMachineId(current)) return undefined;
+          const url = current.daemonUrl;
+          /*
+            The factory is synchronous - the pool builds a client per machine on demand - so the
+            token (#746) cannot be awaited here. This kicks off a fresh read for the next socket and
+            hands the client a supplier that consults the cache when the socket *opens*, which is
+            when the transport calls it: by then the read has almost always landed, so a daemon that
+            restarted since the last dial is handed its own new token rather than the dead one. If
+            it has not landed, this dial is refused and the pool's own retry carries it - the same
+            path a relay-offline machine's first dial already takes.
+          */
+          void readLoopbackToken(url);
+          return new TransportClient(url, {
+            handshake: loopbackHello(url, { userId: server.userId, name: server.displayName }),
+          });
+        },
         ...keyAccess,
+        ...machineKeyPinning(server.relayUrl),
+        ...relayLog,
       });
       fanoutTransport = pool;
       await engine.connectWith(pool);
@@ -4265,7 +4838,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // hand back whichever of your identities on that server happened to be stored first, and two
     // identities on one relay would take turns being each other.
     const server = store.getState().servers.find((candidate) => candidate.serverId === scope.contextId);
-    if (server) store.getState().ensureContextForServer(server);
+    if (server) {
+      store.getState().ensureContextForServer(server);
+      /*
+        **The cache is read beside the dial, not before it.**
+
+        `void`, so the sidebar is not waiting on a disk read: `seedRelaySnapshot` declines to apply
+        into a context that already has a live roster, so the two race safely in either order and a
+        live answer always wins. Awaiting it here would put a file read in front of every workspace
+        switch for the benefit of the one case where the relay is down.
+      */
+      const serverId = server.serverId;
+      void snapshots?.load(serverId).then((held) => {
+        if (held !== undefined) store.getState().seedRelaySnapshot(serverId, held);
+      });
+    }
     await connectActive();
   }
 
@@ -4284,6 +4871,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await refreshMachineAccess(server);
     },
     disconnect: disconnectEngine,
+    async forgetRelayCache(serverId) {
+      await snapshots?.clear(serverId);
+    },
     switchContext,
     async disconnectContext(contextId) {
       if (store.getState().active.contextId === contextId) {
@@ -4362,6 +4952,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setLoop: loopSet,
     attach(sessionId) {
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
+      /*
+        A cached conversation is the only thing that can fill this pane while the relay is down: the
+        attach below has no transport to reach that machine on, so no transcript will ever arrive.
+        Declines unless the pane is empty and the relay really is unreachable.
+      */
+      seedCachedTranscript(sessionId);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
       // only on the next connect, and by then the store may already hold part of the transcript.
       if (!engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
@@ -4468,6 +5064,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
         // next thing the user does about that is press it again — or give up and kill the session.
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    refreshMcp(sessionId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.mcp.refresh", sessionId, userId },
+        // A refresh that never left has to say so. The roster is unchanged either way, so silence
+        // is indistinguishable from a vendor that answered with the same list — which is exactly
+        // the ambiguity the control exists to remove.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.mcpRefresh") }) },
+      );
+    },
+    restartAgent(sessionId) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          // Nothing but the restart: every other field of a target describes a difference, and this
+          // asks for the binding it already has, started again.
+          to: { restart: true },
+          acceptTier: "T1",
+          // See the interface: a rebind requires idle, and interrupting a turn is a second
+          // destructive act with its own consent. The daemon's refusal reaches the transcript.
+          interrupt: false,
+        },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },
       );
     },
     setPermissionMode(sessionId, mode) {
@@ -4622,15 +5244,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     writeFile(machineId, path, bytes, opts = {}) {
       return fsClient.writeFile(machineId, path, bytes, opts);
     },
-    addDaemonProject(machineId, path) {
+    addDaemonProject(machineId, path, parentProjectId) {
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
-        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer, machineId });
+        pendingAdd.set(requestId, {
+          resolve: (project) => resolve({
+            projectId: project.projectId,
+            path: project.path,
+            // The daemon's answer about filing, so a caller can tell a daemon that filed the folder
+            // from one too old to know the field and registered it as a project of its own (#914).
+            ...(project.parentProjectId === undefined ? {} : { parentProjectId: project.parentProjectId }),
+          }),
+          reject,
+          timer,
+          machineId,
+        });
         // Checked, exactly as `askModels` checks it. A frame that never left cannot be answered, so
         // waiting out {@link fsTimeoutMs} to say so leaves the caller with ten seconds of nothing --
         // which is indistinguishable from "selecting a folder did nothing at all".
-        if (!engine.send({ type: "project.add", machineId, path, requestId })) {
+        // Spread, never `parentProjectId: undefined`: an explicit `undefined` serialises as `null`,
+        // which the daemon's `.optional()` refuses.
+        const filing = parentProjectId === undefined ? {} : { parentProjectId };
+        if (!engine.send({ type: "project.add", machineId, path, requestId, ...filing })) {
           pendingAdd.delete(requestId);
           clearTimeout(timer);
           reject(new Error(`project.add was not sent: no connection to this machine (${path})`));
@@ -4680,10 +5316,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         modelRefreshTimeoutMs,
       );
     },
-    writeMachineModels(machineId, vendor, ids, expectedVersion, defaultModel) {
-      // `[...ids]`, because the command is validated as a mutable array and the caller's list is
-      // `readonly` by signature -- and because a caller must not be able to change what was sent
-      // after the frame is queued.
+    writeMachineModels(machineId, vendor, models, expectedVersion, defaultModel) {
+      // Copied rather than passed through, because the command is validated as a mutable array and
+      // the caller's list is `readonly` by signature -- and because a caller must not be able to
+      // change what was sent after the frame is queued.
       return askModels(
         machineId,
         `machine.models.write ${machineId}`,
@@ -4691,7 +5327,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           type: "machine.models.write",
           machineId,
           vendor,
-          ids: [...ids],
+          /*
+            **Both fields, always, and they are the same list.**
+
+            `ids` is what a daemon older than the `models` field reads, and it is still required by
+            the command — so sending only `models` would be a write that such a daemon parses as
+            "remove every custom model". Deriving it here rather than asking the caller for two
+            lists is what stops the two ever disagreeing; see `MachineModelsWriteCmd.models`.
+          */
+          ids: models.map((model) => model.id),
+          models: models.map((model) => ({
+            id: model.id,
+            // Spread for the reason `expectedVersion` is below: the field is `.optional()`, and a
+            // transport that serialises `undefined` as `null` would fail the daemon's parse rather
+            // than mean "no name".
+            ...(model.name === undefined ? {} : { name: model.name }),
+          })),
           // Spread rather than always-present: the field is `.optional()` on the command, and
           // sending `expectedVersion: undefined` through a transport that serialises `undefined` as
           // `null` would fail the daemon's parse rather than mean "no token".
@@ -4712,6 +5363,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         requestId,
       }));
     },
+    probeMachineProviders(machineId, options) {
+      return askProviders(
+        machineId,
+        `machine.providers.probe ${machineId}`,
+        (requestId) => ({
+          type: "machine.providers.probe",
+          machineId,
+          // Spread rather than always-present, for the reason every other optional field here is:
+          // absent is a *meaning* on this command ("every vendor the machine can launch"), so a
+          // transport that serialises `undefined` as `null` would fail the daemon's parse rather
+          // than express it. Copied for the reason `writeMachineProviders` copies its profiles.
+          ...(options?.vendors === undefined ? {} : { vendors: [...options.vendors] }),
+          ...(options?.force === undefined ? {} : { force: options.force }),
+          requestId,
+        }),
+        providerProbeTimeoutMs,
+      );
+    },
     writeMachineProviders(machineId, vendor, config, expectedVersion) {
       return askProviders(machineId, `machine.providers.write ${machineId}`, (requestId) => ({
         type: "machine.providers.write",
@@ -4728,6 +5397,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // **Including the nested `models`**, which a spread does not reach — an independent review
         // caught the shallow version promising a stability it did not have.
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
+        requestId,
+      }));
+    },
+    writeMachineProviderExecutable(machineId, vendor, choice, expectedVersion) {
+      return askProviders(machineId, `machine.providers.executable.write ${machineId}`, (requestId) => ({
+        type: "machine.providers.executable.write",
+        machineId,
+        vendor,
+        method: choice.method,
+        // Spread for the reason every optional field on these commands is: absent means "keep the
+        // stored path", and a transport that serialised `undefined` as `null` would fail the parse.
+        ...(choice.path === undefined ? {} : { path: choice.path }),
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
         requestId,
       }));
     },
@@ -5064,6 +5746,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.clear();
       pendingPtyResume.clear();
       disposeFanoutReconciler();
+      // The cache writers are the last timers left. Cleared rather than left to fire: they read the
+      // store on the way out, and a write scheduled by a controller nobody is using would record
+      // whatever context the *next* one happens to have made active.
+      if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
+      snapshotTimer = undefined;
+      for (const timer of transcriptTimers.values()) clearTimeout(timer);
+      transcriptTimers.clear();
       ownedFsClient?.dispose();
       ownedSearchClient?.dispose();
     },

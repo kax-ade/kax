@@ -61,7 +61,7 @@ describe("SessionModeBadge", () => {
     expect(badge.textContent).toBe("Chat");
     expect(badge.getAttribute("aria-expanded")).toBe("false");
     // The paragraph the user asked to stop seeing: not on screen until the badge is opened.
-    expect(document.body.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(document.body.textContent).not.toMatch(/not available in this release/i);
     // ...and not smuggled onto a tooltip either, which would be a paragraph reachable by pointer
     // and by nothing else.
     expect(badge.getAttribute("title")).toBeNull();
@@ -76,11 +76,11 @@ describe("SessionModeBadge", () => {
     expect(panel.textContent).toMatch(/Chat/);
     // The description: what a chat binding is, from the copy the spawn dialog already uses.
     expect(panel.textContent).toMatch(/no terminal/i);
-    // ...and the whole of the gate paragraph, all four clauses.
-    expect(panel.textContent).toMatch(/gated off for the CADRE Preview/i);
-    expect(panel.textContent).toMatch(/chat binding/i);
-    expect(panel.textContent).toMatch(/retained rather than removed/i);
-    expect(panel.textContent).toMatch(/no other machine running this build will differ/i);
+    // ...and the whole of the gate paragraph, both sentences.
+    expect(panel.textContent).toContain(
+      "Terminal (pty) bindings are not available in this release, so this conversation runs as a chat "
+      + "binding. This is the same on every machine running this build.",
+    );
   });
 
   /**
@@ -99,6 +99,9 @@ describe("SessionModeBadge", () => {
 
     const panel = open();
     expect(badge.getAttribute("aria-controls")).toBe(panel.id);
+    // The panel scrolls when its explanation is long and nothing inside it takes focus, so focus goes
+    // into it on open - rather than to a tab stop at the end of the document, where it is portaled.
+    expect(document.activeElement).toBe(panel);
   });
 
   it("closes again on Escape, and hands focus back to the badge", () => {
@@ -129,7 +132,7 @@ describe("SessionModeBadge", () => {
     expect(panel.textContent).toMatch(/This machine cannot run Claude at all/i);
     // The daemon's own words, verbatim: it names the executable it looked for and the two fixes.
     expect(panel.textContent).toContain(said);
-    expect(panel.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(panel.textContent).not.toMatch(/not available in this release/i);
     expect(panel.textContent).not.toMatch(/node-pty/);
   });
 
@@ -142,7 +145,7 @@ describe("SessionModeBadge", () => {
 
     expect(panel.textContent).toMatch(/This machine can run Claude, but not in a terminal/i);
     expect(panel.textContent).toMatch(/node-pty/);
-    expect(panel.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(panel.textContent).not.toMatch(/not available in this release/i);
   });
 
   /**
@@ -160,7 +163,7 @@ describe("SessionModeBadge", () => {
     const panel = open();
     expect(panel.textContent).toMatch(/switching between them costs nothing/i);
     expect(panel.textContent).toMatch(/only when a whole block finishes/i);
-    expect(panel.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(panel.textContent).not.toMatch(/not available in this release/i);
   });
 
   /**
@@ -175,7 +178,7 @@ describe("SessionModeBadge", () => {
     const panel = open();
 
     expect(panel.textContent).toMatch(/no terminal/i);
-    expect(panel.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(panel.textContent).not.toMatch(/not available in this release/i);
     expect(within(panel).queryByText(/Why this one/i)).toBeNull();
   });
 });

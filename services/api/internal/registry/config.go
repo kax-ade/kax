@@ -23,9 +23,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
 )
 
 // Configuration for `cmd/cadre-registry`, resolved from the environment once at startup.

@@ -16,6 +16,7 @@
 //! owned [`EventStream`] that is moved into exactly one pump task. Nothing observable changes; what
 //! it buys is that "who drains the events" is answered by the type rather than by convention.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -74,7 +75,11 @@ pub struct NormalizedEvent {
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data, occurred_at: None }
+        Self {
+            kind,
+            data,
+            occurred_at: None,
+        }
     }
 
     /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
@@ -193,6 +198,27 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
+    ///
+    /// **Defaults to a refusal**, which is also the capability advertisement — the same shape
+    /// [`AgentSession::answer_question`] takes, and the same reason. Claude reports its roster once
+    /// on the `init` frame and has no control request that would ask for another, so it inherits
+    /// this and [`crate::ops`] reports the refusal. Re-emitting the roster already held would be
+    /// the alternative, and it would be a success that says a stale answer is a fresh one.
+    ///
+    /// A **re-query, not a reconnect**: it reports where the servers stand, and a server that
+    /// failed at startup fails again. What relaunches one is a restart (`RebindTarget.restart`).
+    ///
+    /// The answer leaves by the session's event stream rather than through this return value, so a
+    /// roster somebody asked for looks exactly like one a server coming up produced.
+    async fn refresh_mcp(&self) -> Result<(), AgentError> {
+        Err(AgentError(
+            "this agent reports its MCP servers once and cannot be asked again; restart it to \
+             reconnect them"
+                .into(),
+        ))
+    }
+
     async fn stop(&self) -> Result<(), AgentError>;
 
     /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,
@@ -269,11 +295,17 @@ pub trait AgentSession: Send + Sync {
     /// `ask` and `bypass` are answered in `state.rs` and never reach an agent. See
     /// `cadre_adapter::AgentSession::set_permission_mode`, which this seam mirrors.
     async fn set_permission_mode(&self, _mode: &str) -> Result<(), AgentError> {
-        Err(AgentError::new("agent cannot change its permission mode in place"))
+        Err(AgentError::new(
+            "agent cannot change its permission mode in place",
+        ))
     }
 
-    /// Stop the turn in flight, leaving the session usable. No-op where the agent cannot.
-    async fn interrupt(&self) {}
+    /// Stop the turn in flight, leaving the session usable. Refuse unsupported interruption.
+    async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
+        Err(AgentError::new(
+            "this session cannot interrupt a running turn",
+        ))
+    }
 
     /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
     /// re-emitting lines a client already saw.
@@ -305,14 +337,18 @@ pub struct PtySubscription {
 
 impl std::fmt::Debug for PtySubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PtySubscription").field("live", &self.inner.is_some()).finish()
+        f.debug_struct("PtySubscription")
+            .field("live", &self.inner.is_some())
+            .finish()
     }
 }
 
 impl PtySubscription {
     #[must_use]
     pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
-        Self { inner: Some(Box::new(cancel)) }
+        Self {
+            inner: Some(Box::new(cancel)),
+        }
     }
 
     /// A subscription to nothing — what a channel with no byte stream hands back.
@@ -360,6 +396,11 @@ pub trait PtyChannel: Send + Sync {
     /// The listener runs on whatever thread the channel reads on — for a real PTY that is a
     /// dedicated OS thread with no async runtime attached, which is why [`crate::pty::PtyBridge`]
     /// captures a runtime handle rather than assuming one is ambient.
+    ///
+    /// **Except the first time.** A real PTY holds what its child wrote before anybody subscribed
+    /// and hands it to the first subscriber from inside this call, on the caller's thread (issue
+    /// #735) — which is how `PtyBridge::new` gets a fast child's first output into its ring. So a
+    /// caller must not hold, across this call, a lock its own listener takes.
     fn on_data(&self, listener: PtyDataListener) -> PtySubscription;
 
     /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
@@ -477,6 +518,19 @@ pub trait AgentAdapter: Send + Sync {
     /// that changed nothing.
     async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
         cadre_protocol::generated::ModelHarvestOutcome::Unsupported
+    }
+
+    /// **Which program this adapter would launch**, resolved — or the reason it cannot be found.
+    ///
+    /// The daemon's half of `cadre_adapter::types::AgentAdapter::executable`, which carries the
+    /// reasoning. `None` for an adapter that launches nothing, which is the same "unknown, not
+    /// unavailable" [`Self::probe`] returns `None` for.
+    ///
+    /// **A path resolution and never a process**, the rule [`Self::models`] keeps: the version
+    /// beside it on the Providers page costs a `--version` call, and that belongs to the one caller
+    /// that chose to pay for it (`cadred::providers::probe_executables`).
+    fn executable(&self) -> Option<Result<String, String>> {
+        None
     }
 
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;

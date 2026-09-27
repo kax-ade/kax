@@ -1,4 +1,4 @@
-import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 
 /**
  * Sessions belonging to one project on one machine. `projectId` is `null` for the trailing group of
@@ -86,6 +86,14 @@ export function registrableFolder(path: string): boolean {
 }
 
 /**
+ * The folder a session is *in*, for grouping: the repository the daemon resolved its cwd to
+ * (`SessionSummary.repoRoot` -- the main checkout, even from a linked worktree), else the cwd itself.
+ */
+export function sessionFolder(session: Pick<SessionSummary, "cwd" | "repoRoot">): string {
+  return session.repoRoot ?? session.cwd;
+}
+
+/**
  * Which project a session sits in, when it does not say.
  *
  * Mirrored sessions — the ones picked up from a human's own `claude` or `codex` run — carry no
@@ -96,14 +104,41 @@ export function registrableFolder(path: string): boolean {
  * Longest match wins, so a session inside a worktree nested under another project's path lands in
  * the innermost one rather than whichever happened to be listed first.
  */
-export function projectIdForCwd(cwd: string, projects: ProjectInfo[]): string | undefined {
+export function projectIdForCwd(
+  cwd: string,
+  projects: ProjectInfo[],
+  /**
+   * The daemon's worktree listing, keyed by project id — **what makes a sibling checkout resolve.**
+   *
+   * The prefix rule below is right and is not being relaxed: `/work/cadre-sidebar` genuinely is not
+   * *inside* `/work/cadre`, and treating it as though it were would also swallow `/work/cadre-fix`
+   * belonging to somebody else. What it misses is that the two are the same project for a reason
+   * the path cannot express — one was cut from the other — and the daemon already says so. So the
+   * worktree's own path is added as a root of its project rather than the prefix test being
+   * loosened.
+   *
+   * Optional and empty by default, which is every caller that predates it: with no listing this
+   * behaves exactly as it did, and a project simply keeps only its own directory.
+   */
+  worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
+): string | undefined {
   const path = normalizePath(cwd);
   let best: { id: string; length: number } | undefined;
-  for (const project of projects) {
-    const root = normalizePath(project.path);
+  const consider = (root: string, id: string): void => {
     // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
-    if (path !== root && !path.startsWith(`${root}/`)) continue;
-    if (!best || root.length > best.length) best = { id: project.projectId, length: root.length };
+    if (!root || (path !== root && !path.startsWith(`${root}/`))) return;
+    if (!best || root.length > best.length) best = { id, length: root.length };
+  };
+  for (const project of projects) {
+    consider(normalizePath(project.path), project.projectId);
+    /*
+      Only this machine's projects, which is what `projects` already is. A worktree listing is
+      per project id, and ids are minted per machine, so walking the whole map would let another
+      machine's project claim a path on this one.
+    */
+    for (const worktree of worktrees.get(project.projectId) ?? []) {
+      consider(normalizePath(worktree.path), project.projectId);
+    }
   }
   return best?.id;
 }
@@ -116,7 +151,12 @@ export function projectIdForCwd(cwd: string, projects: ProjectInfo[]): string | 
  * which is the normal case now, that means *every* session in one flat list. The project is the
  * axis a person actually navigates by.
  */
-function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): ProjectGroup[] {
+function byProject(
+  sessions: SessionSummary[],
+  projects: ProjectInfo[],
+  worktrees: ReadonlyMap<string, WorktreeInfo[]>,
+  byRepository: boolean,
+): ProjectGroup[] {
   if (sessions.length === 0) return [];
 
   const named = new Map<string, ProjectGroup>();
@@ -143,8 +183,35 @@ function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): Project
   const byDirectory = new Map<string, ProjectGroup>();
 
   for (const session of sessions) {
+    // Session snapshots can arrive before project.list. Keep their declared ownership so
+    // shared-workspace checkouts can still match them while the roster is loading.
+    if (session.projectId !== undefined && !named.has(session.projectId)) {
+      named.set(session.projectId, {
+        key: session.projectId,
+        projectId: session.projectId,
+        name: folderName(session.cwd) || NO_PROJECT,
+        sessions: [],
+      });
+    }
     const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
-    const existing = declared ?? named.get(projectIdForCwd(session.cwd, projects) ?? "");
+    /*
+      **The repository the daemon says the cwd belongs to comes first** (#914), in the local
+      workspace. A linked worktree outside the repository directory is not *inside* any project's
+      path, the worktree listing that would otherwise place it is only there once somebody asked for
+      it, and one inside some *other* project's directory would be claimed by that project's prefix.
+      `repoRoot` is git's own answer to all three.
+    */
+    const repository = byRepository ? session.repoRoot : undefined;
+    const byCwd = projectIdForCwd(session.cwd, projects, worktrees);
+    /*
+      A cwd match whose project does not hold the repository is a directory the worktree happens to
+      sit in, not the project it belongs to: the repository's own (inferred) folder is the answer.
+    */
+    const cwdHoldsRepository = repository === undefined || byCwd === undefined
+      || projectIdForCwd(repository, projects.filter((project) => project.projectId === byCwd), worktrees) !== undefined;
+    const existing = declared
+      ?? (repository === undefined ? undefined : named.get(projectIdForCwd(repository, projects, worktrees) ?? ""))
+      ?? (cwdHoldsRepository ? named.get(byCwd ?? "") : undefined);
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.
@@ -153,10 +220,20 @@ function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): Project
       continue;
     }
 
-    const directory = normalizePath(session.cwd);
+    /*
+      **The repository, not the directory**, when the daemon could name one (#914). Keyed on the raw
+      cwd, every linked worktree -- `<repo>/.claude/worktrees/x`, or a `git worktree add` anywhere
+      else -- and every subdirectory somebody ran a session in became a folder of its own, splitting
+      one repository into as many "projects" as it had checkouts.
+    */
+    // Local only: a shared workspace's checkouts are matched by the directory they name, and a
+    // checkout *of a worktree* would stop matching anything once its sessions were keyed on the
+    // repository instead.
+    const folder = byRepository ? sessionFolder(session) : session.cwd;
+    const directory = normalizePath(folder);
     let group = byDirectory.get(directory);
     if (!group) {
-      group = { key: `cwd:${directory}`, projectId: null, name: folderName(session.cwd) || NO_PROJECT, sessions: [] };
+      group = { key: `cwd:${directory}`, projectId: null, name: folderName(folder) || NO_PROJECT, sessions: [] };
       byDirectory.set(directory, group);
       unregistered.push(group);
     }
@@ -170,6 +247,14 @@ export function groupSessionsByMachine(
   machines: MachineInfo[],
   sessions: SessionSummary[],
   projects: ProjectInfo[] = [],
+  /** Passed through to {@link projectIdForCwd}; empty by default, which is the old behaviour. */
+  worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
+  /**
+   * Group sessions by the repository the daemon resolved (`SessionSummary.repoRoot`) rather than
+   * the raw cwd -- the local workspace's rule (#914). Off by default and in a shared workspace, where
+   * an org checkout names the directory it covers and must keep matching it.
+   */
+  byRepository = false,
 ): MachineGroup[] {
   const knownSessions = new Map(machines.map((machine) => [machine.machineId, [] as SessionSummary[]]));
   const unknownSessions = new Map<string, SessionSummary[]>();
@@ -224,7 +309,7 @@ export function groupSessionsByMachine(
 
   const withProjects: MachineGroup[] = orderedGroups.map((group) => ({
     ...group,
-    projects: byProject(group.sessions, forMachine(group.machine.machineId)),
+    projects: byProject(group.sessions, forMachine(group.machine.machineId), worktrees, byRepository),
   }));
 
   for (const [machineId, machineSessions] of unknownSessions) {
@@ -242,7 +327,7 @@ export function groupSessionsByMachine(
       machine: { machineId, name: machineId, online: false, capabilities: [], lastSeenAt: "" },
       known: false,
       sessions: machineSessions,
-      projects: byProject(machineSessions, forMachine(machineId)),
+      projects: byProject(machineSessions, forMachine(machineId), worktrees, byRepository),
     });
   }
 

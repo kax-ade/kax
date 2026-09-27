@@ -2,38 +2,29 @@ name: Bug
 description: Something behaves incorrectly
 labels: ["bug"]
 body:
-  - type: dropdown
-    id: component
+  - type: markdown
     attributes:
-      label: Component
-      description: >-
-        Best guess is fine. Note `crates/cadred` is `cadred` and
-        `packages/client` is `desktop`.
-      options:
-        - protocol
-        - cadred
-        - adapter
-        - transport
-        - crypto
-        - relay
-        - cli
-        - desktop
-        - security
-        - docs
-        - infra
-    validations:
-      required: true
+      value: |
+        Thanks for reporting. The **diagnostics bundle** below is what lets us act on a report,
+        so please include it. The app masks common token shapes and your home-directory paths and
+        shows you the whole bundle, editable, before copying it. Masking is not perfect: read it
+        before you paste, and remove anything you would rather not share. Never paste keys, tokens
+        or recovery phrases.
 
-  - type: dropdown
-    id: vendor
+        CADRE sends no crash reports on its own; a report from you is the only way a failure reaches us.
+
+  - type: textarea
+    id: diagnostics
     attributes:
-      label: Agent vendor
-      description: Adapter and session behaviour often differs per vendor.
-      options:
-        - Not vendor-specific
-        - Claude
-        - Codex
-        - Both
+      label: Diagnostics bundle
+      description: >-
+        In the app, use **Settings → About → Copy diagnostics** (preferred: it includes the
+        daemon log), or the **Copy diagnostics** button on an error screen, and paste the result.
+        If you only use the command line, paste the output of `cadre --version`,
+        `cadre daemon status` and `cadre daemon logs --lines 50` instead (see docs/alpha/onboarding.md,
+        "Sending diagnostics"). That command-line output is **not** masked: read it and remove
+        anything you would rather not share.
+      render: text
     validations:
       required: true
 
@@ -62,17 +53,36 @@ body:
       required: true
 
   - type: textarea
-    id: logs
+    id: crash
     attributes:
-      label: Logs / output
-      description: Paste relevant daemon, relay, or console output. Redact keys and tokens.
-      render: shell
+      label: Crash report
+      description: >-
+        If `cadre` printed a message containing "please report this" (a crash, or an internal
+        error it survived), paste everything it printed. It is **not** masked and names your
+        home directory: read it first. Otherwise leave this empty.
+      render: text
 
   - type: input
-    id: commit
+    id: connection
     attributes:
-      label: Commit
-      description: Output of `git rev-parse --short HEAD`.
+      label: Connection
+      description: >-
+        For lag or a dropped connection: what the transport chip in the app said (Direct, P2P or
+        Relay), and whether anyone else was in the session.
+
+  - type: dropdown
+    id: vendor
+    attributes:
+      label: Agent
+      description: Which coding agent the session was running, if the problem involves one.
+      options:
+        - Not about a session
+        - Claude Code
+        - Codex
+        - Both
+        - Not sure
+    validations:
+      required: true
 
   - type: dropdown
     id: platform
@@ -83,3 +93,5 @@ body:
         - macOS
         - Linux
         - Multiple / unsure
+    validations:
+      required: true

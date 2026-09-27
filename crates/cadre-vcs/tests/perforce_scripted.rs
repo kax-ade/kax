@@ -107,7 +107,10 @@ async fn health_distinguishes_logged_in_expired_and_unreachable() {
         }
     });
     assert_eq!(
-        provider(&logged_in).health(&ws(), None).await.expect("health"),
+        provider(&logged_in)
+            .health(&ws(), None)
+            .await
+            .expect("health"),
         VcsHealth::Ok
     );
 
@@ -119,7 +122,10 @@ async fn health_distinguishes_logged_in_expired_and_unreachable() {
         }
     });
     assert_eq!(
-        provider(&expired).health(&ws(), None).await.expect("health"),
+        provider(&expired)
+            .health(&ws(), None)
+            .await
+            .expect("health"),
         VcsHealth::Unauthenticated
     );
 
@@ -187,7 +193,10 @@ async fn status_reports_dirty_with_an_open_file_count() {
             OK("")
         }
     });
-    let status = provider(&runner).status(&ws(), None, None).await.expect("status");
+    let status = provider(&runner)
+        .status(&ws(), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Dirty);
     assert_eq!(status.changed_files, 1);
 }
@@ -205,7 +214,10 @@ async fn an_up_to_date_workspace_reports_behind_one() {
             OK("")
         }
     });
-    let status = provider(&runner).status(&ws(), None, None).await.expect("status");
+    let status = provider(&runner)
+        .status(&ws(), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Clean);
     assert_eq!(
         status.behind,
@@ -235,7 +247,10 @@ async fn a_file_opened_in_a_numbered_changelist_counts_towards_status() {
     });
     let provider = provider(&runner);
     let status = provider.status(&ws(), None, None).await.expect("status");
-    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+    let files = provider
+        .file_statuses(&ws(), None)
+        .await
+        .expect("fileStatuses");
 
     assert_eq!(status.state, WorktreeState::Dirty);
     assert_eq!(status.changed_files, 1);
@@ -267,10 +282,13 @@ async fn an_edit_made_without_p4_edit_makes_the_workspace_dirty() {
         ["-ztag", "status"] => OK("... clientFile /ws/a.txt\n... action edit\n"),
         _ => OK(""),
     });
-    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
-        .client_root("/ws");
+    let provider =
+        PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>).client_root("/ws");
     let status = provider.status(&ws(), None, None).await.expect("status");
-    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+    let files = provider
+        .file_statuses(&ws(), None)
+        .await
+        .expect("fileStatuses");
 
     assert_eq!(status.state, WorktreeState::Dirty);
     assert_eq!(status.changed_files, 1);
@@ -299,10 +317,13 @@ async fn changed_files_is_the_length_of_the_file_list() {
                                    \n... clientFile /ws/d.txt\n... action add\n"),
         _ => OK(""),
     });
-    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
-        .client_root("/ws");
+    let provider =
+        PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>).client_root("/ws");
     let status = provider.status(&ws(), None, None).await.expect("status");
-    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+    let files = provider
+        .file_statuses(&ws(), None)
+        .await
+        .expect("fileStatuses");
 
     assert_eq!(files.len(), 4);
     assert_eq!(status.changed_files, files.len() as i64);
@@ -329,7 +350,10 @@ async fn changed_files_is_the_length_of_the_file_list() {
 #[tokio::test]
 async fn a_clean_workspace_has_no_summary() {
     let runner = ScriptedP4::new(|_, _| OK(""));
-    let status = provider(&runner).status(&ws(), None, None).await.expect("status");
+    let status = provider(&runner)
+        .status(&ws(), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Clean);
     assert_eq!(status.changed_files, 0);
     assert_eq!(status.summary, None);
@@ -351,13 +375,18 @@ async fn an_unresolved_open_file_reports_conflict_but_is_not_a_conflicted_file_e
         ["-ztag", "opened", ..] => OK("... clientFile /ws/a.txt\n... action edit\n"),
         // Reconcile ignores files that are already open, so it has nothing to say here.
         ["-ztag", "status"] => OK(""),
-        ["-ztag", "resolve", "-n"] => OK("... depotFile //depot/dev/a.txt\n... clientFile /ws/a.txt\n"),
+        ["-ztag", "resolve", "-n"] => {
+            OK("... depotFile //depot/dev/a.txt\n... clientFile /ws/a.txt\n")
+        }
         _ => OK(""),
     });
-    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
-        .client_root("/ws");
+    let provider =
+        PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>).client_root("/ws");
     let status = provider.status(&ws(), None, None).await.expect("status");
-    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+    let files = provider
+        .file_statuses(&ws(), None)
+        .await
+        .expect("fileStatuses");
 
     assert_eq!(status.state, WorktreeState::Conflict);
     assert_eq!(status.changed_files, 1);
@@ -371,7 +400,8 @@ async fn an_unresolved_open_file_reports_conflict_but_is_not_a_conflicted_file_e
 
 #[tokio::test]
 async fn file_statuses_map_p4_actions_to_protocol_statuses() {
-    let opened = "... clientFile /ws/a.txt\n... action edit\n\n... clientFile /ws/b.txt\n... action add\n";
+    let opened =
+        "... clientFile /ws/a.txt\n... action edit\n\n... clientFile /ws/b.txt\n... action add\n";
     let runner = ScriptedP4::new(move |args, _| {
         if args.len() >= 2 && args[0] == "-ztag" && args[1] == "opened" {
             OK(opened)
@@ -438,14 +468,23 @@ async fn add_worktree_creates_a_task_stream_then_a_client_then_syncs() {
     assert_eq!(
         runner.argv(),
         vec![
-            vec!["stream", "-t", "task", "-P", "//depot/dev", "//depot/task/foo"],
+            vec![
+                "stream",
+                "-t",
+                "task",
+                "-P",
+                "//depot/dev",
+                "//depot/task/foo"
+            ],
             vec!["client", "-S", "//depot/task/foo", "-o"],
             vec!["client", "-i"],
             vec!["-c", "cadre-depot-task-foo", "sync"],
         ]
     );
 
-    let spec = runner.input_for(&["client", "-i"]).expect("the spec is piped in");
+    let spec = runner
+        .input_for(&["client", "-i"])
+        .expect("the spec is piped in");
     assert!(spec.contains("Root: /tmp/wt"), "{spec:?}");
     assert!(spec.contains("Client: cadre-depot-task-foo"), "{spec:?}");
     assert!(spec.contains("Stream: //depot/task/foo"), "{spec:?}");
@@ -473,9 +512,12 @@ async fn merge_returns_conflict_and_reverts_when_unresolved_files_remain() {
 
     assert!(!result.ok && result.conflict, "{result:?}");
     assert!(
-        runner
-            .argv()
-            .contains(&vec!["-c".to_string(), "cadre-depot-dev".to_string(), "revert".to_string(), "//...".to_string()]),
+        runner.argv().contains(&vec![
+            "-c".to_string(),
+            "cadre-depot-dev".to_string(),
+            "revert".to_string(),
+            "//...".to_string()
+        ]),
         "{:?}",
         runner.argv()
     );
@@ -522,7 +564,10 @@ async fn default_ref_and_current_ref_read_the_stream_from_config_or_info() {
     let config = serde_json::json!({ "stream": "//depot/dev" });
 
     assert_eq!(
-        provider.default_ref(&ws(), Some(&config)).await.expect("defaultRef"),
+        provider
+            .default_ref(&ws(), Some(&config))
+            .await
+            .expect("defaultRef"),
         "//depot/dev"
     );
     assert_eq!(
@@ -530,7 +575,10 @@ async fn default_ref_and_current_ref_read_the_stream_from_config_or_info() {
         "//depot/main"
     );
     assert_eq!(
-        provider.current_ref(&ws(), Some(&config)).await.expect("currentRef"),
+        provider
+            .current_ref(&ws(), Some(&config))
+            .await
+            .expect("currentRef"),
         "//depot/dev"
     );
 }
@@ -543,7 +591,9 @@ async fn an_unknown_stream_is_an_error_rather_than_a_guess() {
         .await
         .expect_err("there is no stream to report");
     assert!(
-        error.to_string().contains("perforce client stream is unknown"),
+        error
+            .to_string()
+            .contains("perforce client stream is unknown"),
         "{error}"
     );
 }
@@ -557,7 +607,11 @@ async fn a_p4_that_cannot_be_started_is_an_error() {
 
     #[async_trait::async_trait]
     impl P4Runner for Unstartable {
-        async fn run(&self, _args: &[&str], _options: &P4RunOptions) -> cadre_vcs::Result<RunResult> {
+        async fn run(
+            &self,
+            _args: &[&str],
+            _options: &P4RunOptions,
+        ) -> cadre_vcs::Result<RunResult> {
             Err(cadre_vcs::VcsError::Spawn {
                 program: "p4",
                 cwd: PathBuf::from("/ws"),

@@ -36,7 +36,10 @@ fn vectors() -> Value {
 }
 
 fn unhex(hex: &str) -> Vec<u8> {
-    assert!(hex.len().is_multiple_of(2), "hex string of odd length: {hex}");
+    assert!(
+        hex.len().is_multiple_of(2),
+        "hex string of odd length: {hex}"
+    );
     (0..hex.len() / 2)
         .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex digit"))
         .collect()
@@ -46,8 +49,14 @@ fn unhex(hex: &str) -> Vec<u8> {
 fn the_constants_are_the_typescripts() {
     let v = vectors();
     assert_eq!(unhex(v["magicHex"].as_str().unwrap()), BINARY_FRAME_MAGIC);
-    assert_eq!(v["prefixBytes"].as_u64().unwrap() as usize, BINARY_FRAME_PREFIX_BYTES);
-    assert_eq!(v["maxHeaderBytes"].as_u64().unwrap() as usize, MAX_HEADER_BYTES);
+    assert_eq!(
+        v["prefixBytes"].as_u64().unwrap() as usize,
+        BINARY_FRAME_PREFIX_BYTES
+    );
+    assert_eq!(
+        v["maxHeaderBytes"].as_u64().unwrap() as usize,
+        MAX_HEADER_BYTES
+    );
 }
 
 /// Every frame the TypeScript encoder produced decodes here, with the header it was built from and
@@ -63,8 +72,15 @@ fn rust_decodes_every_typescript_frame() {
 
         let decoded = decode_binary_frame(frame).unwrap_or_else(|| panic!("{name}: refused"));
         assert_eq!(decoded.header, want, "{name}: header");
-        assert_eq!(decoded.payload.as_ref(), payload.as_slice(), "{name}: payload");
-        assert!(is_binary_frame(&unhex(case["frameHex"].as_str().unwrap())), "{name}: pre-filter");
+        assert_eq!(
+            decoded.payload.as_ref(),
+            payload.as_slice(),
+            "{name}: payload"
+        );
+        assert!(
+            is_binary_frame(&unhex(case["frameHex"].as_str().unwrap())),
+            "{name}: pre-filter"
+        );
     }
 }
 
@@ -115,17 +131,28 @@ fn rust_header_json_is_a_permutation_of_the_typescript_one() {
         let span = BINARY_FRAME_PREFIX_BYTES..BINARY_FRAME_PREFIX_BYTES + header_bytes;
         let mut ts_header = ts[span.clone()].to_vec();
         let mut rust_header = rust[span].to_vec();
-        assert_eq!(rust_header.len(), ts_header.len(), "{name}: header byte count");
+        assert_eq!(
+            rust_header.len(),
+            ts_header.len(),
+            "{name}: header byte count"
+        );
         ts_header.sort_unstable();
         rust_header.sort_unstable();
-        assert_eq!(rust_header, ts_header, "{name}: same bytes, different order");
+        assert_eq!(
+            rust_header, ts_header,
+            "{name}: same bytes, different order"
+        );
 
         // And each parses the other's, which is the property that actually matters on the wire.
-        let ts_json =
-            std::str::from_utf8(&ts[BINARY_FRAME_PREFIX_BYTES..BINARY_FRAME_PREFIX_BYTES + header_bytes])
-                .unwrap();
+        let ts_json = std::str::from_utf8(
+            &ts[BINARY_FRAME_PREFIX_BYTES..BINARY_FRAME_PREFIX_BYTES + header_bytes],
+        )
+        .unwrap();
         let reparsed: BinaryFrameHeader = serde_json::from_str(ts_json).unwrap();
-        assert_eq!(reparsed, header, "{name}: Rust parses the TypeScript's header text");
+        assert_eq!(
+            reparsed, header,
+            "{name}: Rust parses the TypeScript's header text"
+        );
     }
 }
 
@@ -138,7 +165,10 @@ fn rust_refuses_every_frame_the_typescript_refuses() {
         let name = case["name"].as_str().unwrap();
         let why = case["why"].as_str().unwrap();
         let frame = unhex(case["frameHex"].as_str().unwrap());
-        assert!(decode_binary_frame(frame).is_none(), "{name} should be refused: {why}");
+        assert!(
+            decode_binary_frame(frame).is_none(),
+            "{name} should be refused: {why}"
+        );
     }
 }
 
@@ -150,8 +180,8 @@ fn rust_accepts_every_frame_the_typescript_accepts() {
         let why = case["why"].as_str().unwrap();
         let frame = unhex(case["frameHex"].as_str().unwrap());
         let want: BinaryFrameHeader = serde_json::from_value(case["header"].clone()).unwrap();
-        let decoded =
-            decode_binary_frame(frame).unwrap_or_else(|| panic!("{name} should be accepted: {why}"));
+        let decoded = decode_binary_frame(frame)
+            .unwrap_or_else(|| panic!("{name} should be accepted: {why}"));
         assert_eq!(decoded.header, want, "{name}: {why}");
     }
 }
@@ -166,7 +196,11 @@ fn base64_agrees_with_the_typescript_in_both_directions() {
     for case in v["base64"]["decodeOk"].as_array().unwrap() {
         let value = case["value"].as_str().unwrap();
         let want = unhex(case["bytesHex"].as_str().unwrap());
-        assert_eq!(base64_decode(value).as_deref(), Some(want.as_slice()), "decoding {value:?}");
+        assert_eq!(
+            base64_decode(value).as_deref(),
+            Some(want.as_slice()),
+            "decoding {value:?}"
+        );
     }
     for case in v["base64"]["decodeReject"].as_array().unwrap() {
         let value = case.as_str().unwrap();
@@ -189,7 +223,11 @@ fn the_binary_envelope_round_trips_against_the_typescript() {
         assert_eq!(mine.payload_b64, ts.payload_b64, "{name}: base64 payload");
 
         let back = from_binary_envelope(ts).unwrap_or_else(|| panic!("{name}: unwraps"));
-        assert_eq!(back.payload.as_ref(), payload.as_slice(), "{name}: payload survives base64");
+        assert_eq!(
+            back.payload.as_ref(),
+            payload.as_slice(),
+            "{name}: payload survives base64"
+        );
     }
 }
 
@@ -207,13 +245,21 @@ fn text_frames_round_trip_against_the_typescript() {
                 let decoded: ClientCommand =
                     decode_client_frame(json).unwrap_or_else(|| panic!("{name}: refused"));
                 let again = decode_client_frame(&encode_client_command(&decoded));
-                assert_eq!(again.as_ref(), Some(&decoded), "{name}: re-encode round trip");
+                assert_eq!(
+                    again.as_ref(),
+                    Some(&decoded),
+                    "{name}: re-encode round trip"
+                );
             }
             "event" => {
                 let decoded: DaemonEvent =
                     decode_daemon_frame(json).unwrap_or_else(|| panic!("{name}: refused"));
                 let again = decode_daemon_frame(&encode_daemon_event(&decoded));
-                assert_eq!(again.as_ref(), Some(&decoded), "{name}: re-encode round trip");
+                assert_eq!(
+                    again.as_ref(),
+                    Some(&decoded),
+                    "{name}: re-encode round trip"
+                );
             }
             other => panic!("{name}: unknown kind {other}"),
         }
@@ -225,11 +271,17 @@ fn text_frames_the_typescript_refuses_are_refused_here() {
     let v = vectors();
     for raw in v["textRejects"]["commands"].as_array().unwrap() {
         let raw = raw.as_str().unwrap();
-        assert!(decode_client_frame(raw).is_none(), "command {raw:?} must be refused");
+        assert!(
+            decode_client_frame(raw).is_none(),
+            "command {raw:?} must be refused"
+        );
     }
     for raw in v["textRejects"]["events"].as_array().unwrap() {
         let raw = raw.as_str().unwrap();
-        assert!(decode_daemon_frame(raw).is_none(), "event {raw:?} must be refused");
+        assert!(
+            decode_daemon_frame(raw).is_none(),
+            "event {raw:?} must be refused"
+        );
     }
 }
 
@@ -258,7 +310,10 @@ fn the_two_known_divergences_from_the_typescript_decoder() {
     // 1. `seq: 1e2`. The TypeScript accepts it (JS has one number type, and `1e2 === 100` is an
     //    integer); serde refuses an exponent for an `i64` field. Unreachable from a TypeScript
     //    encoder: `JSON.stringify(100)` is `"100"`.
-    assert!(decode_binary_frame(raw_header_frame(r#"{"type":"x","requestId":"r","seq":1e2}"#)).is_none());
+    assert!(decode_binary_frame(raw_header_frame(
+        r#"{"type":"x","requestId":"r","seq":1e2}"#
+    ))
+    .is_none());
 
     // 2. `seq: 9007199254740993`. The TypeScript accepts it and *silently rounds* to
     //    ...992, because the value exceeds `Number.MAX_SAFE_INTEGER`. Rust keeps it exactly.

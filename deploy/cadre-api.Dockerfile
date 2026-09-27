@@ -22,6 +22,9 @@
 # `wget`, which is what the compose healthcheck calls. A scratch image cannot answer a
 # healthcheck about itself without shipping a second binary to do it.
 
+# Same major.minor as the `toolchain` line in services/api/go.mod, which is the version of record.
+# The upstream `golang:` image sets GOTOOLCHAIN=local, so the build cannot read that line and uses
+# whichever 1.26 patch the image currently is (#736).
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 

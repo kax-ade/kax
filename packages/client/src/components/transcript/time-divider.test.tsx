@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { changeLocale } from "../../i18n/index.js";

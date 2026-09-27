@@ -93,7 +93,12 @@ const MAX_LINK_TARGET_BYTES: u64 = 4096;
 ///
 /// One sentence naming the entry that was refused and what was wrong with it, or the read/write
 /// that failed. Never the target path.
-pub fn unpack_archive(bytes: &[u8], kind: ArchiveKind, into: &Path, cap: u64) -> Result<u64, String> {
+pub fn unpack_archive(
+    bytes: &[u8],
+    kind: ArchiveKind,
+    into: &Path,
+    cap: u64,
+) -> Result<u64, String> {
     unpack_archive_with(bytes, kind, into, cap, LinkPolicy::Refuse)
 }
 
@@ -102,8 +107,15 @@ pub fn unpack_archive(bytes: &[u8], kind: ArchiveKind, into: &Path, cap: u64) ->
 /// # Errors
 ///
 /// As [`unpack_archive`].
-pub fn unpack_archive_with(bytes: &[u8], kind: ArchiveKind, into: &Path, cap: u64, links: LinkPolicy) -> Result<u64, String> {
-    std::fs::create_dir_all(into).map_err(|err| format!("could not create the directory to unpack into: {err}"))?;
+pub fn unpack_archive_with(
+    bytes: &[u8],
+    kind: ArchiveKind,
+    into: &Path,
+    cap: u64,
+    links: LinkPolicy,
+) -> Result<u64, String> {
+    std::fs::create_dir_all(into)
+        .map_err(|err| format!("could not create the directory to unpack into: {err}"))?;
     match kind {
         ArchiveKind::TarGz => unpack_tar_gz(bytes, into, cap, links),
         ArchiveKind::Zip => unpack_zip(bytes, into, cap, links),
@@ -114,7 +126,9 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
     use tar::EntryType;
 
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
-    let entries = archive.entries().map_err(|err| format!("could not read the archive: {err}"))?;
+    let entries = archive
+        .entries()
+        .map_err(|err| format!("could not read the archive: {err}"))?;
     let mut written = 0u64;
     for entry in entries {
         let mut entry = entry.map_err(|err| format!("could not read the archive: {err}"))?;
@@ -130,7 +144,9 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
             EntryType::Symlink if links == LinkPolicy::Create => {
                 let raw = entry.link_name_bytes().unwrap_or_default().to_vec();
                 let target = std::str::from_utf8(&raw)
-                    .map_err(|_| format!("refusing \"{name}\": its link target is not valid UTF-8"))?
+                    .map_err(|_| {
+                        format!("refusing \"{name}\": its link target is not valid UTF-8")
+                    })?
                     .to_string();
                 place_link(into, &name, &target)?;
                 continue;
@@ -142,12 +158,16 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
                 if links == LinkPolicy::Create {
                     continue;
                 }
-                return Err(format!("refusing \"{name}\": it is {}, and a package holds only files and directories", describe(other)));
+                return Err(format!(
+                    "refusing \"{name}\": it is {}, and a package holds only files and directories",
+                    describe(other)
+                ));
             }
         };
         let target = into.join(inside(&name).ok_or_else(|| escapes(&name))?);
         if directory {
-            std::fs::create_dir_all(&target).map_err(|err| format!("could not create \"{name}\": {err}"))?;
+            std::fs::create_dir_all(&target)
+                .map_err(|err| format!("could not create \"{name}\": {err}"))?;
             continue;
         }
         create_parent(&target, &name)?;
@@ -156,7 +176,8 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
         if declared > remaining {
             return Err(over_cap(cap));
         }
-        let mut file = std::fs::File::create(&target).map_err(|err| format!("could not write \"{name}\": {err}"))?;
+        let mut file = std::fs::File::create(&target)
+            .map_err(|err| format!("could not write \"{name}\": {err}"))?;
         let mode = entry.header().mode().ok();
         written += copy_capped(&mut entry, &mut file, remaining, cap, &name)?;
         drop(file);
@@ -166,11 +187,13 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
 }
 
 fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<u64, String> {
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|err| format!("could not read the archive: {err}"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|err| format!("could not read the archive: {err}"))?;
     let mut written = 0u64;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|err| format!("could not read the archive: {err}"))?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|err| format!("could not read the archive: {err}"))?;
         let name = entry.name().to_string();
         // `unix_mode` is the only accessor `zip` exposes for the external attributes, and it is the
         // top sixteen of them: the file-type nibble a symlink sets is `0o120000`.
@@ -182,9 +205,13 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
                 (&mut entry)
                     .take(MAX_LINK_TARGET_BYTES)
                     .read_to_end(&mut raw)
-                    .map_err(|err| format!("could not read the link target of \"{name}\": {err}"))?;
+                    .map_err(|err| {
+                        format!("could not read the link target of \"{name}\": {err}")
+                    })?;
                 let target = std::str::from_utf8(&raw)
-                    .map_err(|_| format!("refusing \"{name}\": its link target is not valid UTF-8"))?
+                    .map_err(|_| {
+                        format!("refusing \"{name}\": its link target is not valid UTF-8")
+                    })?
                     .to_string();
                 place_link(into, &name, &target)?;
                 continue;
@@ -193,7 +220,8 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
         }
         let target = into.join(inside(&name).ok_or_else(|| escapes(&name))?);
         if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|err| format!("could not create \"{name}\": {err}"))?;
+            std::fs::create_dir_all(&target)
+                .map_err(|err| format!("could not create \"{name}\": {err}"))?;
             continue;
         }
         create_parent(&target, &name)?;
@@ -203,7 +231,8 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
         if entry.size() > remaining {
             return Err(over_cap(cap));
         }
-        let mut file = std::fs::File::create(&target).map_err(|err| format!("could not write \"{name}\": {err}"))?;
+        let mut file = std::fs::File::create(&target)
+            .map_err(|err| format!("could not write \"{name}\": {err}"))?;
         written += copy_capped(&mut entry, &mut file, remaining, cap, &name)?;
         drop(file);
         apply_mode(&target, mode);
@@ -247,12 +276,16 @@ fn place_link(into: &Path, name: &str, target: &str) -> Result<(), String> {
 /// points at) and because `canonicalize` on a path that does exist would follow links already there.
 /// An absolute target is refused outright: it names a place this archive does not own.
 fn link_stays_inside(relative: &Path, name: &str, target: &str) -> Result<(), String> {
-    let refused =
-        || format!("refusing \"{name}\": its link target \"{target}\" leads outside the directory it unpacks into");
+    let refused = || {
+        format!("refusing \"{name}\": its link target \"{target}\" leads outside the directory it unpacks into")
+    };
     if target.is_empty() || target.contains('\\') {
         return Err(refused());
     }
-    let mut walked: Vec<&std::ffi::OsStr> = relative.parent().map(|parent| parent.iter().collect()).unwrap_or_default();
+    let mut walked: Vec<&std::ffi::OsStr> = relative
+        .parent()
+        .map(|parent| parent.iter().collect())
+        .unwrap_or_default();
     for component in Path::new(target).components() {
         match component {
             Component::Normal(part) => walked.push(part),
@@ -270,7 +303,8 @@ fn link_stays_inside(relative: &Path, name: &str, target: &str) -> Result<(), St
 
 #[cfg(unix)]
 fn create_link(at: &Path, target: &str, name: &str) -> Result<(), String> {
-    std::os::unix::fs::symlink(target, at).map_err(|err| format!("could not create the link \"{name}\": {err}"))
+    std::os::unix::fs::symlink(target, at)
+        .map_err(|err| format!("could not create the link \"{name}\": {err}"))
 }
 
 #[cfg(windows)]
@@ -293,7 +327,12 @@ fn create_link(at: &Path, target: &str, name: &str) -> Result<(), String> {
         // The raw code is the load-bearing half of this guard, not tidiness beside the kind: Rust
         // maps 1314 to `ErrorKind::Uncategorized` (measured), so a "simplification" to the kind
         // alone would turn every unelevated Windows download into a hard failure.
-        Err(err) if err.raw_os_error() == Some(1314) || err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(err)
+            if err.raw_os_error() == Some(1314)
+                || err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            Ok(())
+        }
         Err(err) => Err(format!("could not create the link \"{name}\": {err}")),
     }
 }
@@ -324,15 +363,23 @@ fn describe(kind: tar::EntryType) -> &'static str {
 
 fn create_parent(target: &Path, name: &str) -> Result<(), String> {
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("could not create the directory for \"{name}\": {err}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create the directory for \"{name}\": {err}"))?;
     }
     Ok(())
 }
 
 /// Copy at most `remaining` bytes, refusing rather than overrunning the cap.
-fn copy_capped(from: &mut impl std::io::Read, to: &mut impl std::io::Write, remaining: u64, cap: u64, name: &str) -> Result<u64, String> {
+fn copy_capped(
+    from: &mut impl std::io::Read,
+    to: &mut impl std::io::Write,
+    remaining: u64,
+    cap: u64,
+    name: &str,
+) -> Result<u64, String> {
     let mut limited = from.take(remaining.saturating_add(1));
-    let copied = std::io::copy(&mut limited, to).map_err(|err| format!("could not write \"{name}\": {err}"))?;
+    let copied = std::io::copy(&mut limited, to)
+        .map_err(|err| format!("could not write \"{name}\": {err}"))?;
     if copied > remaining {
         return Err(over_cap(cap));
     }
@@ -368,7 +415,10 @@ mod tests {
     ];
 
     fn fixture_bytes() -> u64 {
-        FIXTURE.iter().map(|(_, contents)| contents.len() as u64).sum()
+        FIXTURE
+            .iter()
+            .map(|(_, contents)| contents.len() as u64)
+            .sum()
     }
 
     /// One tar entry, named by writing the header's name field rather than through `set_path`.
@@ -384,12 +434,17 @@ mod tests {
         header.set_mode(0o644);
         if matches!(kind, Symlink | Link) {
             header.set_size(0);
-            header.set_link_name(std::str::from_utf8(body).unwrap()).unwrap();
+            header
+                .set_link_name(std::str::from_utf8(body).unwrap())
+                .unwrap();
         } else {
             header.set_size(body.len() as u64);
         }
         let field = &mut header.as_gnu_mut().unwrap().name;
-        assert!(name.len() <= field.len(), "fixture name too long for one tar header");
+        assert!(
+            name.len() <= field.len(),
+            "fixture name too long for one tar header"
+        );
         field[..name.len()].copy_from_slice(name.as_bytes());
         header.set_cksum();
         header
@@ -398,10 +453,19 @@ mod tests {
     /// A `.tar.gz` of `entries`. For a link entry the third field is its **target**, which is where
     /// a tar keeps it -- in the header, not in the entry's body.
     fn tar_gz(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         for (name, kind, contents) in entries {
-            let body: &[u8] = if matches!(*kind, Symlink | Link) { &[] } else { contents };
-            builder.append(&tar_header(name, *kind, contents), body).unwrap();
+            let body: &[u8] = if matches!(*kind, Symlink | Link) {
+                &[]
+            } else {
+                contents
+            };
+            builder
+                .append(&tar_header(name, *kind, contents), body)
+                .unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
     }
@@ -410,7 +474,9 @@ mod tests {
         use std::io::Write as _;
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, contents) in entries {
-            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
             writer.write_all(contents).unwrap();
         }
         writer.finish().unwrap().into_inner()
@@ -441,8 +507,16 @@ mod tests {
                 at += 1;
             }
         }
-        assert_eq!(patched, 2, "the name appears in the local header and in the central directory");
-        let stored = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap().by_index(0).unwrap().name().to_string();
+        assert_eq!(
+            patched, 2,
+            "the name appears in the local header and in the central directory"
+        );
+        let stored = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))
+            .unwrap()
+            .by_index(0)
+            .unwrap()
+            .name()
+            .to_string();
         assert_eq!(stored, name, "the fixture really carries the hostile name");
         bytes
     }
@@ -452,23 +526,34 @@ mod tests {
         use std::io::Write as _;
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (each, contents) in files {
-            writer.start_file(*each, zip::write::SimpleFileOptions::default()).unwrap();
+            writer
+                .start_file(*each, zip::write::SimpleFileOptions::default())
+                .unwrap();
             writer.write_all(contents).unwrap();
         }
-        writer.add_symlink(name, target, zip::write::SimpleFileOptions::default()).unwrap();
+        writer
+            .add_symlink(name, target, zip::write::SimpleFileOptions::default())
+            .unwrap();
         let bytes = writer.finish().unwrap().into_inner();
         // Or every assertion about a symlink would pass for the wrong reason.
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
         let last = archive.len() - 1;
         let mode = archive.by_index(last).unwrap().unix_mode();
-        assert_eq!(mode.map(|mode| mode & 0o170000), Some(0o120000), "the fixture is marked as a symlink");
+        assert_eq!(
+            mode.map(|mode| mode & 0o170000),
+            Some(0o120000),
+            "the fixture is marked as a symlink"
+        );
         bytes
     }
 
     /// Every path under `root`, relative and `/`-separated, directories with a trailing slash.
     fn tree(root: &Path) -> BTreeSet<String> {
         fn walk(dir: &Path, prefix: &str, found: &mut BTreeSet<String>) {
-            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(Result::unwrap).collect();
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
             entries.sort_by_key(std::fs::DirEntry::file_name);
             for entry in entries {
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -494,21 +579,60 @@ mod tests {
     #[test]
     fn a_tar_gz_and_a_zip_of_the_same_package_unpack_to_the_same_tree() {
         let temp = tempfile::tempdir().unwrap();
-        let tarred: Vec<_> = FIXTURE.iter().map(|(name, contents)| (*name, Regular, *contents)).collect();
-        let zipped: Vec<_> = FIXTURE.iter().map(|(name, contents)| (*name, *contents)).collect();
+        let tarred: Vec<_> = FIXTURE
+            .iter()
+            .map(|(name, contents)| (*name, Regular, *contents))
+            .collect();
+        let zipped: Vec<_> = FIXTURE
+            .iter()
+            .map(|(name, contents)| (*name, *contents))
+            .collect();
 
         let from_tar = temp.path().join("from-tar");
         let from_zip = temp.path().join("from-zip");
-        let written_tar = unpack_archive(&tar_gz(&tarred), ArchiveKind::TarGz, &from_tar, MAX_UNPACKED_BYTES).unwrap();
-        let written_zip = unpack_archive(&zip_of(&zipped), ArchiveKind::Zip, &from_zip, MAX_UNPACKED_BYTES).unwrap();
+        let written_tar = unpack_archive(
+            &tar_gz(&tarred),
+            ArchiveKind::TarGz,
+            &from_tar,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap();
+        let written_zip = unpack_archive(
+            &zip_of(&zipped),
+            ArchiveKind::Zip,
+            &from_zip,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap();
 
         assert_eq!(written_tar, fixture_bytes());
         assert_eq!(written_zip, fixture_bytes());
-        assert_eq!(tree(&from_tar), set(["frame/", "frame/a.html", "manifest.json", "service/", "service/s.mjs"]));
-        assert_eq!(tree(&from_zip), tree(&from_tar), "the two formats agree on this platform");
+        assert_eq!(
+            tree(&from_tar),
+            set([
+                "frame/",
+                "frame/a.html",
+                "manifest.json",
+                "service/",
+                "service/s.mjs"
+            ])
+        );
+        assert_eq!(
+            tree(&from_zip),
+            tree(&from_tar),
+            "the two formats agree on this platform"
+        );
         for (name, contents) in FIXTURE {
-            assert_eq!(std::fs::read(from_tar.join(name)).unwrap(), contents, "{name} from the tarball");
-            assert_eq!(std::fs::read(from_zip.join(name)).unwrap(), contents, "{name} from the zip");
+            assert_eq!(
+                std::fs::read(from_tar.join(name)).unwrap(),
+                contents,
+                "{name} from the tarball"
+            );
+            assert_eq!(
+                std::fs::read(from_zip.join(name)).unwrap(),
+                contents,
+                "{name} from the zip"
+            );
         }
     }
 
@@ -516,13 +640,27 @@ mod tests {
     fn a_tar_entry_that_climbs_out_is_refused_and_nothing_lands_outside() {
         let temp = tempfile::tempdir().unwrap();
         let into = temp.path().join("into");
-        let bytes = tar_gz(&[("manifest.json", Regular, b"{}"), ("../escape", Regular, b"owned")]);
+        let bytes = tar_gz(&[
+            ("manifest.json", Regular, b"{}"),
+            ("../escape", Regular, b"owned"),
+        ]);
 
-        let err = unpack_archive(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES).unwrap_err();
+        let err =
+            unpack_archive(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
-        assert!(err.contains("../escape"), "the refusal names the entry: {err}");
-        assert!(!err.contains(&into.display().to_string()), "the refusal does not leak the target path: {err}");
-        assert_eq!(tree(temp.path()), set(["into/", "into/manifest.json"]), "nothing was written beside the target");
+        assert!(
+            err.contains("../escape"),
+            "the refusal names the entry: {err}"
+        );
+        assert!(
+            !err.contains(&into.display().to_string()),
+            "the refusal does not leak the target path: {err}"
+        );
+        assert_eq!(
+            tree(temp.path()),
+            set(["into/", "into/manifest.json"]),
+            "nothing was written beside the target"
+        );
     }
 
     /// `tar -czf x.tgz .` writes `./` as its first entry. `inside` drops `.` components, so that
@@ -537,7 +675,10 @@ mod tests {
     #[test]
     fn a_root_entry_is_refused_in_both_formats() {
         let cases: [(ArchiveKind, Vec<u8>); 2] = [
-            (ArchiveKind::TarGz, tar_gz(&[("./", Directory, b""), ("manifest.json", Regular, b"{}")])),
+            (
+                ArchiveKind::TarGz,
+                tar_gz(&[("./", Directory, b""), ("manifest.json", Regular, b"{}")]),
+            ),
             (ArchiveKind::Zip, zip_of(&[("./", b"owned")])),
         ];
         for (kind, bytes) in cases {
@@ -546,11 +687,18 @@ mod tests {
 
             let err = unpack_archive(&bytes, kind, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
-            assert!(err.contains("./"), "{kind:?}: the refusal names the entry: {err}");
+            assert!(
+                err.contains("./"),
+                "{kind:?}: the refusal names the entry: {err}"
+            );
             // The root entry is the archive's first, so the refusal lands before any content does:
             // the target directory exists and is empty. `manifest.json` sits behind `./` in the
             // tarball precisely so that a run which got past the root entry would show up here.
-            assert_eq!(tree(temp.path()), set(["into/"]), "{kind:?}: no entry was written");
+            assert_eq!(
+                tree(temp.path()),
+                set(["into/"]),
+                "{kind:?}: no entry was written"
+            );
         }
     }
 
@@ -561,10 +709,15 @@ mod tests {
             let into = temp.path().join("into");
             let bytes = zip_with_raw_name(name, b"owned");
 
-            let err = unpack_archive(&bytes, ArchiveKind::Zip, &into, MAX_UNPACKED_BYTES).unwrap_err();
+            let err =
+                unpack_archive(&bytes, ArchiveKind::Zip, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
             assert!(err.contains(name), "the refusal names the entry: {err}");
-            assert_eq!(tree(temp.path()), set(["into/"]), "{name}: nothing was written beside the target");
+            assert_eq!(
+                tree(temp.path()),
+                set(["into/"]),
+                "{name}: nothing was written beside the target"
+            );
         }
     }
 
@@ -573,13 +726,27 @@ mod tests {
         for (kind, named) in [(Symlink, "symlink"), (Link, "hard link")] {
             let temp = tempfile::tempdir().unwrap();
             let into = temp.path().join("into");
-            let bytes = tar_gz(&[("manifest.json", Regular, b"{}"), ("shortcut", kind, b"manifest.json")]);
+            let bytes = tar_gz(&[
+                ("manifest.json", Regular, b"{}"),
+                ("shortcut", kind, b"manifest.json"),
+            ]);
 
-            let err = unpack_archive(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES).unwrap_err();
+            let err =
+                unpack_archive(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
-            assert!(err.contains(named), "{kind:?} is refused as a {named}: {err}");
-            assert!(err.contains("shortcut"), "{kind:?}: the refusal names the entry: {err}");
-            assert_eq!(tree(&into), set(["manifest.json"]), "{kind:?}: no link was created");
+            assert!(
+                err.contains(named),
+                "{kind:?} is refused as a {named}: {err}"
+            );
+            assert!(
+                err.contains("shortcut"),
+                "{kind:?}: the refusal names the entry: {err}"
+            );
+            assert_eq!(
+                tree(&into),
+                set(["manifest.json"]),
+                "{kind:?}: no link was created"
+            );
         }
     }
 
@@ -592,7 +759,10 @@ mod tests {
         let err = unpack_archive(&bytes, ArchiveKind::Zip, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
         assert!(err.contains("symlink"), "{err}");
-        assert!(err.contains("shortcut"), "the refusal names the entry: {err}");
+        assert!(
+            err.contains("shortcut"),
+            "the refusal names the entry: {err}"
+        );
         assert_eq!(tree(&into), set([]), "no link was created");
     }
 
@@ -609,19 +779,39 @@ mod tests {
             64,
         )
         .unwrap_err();
-        assert!(err.contains("64 bytes"), "the refusal says what the cap was: {err}");
+        assert!(
+            err.contains("64 bytes"),
+            "the refusal says what the cap was: {err}"
+        );
 
-        let err = unpack_archive(&zip_of(&[("manifest.json", big.as_slice())]), ArchiveKind::Zip, &temp.path().join("zip"), 64)
-            .unwrap_err();
-        assert!(err.contains("64 bytes"), "the refusal says what the cap was: {err}");
+        let err = unpack_archive(
+            &zip_of(&[("manifest.json", big.as_slice())]),
+            ArchiveKind::Zip,
+            &temp.path().join("zip"),
+            64,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("64 bytes"),
+            "the refusal says what the cap was: {err}"
+        );
     }
 
     #[test]
     fn a_package_that_exactly_fills_the_cap_is_unpacked() {
         let temp = tempfile::tempdir().unwrap();
-        let tarred: Vec<_> = FIXTURE.iter().map(|(name, contents)| (*name, Regular, *contents)).collect();
+        let tarred: Vec<_> = FIXTURE
+            .iter()
+            .map(|(name, contents)| (*name, Regular, *contents))
+            .collect();
 
-        let written = unpack_archive(&tar_gz(&tarred), ArchiveKind::TarGz, temp.path(), fixture_bytes()).unwrap();
+        let written = unpack_archive(
+            &tar_gz(&tarred),
+            ArchiveKind::TarGz,
+            temp.path(),
+            fixture_bytes(),
+        )
+        .unwrap();
 
         assert_eq!(written, fixture_bytes());
     }
@@ -631,11 +821,16 @@ mod tests {
 
     /// The runtime's shape, in whichever format that platform's archive uses.
     fn runtime_archive(kind: ArchiveKind, link_target: &str) -> Vec<u8> {
-        let files: [(&str, &[u8]); 2] = [("bin/node", b"binary"), ("lib/node_modules/npm/bin/npm-cli.js", b"cli")];
+        let files: [(&str, &[u8]); 2] = [
+            ("bin/node", b"binary"),
+            ("lib/node_modules/npm/bin/npm-cli.js", b"cli"),
+        ];
         match kind {
             ArchiveKind::TarGz => {
-                let mut entries: Vec<(&str, tar::EntryType, &[u8])> =
-                    files.iter().map(|(name, contents)| (*name, Regular, *contents)).collect();
+                let mut entries: Vec<(&str, tar::EntryType, &[u8])> = files
+                    .iter()
+                    .map(|(name, contents)| (*name, Regular, *contents))
+                    .collect();
                 entries.push(("bin/npm", Symlink, link_target.as_bytes()));
                 // A hard link, to prove `Create` passes over one rather than making it.
                 entries.push(("bin/dup", Link, b"bin/node"));
@@ -651,12 +846,28 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let into = temp.path().join("into");
 
-            let written = unpack_archive_with(&runtime_archive(kind, NPM_TARGET), kind, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create)
-                .unwrap();
+            let written = unpack_archive_with(
+                &runtime_archive(kind, NPM_TARGET),
+                kind,
+                &into,
+                MAX_UNPACKED_BYTES,
+                LinkPolicy::Create,
+            )
+            .unwrap();
 
-            assert_eq!(written, 9, "{kind:?}: the two files; a link is not bytes written");
-            assert_eq!(std::fs::read(into.join("bin/node")).unwrap(), b"binary", "{kind:?}");
-            assert!(!into.join("bin/dup").exists(), "{kind:?}: a hard link is passed over, not made");
+            assert_eq!(
+                written, 9,
+                "{kind:?}: the two files; a link is not bytes written"
+            );
+            assert_eq!(
+                std::fs::read(into.join("bin/node")).unwrap(),
+                b"binary",
+                "{kind:?}"
+            );
+            assert!(
+                !into.join("bin/dup").exists(),
+                "{kind:?}: a hard link is passed over, not made"
+            );
             let link = into.join("bin/npm");
             // A disjunction rather than a `#[cfg]`, on purpose. Creating a symlink on Windows needs
             // elevation or Developer Mode, and this account has neither -- the same missing privilege
@@ -675,8 +886,15 @@ mod tests {
                 "{kind:?}: a platform that can create links has to have created one"
             );
             if let Ok(metadata) = link.symlink_metadata() {
-                assert!(metadata.file_type().is_symlink(), "{kind:?}: created as a link, not as a copy");
-                assert_eq!(std::fs::read(&link).unwrap(), b"cli", "{kind:?}: the link resolves to npm-cli.js");
+                assert!(
+                    metadata.file_type().is_symlink(),
+                    "{kind:?}: created as a link, not as a copy"
+                );
+                assert_eq!(
+                    std::fs::read(&link).unwrap(),
+                    b"cli",
+                    "{kind:?}: the link resolves to npm-cli.js"
+                );
             } else {
                 assert_eq!(
                     std::fs::read(into.join("lib/node_modules/npm/bin/npm-cli.js")).unwrap(),
@@ -701,12 +919,32 @@ mod tests {
                     ArchiveKind::Zip => zip_with_symlink(&[], "bin/npm", target),
                 };
 
-                let err = unpack_archive_with(&bytes, kind, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create).unwrap_err();
+                let err = unpack_archive_with(
+                    &bytes,
+                    kind,
+                    &into,
+                    MAX_UNPACKED_BYTES,
+                    LinkPolicy::Create,
+                )
+                .unwrap_err();
 
-                assert!(err.contains("bin/npm"), "{kind:?} {target}: the refusal names the entry: {err}");
-                assert!(err.contains(target), "{kind:?} {target}: the refusal names the target: {err}");
-                assert!(!err.contains(&into.display().to_string()), "{kind:?}: no target path in the refusal: {err}");
-                assert_eq!(tree(temp.path()), set(["into/"]), "{kind:?} {target}: nothing was written");
+                assert!(
+                    err.contains("bin/npm"),
+                    "{kind:?} {target}: the refusal names the entry: {err}"
+                );
+                assert!(
+                    err.contains(target),
+                    "{kind:?} {target}: the refusal names the target: {err}"
+                );
+                assert!(
+                    !err.contains(&into.display().to_string()),
+                    "{kind:?}: no target path in the refusal: {err}"
+                );
+                assert_eq!(
+                    tree(temp.path()),
+                    set(["into/"]),
+                    "{kind:?} {target}: nothing was written"
+                );
             }
         }
 
@@ -714,7 +952,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let into = temp.path().join("into");
         let escaping = tar_gz(&[("../escape", Regular, b"owned")]);
-        let err = unpack_archive_with(&escaping, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create).unwrap_err();
+        let err = unpack_archive_with(
+            &escaping,
+            ArchiveKind::TarGz,
+            &into,
+            MAX_UNPACKED_BYTES,
+            LinkPolicy::Create,
+        )
+        .unwrap_err();
         assert!(err.contains("../escape"), "{err}");
         assert_eq!(tree(temp.path()), set(["into/"]));
     }
@@ -724,17 +969,38 @@ mod tests {
         let gzip = [0x1f, 0x8b, 0x08, 0x00];
         let pk = *b"PK\x03\x04";
 
-        assert_eq!(ArchiveKind::detect(Path::new("p.tgz"), &[]), Some(ArchiveKind::TarGz));
-        assert_eq!(ArchiveKind::detect(Path::new("p.tar.gz"), &[]), Some(ArchiveKind::TarGz));
-        assert_eq!(ArchiveKind::detect(Path::new("p.ZIP"), &[]), Some(ArchiveKind::Zip));
-        assert_eq!(ArchiveKind::detect(Path::new("no-extension"), &gzip), Some(ArchiveKind::TarGz));
-        assert_eq!(ArchiveKind::detect(Path::new("no-extension"), &pk), Some(ArchiveKind::Zip));
+        assert_eq!(
+            ArchiveKind::detect(Path::new("p.tgz"), &[]),
+            Some(ArchiveKind::TarGz)
+        );
+        assert_eq!(
+            ArchiveKind::detect(Path::new("p.tar.gz"), &[]),
+            Some(ArchiveKind::TarGz)
+        );
+        assert_eq!(
+            ArchiveKind::detect(Path::new("p.ZIP"), &[]),
+            Some(ArchiveKind::Zip)
+        );
+        assert_eq!(
+            ArchiveKind::detect(Path::new("no-extension"), &gzip),
+            Some(ArchiveKind::TarGz)
+        );
+        assert_eq!(
+            ArchiveKind::detect(Path::new("no-extension"), &pk),
+            Some(ArchiveKind::Zip)
+        );
         assert_eq!(ArchiveKind::detect(Path::new("p.tar.bz2"), b"BZh9"), None);
         assert_eq!(ArchiveKind::detect(Path::new("p.txt"), &[]), None);
 
         // A file *named* `.zip` whose bytes are gzip is a tarball: the bytes are what the decoder
         // has to parse, and the name is metadata whoever handed us the archive chose.
-        assert_eq!(ArchiveKind::detect(Path::new("mislabelled.zip"), &gzip), Some(ArchiveKind::TarGz));
-        assert_eq!(ArchiveKind::detect(Path::new("mislabelled.tar.gz"), &pk), Some(ArchiveKind::Zip));
+        assert_eq!(
+            ArchiveKind::detect(Path::new("mislabelled.zip"), &gzip),
+            Some(ArchiveKind::TarGz)
+        );
+        assert_eq!(
+            ArchiveKind::detect(Path::new("mislabelled.tar.gz"), &pk),
+            Some(ArchiveKind::Zip)
+        );
     }
 }

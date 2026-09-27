@@ -243,13 +243,29 @@ mod tests {
     /// Absent, `null` and a value are three outcomes, and they survive a round trip as three.
     #[test]
     fn nullable_optional_keeps_absent_and_null_apart() {
-        let cases = [("{}", "{}"), (r#"{"value":null}"#, r#"{"value":null}"#), (r#"{"value":true}"#, r#"{"value":true}"#)];
+        let cases = [
+            ("{}", "{}"),
+            (r#"{"value":null}"#, r#"{"value":null}"#),
+            (r#"{"value":true}"#, r#"{"value":true}"#),
+        ];
         for (input, want) in cases {
             let parsed: Nullish = serde_json::from_str(input).unwrap();
-            assert_eq!(serde_json::to_string(&parsed).unwrap(), want, "round trip of {input}");
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                want,
+                "round trip of {input}"
+            );
         }
-        assert!(serde_json::from_str::<Nullish>("{}").unwrap().value.is_none());
-        assert_eq!(serde_json::from_str::<Nullish>(r#"{"value":null}"#).unwrap().value, Some(None));
+        assert!(serde_json::from_str::<Nullish>("{}")
+            .unwrap()
+            .value
+            .is_none());
+        assert_eq!(
+            serde_json::from_str::<Nullish>(r#"{"value":null}"#)
+                .unwrap()
+                .value,
+            Some(None)
+        );
     }
 
     #[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
@@ -274,7 +290,10 @@ mod tests {
 
         let present: Optional = serde_json::from_str(r#"{"value":true}"#).expect("a value");
         assert_eq!(present.value, Some(true));
-        assert_eq!(serde_json::to_string(&present).unwrap(), r#"{"value":true}"#);
+        assert_eq!(
+            serde_json::to_string(&present).unwrap(),
+            r#"{"value":true}"#
+        );
 
         let error = serde_json::from_str::<Optional>(r#"{"value":null}"#)
             .expect_err("zod and the artifact both reject a present null here");
@@ -282,7 +301,10 @@ mod tests {
 
         // What the field would do without the helper, so the difference is on the record.
         let collapsed: Bare = serde_json::from_str(r#"{"value":null}"#).expect("serde is lenient");
-        assert!(collapsed.value.is_none(), "a bare Option reads null as absent");
+        assert!(
+            collapsed.value.is_none(),
+            "a bare Option reads null as absent"
+        );
     }
 
     #[derive(Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -344,7 +366,10 @@ mod tests {
     fn optional_degrading_keeps_a_value_it_understands() {
         let known: Degrading = serde_json::from_str(r#"{"style":"windows"}"#).unwrap();
         assert_eq!(known.style, Some(Style::Windows));
-        assert_eq!(serde_json::to_string(&known).unwrap(), r#"{"style":"windows"}"#);
+        assert_eq!(
+            serde_json::to_string(&known).unwrap(),
+            r#"{"style":"windows"}"#
+        );
 
         let absent: Degrading = serde_json::from_str("{}").unwrap();
         assert_eq!(absent.style, None);
@@ -356,9 +381,14 @@ mod tests {
     fn a_bare_option_is_optional_and_the_helper_is_not() {
         assert!(serde_json::from_str::<Bare>("{}").is_ok());
         assert!(serde_json::from_str::<Probe>("{}").is_err());
-        assert!(serde_json::from_str::<Probe>(r#"{"value": null}"#).unwrap().value.is_none());
+        assert!(serde_json::from_str::<Probe>(r#"{"value": null}"#)
+            .unwrap()
+            .value
+            .is_none());
         assert_eq!(
-            serde_json::from_str::<Probe>(r#"{"value": true}"#).unwrap().value,
+            serde_json::from_str::<Probe>(r#"{"value": true}"#)
+                .unwrap()
+                .value,
             Some(true)
         );
     }

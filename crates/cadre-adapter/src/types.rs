@@ -12,6 +12,7 @@
 //! capability, only forget to offer one — which is the safe direction, and the direction the
 //! TypeScript's optional-property model also errs in.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -53,7 +54,11 @@ pub struct NormalizedEvent {
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data, occurred_at: None }
+        Self {
+            kind,
+            data,
+            occurred_at: None,
+        }
     }
 
     /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
@@ -114,7 +119,10 @@ impl SpawnOptions {
     /// A `SpawnOptions` for `cwd` and nothing else — the shape most tests want.
     #[must_use]
     pub fn new(cwd: impl Into<String>) -> Self {
-        Self { cwd: cwd.into(), ..Self::default() }
+        Self {
+            cwd: cwd.into(),
+            ..Self::default()
+        }
     }
 
     /// A string-valued `args` key, or `None` when it is absent, not a string, or empty.
@@ -141,7 +149,10 @@ impl SpawnOptions {
     /// infinity) from becoming a poll interval.
     #[must_use]
     pub fn arg_num(&self, key: &str) -> Option<f64> {
-        self.args.get(key).and_then(Value::as_f64).filter(|n| n.is_finite())
+        self.args
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
     }
 }
 
@@ -169,7 +180,9 @@ impl std::fmt::Debug for Subscription {
 impl Subscription {
     #[must_use]
     pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
-        Self { inner: Some(Box::new(cancel)) }
+        Self {
+            inner: Some(Box::new(cancel)),
+        }
     }
 
     /// Unsubscribe now instead of at drop.
@@ -206,7 +219,22 @@ pub trait PtyChannel: Send + Sync + std::fmt::Debug {
     /// The PTY child's process id, so a daemon can record which processes it owns (§2.2).
     fn pid(&self) -> u32;
     /// Subscribe to terminal output. Dropping the [`Subscription`] unsubscribes.
+    ///
+    /// **The first subscriber may be called before this returns, on the caller's thread** (issue
+    /// #735): a real PTY holds what its child wrote before anybody subscribed and hands it to the
+    /// first `on_data` from inside the call. So a caller must not hold, across this call, a lock its
+    /// own listener takes.
     fn on_data(&self, listener: DataListener) -> Subscription;
+    /// Subscribe to terminal output **from now on**, without claiming what the terminal held for its
+    /// first subscriber.
+    ///
+    /// For a listener that watches the byte stream rather than shows it — a byte counter, a probe.
+    /// Taking the start-up output would hand it to something that discards it, which is the loss
+    /// issue #735 fixed, moved one step along. Defaults to [`Self::on_data`] for a channel that holds
+    /// nothing back.
+    fn on_live_data(&self, listener: DataListener) -> Subscription {
+        self.on_data(listener)
+    }
     /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
     ///
     /// **`false` means these bytes were not all delivered, and issue #187 is why it is not `()`.** A
@@ -284,7 +312,9 @@ pub enum ApprovalScope {
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
     /// `ReadOnlySessionError`: a transcript mirror asked to send or to answer a permission.
-    #[error("this session is not CADRE's to write to: something outside it holds the conversation")]
+    #[error(
+        "this session is not CADRE's to write to: something outside it holds the conversation"
+    )]
     ReadOnlySession,
     /// A spawn argument the adapter needs is missing or malformed.
     #[error("{0}")]
@@ -337,6 +367,31 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         let _ = (request_id, answer);
         Err(AdapterError::Other(
             "this agent has no way to be asked a question, so an answer has nowhere to go".into(),
+        ))
+    }
+
+    /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
+    ///
+    /// **Defaults to a refusal, and the default is the capability advertisement** — the same shape
+    /// [`AgentSession::answer_question`] uses, and for the same reason: a separate boolean is a
+    /// thing that can disagree with the running process. Claude reports its roster once, on the
+    /// `init` frame, and its control surface has no subtype that would ask for another, so its
+    /// session inherits this `Err` and the daemon turns it into a *reported* refusal — never a
+    /// silent nothing, and never a re-emission of the roster it already had, which would read as a
+    /// fresh answer to a question nobody asked the vendor.
+    ///
+    /// **A re-query, not a reconnect.** An implementation reports where the servers stand; a
+    /// server that failed to start is still failed afterwards. Relaunching one is a restart of the
+    /// agent (`RebindTarget::restart`), which is priced at T1 and is not this method's business.
+    ///
+    /// The refreshed roster leaves by the same door every roster leaves by — an `mcp_status` event
+    /// on the session's stream — rather than as a return value, so a driver that learns of a
+    /// change on its own and one that was asked produce identical output.
+    async fn refresh_mcp(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this agent reports its MCP servers once and cannot be asked again; restart it to \
+             reconnect them"
+                .into(),
         ))
     }
 
@@ -395,7 +450,7 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
             crate::contract::AgentOperation::AnswerQuestion { request_id, answer } => {
                 self.answer_question(request_id, answer).await
             }
-            crate::contract::AgentOperation::Interrupt => self.interrupt().await,
+            crate::contract::AgentOperation::Interrupt => self.interrupt().await.map(|_| ()),
             crate::contract::AgentOperation::SetModel { model } => self.set_model(model).await,
             crate::contract::AgentOperation::Stop => self.stop().await,
         }
@@ -429,7 +484,9 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// which cannot happen becomes a *reported* T1, never a silent nothing. A default of "cannot"
     /// is why this is not a required method.
     async fn set_model(&self, _model: &str) -> Result<(), AdapterError> {
-        Err(AdapterError::Other("this session cannot change model in place".into()))
+        Err(AdapterError::Other(
+            "this session cannot change model in place".into(),
+        ))
     }
 
     /// Put the *vendor* in a permission mode, without restarting the process.
@@ -453,8 +510,10 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
 
     /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
     /// `stop()` already interrupts on its way out, so a T1 rebind never needs this; a T0 does.
-    async fn interrupt(&self) -> Result<(), AdapterError> {
-        Ok(())
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot interrupt a running turn".into(),
+        ))
     }
 
     /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims
@@ -541,6 +600,24 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// **Which program this adapter would launch**, resolved — or the reason it cannot be found.
+    ///
+    /// [`Self::probe`]'s answer with the path instead of the boolean, and it shares that probe's
+    /// memo, so asking costs one `stat` after the first call. `None` for an adapter that launches
+    /// nothing (a fake, a transcript tailer), which is the same "unknown, not unavailable" that
+    /// `probe` returns `None` for.
+    ///
+    /// It exists because the Providers page reports the executable and its version, and *which*
+    /// `claude` is a question no reader can answer from their side: `CADRE_CLAUDE_PATH` outranks the
+    /// search, a version manager may put a shim in front, and `claude` updates itself in place. The
+    /// version is `crate::version`'s to answer; this is the path it is asked about.
+    ///
+    /// **No process is started here**, the same rule [`Self::models`] keeps: this is a path
+    /// resolution, and the `--version` call belongs to a caller who chose to pay for it.
+    fn executable(&self) -> Option<Result<String, String>> {
+        None
+    }
+
     /// Harvest this vendor's model list **now**, starting a process if that is what it takes.
     ///
     /// The one method here that is allowed to, and the exception is narrow enough to state as a
@@ -606,9 +683,11 @@ mod tests {
     #[test]
     fn arg_readers_reject_the_shapes_read_args_rejects() {
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("sessionId".into(), Value::String(String::new()));
+        opts.args
+            .insert("sessionId".into(), Value::String(String::new()));
         opts.args.insert("resume".into(), Value::from(7));
-        opts.args.insert("forkSession".into(), Value::String("true".into()));
+        opts.args
+            .insert("forkSession".into(), Value::String("true".into()));
         opts.args.insert("pollMs".into(), Value::from(250));
         // An empty string is not a session id; a number is not a string; only a literal `true`
         // is a flag. All three would have been accepted by a coercing reader.

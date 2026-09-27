@@ -242,7 +242,12 @@ mod tests {
     fn the_child_environment_pins_locale_and_clears_repo_overrides() {
         // A table test, but the table is the fix: every entry here is a way an inherited
         // environment changes what the parsers downstream see.
-        let lookup = |key: &str| GIT_ENV.iter().find(|(name, _)| *name == key).map(|(_, v)| *v);
+        let lookup = |key: &str| {
+            GIT_ENV
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, v)| *v)
+        };
         assert_eq!(lookup("LC_ALL"), Some(Some("C")));
         assert_eq!(lookup("LANGUAGE"), Some(Some("")));
         assert_eq!(lookup("GIT_DIR"), Some(None));
