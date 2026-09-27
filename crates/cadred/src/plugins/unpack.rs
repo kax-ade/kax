@@ -164,7 +164,11 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
                 ));
             }
         };
-        let target = into.join(inside(&name).ok_or_else(|| escapes(&name))?);
+        let relative = inside(&name).ok_or_else(|| escapes(&name))?;
+        // The whole path, the entry included: `File::create` on a name that is a link writes
+        // wherever the link points.
+        through_no_link(into, &relative.iter().collect::<Vec<_>>(), &name)?;
+        let target = into.join(relative);
         if directory {
             std::fs::create_dir_all(&target)
                 .map_err(|err| format!("could not create \"{name}\": {err}"))?;
@@ -218,7 +222,11 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
             }
             return Err(format!("refusing \"{name}\": it is a symlink, and a package holds only files and directories"));
         }
-        let target = into.join(inside(&name).ok_or_else(|| escapes(&name))?);
+        let relative = inside(&name).ok_or_else(|| escapes(&name))?;
+        // The whole path, the entry included: `File::create` on a name that is a link writes
+        // wherever the link points.
+        through_no_link(into, &relative.iter().collect::<Vec<_>>(), &name)?;
+        let target = into.join(relative);
         if entry.is_dir() {
             std::fs::create_dir_all(&target)
                 .map_err(|err| format!("could not create \"{name}\": {err}"))?;
@@ -258,10 +266,48 @@ fn inside(name: &str) -> Option<PathBuf> {
     (!relative.as_os_str().is_empty()).then_some(relative)
 }
 
+/// Refuse `relative` (an entry's own path, or a link target's walk) if any of its first `depth`
+/// components is a link this unpack already made.
+///
+/// The lexical checks ([`inside`], [`link_stays_inside`]) reason about names; the disk reasons about
+/// what the names *are*. Once `a/b -> ..` exists, `a/b/..` lexically is `a/` and really is the
+/// root's parent -- so a link placed there, or a file written through it, leaves the root while every
+/// name involved stays inside on paper. `tar`'s own `unpack`, which this replaced for the runtime
+/// download, refused such a write by checking each entry's real parent. Nothing this daemon unpacks
+/// puts an entry under a link or aims a link through one (nodejs.org's `bin/npm` points at a file),
+/// so refusing both outright costs nothing and needs no canonicalisation of paths that may not exist
+/// yet. Under [`LinkPolicy::Refuse`] no link is ever made, and this never fires.
+fn through_no_link(into: &Path, relative: &[&std::ffi::OsStr], name: &str) -> Result<(), String> {
+    let mut walked = into.to_path_buf();
+    for part in relative {
+        walked.push(part);
+        if walked
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err(format!(
+                "refusing \"{name}\": it leads through a link the archive made"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`through_no_link`] for every directory above an entry -- the entry itself is about to be made.
+fn parents_are_not_links(into: &Path, relative: &Path, name: &str) -> Result<(), String> {
+    let parents: Vec<&std::ffi::OsStr> = relative
+        .parent()
+        .map(|parent| parent.iter().collect())
+        .unwrap_or_default();
+    through_no_link(into, &parents, name)
+}
+
 /// Create the symlink `name` -> `target` under `into`, or refuse if the target leads outside it.
 fn place_link(into: &Path, name: &str, target: &str) -> Result<(), String> {
     let relative = inside(name).ok_or_else(|| escapes(name))?;
     link_stays_inside(&relative, name, target)?;
+    parents_are_not_links(into, &relative, name)?;
+    target_walks_through_no_link(into, &relative, name, target)?;
     let at = into.join(&relative);
     create_parent(&at, name)?;
     // `tar`'s own `unpack` overwrote what was there; `symlink` fails on an existing name.
@@ -296,6 +342,34 @@ fn link_stays_inside(relative: &Path, name: &str, target: &str) -> Result<(), St
                 }
             }
             Component::RootDir | Component::Prefix(_) => return Err(refused()),
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a link target whose walk passes through a link already made -- see [`through_no_link`].
+/// Run after [`link_stays_inside`], which has already refused every target that leaves the root on
+/// paper, so the walk here never pops above it.
+fn target_walks_through_no_link(
+    into: &Path,
+    relative: &Path,
+    name: &str,
+    target: &str,
+) -> Result<(), String> {
+    let mut walked: Vec<&std::ffi::OsStr> = relative
+        .parent()
+        .map(|parent| parent.iter().collect())
+        .unwrap_or_default();
+    for component in Path::new(target).components() {
+        match component {
+            Component::Normal(part) => {
+                walked.push(part);
+                through_no_link(into, &walked, name)?;
+            }
+            Component::ParentDir => {
+                walked.pop();
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -962,6 +1036,61 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("../escape"), "{err}");
         assert_eq!(tree(temp.path()), set(["into/"]));
+    }
+
+    /// Links that are each inside on paper and outside together: `a/b` is the root, so `a/b/..` is
+    /// the root's parent on disk while a lexical walk reads it as `a/`. `tar`'s own `unpack`, which
+    /// this replaced for the runtime download, refused the write that followed; so must this.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_cannot_carry_a_write_out_of_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let into = temp.path().join("into");
+        let bytes = tar_gz(&[
+            ("a/", Directory, b""),
+            ("a/b", Symlink, b".."),
+            ("c", Symlink, b"a/b/.."),
+            ("c/pwn", Regular, b"owned"),
+        ]);
+
+        let result = unpack_archive_with(
+            &bytes,
+            ArchiveKind::TarGz,
+            &into,
+            MAX_UNPACKED_BYTES,
+            LinkPolicy::Create,
+        );
+
+        assert!(result.is_err(), "the chain must be refused: {result:?}");
+        assert!(
+            !temp.path().join("pwn").exists(),
+            "nothing was written outside the root"
+        );
+
+        // The write guard on its own: a link that stays inside is made, but nothing is written
+        // through it -- neither under it nor at its name.
+        for through in ["d/x", "d"] {
+            let temp = tempfile::tempdir().unwrap();
+            let into = temp.path().join("into");
+            let bytes = tar_gz(&[
+                ("a/", Directory, b""),
+                ("d", Symlink, b"a"),
+                (through, Regular, b"x"),
+            ]);
+            let err = unpack_archive_with(
+                &bytes,
+                ArchiveKind::TarGz,
+                &into,
+                MAX_UNPACKED_BYTES,
+                LinkPolicy::Create,
+            )
+            .unwrap_err();
+            assert!(err.contains("through a link"), "{through}: {err}");
+            assert!(
+                !into.join("a/x").exists(),
+                "{through}: nothing written through the link"
+            );
+        }
     }
 
     #[test]
