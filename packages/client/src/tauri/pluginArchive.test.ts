@@ -27,16 +27,16 @@ describe("pickPluginArchive", () => {
      * and `src-tauri/src/plugin_archive.rs` for why that is the whole point of the command.
      */
     it("hands back the path the host's dialog returned", async () => {
-      invoke.mockResolvedValueOnce("C:\\Users\\dee\\Downloads\\asset-studio-1.2.0.tgz");
+      invoke.mockResolvedValueOnce("C:\\Users\\ann\\Downloads\\asset-studio-1.2.0.tgz");
 
       const picked = await pickPluginArchive();
 
-      expect(picked).toBe("C:\\Users\\dee\\Downloads\\asset-studio-1.2.0.tgz");
+      expect(picked).toBe("C:\\Users\\ann\\Downloads\\asset-studio-1.2.0.tgz");
     });
 
     /** One call, and nothing to say: the dialog's filters and title are the host's business. */
     it("calls the command exactly once, with no arguments", async () => {
-      invoke.mockResolvedValueOnce("/home/dee/asset-studio.tgz");
+      invoke.mockResolvedValueOnce("/home/ann/asset-studio.tgz");
 
       await pickPluginArchive();
 
