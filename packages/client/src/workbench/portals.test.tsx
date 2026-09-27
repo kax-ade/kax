@@ -100,6 +100,29 @@ describe("portal hosts", () => {
     expect(host.textContent).toBe("");
   });
 
+  it("drops an update to a shown portal that a hide overtook during its commit", () => {
+    const host = foreignNode();
+    const slot = createPortalSlot(host);
+    render(<PortalOutlet />);
+    act(() => { slot.show(<p>loading</p>); });
+    let reentered = false;
+    function HideDuringCommit() {
+      useLayoutEffect(() => {
+        if (reentered) return;
+        reentered = true;
+        slot.hide();
+      });
+      return <p>stale</p>;
+    }
+
+    let shown = true;
+    act(() => { shown = slot.show(<HideDuringCommit />); });
+
+    // `true` would tell the pane to put the placeholder back over the live editor.
+    expect(shown).toBe(false);
+    expect(host.textContent).toBe("");
+  });
+
   it("ignores update and dispose after disposal", () => {
     const host = foreignNode();
     const handle = addPortal(host, <p>gone</p>);
