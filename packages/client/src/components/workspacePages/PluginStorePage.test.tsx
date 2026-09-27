@@ -1142,7 +1142,7 @@ describe("PluginStorePage", () => {
      */
     it("adds a picked archive after the confirmation, and records the app layer as well", async () => {
       withTauriBridge();
-      archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz");
+      archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\hello-frame-1.0.0.tgz");
       const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
       const install = vi.fn(async () => {
         store.getState().setMachinePlugins("m-1", afterInstall.plugins);
@@ -1160,7 +1160,7 @@ describe("PluginStorePage", () => {
       expect(install).not.toHaveBeenCalled();
 
       await user.click(within(dialog).getByRole("button", { name: "Add" }));
-      expect(install).toHaveBeenCalledWith("m-1", { kind: "path", path: "C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz" });
+      expect(install).toHaveBeenCalledWith("m-1", { kind: "path", path: "C:\\Users\\ann\\Downloads\\hello-frame-1.0.0.tgz" });
       // An open Radix dialog aria-hides the page behind it, so the page's own state is only readable
       // once this has gone.
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1186,7 +1186,7 @@ describe("PluginStorePage", () => {
      */
     it("offers a sideloaded upgrade of a bundled plugin the person had uninstalled app-wide", async () => {
       withTauriBridge();
-      archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\asset-studio-0.3.0.tgz");
+      archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\asset-studio-0.3.0.tgz");
       // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
       const store = seed({ plugins: [{ ...PLUGIN, enabled: true }], broken: [], installing: [] });
       expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);

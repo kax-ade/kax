@@ -67,6 +67,15 @@ const RANGE_BOUNDS = [
   ["deploy/coturn/turnserver.conf", "192.0.0.255", "the last address of 192.0.0/24 (RFC 6890 IETF protocol assignments)"],
 ];
 
+/**
+ * Dotted quads that are not addresses at all, scoped to the one file that spells each, like
+ * {@link RANGE_BOUNDS}: the same text in any other file (a deploy env, a doc) is still checked as
+ * an address. `[path, text, why]`; each also passes in this file, which has to name it to list it.
+ */
+const NOT_ADDRESSES = [
+  ["services/api/internal/registry/store_test.go", "1.0.0.0", "a four-component version string the registry's semver check must refuse"],
+];
+
 /** Public addresses fixtures use as stand-ins. `address -> why`. */
 const WELL_KNOWN_PUBLIC = new Map([
   ["1.2.3.4", "placeholder client address"],
@@ -156,6 +165,7 @@ export function classifyAddress(text, path = "") {
   // bound of a deny-list range in the one file that spells them.
   if (PRIVATE.some(([network]) => network === text)) return null;
   if (RANGE_BOUNDS.some(([file, value]) => (file === path || path === SELF) && value === text)) return null;
+  if (NOT_ADDRESSES.some(([file, value]) => (file === path || path === SELF) && value === text)) return null;
   if (PRIVATE.some((r) => inRange(addr, r))) {
     return GENERIC_PRIVATE.some((r) => inRange(addr, r)) ? null : "private address outside the generic fixture ranges";
   }

@@ -173,6 +173,12 @@ jobs:
       # deployment runs, which is the divergence `docker-compose.dev.yml` records deleting a second
       # MinIO image to end.
       MINIO_IMAGE: minio/minio:RELEASE.2025-09-07T16-13-09Z
+      # **Off: that image cannot be pulled any more** (Docker Hub deleted `minio/minio`; Quay
+      # refuses anonymous pulls -- #782, now #997). cadre-registry refuses to start without a
+      # bucket, so its boot, health and catalog steps below wait on the same switch. Its image
+      # is still built above, so a registry that no longer compiles or packages is still caught.
+      # Turn this back on with the S3 image #997 chooses, and bump MINIO_IMAGE with it.
+      REGISTRY_BOOT: 'false'
       # Throwaway credentials for containers that live for about a minute and are never reachable
       # from outside the runner. This used to say "on a disposable runner", which stopped being
       # true when #298 moved the job to the persistent self-hosted fleet — the containers are
@@ -509,6 +515,7 @@ jobs:
       # entrypoint spends twenty lines defending with a `case` guard. A review flagged the text
       # form, and this is cheaper than importing the guard into a job that needs one bucket.
       - name: Start MinIO and provision the registry bucket
+        if: env.REGISTRY_BOOT == 'true'
         run: |
           docker run -d --name cadre-minio --network host \
             -e MINIO_ROOT_USER="$S3_ACCESS_KEY_ID" \
@@ -542,6 +549,7 @@ jobs:
       # schemas must differ and startup refuses them equal, so this also covers that check against
       # the real `api` schema rather than a fixture's.
       - name: Boot cadre-registry
+        if: env.REGISTRY_BOOT == 'true'
         run: |
           docker run -d --name cadre-registry --network host \
             -e CADRE_REGISTRY_ADDR=":8792" \
@@ -559,6 +567,7 @@ jobs:
       # Same shape as the two waits above. The container applies its own migrations, fetches the key
       # set and probes the bucket before it listens, so a 200 here means all three finished.
       - name: Wait for cadre-registry GET /health
+        if: env.REGISTRY_BOOT == 'true'
         run: |
           for _ in $(seq 1 30); do
             code=$(curl -sS --connect-timeout 2 --max-time 5 \
@@ -582,6 +591,7 @@ jobs:
       # 200 whenever the process can reply. `objectstore` is the half a 200 says least about - the
       # boot probe proved the bucket once, and this is the running probe against it.
       - name: Assert cadre-registry's dependencies answered
+        if: env.REGISTRY_BOOT == 'true'
         run: |
           jq -e '.checks.postgres == "up" and .checks.objectstore == "up"' "$RUNNER_TEMP/registry-health.json" \
             || { echo "::error::/health reported $(cat "$RUNNER_TEMP/registry-health.json")"; docker logs cadre-registry; exit 1; }
@@ -593,6 +603,7 @@ jobs:
       # pool can read it. A 404 would mean the routes never registered; a 500 would mean the
       # migrations did not run.
       - name: Assert the catalog is mounted and its schema exists
+        if: env.REGISTRY_BOOT == 'true'
         run: |
           code=$(curl -sS --max-time 10 -o "$RUNNER_TEMP/catalog.json" \
             -w '%{http_code}' 'http://127.0.0.1:8792/registry/v1/plugins?q=') || code=000
@@ -639,7 +650,9 @@ jobs:
       # PID 1 would be least visible.
       - name: Assert SIGTERM is handled, not waited out
         run: |
-          for name in cadre-registry cadre-relay cadre-api; do
+          names="cadre-relay cadre-api"
+          if [ "$REGISTRY_BOOT" = true ]; then names="cadre-registry $names"; fi
+          for name in $names; do
             start=$(date +%s)
             docker stop --timeout 20 "$name" >/dev/null
             elapsed=$(( $(date +%s) - start ))
