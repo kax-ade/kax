@@ -13,6 +13,7 @@ import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
+import { SECTION_LABEL } from "../ui/typography.js";
 
 /**
  * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
@@ -247,7 +248,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       className="flex flex-col gap-3 border-t pt-4 text-sm"
     >
       <div className="flex flex-col gap-1">
-        <h4 id="machine-folders-heading" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h4 id="machine-folders-heading" className={SECTION_LABEL}>
           {t("machine.folders.heading")}
         </h4>
         <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
@@ -262,10 +263,10 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         ) : (
           <ul className="flex flex-col gap-1">
             {registered.map((project) => (
-              <li key={project.projectId} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={project.projectId} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{project.name}</span>
-                  <span className="block break-all text-[10px] text-muted-foreground">{project.path}</span>
+                  <span className="block break-all font-mono text-xs text-muted-foreground">{project.path}</span>
                 </span>
                 <Button
                   variant="ghost"

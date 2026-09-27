@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -579,9 +579,17 @@ func (f staticFloor) FloorFor(context.Context, tokens.Kind, string) (int64, erro
 	return int64(f), nil
 }
 
+func (f staticFloor) DeviceFloor(context.Context, string) (int64, error) {
+	return int64(f), nil
+}
+
 type brokenFloor struct{}
 
 func (brokenFloor) FloorFor(context.Context, tokens.Kind, string) (int64, error) {
+	return 0, errors.New("authorization_epoch is unreachable")
+}
+
+func (brokenFloor) DeviceFloor(context.Context, string) (int64, error) {
 	return 0, errors.New("authorization_epoch is unreachable")
 }
 
@@ -825,4 +833,67 @@ func flipLastByte(t *testing.T, segment string) string {
 	}
 	raw[len(raw)-1] ^= 0x01
 	return b64(raw)
+}
+
+// deviceFloors is an EpochFloor whose device floor differs from its user floor, so a test can tell
+// which of the two a rule consulted.
+type deviceFloors struct{ user, device int64 }
+
+func (f deviceFloors) FloorFor(context.Context, tokens.Kind, string) (int64, error) {
+	return f.user, nil
+}
+
+func (f deviceFloors) DeviceFloor(context.Context, string) (int64, error) {
+	return f.device, nil
+}
+
+// TestDeviceBinding is #869 at the verifying end: a token naming a device is refused once that
+// device's floor passes its `dze`, whatever the user's floor says, and a malformed binding is
+// refused rather than read as no binding.
+func TestDeviceBinding(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	cases := []struct {
+		name    string
+		floor   deviceFloors
+		machine bool
+		did     any // nil omits
+		dze     any // nil omits
+		accept  bool
+	}{
+		{"no-binding", deviceFloors{0, 9}, false, nil, nil, true},
+		{"bound-current", deviceFloors{0, 0}, false, "d-1", 0, true},
+		{"bound-at-floor", deviceFloors{0, 2}, false, "d-1", 2, true},
+		{"bound-below-floor", deviceFloors{0, 1}, false, "d-1", 0, false},
+		{"did-without-dze", deviceFloors{0, 0}, false, "d-1", nil, false},
+		{"dze-without-did", deviceFloors{0, 0}, false, nil, 0, false},
+		{"did-empty", deviceFloors{0, 0}, false, "", 0, false},
+		{"did-null", deviceFloors{0, 0}, false, json.RawMessage("null"), 0, false},
+		{"did-number", deviceFloors{0, 0}, false, 7, 0, false},
+		{"did-on-machine", deviceFloors{0, 0}, true, "d-1", 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := validClaims()
+			if tc.machine {
+				claims = machineClaims()
+			}
+			if tc.did != nil {
+				claims["did"] = tc.did
+			}
+			if tc.dze != nil {
+				claims["dze"] = tc.dze
+			}
+			principal, err := newTestVerifier(t, tc.floor).Verify(context.Background(),
+				signToken(t, key, validHeader(jwks), claims))
+			if tc.accept && err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if !tc.accept && err == nil {
+				t.Fatalf("accepted %+v", principal)
+			}
+			if tc.accept && tc.did != nil && (principal.DeviceID != tc.did || principal.DeviceAze == nil) {
+				t.Errorf("principal %+v does not carry the token's device binding", principal)
+			}
+		})
+	}
 }

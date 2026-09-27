@@ -42,6 +42,7 @@ import {
   type ScopeContext,
   type ScopeRoot,
 } from "./pathScope.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /** Everything a link needs that a transcript can answer once. */
 export interface FileLinkHost {
@@ -279,7 +280,8 @@ export function FileLink({ target, children }: { target: FileRef; children: Reac
          as a double space because the text run after it already begins with the writer's own. */
       className={cn(
         "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
-        missing || failure ? "opacity-60" : "text-inherit",
+        FOCUS_RING,
+        missing || failure ? "text-muted-foreground [.bg-primary_&]:text-inherit" : "text-inherit",
         failure ? "decoration-destructive" : "",
       )}
     >
@@ -310,10 +312,9 @@ export function LinkedPaths({ text }: { text: string }) {
     <>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
+          // Index keys, here and below: segments are positional by nature.
           <span key={index}>{segment.text}</span>
         ) : (
-          // eslint-disable-next-line react/no-array-index-key -- ditto
           <FileLink key={index} target={segment.ref}>
             {segment.text}
           </FileLink>

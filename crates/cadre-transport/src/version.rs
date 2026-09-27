@@ -184,12 +184,31 @@ mod tests {
     #[test]
     fn the_parser_is_the_typescripts_regex() {
         assert_eq!(parse_protocol_version("0.1.0"), Some((0, 1, 0)));
-        assert_eq!(parse_protocol_version("  0.1.0  "), Some((0, 1, 0)), "trimmed at the ends");
+        assert_eq!(
+            parse_protocol_version("  0.1.0  "),
+            Some((0, 1, 0)),
+            "trimmed at the ends"
+        );
         assert_eq!(parse_protocol_version("10.20.30"), Some((10, 20, 30)));
-        assert_eq!(parse_protocol_version("00.01.00"), Some((0, 1, 0)), "leading zeroes are digits");
+        assert_eq!(
+            parse_protocol_version("00.01.00"),
+            Some((0, 1, 0)),
+            "leading zeroes are digits"
+        );
         for bad in [
-            "", "0.1", "0.1.0.0", "0.1.x", "v0.1.0", "0.1.0-rc1", "+0.1.0", "0.+1.0", "0. 1.0",
-            "0.1.0 beta", "-1.0.0", "0..0", ".1.0",
+            "",
+            "0.1",
+            "0.1.0.0",
+            "0.1.x",
+            "v0.1.0",
+            "0.1.0-rc1",
+            "+0.1.0",
+            "0.+1.0",
+            "0. 1.0",
+            "0.1.0 beta",
+            "-1.0.0",
+            "0..0",
+            ".1.0",
         ] {
             assert_eq!(parse_protocol_version(bad), None, "{bad:?}");
         }
@@ -221,7 +240,9 @@ mod tests {
             .unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
 
         assert!(
-            source.contains(&format!("export const PROTOCOL_VERSION = \"{PROTOCOL_VERSION}\";")),
+            source.contains(&format!(
+                "export const PROTOCOL_VERSION = \"{PROTOCOL_VERSION}\";"
+            )),
             "PROTOCOL_VERSION has drifted from {}",
             path.display()
         );
@@ -231,13 +252,15 @@ mod tests {
             )),
             "the close code has drifted"
         );
-        assert!(source.contains(PROTOCOL_MISMATCH_HINT), "the remediation hint has drifted");
+        assert!(
+            source.contains(PROTOCOL_MISMATCH_HINT),
+            "the remediation hint has drifted"
+        );
         // The two halves of the reason string, which a template literal splits across lines here
         // and does not there.
         assert!(source.contains("one of these is not a semver X.Y.Z string"));
-        assert!(
-            source.contains("while the protocol is 0.x, a differing minor version is a breaking change")
-        );
+        assert!(source
+            .contains("while the protocol is 0.x, a differing minor version is a breaking change"));
         assert!(
             source.contains("daemon speaks protocol ${daemonVersion}, this client speaks ${clientVersion} — ${rule}"),
             "the reason template has drifted, em dash included"

@@ -63,7 +63,10 @@ const MAX_URL_LEN: usize = 4096;
 /// that the original did.
 pub fn checked_web_url(raw: &str) -> Result<String, String> {
     if raw.len() > MAX_URL_LEN {
-        return Err(format!("that URL is too long to open ({} characters)", raw.len()));
+        return Err(format!(
+            "that URL is too long to open ({} characters)",
+            raw.len()
+        ));
     }
     let url = tauri::Url::parse(raw).map_err(|err| format!("not a valid URL: {err}"))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -102,7 +105,10 @@ mod tests {
             "https://relay.example.com/device?user_code=ABCD-EFGH",
             "HTTPS://Relay.Example.COM/device",
         ] {
-            assert!(checked_web_url(url).is_ok(), "expected {url} to be accepted");
+            assert!(
+                checked_web_url(url).is_ok(),
+                "expected {url} to be accepted"
+            );
         }
     }
 
@@ -115,7 +121,10 @@ mod tests {
             "http://relay.example.com/device",
         );
         let encoded = checked_web_url("https://relay.test/a\nb").unwrap();
-        assert!(!encoded.contains('\n'), "a newline survived normalisation: {encoded}");
+        assert!(
+            !encoded.contains('\n'),
+            "a newline survived normalisation: {encoded}"
+        );
     }
 
     #[test]
@@ -135,7 +144,10 @@ mod tests {
             "smb://server/share",
             "cadre://open",
         ] {
-            assert!(checked_web_url(url).is_err(), "expected {url} to be refused");
+            assert!(
+                checked_web_url(url).is_err(),
+                "expected {url} to be refused"
+            );
         }
     }
 
@@ -148,7 +160,10 @@ mod tests {
             "C:\\Windows\\System32\\calc.exe",
             "\\\\server\\share\\evil.exe",
         ] {
-            assert!(checked_web_url(url).is_err(), "expected {url:?} to be refused");
+            assert!(
+                checked_web_url(url).is_err(),
+                "expected {url:?} to be refused"
+            );
         }
     }
 

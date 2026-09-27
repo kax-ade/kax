@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/altcha"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
 )
 
 const testAltchaKey = "an-altcha-hmac-key-of-at-least-32-bytes"

@@ -66,7 +66,11 @@ fn provider_with(runner: &Arc<ScriptedGit>) -> GitProvider {
 }
 
 fn project() -> PathBuf {
-    PathBuf::from(if cfg!(windows) { r"C:\project" } else { "/project" })
+    PathBuf::from(if cfg!(windows) {
+        r"C:\project"
+    } else {
+        "/project"
+    })
 }
 
 /// A repo with one committed file and nothing else to say.
@@ -145,7 +149,10 @@ async fn status_always_asks_for_nul_separated_porcelain() {
         })
     });
     let provider = provider_with(&runner);
-    provider.status(&project(), None, None).await.expect("status");
+    provider
+        .status(&project(), None, None)
+        .await
+        .expect("status");
     provider
         .file_statuses(&project(), None)
         .await
@@ -248,7 +255,10 @@ async fn a_conflicted_worktree_reports_conflict_even_when_only_au_is_present() {
         })
     });
     let provider = provider_with(&runner);
-    let status = provider.status(&project(), None, None).await.expect("status");
+    let status = provider
+        .status(&project(), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Conflict);
     assert_eq!(status.changed_files, 1);
 }
@@ -265,10 +275,19 @@ async fn divergence_prefers_the_upstream_and_falls_back_to_the_base() {
         })
     });
     let provider = provider_with(&runner);
-    let status = provider.status(&project(), None, None).await.expect("status");
+    let status = provider
+        .status(&project(), None, None)
+        .await
+        .expect("status");
     assert_eq!((status.ahead, status.behind), (Some(5), Some(2)));
     assert!(
-        runner.called(&["rev-list", "--left-right", "--count", "@{upstream}...HEAD", "--"]),
+        runner.called(&[
+            "rev-list",
+            "--left-right",
+            "--count",
+            "@{upstream}...HEAD",
+            "--"
+        ]),
         "{:?}",
         runner.calls()
     );
@@ -304,7 +323,10 @@ async fn no_upstream_and_no_base_leaves_ahead_and_behind_unset() {
         })
     });
     let provider = provider_with(&runner);
-    let status = provider.status(&project(), None, None).await.expect("status");
+    let status = provider
+        .status(&project(), None, None)
+        .await
+        .expect("status");
     assert_eq!((status.ahead, status.behind), (None, None));
     assert!(
         !runner.called(&["rev-list"]),
@@ -378,7 +400,9 @@ async fn a_non_conflict_failure_is_not_aborted() {
         Ok(match args {
             ["worktree", "list", ..] => RunResult::ok(ONE_WORKTREE),
             // Measured: `git merge nosuchref` exits 1, same as a conflict.
-            ["merge", ..] => RunResult::new("merge: nosuchref - not something we can merge\n", "", 1),
+            ["merge", ..] => {
+                RunResult::new("merge: nosuchref - not something we can merge\n", "", 1)
+            }
             ["status", ..] => RunResult::ok(""),
             _ => RunResult::fail("", 1),
         })
@@ -396,7 +420,11 @@ async fn a_non_conflict_failure_is_not_aborted() {
         .await
         .expect("merge");
     assert!(!result.ok && !result.conflict, "{result:?}");
-    assert!(!runner.called(&["merge", "--abort"]), "{:?}", runner.calls());
+    assert!(
+        !runner.called(&["merge", "--abort"]),
+        "{:?}",
+        runner.calls()
+    );
 }
 
 /// A worktree that was *already* mid-merge must not have that merge aborted by a request that
@@ -546,8 +574,12 @@ async fn default_ref_falls_back_to_main_on_a_detached_head() {
     // `git symbolic-ref --short HEAD` exits 128 with "ref HEAD is not a symbolic ref" when HEAD
     // is detached (git 2.53). The provider answers "main" — a lie the TypeScript also tells, and
     // one the provider contract gives it no way to avoid.
-    let runner =
-        ScriptedGit::new(|_| Ok(RunResult::fail("fatal: ref HEAD is not a symbolic ref", 128)));
+    let runner = ScriptedGit::new(|_| {
+        Ok(RunResult::fail(
+            "fatal: ref HEAD is not a symbolic ref",
+            128,
+        ))
+    });
     assert_eq!(
         provider_with(&runner)
             .default_ref(&project(), None)

@@ -28,9 +28,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // ---------------------------------------------------------------------------------------------

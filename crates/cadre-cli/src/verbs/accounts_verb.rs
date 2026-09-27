@@ -1,4 +1,4 @@
-//! `cadre accounts list|upsert` — the credential store, as a verb.
+//! `cadre accounts list|upsert|export-recovery-key` — the credential store, as a verb.
 //!
 //! # Why the desktop app reaches its credentials through a subprocess
 //!
@@ -38,10 +38,23 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
      */
     let _ = cadred::paths::migrate_user_config(&config_dir);
     match verb {
+        AccountsVerb::ExportRecoveryKey {
+            out,
+            relay_url,
+            user_id,
+            force,
+        } => crate::verbs::recovery_key_verb::run_export(
+            out,
+            relay_url.as_deref(),
+            user_id.as_deref(),
+            *force,
+        ),
         AccountsVerb::List { json, all } => {
             let accounts = cadred::paths::read_accounts(&config_dir);
-            let visible: Vec<cadred::paths::Account> =
-                accounts.into_iter().filter(|a| *all || a.is_signed_in()).collect();
+            let visible: Vec<cadred::paths::Account> = accounts
+                .into_iter()
+                .filter(|a| *all || a.is_signed_in())
+                .collect();
             if *json {
                 match serde_json::to_string(&visible) {
                     Ok(body) => println!("{body}"),
@@ -59,7 +72,8 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
         }
         AccountsVerb::Upsert => {
             let mut body = String::new();
-            if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut body) {
+            if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut body)
+            {
                 eprintln!("error: the account could not be read from stdin ({err})");
                 return 1;
             }
@@ -74,7 +88,15 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
                 .into_iter()
                 .find(|candidate| candidate.account_id == account.account_id);
             let account = match held {
-                Some(existing) => merge_over_existing(account, existing),
+                Some(existing) => {
+                    let merged = merge_over_existing(account, existing.clone());
+                    if let Err(message) = preserve_a_replaced_root(&config_dir, &existing, &merged)
+                    {
+                        eprintln!("{message}");
+                        return 1;
+                    }
+                    merged
+                }
                 None => account,
             };
             if let Err(err) = cadred::paths::append_account(&config_dir, &account) {
@@ -117,7 +139,11 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
         .as_object_mut()
         .ok_or_else(|| "error: an account is a JSON object".to_string())?;
     let text = |object: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        object.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     };
     let (relay_url, user_id) = (text(object, "relayUrl"), text(object, "userId"));
     if relay_url.is_empty()
@@ -126,7 +152,7 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
         || text(object, "secretKey").is_empty()
     {
         return Err(
-            "error: an account needs a relayUrl, a userId, a publicKey and a secretKey".to_string()
+            "error: an account needs a relayUrl, a userId, a publicKey and a secretKey".to_string(),
         );
     }
     object.insert(
@@ -153,13 +179,103 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
 /// `signedOut` is deliberately taken from the payload: an upsert is how the GUI records a sign-in, and
 /// a sign-in is what reverses a sign-out. Migration must therefore not upsert an account the machine
 /// already holds — that guard belongs to the caller, and lives in `resolveCredentials`.
-fn merge_over_existing(mut next: cadred::paths::Account, existing: cadred::paths::Account) -> cadred::paths::Account {
+fn merge_over_existing(
+    mut next: cadred::paths::Account,
+    existing: cadred::paths::Account,
+) -> cadred::paths::Account {
     next.device_id = next.device_id.or(existing.device_id);
     next.usk = next.usk.or(existing.usk);
     next.recovery_public_key = next.recovery_public_key.or(existing.recovery_public_key);
     next.recovery_secret_key = next.recovery_secret_key.or(existing.recovery_secret_key);
     next.refresh_token = next.refresh_token.or(existing.refresh_token);
     next
+}
+
+/// The roots an account record holds: its `usk` and recovery secret key, where present.
+fn roots_of(account: &cadred::paths::Account) -> Vec<&str> {
+    [
+        account.usk.as_deref(),
+        account.recovery_secret_key.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|root| !root.is_empty())
+    .collect()
+}
+
+/// Before an upsert replaces a root, keep a copy of the record that held it (#882).
+///
+/// # Why an upsert may not simply drop an old root
+///
+/// Archives sealed before a root replacement open only with the older root, and a replacement can
+/// follow from what a relay reported during sign-in, including for an account that is signed out
+/// and so was not offered to enrolment as one this device already holds. So when the merged record
+/// no longer carries a root the stored one did, the stored file is copied, unchanged, into a new
+/// `accounts.bak-<milliseconds>/` beside `accounts/`: owner-only, created exclusively. The
+/// start-time prune keeps a backup whose root is held nowhere else, so the copy survives it.
+///
+/// **Failing to keep the copy fails the upsert.** Writing the new record anyway is exactly the loss
+/// this exists to prevent.
+fn preserve_a_replaced_root(
+    config_dir: &std::path::Path,
+    existing: &cadred::paths::Account,
+    next: &cadred::paths::Account,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let kept = roots_of(next);
+    if roots_of(existing).iter().all(|root| kept.contains(root)) {
+        return Ok(None);
+    }
+    let source = cadred::paths::account_path(config_dir, &existing.account_id);
+    let failed = |err: std::io::Error| {
+        format!(
+            "error: this sign-in would replace the root key held in {}, and a copy of it could \
+             not be kept ({err}); nothing was changed",
+            source.display()
+        )
+    };
+    let body = std::fs::read(&source).map_err(failed)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    for bump in 0..100u128 {
+        let dir = config_dir.join(format!("accounts.bak-{}", now_ms + bump));
+        match create_private_dir(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(failed(err)),
+        }
+        write_private_new(&dir.join(format!("{}.json", existing.account_id)), &body)
+            .map_err(failed)?;
+        return Ok(Some(dir));
+    }
+    Err(failed(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free backup directory name",
+    )))
+}
+
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+fn write_private_new(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(body)?;
+    file.sync_all()
 }
 
 /// The human-readable listing. Separated from the reading so the format is assertable without a home
@@ -178,7 +294,11 @@ fn account_lines(accounts: &[cadred::paths::Account]) -> Vec<String> {
                 account.relay_url,
                 account.user_id,
                 account.display_name,
-                if account.signed_out { "  (signed out)" } else { "" }
+                if account.signed_out {
+                    "  (signed out)"
+                } else {
+                    ""
+                }
             )
         })
         .collect()
@@ -212,10 +332,59 @@ mod tests {
         )
     }
 
+    /// #882: an upsert that replaces a root keeps the record that held it, in a backup the prune
+    /// keeps; one that keeps the root, or adds the first, writes no backup.
+    #[test]
+    fn replacing_a_root_keeps_a_copy_of_the_old_record() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-accounts-preserve-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut held = account("dee");
+        held.account_id = cadred::paths::account_id_for(&held.relay_url, &held.user_id);
+        held.usk = Some("root-A".into());
+        held.recovery_secret_key = Some("root-A".into());
+        cadred::paths::append_account(&dir, &held).unwrap();
+
+        let unchanged = merge_over_existing(held.clone(), held.clone());
+        assert_eq!(preserve_a_replaced_root(&dir, &held, &unchanged), Ok(None));
+        let mut no_root = held.clone();
+        no_root.usk = None;
+        no_root.recovery_secret_key = None;
+        assert_eq!(preserve_a_replaced_root(&dir, &no_root, &held), Ok(None));
+
+        let mut replaced = held.clone();
+        replaced.usk = Some("root-B".into());
+        replaced.recovery_secret_key = Some("root-B".into());
+        let backup = preserve_a_replaced_root(&dir, &held, &replaced)
+            .unwrap()
+            .expect("a backup");
+        let copy = backup.join(format!("{}.json", held.account_id));
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("root-A"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&backup), 0o700);
+            assert_eq!(mode(&copy), 0o600);
+        }
+        // The replacement is then written, and the start-time prune does not take the copy back.
+        cadred::paths::append_account(&dir, &replaced).unwrap();
+        let report = cadred::account_backups::prune_old_account_backups(&dir);
+        assert!(report.removed.is_empty(), "{report:?}");
+        assert!(copy.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_payload_without_an_account_id_is_what_upsert_expects() {
         let parsed = account_from_payload(&payload("")).expect("the GUI sends no accountId");
-        assert_eq!(parsed.account_id, cadred::paths::account_id_for("https://relay.test", "dee"));
+        assert_eq!(
+            parsed.account_id,
+            cadred::paths::account_id_for("https://relay.test", "dee")
+        );
         assert_eq!(parsed.user_id, "dee");
     }
 
@@ -284,7 +453,10 @@ mod tests {
         existing.usk = Some("old-usk".to_string());
         let incoming = account_from_payload(&payload(r#","usk":"new-usk""#)).expect("valid");
 
-        assert_eq!(merge_over_existing(incoming, existing).usk.as_deref(), Some("new-usk"));
+        assert_eq!(
+            merge_over_existing(incoming, existing).usk.as_deref(),
+            Some("new-usk")
+        );
     }
 
     #[test]
@@ -294,9 +466,15 @@ mod tests {
         held.refresh_token = Some("refresh-value".to_string());
         let text = account_lines(&[held]).join("\n");
         assert!(text.contains("dee"), "{text}");
-        assert!(!text.contains("sk-dee"), "the secret key must not be printed: {text}");
+        assert!(
+            !text.contains("sk-dee"),
+            "the secret key must not be printed: {text}"
+        );
         assert!(!text.contains("usk-value"), "nor the usk: {text}");
-        assert!(!text.contains("refresh-value"), "nor the refresh token: {text}");
+        assert!(
+            !text.contains("refresh-value"),
+            "nor the refresh token: {text}"
+        );
     }
 
     #[test]

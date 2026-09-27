@@ -54,7 +54,7 @@ export function TakeoverDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="text-left">
-          <DialogTitle className="text-base">{t("session.sessionPanel.takeOverDialogTitle")}</DialogTitle>
+          <DialogTitle>{t("session.sessionPanel.takeOverDialogTitle")}</DialogTitle>
           {/* `asChild`: two sentences in two paragraphs, where Radix's default is a single `<p>`. */}
           <DialogDescription asChild>
             <div className="space-y-2 text-sm text-muted-foreground">

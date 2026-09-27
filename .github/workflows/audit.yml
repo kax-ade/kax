@@ -1,0 +1,212 @@
+# Dependency vulnerability and licence audits (#740). Dependabot does not replace these: it
+# proposes upgrades, but nothing it does turns a known-vulnerable lockfile red.
+#
+# Three tools, one per ecosystem:
+#
+#   - `cargo deny check` over the Rust workspace in `crates/`, with the policy in
+#     `crates/deny.toml` (RustSec advisories, yanked crates, licences, bans, sources). The Tauri
+#     shell is its own Cargo workspace with its own lockfile, so it is checked separately, against
+#     the same policy file.
+#   - `govulncheck` over both Go modules. It reports a vulnerability only when the code can reach
+#     the vulnerable symbol, which is what makes it gateable: an advisory in a package this
+#     module never imports is printed and does not fail.
+#   - `pnpm audit --prod` over the pnpm workspace's production dependency graph.
+#
+# ## These fail the build
+#
+# Every gated check was clean when this landed (#740 records the findings and the bumps that
+# cleared them), so a failure means something changed: a lockfile edit brought in a vulnerable
+# version, or a new advisory was published against one already here. That second case can turn
+# a PR red for a reason the PR did not cause. That is intended rather than a flake: fix it with a
+# bump, or add a reasoned, issue-numbered exception to `crates/deny.toml`, the `overrides` in
+# `pnpm-workspace.yaml`, or here, never with an unexplained ignore.
+#
+# `pnpm audit` fails on **high** and **critical** only, which is the bar #740 set. Lower
+# severities are still printed in the log.
+#
+# Licences gate too, in both Cargo workspaces. The one non-permissive licence accepted is MPL-2.0,
+# for five named Tauri-stack crates only (the `exceptions` in `crates/deny.toml`, decided on #740).
+#
+# ## Why it also runs on a schedule
+#
+# An advisory can land on a day nothing merges. The daily run is what finds it, and a scheduled
+# failure files or comments on one issue, the same way `go-toolchain-drift.yml` does. `gh` is
+# not installed on the self-hosted fleet (`scripts/check-workflow-runner-tools.mjs`), so that
+# step uses `curl` and `jq`. One `report` job covers all three checks, so a red night produces
+# one comment rather than three.
+
+name: Dependency audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo deny
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `cargo deny` resolves the graph through `cargo metadata`, so it needs a cargo; the same
+      # pin as `ci.yml`.
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: '1.96.0'
+
+      # The upstream release binary, verified against a pinned SHA-256 (the one published beside
+      # the tarball), unpacked into this job's `$RUNNER_TEMP` and put first on `PATH`. Not
+      # `cargo install`, which compiles it from source every run, and not an installer action,
+      # which writes into the machine-wide `~/.cargo/bin` that every job on this fleet shares.
+      # Dependabot cannot see this pin; bump `VERSION` and `SHA256` together by hand.
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          set -euo pipefail
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          dir="$RUNNER_TEMP/cargo-deny-$VERSION"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $dir/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/$name.tar.gz" -C "$dir"
+          echo "$dir/$name" >> "$GITHUB_PATH"
+
+      # The advisory database is cloned into `$CARGO_HOME/advisory-dbs`, which on this fleet is
+      # shared by every job on the machine. cargo-deny takes a file lock on it while fetching, so
+      # two jobs wait for each other rather than corrupt it, and a warm clone is only a fetch.
+      - name: cargo deny (crates workspace)
+        working-directory: crates
+        run: cargo deny --locked check
+
+      # All four checks, gating like the workspace step above. The licence half used to report
+      # only, pending the MPL-2.0 decision on #740; that decision is the per-crate `exceptions`
+      # list in `deny.toml`, so an MPL-2.0 crate outside it, or any other non-allowed licence,
+      # now fails here. The crates workspace prints `license-exception-not-encountered` warnings
+      # for those five, because they are only in this graph; that is expected, not a failure.
+      - name: cargo deny (Tauri shell)
+        working-directory: packages/client/src-tauri
+        run: cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check
+
+  govulncheck:
+    name: govulncheck
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 15
+    steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: services/api/go.mod
+          # `ci.yml` explains this at length: on this fleet the module and build caches are
+          # machine-wide directories, and the restore fails on what is already there.
+          cache: false
+
+      # Pinned, and through `go run`, so no binary is installed into the machine's `GOPATH/bin`.
+      - name: govulncheck (services/api)
+        working-directory: services/api
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+      - name: govulncheck (packages/protocol/go)
+        working-directory: packages/protocol/go
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  pnpm-audit:
+    name: pnpm audit (production dependencies)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 10
+    steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # No `version:`: pnpm/action-setup reads `packageManager` from package.json, as in `ci.yml`.
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          # Self-hosted runners sharing a home must not replace each other's pnpm executable.
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+
+      # Reads `pnpm-lock.yaml` and asks the registry; nothing is installed, so no package script
+      # runs.
+      - name: pnpm audit --prod
+        run: pnpm audit --prod --audit-level high
+
+  # One report for the whole workflow, so a red night files one issue comment rather than three.
+  report:
+    name: report a red scheduled audit
+    needs: [cargo-deny, govulncheck, pnpm-audit]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: File or comment on the audit issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: "cargo deny: ${{ needs.cargo-deny.result }}, govulncheck: ${{ needs.govulncheck.result }}, pnpm audit: ${{ needs.pnpm-audit.result }}"
+        run: |
+          set -euo pipefail
+          title='scheduled dependency audit is red'
+          body=$(printf '%s\n' \
+            "The scheduled dependency audit failed: $RUN_URL" \
+            "" \
+            "$RESULTS" \
+            "" \
+            "Usually a new advisory against a dependency already in a lockfile. Bump it, or add" \
+            "an exception with a reason and an issue number (see the header of" \
+            "\`.github/workflows/audit.yml\`).")
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          # Exact title match, so a comment quoting the title elsewhere is not mistaken for it.
+          existing=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100" \
+            | jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty')
+          if [ -n "$existing" ]; then
+            jq -n --arg b "$body" '{body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues/$existing/comments" -d @- > /dev/null
+            echo "commented on #$existing"
+          else
+            jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues" -d @- | jq -r '"filed #\(.number)"'
+          fi

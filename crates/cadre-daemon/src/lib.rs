@@ -176,20 +176,22 @@ mod rebind;
 mod session;
 mod state;
 
-pub use state::MirrorFactory;
-pub use ops::MirrorParent;
+pub use ops::{MirrorParent, MirrorSpawnOrigin};
+pub use state::{fs_write_root_refusal, MirrorFactory, FS_WRITES_DISABLED_PHASE};
 
 pub use adapter::{
-    AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession, ApprovalScope,
-    Decision, EventStream, NormalizedEvent, PtyChannel, PtyDataListener, PtySubscription,
-    QuestionAnswer, QuestionAnswerItem, SpawnOptions, StartedAgent,
+    AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession,
+    ApprovalScope, Decision, EventStream, NormalizedEvent, PtyChannel, PtyDataListener,
+    PtySubscription, QuestionAnswer, QuestionAnswerItem, SpawnOptions, StartedAgent,
 };
 pub use archive::{
     ArchiveEnvironment, ArchiveForkRestorer, ForkContext, ForkRestoreDeps, ForkRestorer,
     KeyRotationFn, LocateTranscript, SessionKeyStore,
 };
+pub use contact_channel::{
+    ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel,
+};
 pub use durability::VendorTranscriptPath;
-pub use contact_channel::{ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel};
 pub use liveness::LivenessProbe;
 pub use manager::{
     ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,

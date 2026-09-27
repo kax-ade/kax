@@ -169,7 +169,10 @@ pub fn check_cwd(flavor: Flavor, cwd: &str) -> Result<(), CwdRefusal> {
         Flavor::Windows => usize::from(cwd.as_bytes().get(1) == Some(&b':')) * 2,
         Flavor::Posix => 0,
     });
-    if body.split(['\\', '/']).any(|segment| segment == "." || segment == "..") {
+    if body
+        .split(['\\', '/'])
+        .any(|segment| segment == "." || segment == "..")
+    {
         return Err(CwdRefusal::Unresolved);
     }
     Ok(())
@@ -182,7 +185,10 @@ mod tests {
     #[test]
     fn an_absolute_path_is_accepted_on_both_flavors() {
         assert_eq!(check_cwd(Flavor::Windows, r"C:\srv\project"), Ok(()));
-        assert_eq!(check_cwd(Flavor::Windows, r"\\server\share\project"), Ok(()));
+        assert_eq!(
+            check_cwd(Flavor::Windows, r"\\server\share\project"),
+            Ok(())
+        );
         assert_eq!(check_cwd(Flavor::Posix, "/srv/project"), Ok(()));
     }
 
@@ -192,8 +198,14 @@ mod tests {
         // its parent, on Rust and on Node alike — while `ShellInfo.cwd` would have reported "."
         // to every viewer.
         for spelling in [".", ".."] {
-            assert_eq!(check_cwd(Flavor::Windows, spelling), Err(CwdRefusal::NotAbsolute));
-            assert_eq!(check_cwd(Flavor::Posix, spelling), Err(CwdRefusal::NotAbsolute));
+            assert_eq!(
+                check_cwd(Flavor::Windows, spelling),
+                Err(CwdRefusal::NotAbsolute)
+            );
+            assert_eq!(
+                check_cwd(Flavor::Posix, spelling),
+                Err(CwdRefusal::NotAbsolute)
+            );
         }
     }
 
@@ -203,7 +215,10 @@ mod tests {
         // from the daemon's process state. Refusing it is the one behaviour a client can observe
         // that the TypeScript would have allowed, and it is recorded here rather than in a commit
         // message for that reason.
-        assert_eq!(check_cwd(Flavor::Windows, r"\Windows"), Err(CwdRefusal::NotAbsolute));
+        assert_eq!(
+            check_cwd(Flavor::Windows, r"\Windows"),
+            Err(CwdRefusal::NotAbsolute)
+        );
         // …and on POSIX the identical string is an ordinary absolute path, which is why the flavor
         // is a parameter rather than a `cfg!`.
         assert_eq!(check_cwd(Flavor::Posix, "/Windows"), Ok(()));
@@ -213,7 +228,10 @@ mod tests {
     fn a_drive_relative_path_is_refused_even_though_the_os_already_refuses_it() {
         // `C:sub` names a location relative to the process's *per-drive* current directory. The OS
         // happens to say 267 today; the refusal is here so the reply names the reason.
-        assert_eq!(check_cwd(Flavor::Windows, "C:sub"), Err(CwdRefusal::NotAbsolute));
+        assert_eq!(
+            check_cwd(Flavor::Windows, "C:sub"),
+            Err(CwdRefusal::NotAbsolute)
+        );
     }
 
     #[test]
@@ -221,7 +239,10 @@ mod tests {
         // Measured in isolation: Node spawns and the child lands in `C:\Windows`; Rust spawns and
         // the child lands in the directory named. There is no answer to echo that is true of both.
         let refusal = check_cwd(Flavor::Windows, r"\\?\C:\srv\project");
-        assert!(matches!(refusal, Err(CwdRefusal::Unsupported(_))), "got {refusal:?}");
+        assert!(
+            matches!(refusal, Err(CwdRefusal::Unsupported(_))),
+            "got {refusal:?}"
+        );
         assert!(matches!(
             check_cwd(Flavor::Windows, r"\\.\PhysicalDrive0"),
             Err(CwdRefusal::Unsupported(_))
@@ -238,7 +259,12 @@ mod tests {
 
     #[test]
     fn a_device_name_anywhere_in_the_path_is_refused() {
-        for spelling in [r"C:\srv\NUL", r"C:\srv\nul\sub", r"C:\srv\COM1", r"C:\srv\NUL.txt"] {
+        for spelling in [
+            r"C:\srv\NUL",
+            r"C:\srv\nul\sub",
+            r"C:\srv\COM1",
+            r"C:\srv\NUL.txt",
+        ] {
             assert_eq!(
                 check_cwd(Flavor::Windows, spelling),
                 Err(CwdRefusal::ReservedDevice),
@@ -269,7 +295,10 @@ mod tests {
                 "{spelling} was accepted"
             );
         }
-        assert_eq!(check_cwd(Flavor::Posix, "/srv/project/../other"), Err(CwdRefusal::Unresolved));
+        assert_eq!(
+            check_cwd(Flavor::Posix, "/srv/project/../other"),
+            Err(CwdRefusal::Unresolved)
+        );
         // A drive letter is a prefix, not a component, and a file whose *name* merely begins with a
         // dot is an ordinary name that must keep working.
         assert_eq!(check_cwd(Flavor::Windows, r"C:\project\.git"), Ok(()));

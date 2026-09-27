@@ -56,8 +56,11 @@ impl Fixture {
         }
         // Discovery walks the developer's `~/.claude/projects` and `~/.codex/sessions` otherwise —
         // see `daemon_lifecycle.rs`'s note. `--no-mirror` does not reach every verb; this does.
-        std::fs::write(fixture.state_dir.join("config.json"), r#"{"mirror":{"enabled":false}}"#)
-            .expect("mirror off");
+        std::fs::write(
+            fixture.state_dir.join("config.json"),
+            r#"{"mirror":{"enabled":false}}"#,
+        )
+        .expect("mirror off");
         fixture
     }
 
@@ -65,7 +68,9 @@ impl Fixture {
     fn cadre(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
-            .env_remove("CADRE_CONFIG_DIR")
+            // The fixture's state dir as the config dir too: `cadre plugin` reads the loopback token
+            // from `daemon.lock` there (#746), and the daemon was started with `--state-dir` on it.
+            .env("CADRE_CONFIG_DIR", &self.state_dir)
             .env_remove("CADRE_STARTED_BY")
             .env("CADRE_PLUGIN_ROOT", &self.plugin_root)
             .current_dir(&self.scratch)
@@ -82,7 +87,8 @@ impl Fixture {
 
 /// The daemon's own fixture package: a manifest, one editor frame, one icon.
 fn fixture_package() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../cadred/tests/fixtures/plugin-packages/hello-frame")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cadred/tests/fixtures/plugin-packages/hello-frame")
 }
 
 /// A port nothing is listening on — bounded exactly as `daemon_lifecycle.rs`'s is.
@@ -112,7 +118,11 @@ impl Daemon<'_> {
             &fixture.state_dir.to_string_lossy(),
             "--json",
         ]);
-        assert_eq!(started.code, 0, "stdout: {} stderr: {}", started.stdout, started.stderr);
+        assert_eq!(
+            started.code, 0,
+            "stdout: {} stderr: {}",
+            started.stdout, started.stderr
+        );
         guard
     }
 
@@ -148,14 +158,26 @@ fn a_packed_fixture_installs_on_a_real_daemon_and_then_appears_in_the_listing() 
     // Nothing is installed and no bundled root has anything, so the listing says so rather than
     // printing an empty block a reader would have to interpret.
     let empty = fixture.cadre(&["plugin", "list", "--url", &daemon.url()]);
-    assert_eq!(empty.code, 0, "stdout: {} stderr: {}", empty.stdout, empty.stderr);
+    assert_eq!(
+        empty.code, 0,
+        "stdout: {} stderr: {}",
+        empty.stdout, empty.stderr
+    );
     assert_eq!(empty.stdout, "no plugin packages on this machine");
 
     // `pack` writes into the working directory by default, which the fixture points at its scratch.
     let packed = fixture.cadre(&["plugin", "pack", &fixture_package().to_string_lossy()]);
-    assert_eq!(packed.code, 0, "stdout: {} stderr: {}", packed.stdout, packed.stderr);
+    assert_eq!(
+        packed.code, 0,
+        "stdout: {} stderr: {}",
+        packed.stdout, packed.stderr
+    );
     let archive = fixture.scratch.join("hello-frame-1.0.0.tgz");
-    assert!(archive.is_file(), "the default name is <id>-<version>.tgz: {}", packed.stdout);
+    assert!(
+        archive.is_file(),
+        "the default name is <id>-<version>.tgz: {}",
+        packed.stdout
+    );
     let printed_sha = packed
         .stdout
         .lines()
@@ -172,14 +194,27 @@ fn a_packed_fixture_installs_on_a_real_daemon_and_then_appears_in_the_listing() 
     // The install goes over the daemon's own socket and is answered by the daemon's own installer.
     // A **relative** archive path, deliberately: the daemon is another process with another working
     // directory, so this is the case that proves the verb absolutises what it sends.
-    let installed =
-        fixture.cadre(&["plugin", "install", "hello-frame-1.0.0.tgz", "--url", &daemon.url()]);
-    assert_eq!(installed.code, 0, "stdout: {} stderr: {}", installed.stdout, installed.stderr);
+    let installed = fixture.cadre(&[
+        "plugin",
+        "install",
+        "hello-frame-1.0.0.tgz",
+        "--url",
+        &daemon.url(),
+    ]);
+    assert_eq!(
+        installed.code, 0,
+        "stdout: {} stderr: {}",
+        installed.stdout, installed.stderr
+    );
     assert_eq!(installed.stdout, "installed hello-frame 1.0.0");
 
     // And it landed where the roster reads from, with the provenance an install by path has.
     let listed = fixture.cadre(&["plugin", "list", "--url", &daemon.url()]);
-    assert_eq!(listed.code, 0, "stdout: {} stderr: {}", listed.stdout, listed.stderr);
+    assert_eq!(
+        listed.code, 0,
+        "stdout: {} stderr: {}",
+        listed.stdout, listed.stderr
+    );
     let row = listed
         .stdout
         .lines()
@@ -196,11 +231,25 @@ fn an_install_the_daemon_refuses_prints_its_reason_and_exits_non_zero() {
     let fixture = Fixture::new("refused");
     let daemon = Daemon::start(&fixture, free_port());
 
-    let run = fixture.cadre(&["plugin", "install", "no-such-package.tgz", "--url", &daemon.url()]);
+    let run = fixture.cadre(&[
+        "plugin",
+        "install",
+        "no-such-package.tgz",
+        "--url",
+        &daemon.url(),
+    ]);
 
     assert_ne!(run.code, 0, "stdout: {} stderr: {}", run.stdout, run.stderr);
-    assert!(run.stderr.contains("no-such-package"), "the reason names what was asked for: {}", run.stderr);
-    assert!(run.stdout.is_empty(), "a refusal says nothing on stdout: {}", run.stdout);
+    assert!(
+        run.stderr.contains("no-such-package"),
+        "the reason names what was asked for: {}",
+        run.stderr
+    );
+    assert!(
+        run.stdout.is_empty(),
+        "a refusal says nothing on stdout: {}",
+        run.stdout
+    );
 }
 
 /// No daemon at all is a refusal that says what to do about it, rather than a hang or a panic.
@@ -227,7 +276,11 @@ fn machine_is_refused_for_now_on_both_verbs_and_never_falls_back_to_this_machine
         vec!["plugin", "list", "--machine", "m-1"],
     ] {
         let run = fixture.cadre(&args);
-        assert_ne!(run.code, 0, "{args:?}: stdout: {} stderr: {}", run.stdout, run.stderr);
+        assert_ne!(
+            run.code, 0,
+            "{args:?}: stdout: {} stderr: {}",
+            run.stdout, run.stderr
+        );
         assert!(run.stderr.contains("m-1"), "{args:?}: {}", run.stderr);
         assert!(run.stderr.contains("registry"), "{args:?}: {}", run.stderr);
         assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
@@ -241,13 +294,20 @@ fn pack_refuses_a_package_missing_a_file_its_manifest_names() {
     let fixture = Fixture::new("pack-refusal");
     let package = fixture.scratch.join("pkg");
     std::fs::create_dir_all(package.join("frame")).expect("package dir");
-    std::fs::copy(fixture_package().join("manifest.json"), package.join("manifest.json"))
-        .expect("copy the manifest");
+    std::fs::copy(
+        fixture_package().join("manifest.json"),
+        package.join("manifest.json"),
+    )
+    .expect("copy the manifest");
 
     let run = fixture.cadre(&["plugin", "pack", &package.to_string_lossy()]);
 
     assert_ne!(run.code, 0, "stdout: {} stderr: {}", run.stdout, run.stderr);
-    assert!(run.stderr.contains("frame/hello-frame.editor.html"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("frame/hello-frame.editor.html"),
+        "{}",
+        run.stderr
+    );
     assert!(
         !fixture.scratch.join("hello-frame-1.0.0.tgz").exists(),
         "a refused pack left an archive behind"

@@ -19,28 +19,32 @@ import { hasTauriBridge } from "../store/credentials.js";
  * What the host reports. `disabled` and `current` are deliberately distinct: a build with no feed
  * compiled in — every fork's build, and every `pnpm dev` — is in no position to claim the user is up
  * to date, and a UI that said so would be inventing an assurance.
+ *
+ * `failed` is distinct from both (#750). It used to be folded into `disabled`, which made a broken
+ * feed — a bad signature, a 404, a malformed `latest.json` — indistinguishable from "this build does
+ * not update", and left people on an old build with nothing to say why.
  */
 export type AppUpdateStatus =
   | { state: "disabled" }
   | { state: "current" }
+  | { state: "failed"; reason: string }
   | { state: "available"; version: string; notes?: string; date?: string };
 
 /**
  * Ask whether a newer version exists.
  *
- * Never throws. A feed that is unreachable is the ordinary condition of a laptop on a train, and an
- * update check is the last thing that should interrupt someone or turn into an error banner — so a
- * failure is reported as `disabled`, i.e. "this app is not currently offering you an update", which
- * is exactly what is true. The cost of being wrong is one delayed update; the cost of the
- * alternative is an error toast on every launch offline.
+ * Never throws. A failure comes back as `failed` with the host's reason, and `AppUpdateNotice`
+ * shows it quietly: an unreachable feed is the ordinary condition of a laptop on a train, so the
+ * line says that offline is the likely cause and that the check repeats, rather than raising an
+ * alarm. What it must not do any more is read as `disabled`, which was the silent failure.
  */
 export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
   if (!hasTauriBridge()) return { state: "disabled" };
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     return await invoke<AppUpdateStatus>("cadre_update_check");
-  } catch {
-    return { state: "disabled" };
+  } catch (error: unknown) {
+    return { state: "failed", reason: error instanceof Error ? error.message : String(error) };
   }
 }
 

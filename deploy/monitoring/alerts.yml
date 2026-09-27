@@ -1,0 +1,76 @@
+# Alert rules for the self-host stack (#749). What pages and what only warns follows one rule:
+# page when users are affected *now*; warn for what will affect them if nobody looks.
+# The runbook for every alert is docs/runbooks/incident.md.
+groups:
+  - name: cadre
+    rules:
+      # A service stopped answering scrapes: crashed, restarting, or its metrics listener is off.
+      - alert: CadreServiceDown
+        expr: up{job=~"cadre-api|cadre-relay"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }} is not answering Prometheus"
+          runbook: docs/runbooks/incident.md#1-first-five-minutes
+
+      # Postgres or Redis down, as seen from inside the service: the same Postgres ping and
+      # Redis PING that decide /ready, so the external uptime check and this alert agree.
+      - alert: CadreDependencyDown
+        expr: cadre_dependency_up == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }} cannot reach {{ $labels.dependency }}"
+          runbook: docs/runbooks/incident.md#3-common-failures
+
+      # Probes are excluded from both sides (a 503 from /ready is the dependency alert's job, and
+      # healthcheck traffic would otherwise be most of the denominator at alpha volumes), and a
+      # traffic floor stops two 500s in a quiet window from paging.
+      - alert: CadreHighErrorRate
+        expr: |
+          (
+            sum by (job) (rate(cadre_http_requests_total{code=~"5..", route!~"/health|/ready"}[5m]))
+              / sum by (job) (rate(cadre_http_requests_total{route!~"/health|/ready"}[5m]))
+          ) > 0.05
+          and sum by (job) (rate(cadre_http_requests_total{route!~"/health|/ready"}[5m])) > 0.1
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }}: more than 5% of requests are failing with 5xx"
+          runbook: docs/runbooks/incident.md#2-finding-what-went-wrong
+
+      - alert: CadreSlowRequests
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(cadre_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.job }}: p95 request latency above 1s for 10 minutes"
+
+      - alert: CadreDatabasePoolExhausted
+        expr: |
+          cadre_db_pool_connections{state="in_use"}
+            >= on (job, instance, pool) cadre_db_pool_connections{state="max_open"}
+          and on (job, instance, pool) cadre_db_pool_connections{state="max_open"} > 0
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.job }}: the {{ $labels.pool }} database pool has been full for 5 minutes"
+
+      # The relay's dominant steady-state database cost (internal/relay/visibility.go).
+      - alert: CadreVisibilitySweepSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(cadre_relay_visibility_sweep_seconds_bucket[15m]))) > 10
+        for: 15m
+        labels: { severity: warn }
+        annotations:
+          summary: "The relay's visibility sweep p95 is above 10s"
+
+      # Sustained credential failures: a client stuck on a revoked token, or somebody guessing.
+      - alert: CadreAuthFailureSpike
+        expr: sum by (job, surface) (rate(cadre_auth_failures_total[10m])) > 1
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.job }}: more than one refused credential per second ({{ $labels.surface }})"

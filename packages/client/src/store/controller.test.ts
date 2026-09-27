@@ -114,6 +114,36 @@ describe("controller", () => {
   });
 
   /**
+   * Issue #876: every relay client is handed the app's machine key pins, and a key change is said
+   * out loud as a problem rather than left to a log line nobody can see.
+   */
+  it("pins machine keys on relay clients and reports a key change as a problem", async () => {
+    const store = createSessionStore();
+    activateRelayServer(store);
+    const engine = fakeEngine();
+    const problems: Array<[string, string]> = [];
+    const pinStore = { get: () => undefined, trust: (_id: string, key: string) => key };
+    const pinsAskedFor: string[] = [];
+    const controller = createController(store, engine, {
+      onProblem: (what, detail) => problems.push([what, detail]),
+      machineKeyPins: (relayUrl) => { pinsAskedFor.push(relayUrl); return pinStore; },
+    });
+
+    await controller.connectRelay("m-1");
+    const transport = engine.connectWithCalls[0] as unknown as {
+      options: { machineKeyPins?: unknown; onMachineKeyChanged?: (change: unknown) => void };
+    };
+    expect(pinsAskedFor).toEqual(["http://relay.test"]);
+    expect(transport.options.machineKeyPins).toBe(pinStore);
+    transport.options.onMachineKeyChanged?.({ machineId: "m-1", pinned: "PINNEDKEY-ABCDEFGH", offered: "OFFEREDKEY-12345678" });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]![0]).toContain("different key");
+    expect(problems[0]![1]).toContain("PINNEDKEY-AB");
+    expect(problems[0]![1]).toContain("OFFEREDKEY-1");
+    controller.dispose?.();
+  });
+
+  /**
    * §7.2 of the local-mode UX spec: the Connect button dialled the *local* daemon from every
    * context. `connectActive` is what it calls instead - the dial the active context connects with.
    */
@@ -1473,6 +1503,102 @@ describe("superseded connection attempts", () => {
         await vi.advanceTimersByTimeAsync(1_000);
         expect(calls.count).toBe(3);
 
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /*
+     * #203 §F, review finding: a revoked device's org fetch is refused for good. It must not spend
+     * the retry budget and then add "The workspace list could not be loaded" beside the notice the
+     * machine-list registry raises for the same refusal.
+     */
+    it("neither retries nor reports a revoked device's refused org fetch", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const problems: string[] = [];
+        let verifies = 0;
+        let orgs = 0;
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) {
+            verifies += 1;
+            // The first sign-in works, so the tree is there; from then on this device is revoked.
+            if (verifies === 1) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+            return { ok: false, status: 403, json: async () => ({ error: "device revoked" }) };
+          }
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) {
+            orgs += 1;
+            return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblem: (what) => problems.push(what),
+        });
+
+        // The create signs in once; the org refresh it triggers signs in again and is refused (and
+        // so does the one-shot machine-access fetch that follows it, which never retries anyway).
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        const afterRefusal = verifies;
+        expect(afterRefusal).toBeGreaterThanOrEqual(2);
+        expect(orgs).toBe(0);
+        await vi.advanceTimersByTimeAsync(60_000); // far past the whole 1s + 2s + 4s backoff
+
+        expect(verifies).toBe(afterRefusal); // nothing asked again
+        expect(problems).not.toContain(ORG_TREE_UNAVAILABLE);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /*
+     * Second review: an outage arms a retry, and then an independent refresh is refused. The armed
+     * retry has to go with the refusal, or it signs in again anyway.
+     */
+    it("cancels a retry an outage armed once a refresh is refused", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        let verifies = 0;
+        let refuseAfter = Number.POSITIVE_INFINITY;
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) {
+            verifies += 1;
+            if (verifies > refuseAfter) return { ok: false, status: 403, json: async () => ({ error: "device revoked" }) };
+            return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+          }
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) throw new Error("relay unreachable");
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+        await controller.createWorkspace("Core"); // the org fetch fails, which arms a 1s retry
+        await vi.advanceTimersByTimeAsync(0);
+        // The next create signs in once more; the refresh after it is refused.
+        refuseAfter = verifies + 1;
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        const afterRefusal = verifies;
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(verifies).toBe(afterRefusal);
         controller.dispose?.();
       } finally {
         vi.useRealTimers();

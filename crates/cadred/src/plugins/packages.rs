@@ -47,7 +47,9 @@ impl PackageRoots {
     pub fn discover(state_dir: impl Into<PathBuf>) -> Self {
         Self {
             bundled: bundled_root(
-                std::env::var_os("CADRE_PLUGIN_ROOT").map(PathBuf::from).as_deref(),
+                std::env::var_os("CADRE_PLUGIN_ROOT")
+                    .map(PathBuf::from)
+                    .as_deref(),
                 &std::env::current_exe().unwrap_or_default(),
                 &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ),
@@ -61,7 +63,10 @@ fn bundled_root(explicit: Option<&Path>, exe: &Path, cwd: &Path) -> Option<PathB
         return Some(root.to_path_buf());
     }
     if let Some(bin) = exe.parent() {
-        for root in [bin.join("../Resources/plugin-bundles"), bin.join("plugin-bundles")] {
+        for root in [
+            bin.join("../Resources/plugin-bundles"),
+            bin.join("plugin-bundles"),
+        ] {
             if root.is_dir() {
                 return Some(root);
             }
@@ -112,14 +117,19 @@ impl LoadedPackage {
     /// so this is "the entry, if any" rather than "the node service's entry".
     #[must_use]
     pub fn service_entry(&self) -> Option<ServiceEntry> {
-        self.manifest.contributions.iter().find_map(|contribution| match contribution {
-            PluginContribution::PluginContributionService(service) => {
-                let script = package_file(&self.dir, service.entry.as_deref()?);
-                let cwd = script.parent().map_or_else(|| self.dir.clone(), Path::to_path_buf);
-                Some(ServiceEntry { script, cwd })
-            }
-            _ => None,
-        })
+        self.manifest
+            .contributions
+            .iter()
+            .find_map(|contribution| match contribution {
+                PluginContribution::PluginContributionService(service) => {
+                    let script = package_file(&self.dir, service.entry.as_deref()?);
+                    let cwd = script
+                        .parent()
+                        .map_or_else(|| self.dir.clone(), Path::to_path_buf);
+                    Some(ServiceEntry { script, cwd })
+                }
+                _ => None,
+            })
     }
 
     /// Every file a frame may be handed: the editor and widget documents, and the icon.
@@ -128,12 +138,22 @@ impl LoadedPackage {
     /// and the daemon-side code a service runs is not that.
     #[must_use]
     pub fn readable_paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self.icon_file.map(icon_file_name).map(str::to_string).into_iter().collect();
+        let mut paths: Vec<String> = self
+            .icon_file
+            .map(icon_file_name)
+            .map(str::to_string)
+            .into_iter()
+            .collect();
         for contribution in &self.manifest.contributions {
             match contribution {
-                PluginContribution::PluginContributionEditor(editor) => paths.push(editor.entry.clone()),
-                PluginContribution::PluginContributionWidget(widget) => paths.push(widget.entry.clone()),
-                PluginContribution::PluginContributionTheme(_) | PluginContribution::PluginContributionService(_) => {}
+                PluginContribution::PluginContributionEditor(editor) => {
+                    paths.push(editor.entry.clone())
+                }
+                PluginContribution::PluginContributionWidget(widget) => {
+                    paths.push(widget.entry.clone())
+                }
+                PluginContribution::PluginContributionTheme(_)
+                | PluginContribution::PluginContributionService(_) => {}
             }
         }
         paths
@@ -170,14 +190,21 @@ pub fn read_manifest(path: &Path) -> Result<PluginManifest, String> {
     // The size from the open handle, then a read bounded at the cap plus one byte: the file checked
     // is the file read, and a length that grows under the handle still cannot exceed the bound.
     if file.metadata().map_err(could_not)?.len() > MANIFEST_MAX_BYTES {
-        return Err(format!("manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"));
+        return Err(format!(
+            "manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"
+        ));
     }
     let mut raw = String::new();
-    file.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut raw).map_err(could_not)?;
+    file.take(MANIFEST_MAX_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(could_not)?;
     if raw.len() as u64 > MANIFEST_MAX_BYTES {
-        return Err(format!("manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"));
+        return Err(format!(
+            "manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"
+        ));
     }
-    serde_json::from_str(&raw).map_err(|err| format!("manifest.json is not a plugin manifest: {err}"))
+    serde_json::from_str(&raw)
+        .map_err(|err| format!("manifest.json is not a plugin manifest: {err}"))
 }
 
 /// The rules a parsed manifest still has to meet against the directory it sits in.
@@ -230,15 +257,22 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
             PluginContribution::PluginContributionService(service) => {
                 services += 1;
                 if services > 1 {
-                    return Err(format!("contributions[{index}] ({}): a package declares at most one service", service.id));
+                    return Err(format!(
+                        "contributions[{index}] ({}): a package declares at most one service",
+                        service.id
+                    ));
                 }
                 if matches!(service.runtime, None | Some(PluginServiceRuntime::Node)) {
                     let place = format!("contributions[{index}] ({})", service.id);
                     if service.entry.is_none() {
-                        return Err(format!("{place}: a node service must name its entry under service/"));
+                        return Err(format!(
+                            "{place}: a node service must name its entry under service/"
+                        ));
                     }
                     if service.methods.is_none() {
-                        return Err(format!("{place}: a node service must list the methods the router may admit"));
+                        return Err(format!(
+                            "{place}: a node service must list the methods the router may admit"
+                        ));
                     }
                 }
                 if let Some(entry) = service.entry.as_deref() {
@@ -275,8 +309,8 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
 /// the person reading it is deciding whether to update the app or drop the package.
 pub fn engine_admits(manifest: &PluginManifest, daemon: &semver::Version) -> Result<(), String> {
     let range = &manifest.engines.cadre;
-    let requirement =
-        semver::VersionReq::parse(range).map_err(|err| format!("engines.cadre {range:?} is not a semver range: {err}"))?;
+    let requirement = semver::VersionReq::parse(range)
+        .map_err(|err| format!("engines.cadre {range:?} is not a semver range: {err}"))?;
     let release = semver::Version::new(daemon.major, daemon.minor, daemon.patch);
     if requirement.matches(&release) {
         Ok(())
@@ -360,16 +394,27 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                             }
                             let installed = bundled_record(&manifest);
                             let icon_file = discovered_icon_file(&dir);
-                            roster
-                                .packages
-                                .insert(manifest.id.clone(), LoadedPackage { manifest, dir, installed, shadowed: None, icon_file });
+                            roster.packages.insert(
+                                manifest.id.clone(),
+                                LoadedPackage {
+                                    manifest,
+                                    dir,
+                                    installed,
+                                    shadowed: None,
+                                    icon_file,
+                                },
+                            );
                         }
                         Err(reason) => roster.broken.push(broken(bundled, &dir, reason)),
                     }
                 }
             }
             Err(err) => {
-                roster.broken.push(broken(bundled, bundled, format!("the bundled plugin root cannot be read: {err}")));
+                roster.broken.push(broken(
+                    bundled,
+                    bundled,
+                    format!("the bundled plugin root cannot be read: {err}"),
+                ));
             }
         }
     }
@@ -378,7 +423,9 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
     let index = match read_index(&roots.state_dir) {
         Ok(index) => index,
         Err(reason) => {
-            roster.broken.push(broken(&plugins_dir, &plugins_dir, reason));
+            roster
+                .broken
+                .push(broken(&plugins_dir, &plugins_dir, reason));
             return roster;
         }
     };
@@ -386,7 +433,11 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         // The index names the directory, so a record is a path before it is a package: an id or
         // version that is not one plain segment would have `plugin_package_dir` join `..` into the
         // state dir. Refused by name, and nothing is read from wherever it would have pointed.
-        if !is_single_segment(id) {
+        //
+        // The id is held to the whole `PluginId` grammar, the one an install already held it to,
+        // rather than to "one segment": that is the same answer on every host, where a segment
+        // test is not -- `C:` is a drive prefix on Windows and an ordinary directory name elsewhere.
+        if !is_single_segment(id) || !is_plugin_id(id) {
             roster.broken.push(broken(
                 &plugins_dir,
                 &plugins_dir,
@@ -398,7 +449,10 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
             roster.broken.push(broken(
                 &plugins_dir,
                 &plugins_dir.join(id),
-                format!("installed.json names a version {:?} for {id} that is not a directory name", record.version),
+                format!(
+                    "installed.json names a version {:?} for {id} that is not a directory name",
+                    record.version
+                ),
             ));
             continue;
         }
@@ -415,15 +469,31 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         });
         match loaded {
             Ok(manifest) => {
-                let shadowed = roster.packages.get(id).map(|bundled| bundled.manifest.version.clone());
+                let shadowed = roster
+                    .packages
+                    .get(id)
+                    .map(|bundled| bundled.manifest.version.clone());
                 let icon_file = discovered_icon_file(&dir);
-                roster.packages.insert(id.clone(), LoadedPackage { manifest, dir, installed: record.clone(), shadowed, icon_file });
+                roster.packages.insert(
+                    id.clone(),
+                    LoadedPackage {
+                        manifest,
+                        dir,
+                        installed: record.clone(),
+                        shadowed,
+                        icon_file,
+                    },
+                );
             }
             Err(reason) => roster.broken.push(broken(&plugins_dir, &dir, reason)),
         }
     }
     for dir in unrecorded_package_dirs(&plugins_dir, &index) {
-        roster.broken.push(broken(&plugins_dir, &dir, "not recorded in installed.json".to_string()));
+        roster.broken.push(broken(
+            &plugins_dir,
+            &dir,
+            "not recorded in installed.json".to_string(),
+        ));
     }
     roster
 }
@@ -440,7 +510,8 @@ fn read_index(state_dir: &Path) -> Result<crate::paths::InstalledPlugins, String
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(err) => return Err(format!("installed.json could not be read: {err}")),
     };
-    serde_json::from_str(&raw).map_err(|err| format!("installed.json is not an index of installed plugins: {err}"))
+    serde_json::from_str(&raw)
+        .map_err(|err| format!("installed.json is not an index of installed plugins: {err}"))
 }
 
 /// Every `<plugins_dir>/<id>/<version>/` holding a `manifest.json` that `index` does not name.
@@ -448,19 +519,32 @@ fn read_index(state_dir: &Path) -> Result<crate::paths::InstalledPlugins, String
 /// Only directories with a manifest count: a half-unpacked scratch directory is the unpacker's to
 /// finish or remove, and a `<id>/` left behind after its last version was removed is empty, not a
 /// package. Sorted, so two reads of one disk report the same list in the same order.
-fn unrecorded_package_dirs(plugins_dir: &Path, index: &crate::paths::InstalledPlugins) -> Vec<PathBuf> {
+fn unrecorded_package_dirs(
+    plugins_dir: &Path,
+    index: &crate::paths::InstalledPlugins,
+) -> Vec<PathBuf> {
     let Ok(ids) = std::fs::read_dir(plugins_dir) else {
         return Vec::new();
     };
     let mut orphans = Vec::new();
-    for id_dir in ids.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
-        let Ok(versions) = std::fs::read_dir(&id_dir) else { continue };
+    for id_dir in ids
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+    {
+        let Ok(versions) = std::fs::read_dir(&id_dir) else {
+            continue;
+        };
         let recorded = id_dir
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|id| index.plugins.get(id))
             .map(|record| record.version.as_str());
-        for version_dir in versions.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
+        for version_dir in versions
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+        {
             if !version_dir.join("manifest.json").is_file() {
                 continue;
             }
@@ -478,8 +562,10 @@ fn unrecorded_package_dirs(plugins_dir: &Path, index: &crate::paths::InstalledPl
 /// One directory name and nothing else: no separator, no `..`, no drive, not empty.
 fn is_single_segment(name: &str) -> bool {
     let mut components = Path::new(name).components();
-    matches!((components.next(), components.next()), (Some(Component::Normal(_)), None))
-        && !name.contains(['/', '\\'])
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains(['/', '\\'])
 }
 
 /// One `broken` entry, naming `dir` **relative to the root it was found under**.
@@ -490,7 +576,10 @@ fn is_single_segment(name: &str) -> bool {
 /// under the plugins root; the package's directory name under a bundled root) and is also the shape
 /// `machine.plugins.uninstall`'s `directory` takes, so what the Store lists is what may be sent back.
 fn broken(root: &Path, dir: &Path, reason: String) -> MachinePluginBroken {
-    MachinePluginBroken { directory: root_relative(root, dir), reason }
+    MachinePluginBroken {
+        directory: root_relative(root, dir),
+        reason,
+    }
 }
 
 /// `dir` under `root`, `/`-joined, with the platform's separator and any drive prefix gone.
@@ -511,7 +600,10 @@ fn root_relative(root: &Path, dir: &Path) -> String {
         })
         .collect();
     if segments.is_empty() {
-        return dir.file_name().map_or_else(|| "plugins".to_string(), |name| name.to_string_lossy().into_owned());
+        return dir.file_name().map_or_else(
+            || "plugins".to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
     }
     segments.join("/")
 }
@@ -552,7 +644,9 @@ fn bundled_record(manifest: &PluginManifest) -> InstalledPluginRecord {
 /// daemon reports is the file the build copied.
 #[must_use]
 pub fn discovered_icon_file(dir: &Path) -> Option<PluginIconFile> {
-    [PluginIconFile::IconSvg, PluginIconFile::IconPng].into_iter().find(|icon| dir.join(icon_file_name(*icon)).is_file())
+    [PluginIconFile::IconSvg, PluginIconFile::IconPng]
+        .into_iter()
+        .find(|icon| dir.join(icon_file_name(*icon)).is_file())
 }
 
 /// The name of a discovered icon file, at the package root.
@@ -566,7 +660,9 @@ pub(crate) fn icon_file_name(icon: PluginIconFile) -> &'static str {
 /// A manifest path is `/`-separated whatever the host; joined a segment at a time so the result
 /// compares equal to a path built with the host separator.
 fn package_file(dir: &Path, relative: &str) -> PathBuf {
-    relative.split('/').fold(dir.to_path_buf(), |path, segment| path.join(segment))
+    relative
+        .split('/')
+        .fold(dir.to_path_buf(), |path, segment| path.join(segment))
 }
 
 /// `/`-joined segments of `[A-Za-z0-9._-]+`, none of them `.` or `..` -- the character class the
@@ -585,7 +681,9 @@ pub(crate) fn stays_inside(relative: &str) -> bool {
             !segment.is_empty()
                 && segment != "."
                 && segment != ".."
-                && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         })
 }
 
@@ -600,8 +698,13 @@ pub(crate) fn stays_inside(relative: &str) -> bool {
 pub fn is_plugin_id(id: &str) -> bool {
     let name = |part: &str| {
         part.len() <= 64
-            && part.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-            && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && part
+                .bytes()
+                .next()
+                .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     };
     let mut parts = id.split('.');
     match (parts.next(), parts.next(), parts.next()) {
@@ -616,7 +719,8 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadred-packages-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-packages-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -634,16 +738,26 @@ mod tests {
         }}"#)).unwrap();
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         if with_frame {
-            std::fs::write(dir.join("frame").join(format!("{id}.editor.html")), "<html><script type=\"module\">1</script></html>").unwrap();
+            std::fs::write(
+                dir.join("frame").join(format!("{id}.editor.html")),
+                "<html><script type=\"module\">1</script></html>",
+            )
+            .unwrap();
         }
     }
 
-    fn version() -> semver::Version { semver::Version::parse("0.2.0").unwrap() }
+    fn version() -> semver::Version {
+        semver::Version::parse("0.2.0").unwrap()
+    }
 
     fn record(version: &str) -> crate::paths::InstalledPluginRecord {
         crate::paths::InstalledPluginRecord {
-            version: version.into(), source: "path".into(), url: None, sha256: None,
-            installed_at: "2026-09-08T00:00:00Z".into(), platform: "any".into(),
+            version: version.into(),
+            source: "path".into(),
+            url: None,
+            sha256: None,
+            installed_at: "2026-09-08T00:00:00Z".into(),
+            platform: "any".into(),
         }
     }
 
@@ -654,16 +768,35 @@ mod tests {
         let state = root.join("state");
         write_package(&bundled.join("a"), "a", "1.0.0", ">=0.1.0", true);
         write_package(&bundled.join("b"), "b", "1.0.0", ">=0.1.0", true);
-        write_package(&crate::paths::plugin_package_dir(&state, "a", "2.0.0"), "a", "2.0.0", ">=0.1.0", true);
-        crate::paths::update_installed_plugins(&state, |index| { index.plugins.insert("a".into(), record("2.0.0")); true }).unwrap();
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "2.0.0"),
+            "a",
+            "2.0.0",
+            ">=0.1.0",
+            true,
+        );
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.insert("a".into(), record("2.0.0"));
+            true
+        })
+        .unwrap();
 
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled.clone()), state_dir: state.clone() }, &version());
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled.clone()),
+                state_dir: state.clone(),
+            },
+            &version(),
+        );
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
         let a = roster.packages.get("a").unwrap();
         assert_eq!(a.manifest.version, "2.0.0");
         assert_eq!(a.installed.source, "path");
         assert_eq!(a.shadowed.as_deref(), Some("1.0.0"));
-        assert_eq!(a.dir, crate::paths::plugin_package_dir(&state, "a", "2.0.0"));
+        assert_eq!(
+            a.dir,
+            crate::paths::plugin_package_dir(&state, "a", "2.0.0")
+        );
         let b = roster.packages.get("b").unwrap();
         assert_eq!(b.installed.source, "bundled");
         assert!(b.shadowed.is_none());
@@ -674,19 +807,49 @@ mod tests {
     fn a_missing_named_file_a_bad_manifest_and_an_unmet_engine_are_reported_not_dropped() {
         let root = temp("broken");
         let bundled = root.join("bundled");
-        write_package(&bundled.join("noframe"), "noframe", "1.0.0", ">=0.1.0", false);
+        write_package(
+            &bundled.join("noframe"),
+            "noframe",
+            "1.0.0",
+            ">=0.1.0",
+            false,
+        );
         write_package(&bundled.join("future"), "future", "1.0.0", ">=9.0.0", true);
         std::fs::create_dir_all(bundled.join("garbage")).unwrap();
         std::fs::write(bundled.join("garbage").join("manifest.json"), "{ not json").unwrap();
         std::fs::create_dir_all(bundled.join("nomanifest")).unwrap();
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled.clone()), state_dir: root.join("state") }, &version());
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled.clone()),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
         assert!(roster.packages.is_empty());
-        let reasons: std::collections::BTreeMap<String, String> = roster.broken.iter()
-            .map(|b| (Path::new(&b.directory).file_name().unwrap().to_string_lossy().into_owned(), b.reason.clone())).collect();
-        assert!(reasons["noframe"].contains("frame/noframe.editor.html"), "{reasons:?}");
+        let reasons: std::collections::BTreeMap<String, String> = roster
+            .broken
+            .iter()
+            .map(|b| {
+                (
+                    Path::new(&b.directory)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    b.reason.clone(),
+                )
+            })
+            .collect();
+        assert!(
+            reasons["noframe"].contains("frame/noframe.editor.html"),
+            "{reasons:?}"
+        );
         assert!(reasons["future"].contains(">=9.0.0"), "{reasons:?}");
         assert!(reasons["garbage"].contains("manifest.json"), "{reasons:?}");
-        assert!(!reasons.contains_key("nomanifest"), "a directory with no manifest is not a package and not an error");
+        assert!(
+            !reasons.contains_key("nomanifest"),
+            "a directory with no manifest is not a package and not an error"
+        );
     }
 
     #[test]
@@ -695,16 +858,31 @@ mod tests {
         let bundled = root.join("bundled");
         let dir = bundled.join("svc");
         std::fs::create_dir_all(dir.join("service")).unwrap();
-        let manifest = |runtime: &str, methods: &str| format!(r#"{{
+        let manifest = |runtime: &str, methods: &str| {
+            format!(
+                r#"{{
             "id": "svc", "name": "S", "version": "1.0.0", "engines": {{ "cadre": "*" }}, "permissions": [],
             "contributions": [{{ "kind": "service", "id": "svc.service", "name": "S", "scope": {{ "min": "project", "max": "session" }},{runtime}
                 "entry": "service/service.mjs"{methods} }}]
-        }}"#);
+        }}"#
+            )
+        };
         let methods = r#", "methods": [{ "name": "status", "access": "read" }]"#;
-        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "node","#, methods)).unwrap();
-        let roots = PackageRoots { bundled: Some(bundled.clone()), state_dir: root.join("state") };
+        std::fs::write(
+            dir.join("manifest.json"),
+            manifest(r#" "runtime": "node","#, methods),
+        )
+        .unwrap();
+        let roots = PackageRoots {
+            bundled: Some(bundled.clone()),
+            state_dir: root.join("state"),
+        };
         let missing = load_roster(&roots, &version());
-        assert!(missing.broken[0].reason.contains("service/service.mjs"), "{:?}", missing.broken);
+        assert!(
+            missing.broken[0].reason.contains("service/service.mjs"),
+            "{:?}",
+            missing.broken
+        );
         std::fs::write(dir.join("service").join("service.mjs"), "").unwrap();
         let loaded = load_roster(&roots, &version());
         let entry = loaded.packages["svc"].service_entry().unwrap();
@@ -712,7 +890,11 @@ mod tests {
         assert_eq!(entry.cwd, dir.join("service"));
         // The wire schema cannot express "a node service needs entry and methods" (it is a plain object
         // for the codegen's sake); the loader is where that rule is enforced on the daemon.
-        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "node","#, "")).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            manifest(r#" "runtime": "node","#, ""),
+        )
+        .unwrap();
         let no_methods = load_roster(&roots, &version());
         assert!(no_methods.packages.is_empty());
         // `validatePluginManifest`'s sentence, word for word: one rule, read in two places.
@@ -724,12 +906,20 @@ mod tests {
         std::fs::write(dir.join("manifest.json"), manifest("", "")).unwrap();
         let absent_runtime = load_roster(&roots, &version());
         assert!(absent_runtime.packages.is_empty());
-        assert!(absent_runtime.broken[0].reason.contains("methods"), "{:?}", absent_runtime.broken);
+        assert!(
+            absent_runtime.broken[0].reason.contains("methods"),
+            "{:?}",
+            absent_runtime.broken
+        );
         std::fs::write(dir.join("manifest.json"), manifest("", methods)).unwrap();
         assert!(load_roster(&roots, &version()).packages.contains_key("svc"));
         // A `daemon` service is bound to a router compiled into the daemon; it may name an entry
         // (a router that supervises a Node child) and needs no method list.
-        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "daemon","#, "")).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            manifest(r#" "runtime": "daemon","#, ""),
+        )
+        .unwrap();
         let daemon = load_roster(&roots, &version());
         assert!(daemon.broken.is_empty(), "{:?}", daemon.broken);
         assert!(daemon.packages["svc"].service_entry().is_some());
@@ -750,18 +940,42 @@ mod tests {
         std::fs::write(bundled.join("secret.html"), "<html/>").unwrap();
         write_package(&bundled.join("twin-1"), "twin", "1.0.0", "*", true);
         write_package(&bundled.join("twin-2"), "twin", "1.0.0", "*", true);
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled.clone()), state_dir: root.join("state") }, &version());
-        let reasons: std::collections::BTreeMap<String, String> = roster.broken.iter()
-            .map(|b| (Path::new(&b.directory).file_name().unwrap().to_string_lossy().into_owned(), b.reason.clone())).collect();
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled.clone()),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+        let reasons: std::collections::BTreeMap<String, String> = roster
+            .broken
+            .iter()
+            .map(|b| {
+                (
+                    Path::new(&b.directory)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    b.reason.clone(),
+                )
+            })
+            .collect();
         assert!(reasons["escape"].contains("../secret.html"), "{reasons:?}");
         // The reason names the **winner**, by its root-relative directory: which of the two twins is
         // the one being served is the first thing a person needs, and `twin-1` says it without saying
         // where the app is installed. The same rule as the `directory` field, applied to prose.
-        assert_eq!(reasons["twin-2"], "id \"twin\" is already provided by twin-1");
+        assert_eq!(
+            reasons["twin-2"],
+            "id \"twin\" is already provided by twin-1"
+        );
         assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["twin"]);
         assert_eq!(roster.packages["twin"].dir, bundled.join("twin-1"));
-        assert_eq!(roster.packages["twin"].readable_paths(), ["icon.svg", "frame/twin.editor.html"]);
+        assert_eq!(
+            roster.packages["twin"].readable_paths(),
+            ["icon.svg", "frame/twin.editor.html"]
+        );
     }
 
     /// The icon is what the loader **saw**, never what a manifest said: nothing declares it, so a
@@ -779,13 +993,35 @@ mod tests {
         write_package(&bundled.join("both"), "both", "1.0.0", "*", true);
         std::fs::write(bundled.join("both").join("icon.png"), "PNG").unwrap();
 
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: root.join("state") }, &version());
-        assert!(roster.broken.is_empty(), "a package with no icon file still loads: {:?}", roster.broken);
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+        assert!(
+            roster.broken.is_empty(),
+            "a package with no icon file still loads: {:?}",
+            roster.broken
+        );
         assert_eq!(roster.packages["bare"].icon_file, None);
-        assert_eq!(roster.packages["bare"].readable_paths(), ["frame/bare.editor.html"]);
-        assert_eq!(roster.packages["png"].icon_file, Some(PluginIconFile::IconPng));
-        assert_eq!(roster.packages["png"].readable_paths(), ["icon.png", "frame/png.editor.html"]);
-        assert_eq!(roster.packages["both"].icon_file, Some(PluginIconFile::IconSvg));
+        assert_eq!(
+            roster.packages["bare"].readable_paths(),
+            ["frame/bare.editor.html"]
+        );
+        assert_eq!(
+            roster.packages["png"].icon_file,
+            Some(PluginIconFile::IconPng)
+        );
+        assert_eq!(
+            roster.packages["png"].readable_paths(),
+            ["icon.png", "frame/png.editor.html"]
+        );
+        assert_eq!(
+            roster.packages["both"].icon_file,
+            Some(PluginIconFile::IconSvg)
+        );
     }
 
     /// A manifest with `id` and one editor entry as given, the frame file present at the path a
@@ -806,7 +1042,14 @@ mod tests {
     #[test]
     fn a_segment_a_windows_join_would_read_as_a_drive_or_separator_is_refused_on_every_platform() {
         let root = temp("segments");
-        for entry in ["frame/C:\\outside.html", "frame\\x.html", "frame/x:y.html", "frame//x.html", "frame/./x.html", "/frame/x.html"] {
+        for entry in [
+            "frame/C:\\outside.html",
+            "frame\\x.html",
+            "frame/x:y.html",
+            "frame//x.html",
+            "frame/./x.html",
+            "/frame/x.html",
+        ] {
             let dir = root.join("pkg");
             let _ = std::fs::remove_dir_all(&dir);
             write_manifest_with(&dir, "p", entry);
@@ -815,7 +1058,10 @@ mod tests {
             std::fs::write(dir.join("frame").join("x.html"), "<html/>").unwrap();
             let manifest = read_manifest(&dir.join("manifest.json")).unwrap();
             let refused = validate_package(&dir, &manifest).unwrap_err();
-            assert!(refused.contains("not a path inside the package"), "{entry}: {refused}");
+            assert!(
+                refused.contains("not a path inside the package"),
+                "{entry}: {refused}"
+            );
         }
         // The grammar admits what the Zod schema admits: letters, digits, `.`, `_`, `-`.
         assert!(stays_inside("frame/asset-studio.editor_v2.html"));
@@ -829,7 +1075,9 @@ mod tests {
     #[test]
     fn an_id_outside_the_plugin_id_grammar_is_refused_before_it_can_name_a_path() {
         let root = temp("ids");
-        for id in ["../x", "a/b", "Evil", "a.b.c", "-a", ".a", "a..b", "a b", "", "C:"] {
+        for id in [
+            "../x", "a/b", "Evil", "a.b.c", "-a", ".a", "a..b", "a b", "", "C:",
+        ] {
             let dir = root.join("pkg");
             let _ = std::fs::remove_dir_all(&dir);
             write_manifest_with(&dir, id, "frame/x.html");
@@ -839,7 +1087,13 @@ mod tests {
             let refused = validate_package(&dir, &manifest).unwrap_err();
             assert!(refused.contains("is not a plugin id"), "{id:?}: {refused}");
         }
-        for id in ["asset-studio", "cadre.asset-studio", "3d-previewer", "a", "a0.b1"] {
+        for id in [
+            "asset-studio",
+            "cadre.asset-studio",
+            "3d-previewer",
+            "a",
+            "a0.b1",
+        ] {
             assert!(is_plugin_id(id), "{id}");
         }
         assert!(!is_plugin_id(&"a".repeat(65)));
@@ -881,9 +1135,19 @@ mod tests {
         std::fs::write(dir.join("manifest.json"), format!("{padding}{{}}")).unwrap();
         let refused = read_manifest(&dir.join("manifest.json")).unwrap_err();
         assert!(refused.contains("larger than"), "{refused}");
-        let roster = load_roster(&PackageRoots { bundled: Some(root.clone()), state_dir: root.join("state") }, &version());
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(root.clone()),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
         assert!(roster.packages.is_empty());
-        assert!(roster.broken[0].reason.contains("larger than"), "{:?}", roster.broken);
+        assert!(
+            roster.broken[0].reason.contains("larger than"),
+            "{:?}",
+            roster.broken
+        );
     }
 
     fn manifest_needing(range: &str) -> PluginManifest {
@@ -903,14 +1167,28 @@ mod tests {
     /// beta build would ship with an empty Plugin Store.
     #[test]
     fn a_prerelease_daemon_is_admitted_by_the_range_its_release_would_satisfy() {
-        assert_eq!(engine_admits(&manifest_needing(">=0.2.0"), &v("0.3.0-beta.1")), Ok(()));
-        assert_eq!(engine_admits(&manifest_needing("*"), &v("0.3.0-beta.1")), Ok(()));
+        assert_eq!(
+            engine_admits(&manifest_needing(">=0.2.0"), &v("0.3.0-beta.1")),
+            Ok(())
+        );
+        assert_eq!(
+            engine_admits(&manifest_needing("*"), &v("0.3.0-beta.1")),
+            Ok(())
+        );
         // The accepted consequence: a beta *of* the floor counts as the floor.
-        assert_eq!(engine_admits(&manifest_needing(">=0.2.0"), &v("0.2.0-beta.1")), Ok(()));
+        assert_eq!(
+            engine_admits(&manifest_needing(">=0.2.0"), &v("0.2.0-beta.1")),
+            Ok(())
+        );
         // The floor still holds below it, and the reason quotes the real (prerelease) version.
         let refused = engine_admits(&manifest_needing(">=0.3.0"), &v("0.2.0-beta.1")).unwrap_err();
-        assert_eq!(refused, "needs CADRE >=0.3.0 and this daemon is 0.2.0-beta.1");
-        assert!(engine_admits(&manifest_needing("not a range"), &v("0.2.0")).unwrap_err().contains("not a semver range"));
+        assert_eq!(
+            refused,
+            "needs CADRE >=0.3.0 and this daemon is 0.2.0-beta.1"
+        );
+        assert!(engine_admits(&manifest_needing("not a range"), &v("0.2.0"))
+            .unwrap_err()
+            .contains("not a semver range"));
     }
 
     /// The bundled copy is what the person still has when the one they installed is broken, so
@@ -923,15 +1201,43 @@ mod tests {
         let state = root.join("state");
         write_package(&bundled.join("a"), "a", "1.0.0", "*", true);
         // The index says 2.0.0; the directory it names holds 2.0.1.
-        write_package(&crate::paths::plugin_package_dir(&state, "a", "2.0.0"), "a", "2.0.1", "*", true);
-        crate::paths::update_installed_plugins(&state, |index| { index.plugins.insert("a".into(), record("2.0.0")); true }).unwrap();
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled.clone()), state_dir: state.clone() }, &version());
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "2.0.0"),
+            "a",
+            "2.0.1",
+            "*",
+            true,
+        );
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.insert("a".into(), record("2.0.0"));
+            true
+        })
+        .unwrap();
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled.clone()),
+                state_dir: state.clone(),
+            },
+            &version(),
+        );
         let a = &roster.packages["a"];
-        assert_eq!((a.manifest.version.as_str(), a.installed.source.as_str(), a.shadowed.as_deref()), ("1.0.0", "bundled", None));
+        assert_eq!(
+            (
+                a.manifest.version.as_str(),
+                a.installed.source.as_str(),
+                a.shadowed.as_deref()
+            ),
+            ("1.0.0", "bundled", None)
+        );
         assert_eq!(a.dir, bundled.join("a"));
-        let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
+        let [broken] = roster.broken.as_slice() else {
+            panic!("{:?}", roster.broken)
+        };
         assert_eq!(broken.directory, "a/2.0.0");
-        assert_eq!(broken.reason, "installed.json says a 2.0.0 but the package is a 2.0.1");
+        assert_eq!(
+            broken.reason,
+            "installed.json says a 2.0.0 but the package is a 2.0.1"
+        );
     }
 
     /// Env, then beside the exe, then the checkout walk-up with its marker, then nothing.
@@ -939,7 +1245,11 @@ mod tests {
     fn bundled_root_prefers_the_explicit_root_then_beside_the_exe_then_the_marked_checkout() {
         let root = temp("roots");
         let checkout = root.join("checkout");
-        let exe = checkout.join("crates").join("target").join("debug").join("cadre.exe");
+        let exe = checkout
+            .join("crates")
+            .join("target")
+            .join("debug")
+            .join("cadre.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
@@ -951,14 +1261,20 @@ mod tests {
         // the one with `frame-runtime/` is the checkout's.
         std::fs::create_dir_all(checkout.join("crates").join("target").join("plugins")).unwrap();
         std::fs::create_dir_all(checkout.join("plugins").join("frame-runtime")).unwrap();
-        assert_eq!(bundled_root(None, &exe, &elsewhere), Some(checkout.join("plugins")));
+        assert_eq!(
+            bundled_root(None, &exe, &elsewhere),
+            Some(checkout.join("plugins"))
+        );
 
         // The cwd's ancestors are searched too, for a daemon run from a checkout it was not built in.
         let far_exe = root.join("other").join("bin").join("cadre.exe");
         std::fs::create_dir_all(far_exe.parent().unwrap()).unwrap();
         let deep_cwd = checkout.join("sub");
         std::fs::create_dir_all(&deep_cwd).unwrap();
-        assert_eq!(bundled_root(None, &far_exe, &deep_cwd), Some(checkout.join("plugins")));
+        assert_eq!(
+            bundled_root(None, &far_exe, &deep_cwd),
+            Some(checkout.join("plugins"))
+        );
         assert_eq!(bundled_root(None, &far_exe, &elsewhere), None);
 
         // Resources shipped beside the executable beat the walk-up, `../Resources` first.
@@ -971,7 +1287,10 @@ mod tests {
 
         // An explicit root is taken as given, even when nothing is there: the loader reports it.
         let explicit = root.join("explicit-but-missing");
-        assert_eq!(bundled_root(Some(&explicit), &exe, &elsewhere), Some(explicit));
+        assert_eq!(
+            bundled_root(Some(&explicit), &exe, &elsewhere),
+            Some(explicit)
+        );
     }
 
     /// An explicit root that is not a directory is a misconfiguration the person can fix; an empty
@@ -986,11 +1305,28 @@ mod tests {
             if missing.ends_with("a-file") {
                 std::fs::write(&missing, "not a directory").unwrap();
             }
-            let roster = load_roster(&PackageRoots { bundled: Some(missing.clone()), state_dir: root.join("state") }, &version());
+            let roster = load_roster(
+                &PackageRoots {
+                    bundled: Some(missing.clone()),
+                    state_dir: root.join("state"),
+                },
+                &version(),
+            );
             assert!(roster.packages.is_empty());
-            let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
-            assert_eq!(broken.directory, missing.file_name().unwrap().to_string_lossy());
-            assert!(broken.reason.starts_with("the bundled plugin root cannot be read:"), "{}", broken.reason);
+            let [broken] = roster.broken.as_slice() else {
+                panic!("{:?}", roster.broken)
+            };
+            assert_eq!(
+                broken.directory,
+                missing.file_name().unwrap().to_string_lossy()
+            );
+            assert!(
+                broken
+                    .reason
+                    .starts_with("the bundled plugin root cannot be read:"),
+                "{}",
+                broken.reason
+            );
         }
     }
 
@@ -1000,20 +1336,58 @@ mod tests {
     fn an_installed_directory_the_index_does_not_name_is_reported_as_unrecorded() {
         let root = temp("orphans");
         let state = root.join("state");
-        write_package(&crate::paths::plugin_package_dir(&state, "a", "1.0.0"), "a", "1.0.0", "*", true);
-        write_package(&crate::paths::plugin_package_dir(&state, "a", "0.9.0"), "a", "0.9.0", "*", true);
-        write_package(&crate::paths::plugin_package_dir(&state, "b", "1.0.0"), "b", "1.0.0", "*", true);
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "1.0.0"),
+            "a",
+            "1.0.0",
+            "*",
+            true,
+        );
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "0.9.0"),
+            "a",
+            "0.9.0",
+            "*",
+            true,
+        );
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "b", "1.0.0"),
+            "b",
+            "1.0.0",
+            "*",
+            true,
+        );
         std::fs::create_dir_all(crate::paths::plugin_package_dir(&state, "c", "1.0.0")).unwrap();
-        crate::paths::update_installed_plugins(&state, |index| { index.plugins.insert("a".into(), record("1.0.0")); true }).unwrap();
-        let roster = load_roster(&PackageRoots { bundled: None, state_dir: state.clone() }, &version());
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.insert("a".into(), record("1.0.0"));
+            true
+        })
+        .unwrap();
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: None,
+                state_dir: state.clone(),
+            },
+            &version(),
+        );
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(roster.packages["a"].manifest.version, "1.0.0");
-        let unrecorded: Vec<(String, String)> = roster.broken.iter().map(|b| (b.directory.clone(), b.reason.clone())).collect();
+        let unrecorded: Vec<(String, String)> = roster
+            .broken
+            .iter()
+            .map(|b| (b.directory.clone(), b.reason.clone()))
+            .collect();
         assert_eq!(
             unrecorded,
             [
-                ("a/0.9.0".to_string(), "not recorded in installed.json".to_string()),
-                ("b/1.0.0".to_string(), "not recorded in installed.json".to_string()),
+                (
+                    "a/0.9.0".to_string(),
+                    "not recorded in installed.json".to_string()
+                ),
+                (
+                    "b/1.0.0".to_string(),
+                    "not recorded in installed.json".to_string()
+                ),
             ]
         );
     }
@@ -1033,14 +1407,29 @@ mod tests {
     /// either way.
     fn assert_no_leaked_paths(broken: &[MachinePluginBroken], roots: &[&Path]) {
         for entry in broken {
-            assert!(!entry.directory.contains(':'), "a drive letter reached the wire: {entry:?}");
-            assert!(!entry.directory.starts_with('/'), "an absolute path reached the wire: {entry:?}");
-            assert!(!entry.directory.contains('\\'), "a host separator reached the wire: {entry:?}");
+            assert!(
+                !entry.directory.contains(':'),
+                "a drive letter reached the wire: {entry:?}"
+            );
+            assert!(
+                !entry.directory.starts_with('/'),
+                "an absolute path reached the wire: {entry:?}"
+            );
+            assert!(
+                !entry.directory.contains('\\'),
+                "a host separator reached the wire: {entry:?}"
+            );
             for root in roots {
                 let native = root.display().to_string();
                 for path in [native.clone(), native.replace('\\', "/")] {
-                    assert!(!entry.directory.contains(&path), "a daemon path reached the wire: {entry:?}");
-                    assert!(!entry.reason.contains(&path), "a daemon path reached a reason: {entry:?}");
+                    assert!(
+                        !entry.directory.contains(&path),
+                        "a daemon path reached the wire: {entry:?}"
+                    );
+                    assert!(
+                        !entry.reason.contains(&path),
+                        "a daemon path reached a reason: {entry:?}"
+                    );
                 }
             }
         }
@@ -1058,14 +1447,35 @@ mod tests {
         let bundled = root.join("bundled");
         let state = root.join("state");
         // An installed package nothing recorded: the orphan a half-finished install leaves.
-        write_package(&crate::paths::plugin_package_dir(&state, "hello-frame", "1.0.0"), "hello-frame", "1.0.0", "*", true);
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "hello-frame", "1.0.0"),
+            "hello-frame",
+            "1.0.0",
+            "*",
+            true,
+        );
         // And a bundled package that will not load, for the other root.
         write_package(&bundled.join("noframe"), "noframe", "1.0.0", "*", false);
 
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: state }, &version());
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: state,
+            },
+            &version(),
+        );
 
-        let named: Vec<&str> = roster.broken.iter().map(|entry| entry.directory.as_str()).collect();
-        assert_eq!(named, ["noframe", "hello-frame/1.0.0"], "{:?}", roster.broken);
+        let named: Vec<&str> = roster
+            .broken
+            .iter()
+            .map(|entry| entry.directory.as_str())
+            .collect();
+        assert_eq!(
+            named,
+            ["noframe", "hello-frame/1.0.0"],
+            "{:?}",
+            roster.broken
+        );
         assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
     }
 
@@ -1077,15 +1487,39 @@ mod tests {
         let bundled = root.join("bundled");
         let state = root.join("state");
         write_package(&bundled.join("b"), "b", "1.0.0", "*", true);
-        write_package(&crate::paths::plugin_package_dir(&state, "a", "1.0.0"), "a", "1.0.0", "*", true);
-        std::fs::write(crate::paths::installed_plugins_index_path(&state), "{ not json").unwrap();
-        let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: state.clone() }, &version());
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "1.0.0"),
+            "a",
+            "1.0.0",
+            "*",
+            true,
+        );
+        std::fs::write(
+            crate::paths::installed_plugins_index_path(&state),
+            "{ not json",
+        )
+        .unwrap();
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: state.clone(),
+            },
+            &version(),
+        );
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["b"]);
-        let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
+        let [broken] = roster.broken.as_slice() else {
+            panic!("{:?}", roster.broken)
+        };
         // The plugins root has no name relative to itself either: its own last segment, never the
         // state dir it sits in.
         assert_eq!(broken.directory, "plugins");
-        assert!(broken.reason.starts_with("installed.json is not an index of installed plugins:"), "{}", broken.reason);
+        assert!(
+            broken
+                .reason
+                .starts_with("installed.json is not an index of installed plugins:"),
+            "{}",
+            broken.reason
+        );
     }
 
     /// An index entry is a path before it is a package. `plugin_package_dir` joins the id and the
@@ -1106,24 +1540,56 @@ mod tests {
                 "C:": { "version": "1.0.0", "source": "path", "installedAt": "", "platform": "any" },
             } }).to_string(),
         ).unwrap();
-        let roster = load_roster(&PackageRoots { bundled: None, state_dir: state.clone() }, &version());
-        assert!(roster.packages.is_empty(), "{:?}", roster.packages.keys().collect::<Vec<_>>());
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: None,
+                state_dir: state.clone(),
+            },
+            &version(),
+        );
+        assert!(
+            roster.packages.is_empty(),
+            "{:?}",
+            roster.packages.keys().collect::<Vec<_>>()
+        );
         let reasons: Vec<&str> = roster.broken.iter().map(|b| b.reason.as_str()).collect();
         assert_eq!(reasons.len(), 3, "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("\"../x\"") && r.contains("plugin id")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("\"../../evil\"") && r.contains("version")), "{reasons:?}");
-        // A drive prefix is a prefix only where drives exist; elsewhere `C:` is a directory name
-        // like any other, and the entry fails later as a directory with no manifest.
-        if cfg!(windows) {
-            assert!(reasons.iter().any(|r| r.contains("\"C:\"") && r.contains("plugin id")), "{reasons:?}");
-        }
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("\"../x\"") && r.contains("plugin id")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("\"../../evil\"") && r.contains("version")),
+            "{reasons:?}"
+        );
+        // A drive prefix is refused on every host, not only where drives exist: the index holds its
+        // ids to the `PluginId` grammar, which has no `:` in it.
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("\"C:\"") && r.contains("plugin id")),
+            "{reasons:?}"
+        );
         // Refused by name, not by lookup: every entry names the plugins directory itself or the id
         // under it, never the place the join would have reached -- and each is **root-relative**,
         // which is what keeps the daemon's own layout out of a sentence a relay caller reads. (This
         // replaces plan 1's assertion that a broken directory *starts with* the plugins dir: that
         // was the leak, so the fence has to be the opposite one.)
-        let named: BTreeMap<&str, ()> = roster.broken.iter().map(|b| (b.directory.as_str(), ())).collect();
-        assert_eq!(named.keys().collect::<Vec<_>>(), [&"ok", &"plugins"], "{:?}", roster.broken);
+        let named: BTreeMap<&str, ()> = roster
+            .broken
+            .iter()
+            .map(|b| (b.directory.as_str(), ()))
+            .collect();
+        assert_eq!(
+            named.keys().copied().collect::<Vec<_>>(),
+            ["ok", "plugins"],
+            "{:?}",
+            roster.broken
+        );
         // The reasons here quote what the *index* said (`"../x"`, `"C:"`), which is the caller's own
         // text and not a path this daemon chose -- so the sweep is against the roots, not against a
         // character class.
@@ -1146,11 +1612,27 @@ mod tests {
         let mut ids = Vec::new();
         for entry in std::fs::read_dir(&plugins).unwrap().flatten() {
             let manifest = entry.path().join("manifest.json");
-            if !manifest.is_file() { continue; }
-            let parsed = read_manifest(&manifest).unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+            if !manifest.is_file() {
+                continue;
+            }
+            let parsed =
+                read_manifest(&manifest).unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
             ids.push(parsed.id);
         }
         ids.sort();
-        assert_eq!(ids, ["cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme"]);
+        assert_eq!(
+            ids,
+            [
+                "cadre.3d-previewer",
+                "cadre.asset-studio",
+                "cadre.desktop-pet",
+                "cadre.gear-zero-assets",
+                "cadre.gear-zero-help",
+                "cadre.gear-zero-sync",
+                "cadre.godot-play",
+                "cadre.ui-studio",
+                "cadre.zero-theme"
+            ]
+        );
     }
 }

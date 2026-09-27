@@ -73,7 +73,10 @@ mod tests {
 
     #[test]
     fn collapses_separators_and_dots() {
-        assert_eq!(normalize("a//b/./c"), PathBuf::from("a").join("b").join("c"));
+        assert_eq!(
+            normalize("a//b/./c"),
+            PathBuf::from("a").join("b").join("c")
+        );
     }
 
     #[test]

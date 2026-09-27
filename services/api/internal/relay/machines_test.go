@@ -762,7 +762,7 @@ func TestAMachineCannotReadItsOwnKeyGrants(t *testing.T) {
 
 // ---- POST /machines/{id}/key-grants -----------------------------------------------------------
 
-func TestAKeyGrantNeedsWorkspaceWriteAndTheRightSubject(t *testing.T) {
+func TestAKeyGrantNeedsMachineWriteAndTheCallerAsGrantee(t *testing.T) {
 	harness := newMachineHarness(t)
 	grantFor := func(grantee string) map[string]any {
 		return map[string]any{
@@ -771,29 +771,60 @@ func TestAKeyGrantNeedsWorkspaceWriteAndTheRightSubject(t *testing.T) {
 		}
 	}
 
-	// A workspace admin may post on anybody's behalf: `CanWrite` plus the manager arm.
+	// Issue #876: nobody writes a grant for somebody else, a workspace admin included. This was the
+	// manager arm, and it let an admin replace any grantee's key.
 	manager := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", testAdmin, grantFor(testStranger))
-	if manager.Status != http.StatusOK {
-		t.Fatalf("a workspace admin could not deposit a grant: %d %s", manager.Status, manager.Body)
+	if manager.Status != http.StatusUnauthorized {
+		t.Fatalf("a workspace admin deposited a grant for somebody else: %d %s", manager.Status, manager.Body)
 	}
 
-	// A `viewer` has `CanRead` and not `CanWrite`, so they are refused even for themselves. This is
-	// the row that goes red if the capability is widened from CanWrite to CanRead.
-	viewer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", "u-viewer", grantFor("u-viewer"))
-	if viewer.Status != http.StatusUnauthorized {
-		t.Fatalf("a workspace viewer deposited a grant: %d %s", viewer.Status, viewer.Body)
+	// Write on the *machine*: the default grid gives a plain `member` read, so they are refused even
+	// for themselves -- they could not fork onto the machine either (#875).
+	member := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", "u-keyless", grantFor("u-keyless"))
+	if member.Status != http.StatusUnauthorized {
+		t.Fatalf("a member with read on the machine deposited a grant: %d %s", member.Status, member.Body)
 	}
 
-	// A `member` has CanWrite but is not a manager, so they may post for themselves and not for
-	// somebody else. Both halves, because an implementation missing the second looks correct on the
-	// first.
+	// A collaborator on the machine may deposit their own, and still nobody else's.
+	if err := harness.registry.UpsertShare(context.Background(), testMachine, "u-keyless", ShareCollaborator); err != nil {
+		t.Fatalf("cannot share the machine: %v", err)
+	}
 	forSelf := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", "u-keyless", grantFor("u-keyless"))
 	if forSelf.Status != http.StatusOK {
-		t.Fatalf("a workspace member could not deposit their own grant: %d %s", forSelf.Status, forSelf.Body)
+		t.Fatalf("a collaborator could not deposit their own grant: %d %s", forSelf.Status, forSelf.Body)
 	}
 	forOther := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", "u-keyless", grantFor(testStranger))
 	if forOther.Status != http.StatusUnauthorized {
-		t.Fatalf("a workspace member deposited a grant on somebody else's behalf: %d", forOther.Status)
+		t.Fatalf("a collaborator deposited a grant on somebody else's behalf: %d", forOther.Status)
+	}
+}
+
+// TestAnAdminTheMachineDeniesCannotOverwriteTheOwnersGrant is issue #876's exploit case, end to end:
+// an admin the machine's owner explicitly denied wrote over the owner's own grant row, so the owner's
+// sessions stopped decrypting (or decrypted under a key the admin chose).
+func TestAnAdminTheMachineDeniesCannotOverwriteTheOwnersGrant(t *testing.T) {
+	harness := newMachineHarness(t)
+	ctx := context.Background()
+	if err := harness.registry.UpsertShare(ctx, testMachine, testAdmin, ShareDenied); err != nil {
+		t.Fatalf("cannot deny the admin: %v", err)
+	}
+	genuine := KeyGrant{
+		Scope: string(ScopeMachine), MachineID: testMachine, GranteeUserID: testOwner,
+		BoxedKey: "genuine", Nonce: "n", SenderPubKey: "machine-pk",
+	}
+	if err := harness.registry.UpsertKeyGrant(ctx, testMachine, genuine); err != nil {
+		t.Fatalf("cannot seed the owner's grant: %v", err)
+	}
+	answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", testAdmin, map[string]any{
+		"scope": "machine", "machineId": testMachine, "granteeUserId": testOwner,
+		"boxedKey": "substituted", "nonce": "n", "senderPublicKey": "admin-pk",
+	})
+	if answer.Status != http.StatusUnauthorized {
+		t.Fatalf("a denied admin's write over the owner's grant answered %d, want 401", answer.Status)
+	}
+	rows, err := harness.registry.ListKeyGrants(ctx, testMachine, testOwner)
+	if err != nil || len(rows) != 1 || rows[0].BoxedKey != "genuine" {
+		t.Fatalf("the owner's grant is now %+v (err %v)", rows, err)
 	}
 }
 
@@ -811,17 +842,22 @@ func TestAKeyGrantIsContainedToItsPath(t *testing.T) {
 	}
 }
 
-// A machine with no workspace has no scope for `CanWrite` to be evaluated against, so the route is
-// unusable there -- for its owner too. Concealed, so it cannot be used to learn which machines are
-// attached to a workspace.
-func TestAWorkspacelessMachineTakesNoKeyGrants(t *testing.T) {
+// A machine with no workspace is authorized on the machine itself now (issue #876), so its owner may
+// deposit their own grant there and a stranger is concealed.
+func TestAWorkspacelessMachineTakesOnlyItsOwnersGrant(t *testing.T) {
 	harness := newMachineHarness(t)
-	answer := harness.call(t, http.MethodPost, "/machines/"+testPersonalMachine+"/key-grants", testOwner, map[string]any{
-		"scope": "machine", "machineId": testPersonalMachine, "granteeUserId": testOwner,
-		"boxedKey": "k", "nonce": "n", "senderPublicKey": "s",
-	})
+	body := func(grantee string) map[string]any {
+		return map[string]any{
+			"scope": "machine", "machineId": testPersonalMachine, "granteeUserId": grantee,
+			"boxedKey": "k", "nonce": "n", "senderPublicKey": "s",
+		}
+	}
+	if answer := harness.call(t, http.MethodPost, "/machines/"+testPersonalMachine+"/key-grants", testOwner, body(testOwner)); answer.Status != http.StatusOK {
+		t.Fatalf("the owner of a workspace-less machine answered %d %q", answer.Status, answer.Body)
+	}
+	answer := harness.call(t, http.MethodPost, "/machines/"+testPersonalMachine+"/key-grants", testStranger, body(testStranger))
 	if answer.Status != http.StatusUnauthorized || answer.Body != `{"error":"unauthorized"}` {
-		t.Fatalf("a workspace-less machine answered %d %q", answer.Status, answer.Body)
+		t.Fatalf("a stranger on a workspace-less machine answered %d %q", answer.Status, answer.Body)
 	}
 }
 

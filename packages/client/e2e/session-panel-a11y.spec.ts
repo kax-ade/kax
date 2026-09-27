@@ -31,15 +31,11 @@ async function focused(page: Page): Promise<{ tag: string; text: string }> {
   });
 }
 
-/**
- * The turn-lock row is a **deferred** surface (`src/features.ts`): off in the product, on when the
- * page is asked for it. These specs are the specification of what comes back, so they ask.
- */
-const TURN_LOCK = { query: { features: "turn-lock" } };
 
 test.describe("the take-over confirmation", () => {
   const open = async (page: Page): Promise<void> => {
-    await gotoScenario(page, "multi-human-presence", TURN_LOCK);
+    // The scenario switches the turn-lock experiment on itself (Settings › Experiments, #752).
+    await gotoScenario(page, "multi-human-presence");
     // By keyboard, because the defect is a keyboard-and-screen-reader defect: a mouse user sees the
     // strip appear and a keyboard user was given nothing at all.
     await page.getByRole("button", { name: "Take the keyboard from Bea" }).focus();
@@ -177,7 +173,9 @@ test.describe("an expensive action clicked twice", () => {
   });
 
   test("take the keyboard sends one turn.acquire", async ({ page }) => {
-    await gotoScenario(page, "session-transcript", TURN_LOCK);
+    // The turn-lock row is an experiment, off by default (Settings › Experiments, #752); this
+    // scenario is the plain transcript with it switched on.
+    await gotoScenario(page, "session-transcript-turn-lock");
     await page.getByRole("button", { name: "Take the keyboard" }).dblclick();
 
     expect(await countSent(page, "turn.acquire")).toBe(1);

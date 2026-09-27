@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // The three bounds a fetched key set needs, and the fourth the TypeScript resolver could not

@@ -142,17 +142,19 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
             variant="outline"
             aria-label={t("project.settings.renameAria")}
             disabled={busy || !canRename || !changed}
-            title={canRename ? undefined : t("project.settings.cannotRename")}
+            aria-describedby={canRename ? undefined : "project-rename-why"}
           >
             {t("project.settings.renameCta")}
           </Button>
         </div>
+        {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+        {canRename ? null : <p id="project-rename-why" className="text-xs text-muted-foreground">{t("project.settings.cannotRename")}</p>}
         {error ? (
-          <p aria-label={t("project.settings.renameErrorAria")} className="text-xs text-destructive">
+          <p role="alert" aria-label={t("project.settings.renameErrorAria")} className="text-xs text-destructive">
             {error}
           </p>
         ) : null}
-        {saved && !error ? <p className="text-xs text-muted-foreground">{t("project.settings.renamed")}</p> : null}
+        <p role="status" className="text-xs text-muted-foreground empty:hidden">{saved && !error ? t("project.settings.renamed") : ""}</p>
       </form>
 
       {orgProject === undefined ? (

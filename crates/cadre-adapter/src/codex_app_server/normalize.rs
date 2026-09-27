@@ -13,7 +13,10 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
         // (the GUI renders each event as a separate transcript line).
         "item/agentMessage/delta" => Vec::new(),
         "turn/started" | "thread/started" => {
-            vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": method }))]
+            vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": method }),
+            )]
         }
         "turn/completed" => vec![NormalizedEvent::new(
             EventKind::Status,
@@ -25,7 +28,10 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
         // anywhere. It read `error.message` off the params, which is exactly what `error_text`
         // reads and less than it reads, so nothing it could have shown is lost.
         "error" => {
-            vec![NormalizedEvent::new(EventKind::Error, json!({ "message": error_text(params) }))]
+            vec![NormalizedEvent::new(
+                EventKind::Error,
+                json!({ "message": error_text(params) }),
+            )]
         }
         "item/started" => item_started(params.get("item")),
         "item/completed" => item_completed(params.get("item")),
@@ -68,13 +74,34 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
 /// widening the protocol for a field one of three providers sends — is the kind of vendor bulge the
 /// vocabulary is meant to avoid. It is prose *about* the plan, and the plan is what this is.
 fn turn_plan_updated(params: &Value) -> Vec<NormalizedEvent> {
-    let Some(plan) = params.get("plan").and_then(Value::as_array) else { return Vec::new() };
-    let Some(entries) = plan_entries(plan, "step", camel_case_status) else { return Vec::new() };
-    vec![NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries }))]
+    let Some(plan) = params.get("plan").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(entries) = plan_entries(plan, "step", camel_case_status) else {
+        return Vec::new();
+    };
+    vec![NormalizedEvent::new(
+        EventKind::Plan,
+        json!({ "entries": entries }),
+    )]
 }
 
 fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
-    let Some(item) = item.filter(|i| i.is_object()) else { return Vec::new() };
+    let Some(item) = item.filter(|i| i.is_object()) else {
+        return Vec::new();
+    };
+    if item.get("type") == Some(&json!("mcpToolCall")) {
+        let (Some(server), Some(tool)) = (item["server"].as_str(), item["tool"].as_str()) else {
+            return Vec::new();
+        };
+        return vec![NormalizedEvent::new(
+            EventKind::ToolCall,
+            json!({
+                "toolCallId": item["id"], "name": format!("mcp__{server}__{tool}"),
+                "input": item["arguments"],
+            }),
+        )];
+    }
     if item.get("type") != Some(&json!("commandExecution")) {
         return Vec::new();
     }
@@ -89,11 +116,21 @@ fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
 }
 
 fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
-    let Some(item) = item.filter(|i| i.is_object()) else { return Vec::new() };
+    let Some(item) = item.filter(|i| i.is_object()) else {
+        return Vec::new();
+    };
     match item.get("type").and_then(Value::as_str) {
         Some("agentMessage") => vec![NormalizedEvent::new(
             EventKind::AssistantText,
             json!({ "text": item.get("text").and_then(Value::as_str).unwrap_or("") }),
+        )],
+        Some("mcpToolCall") => vec![NormalizedEvent::new(
+            EventKind::ToolResult,
+            json!({
+                "toolCallId": item["id"],
+                "output": if item["error"].is_null() { &item["result"] } else { &item["error"] },
+                "isError": item["status"] == "failed" || !item["error"].is_null(),
+            }),
         )],
         Some("commandExecution") => vec![NormalizedEvent::new(
             EventKind::ToolResult,
@@ -146,8 +183,16 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
 ///   Appending would duplicate the `additionalDetails` the JSON already shows and stop the result
 ///   being readable as JSON, which is the one thing the fallback is for.
 fn error_text(params: &Value) -> String {
-    let Some(error) = params.get("error") else { return params.to_string() };
-    let string = |key| error.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+    let Some(error) = params.get("error") else {
+        return params.to_string();
+    };
+    let string = |key| {
+        error
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+    };
     let mut text = match (string("message"), string("additionalDetails")) {
         ("", "") => return error.to_string(),
         (message, "") => message.to_string(),
@@ -165,6 +210,45 @@ fn error_text(params: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_646_mcp_calls_keep_their_identity_input_and_terminal_result() {
+        let item = json!({ "type": "mcpToolCall", "id": "mcp-1", "server": "cua_repl",
+            "tool": "js", "arguments": { "code": "await cua.getApp('game')" }, "status": "inProgress" });
+        let started = normalize_app_server_notification("item/started", &json!({ "item": item }));
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].kind, EventKind::ToolCall);
+        assert_eq!(
+            started[0].data,
+            json!({ "toolCallId": "mcp-1", "name": "mcp__cua_repl__js",
+            "input": { "code": "await cua.getApp('game')" } })
+        );
+        for failed in [false, true] {
+            let mut done = item.clone();
+            done["status"] = json!(if failed { "failed" } else { "completed" });
+            done["result"] = if failed {
+                Value::Null
+            } else {
+                json!({ "content": [{"type": "text", "text": "game window"}] })
+            };
+            done["error"] = if failed {
+                json!({"message": "CUA unavailable"})
+            } else {
+                Value::Null
+            };
+            let result =
+                normalize_app_server_notification("item/completed", &json!({ "item": done }));
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].kind, EventKind::ToolResult);
+            assert_eq!(result[0].data["toolCallId"], "mcp-1");
+            assert_eq!(result[0].data["isError"], failed);
+            assert!(result[0].data["output"].to_string().contains(if failed {
+                "CUA unavailable"
+            } else {
+                "game window"
+            }));
+        }
+    }
 
     #[test]
     fn token_deltas_are_dropped_and_the_whole_message_arrives_once() {
@@ -237,7 +321,10 @@ mod tests {
         // ask different things of the person reading the transcript.
         let frame = error_notification("model overloaded", true);
         let retrying = normalize_app_server_notification("error", &frame);
-        assert_eq!(retrying[0].data["message"], json!("model overloaded (retrying)"));
+        assert_eq!(
+            retrying[0].data["message"],
+            json!("model overloaded (retrying)")
+        );
     }
 
     #[test]
@@ -259,7 +346,10 @@ mod tests {
         let events =
             normalize_app_server_notification("error", &json!({ "somethingNew": "surprise" }));
         assert_eq!(events[0].kind, EventKind::Error);
-        assert_eq!(events[0].data["message"], json!(r#"{"somethingNew":"surprise"}"#));
+        assert_eq!(
+            events[0].data["message"],
+            json!(r#"{"somethingNew":"surprise"}"#)
+        );
     }
 
     #[test]
@@ -276,7 +366,10 @@ mod tests {
         );
         let message = events[0].data["message"].as_str().expect("text");
         assert_eq!(message, r#"{"codexErrorInfo":{"httpConnectionFailed":{}}}"#);
-        assert!(serde_json::from_str::<Value>(message).is_ok(), "the fallback must stay JSON");
+        assert!(
+            serde_json::from_str::<Value>(message).is_ok(),
+            "the fallback must stay JSON"
+        );
     }
 
     #[test]
@@ -326,7 +419,11 @@ mod tests {
     #[test]
     fn an_empty_plan_is_a_cleared_plan_and_not_a_dropped_event() {
         let events = normalize_app_server_notification("turn/plan/updated", &json!({ "plan": [] }));
-        assert_eq!(events.len(), 1, "an empty list means the plan is now empty; it is not nothing");
+        assert_eq!(
+            events.len(),
+            1,
+            "an empty list means the plan is now empty; it is not nothing"
+        );
         assert_eq!(events[0].data, json!({ "entries": [] }));
     }
 
@@ -411,10 +508,11 @@ mod tests {
     /// full list on `turn/plan/updated` is the only thing that moves the board.
     #[test]
     fn a_plan_delta_is_dropped() {
-        assert!(
-            normalize_app_server_notification("item/plan/delta", &json!({ "delta": "read the" }))
-                .is_empty()
-        );
+        assert!(normalize_app_server_notification(
+            "item/plan/delta",
+            &json!({ "delta": "read the" })
+        )
+        .is_empty());
     }
 
     #[test]

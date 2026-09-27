@@ -24,5 +24,23 @@
   // so a mistyped locator or a stale `window.__cadreWorkbench` handle fails at run time - inside a
   // browser, as a timeout - instead of at the gate. Nothing else here needs to change: no
   // @playwright/test types are global, so including the directory does not leak anything into src.
-  "include": ["src", "e2e"]
+  //
+  // `*.ts` is the nine files at this package's root, and it is here for the same reason: until it
+  // was added, **no version of this repository had ever compiled `vite.config.ts`**. `include` is
+  // what tsc walks from, so a file no `src` module imports is simply not in the program - and these
+  // are the build itself. The gap was found the hard way: a test that imported
+  // `vite.plugin.config.ts` pulled `vite.config.ts` in behind it and turned up a real type error
+  // that had been sitting there unseen (two esbuild versions, see that file).
+  //
+  // It costs one thing worth naming: the four `playwright.*.config.ts` files come in too, and they
+  // pull `@playwright/test` types into the program. That does not leak anything into `src` - the
+  // same argument the paragraph above makes for `e2e` - because nothing in `@playwright/test` is
+  // global; it is reached through imports.
+  //
+  // `*.tsx` matches nothing today and is here anyway: a `*` glob does not cross a directory
+  // separator, so these two patterns are the root only, and they cover the two extensions a root
+  // file in this package would plausibly use. `.mts` and `.cts` are deliberately left out rather
+  // than added blind - `typecheckCoverage.test.ts` checks all four, so the day one appears the
+  // suite says so and whoever added it can decide, instead of it being quietly swept in here.
+  "include": ["src", "e2e", "*.ts", "*.tsx"]
 }

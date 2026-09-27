@@ -5,7 +5,7 @@ import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { Textarea } from "./ui/textarea.js";
 
 export interface RecoveryCeremonyDialogProps {
   flow: "guardians" | "org-key";
@@ -57,7 +57,7 @@ export function RecoveryCeremonyDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-lg">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">
+          <DialogTitle>
             {flow === "org-key"
               ? t("signin.recoveryCeremony.titleOrgKey")
               : t("signin.recoveryCeremony.titleGuardians")}
@@ -71,10 +71,10 @@ export function RecoveryCeremonyDialog({
           {shares.map((share, index) => (
             <div key={index} className="flex flex-col gap-1.5">
               <Label htmlFor={`recovery-share-${index}`} className="text-xs">{t("signin.recoveryCeremony.shareLabel", { n: index + 1 })}</Label>
-              <textarea
+              <Textarea
                 id={`recovery-share-${index}`}
                 aria-label={t("signin.recoveryCeremony.shareAria", { n: index + 1 })}
-                className={`min-h-16 resize-y rounded-md bg-accent px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
+                className="resize-y font-mono text-xs"
                 value={share}
                 onChange={(event) => updateShare(index, event.target.value)}
               />
@@ -94,7 +94,7 @@ export function RecoveryCeremonyDialog({
             </Button>
           </div>
 
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </div>
       </DialogContent>
     </Dialog>

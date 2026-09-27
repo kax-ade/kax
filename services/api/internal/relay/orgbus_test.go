@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // The cross-binary cases: `cadre-api` publishes an org decision, `cadre-relay` applies it.

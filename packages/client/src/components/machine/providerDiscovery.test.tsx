@@ -50,7 +50,7 @@ function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvider
 const DISCOVERED = {
   vendor: "claude" as const,
   profileId: "p1",
-  endpoint: "http://192.168.193.100:18789/v1/models",
+  endpoint: "http://192.0.2.20:18789/v1/models",
   modelIds: ["claude-fable-5", "claude-opus-5", "gpt-5.6-sol", "gpt-image-2"],
   reported: 4,
 };
@@ -119,7 +119,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     mount(stubController());
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
-      await screen.findByText("http://192.168.193.100:18789/v1/models reports 4 model ids."),
+      await screen.findByText("http://192.0.2.20:18789/v1/models reports 4 model ids."),
     ).toBeTruthy();
   });
 
@@ -132,7 +132,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
       await screen.findByText(
-        "http://192.168.193.100:18789/v1/models reports 130 model ids, of which the first 4 fit on a profile.",
+        "http://192.0.2.20:18789/v1/models reports 130 model ids, of which the first 4 fit on a profile.",
       ),
     ).toBeTruthy();
   });
@@ -194,7 +194,8 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     mount(controller);
     const button = (await screen.findByLabelText(ASK)) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    expect(button.getAttribute("title")).toBe(
+    // The reason is on screen and linked, not only in a title a disabled button cannot show.
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       "Add a base URL to this profile first — there is no endpoint to ask.",
     );
     expect(controller.discoverProviderModels).not.toHaveBeenCalled();
@@ -249,5 +250,17 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     expect(button.disabled).toBe(true);
     await userEvent.click(button, { pointerEventsCheck: 0 });
     expect(controller.discoverProviderModels).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProvidersSection - the probe line", () => {
+  // The probe's result interpolates a raw error -- a path, an endpoint, a token -- into a flex row.
+  // A flex item's min-content is what overflows, so the line takes `min-w-0` and breaks anywhere.
+  it("lets a long unbroken probe result wrap inside the settings column", async () => {
+    mount(stubController());
+    const row = await screen.findByTestId("provider-probe-claude");
+    const line = row.querySelector('[role="status"]')!;
+    expect(line.className).toContain("min-w-0");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
   });
 });

@@ -10,6 +10,7 @@ import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+import { EYEBROW } from "./ui/typography.js";
 
 export type RecoveryMode = "none" | "guardians" | "org-key";
 
@@ -159,13 +160,18 @@ export function RecoveryConfigPanel({
         />
       ) : null}
 
-      <div className="flex items-center gap-2">
+      {(mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2) ? (
+        // Why Save is off, said rather than left to a disabled button.
+        <p className="text-xs text-muted-foreground">{t("signin.recoveryConfig.needTwo")}</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => void submit()} disabled={busy || (mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2)}>
           {mode === "none" ? <RotateCcw aria-hidden /> : mode === "guardians" ? <ShieldCheck aria-hidden /> : <KeyRound aria-hidden />}
           {busy ? t("signin.recoveryConfig.savingCta") : t("signin.recoveryConfig.saveCta")}
         </Button>
-        {status ? <span className="text-xs text-muted-foreground">{status}</span> : null}
-        {error ? <span className="text-xs text-destructive">{error}</span> : null}
+        {/* Always mounted: a status region that arrives together with its text is often not read. */}
+        <span role="status" className="text-xs text-muted-foreground empty:hidden">{status}</span>
+        {error ? <span role="alert" className="min-w-0 break-words text-xs text-destructive">{error}</span> : null}
       </div>
     </section>
   );
@@ -193,8 +199,14 @@ function DeviceChooser({
 }) {
   const t = useT();
   const max = Math.max(2, selectedIds.length);
+  // An empty grid, a threshold and a Save that can never enable said nothing about why.
+  if (devices.length === 0) {
+    return <p role="status" className="text-xs text-muted-foreground">{t("signin.recoveryConfig.noDevices")}</p>;
+  }
   return (
     <div className="flex flex-col gap-3">
+      {/* The group's name, drawn: guardian and admin lists looked identical without it. */}
+      <p className={EYEBROW}>{label}</p>
       <div className="grid gap-2 sm:grid-cols-2">
         {devices.map((device) => (
           <label key={device.deviceId} className="flex min-h-12 items-center gap-2 rounded-md bg-accent px-3 py-2">
@@ -204,7 +216,7 @@ function DeviceChooser({
               checked={selectedIds.includes(device.deviceId)}
               onChange={() => onToggle(device.deviceId)}
             />
-            <span className="min-w-0 truncate text-sm">{device.name}</span>
+            <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{device.name}</span>
           </label>
         ))}
       </div>

@@ -53,6 +53,13 @@ pub struct ProjectManager {
     /// `hydratePromise ??= registry.hydrate()` — hydration happens once, and every command waits
     /// for the same one rather than racing a second read of `state.json`.
     hydrated: tokio::sync::OnceCell<()>,
+    /// Held across a registry write **and** the announcements it produces (#914).
+    ///
+    /// A move is a registry write plus a batch of lifecycle events, and two of them running at once
+    /// could interleave: the second to mutate might persist or announce first, and a client applying
+    /// events in arrival order would end on the older filing. Adds and removes are rare and human-
+    /// paced, so making them take turns costs nothing anyone can see.
+    writes: tokio::sync::Mutex<()>,
 }
 
 impl ProjectManager {
@@ -75,6 +82,19 @@ impl ProjectManager {
             worktrees_by_id: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             hydrated: tokio::sync::OnceCell::new(),
+            writes: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Announce folders whose filing changed as a side effect of a move or a removal (#914).
+    fn emit_refiled(&self, projects: Vec<ProjectInfo>) {
+        for project in projects {
+            self.emit(ProjectEvent::Project(ProjectLifecycle {
+                r#type: ProjectLifecycle::TYPE.to_string(),
+                change: ProjectLifecycleChange::Added,
+                project,
+                request_id: None,
+            }));
         }
     }
 
@@ -112,8 +132,19 @@ impl ProjectManager {
                 machine_id,
                 path,
                 request_id,
+                parent_project_id,
             } => {
-                let project = self.registry.add(&machine_id, &path).await?;
+                let _turn = self.writes.lock().await;
+                let outcome = self
+                    .registry
+                    .add_filed(&machine_id, &path, parent_project_id.as_deref())
+                    .await?;
+                // The folders a move re-filed go out first, so by the time the caller's own answer
+                // (the one carrying its `requestId`) lands, the store already holds the whole move.
+                // `added` is the upsert every client already applies (`store.ts`), so a re-filing
+                // needs no lifecycle change of its own.
+                self.emit_refiled(outcome.changed);
+                let project = outcome.project;
                 self.emit(ProjectEvent::Project(ProjectLifecycle {
                     r#type: ProjectLifecycle::TYPE.to_string(),
                     change: ProjectLifecycleChange::Added,
@@ -122,9 +153,10 @@ impl ProjectManager {
                 }));
             }
             ProjectCommand::ProjectRemove { project_id } => {
+                let _turn = self.writes.lock().await;
                 let project = self.require_project(&project_id)?;
                 self.stop_project_watchers(&project_id).await;
-                self.registry.remove(&project_id).await?;
+                let refiled = self.registry.remove(&project_id).await?;
                 self.worktree_managers
                     .lock()
                     .expect("worktree managers")
@@ -135,6 +167,7 @@ impl ProjectManager {
                     project,
                     request_id: None,
                 }));
+                self.emit_refiled(refiled);
             }
             ProjectCommand::ProjectReconnect { project_id } => {
                 let project = self.require_project(&project_id)?;
@@ -425,7 +458,10 @@ impl ProjectManager {
             .ok_or_else(|| ProjectError::Unknown(format!("unknown project {project_id}")))
     }
 
-    fn require_provider(&self, project: &ProjectInfo) -> Result<Arc<dyn VcsProvider>, ProjectError> {
+    fn require_provider(
+        &self,
+        project: &ProjectInfo,
+    ) -> Result<Arc<dyn VcsProvider>, ProjectError> {
         self.vcs.resolve(&project.vcs.kind).ok_or_else(|| {
             ProjectError::Unknown(format!("unknown VCS provider {}", project.vcs.kind))
         })
@@ -528,11 +564,7 @@ impl ProjectManager {
     }
 
     async fn stop_watcher(&self, worktree_id: &str) {
-        let watcher = self
-            .watchers
-            .lock()
-            .expect("watchers")
-            .remove(worktree_id);
+        let watcher = self.watchers.lock().expect("watchers").remove(worktree_id);
         if let Some(watcher) = watcher {
             watcher.stop().await;
         }

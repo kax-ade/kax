@@ -9,6 +9,7 @@ import { TerminalFocusHint, useTerminalFocusEscape } from "./focusEscape.js";
 import { cellSizeOf, encodeKeystrokeChunks, fitToBox, letterboxScale, ptyAction, type PtyFrame } from "./ptyStream.js";
 import { selectViewerUserId } from "../../store/context.js";
 import type { TerminalSink, TerminalSinkFactory } from "./sink.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * The real renderer, reached on demand.
@@ -569,6 +570,14 @@ export function TerminalView({
    * *has* described, in a mode that is not `pty`, is a definite no.
    */
   const noTerminal = known && mode !== "pty";
+  /**
+   * Whether the transcript will really offer a switch to a terminal: `SessionPanel`'s `canEnterPty`
+   * (its `canRebind`, plus a vendor this machine runs in a terminal), restated over what this view
+   * reads. Anything looser would send the reader to a transcript with no such offer on it - an
+   * ended session, an observer, an alive binding that reports no mode.
+   */
+  const switchable =
+    !isObserver && status === "running" && (state === "alive" ? mode !== undefined : state === "dead") && terminal.supported;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -618,7 +627,7 @@ export function TerminalView({
           rebind that is *refused* is not left to this text: it arrives as a named refusal notice above.
         */}
         {size === undefined && sinkError === undefined ? (
-          <p aria-label="terminal pending" className="absolute max-w-md text-center text-xs text-muted-foreground">
+          <p role="status" aria-label="terminal pending" className="absolute inset-0 m-auto h-fit max-h-full max-w-md overflow-y-auto p-6 text-center text-xs text-muted-foreground">
             {!noTerminal
               ? "Waiting for the terminal…"
               /*
@@ -668,7 +677,7 @@ export function TerminalView({
           </p>
         ) : null}
         {sinkError !== undefined ? (
-          <p aria-label="terminal failed" className="absolute max-w-md text-center text-xs text-destructive">
+          <p role="alert" aria-label="terminal failed" className="absolute inset-0 m-auto h-fit max-h-full max-w-md overflow-y-auto p-6 text-center text-xs text-destructive">
             The terminal could not be started: {sinkError}
           </p>
         ) : null}
@@ -680,8 +689,10 @@ export function TerminalView({
       {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
       {noTerminal && onOpenChat ? (
         <p className="px-3 py-1.5 text-xs text-muted-foreground">
-          Switching it to a terminal restarts the agent, and is offered on the transcript, or{" "}
-          <button type="button" className="underline hover:text-foreground" onClick={onOpenChat}>
+          {switchable
+            ? "Switching it to a terminal restarts the agent, and is offered on the transcript, or "
+            : "The conversation is still there to read - "}
+          <button type="button" className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`} onClick={onOpenChat}>
             open the transcript
           </button>
           .

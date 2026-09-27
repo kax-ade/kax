@@ -254,21 +254,20 @@ impl LivenessProbe for CodexLiveness {
         native_id: &str,
         occupant: &SessionOccupant,
     ) -> Option<String> {
-        let pid = match (occupant.kind, occupant.pid) {
-            (SessionOccupantKind::Process, Some(pid)) => pid,
-            // Deliberately refuses rather than guessing. Stopping requires naming, and every
-            // `codex.exe` command line measured carries no thread id — so the only way to "stop
-            // it" would be to kill a process picked by vendor name, which could be any of the
-            // user's other sessions.
-            _ => {
-                return Some(
+        let pid =
+            match (occupant.kind, occupant.pid) {
+                (SessionOccupantKind::Process, Some(pid)) => pid,
+                // Deliberately refuses rather than guessing. Stopping requires naming, and every
+                // `codex.exe` command line measured carries no thread id — so the only way to "stop
+                // it" would be to kill a process picked by vendor name, which could be any of the
+                // user's other sessions.
+                _ => return Some(
                     "CADRE can see that a codex process holds this conversation but cannot tell \
                      which one, so it will not stop it for you — close that codex session and try \
                      again"
                         .into(),
-                )
-            }
-        };
+                ),
+            };
         if pid <= 0 {
             return Some(format!(
                 "pid {pid} is not a process id; refusing to signal it"
@@ -356,9 +355,7 @@ impl LivenessProbe for VendorLiveness {
         // No probe for a vendor is no signal, which is `dead`. Blocking every session of an
         // unprobed vendor forever would be caution with no recourse, and §6 is what covers the
         // risk.
-        self.probes
-            .get(&vendor)?
-            .occupant_of(vendor, native_id)
+        self.probes.get(&vendor)?.occupant_of(vendor, native_id)
     }
 
     async fn refresh(&self) -> bool {

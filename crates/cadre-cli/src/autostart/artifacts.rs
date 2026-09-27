@@ -249,15 +249,31 @@ pub fn autostart_identifier(platform: &Platform) -> String {
 pub(super) fn is_js_space(ch: char) -> bool {
     matches!(
         ch,
-        '\u{c}' | '\u{a}' | '\u{d}' | '\u{9}' | '\u{b}' | '\u{20}' | '\u{a0}' | '\u{1680}'
-            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}'
-            | '\u{3000}' | '\u{feff}'
+        '\u{c}'
+            | '\u{a}'
+            | '\u{d}'
+            | '\u{9}'
+            | '\u{b}'
+            | '\u{20}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
 /// Element **text**, which is all we interpolate — so `"` is left alone, as XML intends.
 fn xml(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The inverse, for reading a registration back out of the mechanism that stored it.
@@ -266,7 +282,10 @@ fn xml(value: &str) -> String {
 /// rather than to `<`.
 #[must_use]
 pub fn unxml(value: &str) -> String {
-    value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// `<Arguments>` is one string that the task host hands to `CommandLineToArgvW`, so the quoting
@@ -388,7 +407,13 @@ pub fn launch_agent_plist(spec: &ArtifactSpec) -> String {
         .command
         .env
         .iter()
-        .map(|(key, value)| format!("    <key>{}</key>\n    <string>{}</string>", xml(key), xml(value)))
+        .map(|(key, value)| {
+            format!(
+                "    <key>{}</key>\n    <string>{}</string>",
+                xml(key),
+                xml(value)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     format!(
@@ -449,11 +474,16 @@ pub fn quote_systemd_arg(arg: &str) -> String {
     // quoted. Testing `specifier_safe` instead would be identical today and wrong the moment the
     // escape table grows.
     if !arg.is_empty()
-        && !arg.chars().any(|ch| is_js_space(ch) || ch == '"' || ch == '\'' || ch == '\\')
+        && !arg
+            .chars()
+            .any(|ch| is_js_space(ch) || ch == '"' || ch == '\'' || ch == '\\')
     {
         return specifier_safe;
     }
-    format!("\"{}\"", specifier_safe.replace('\\', "\\\\").replace('"', "\\\""))
+    format!(
+        "\"{}\"",
+        specifier_safe.replace('\\', "\\\\").replace('"', "\\\"")
+    )
 }
 
 #[must_use]
@@ -511,8 +541,14 @@ mod tests {
                 // so the long-lived process must be the detached daemon the starter leaves behind.
                 exe: "C:\\Program Files\\CADRE\\cadre.exe".into(),
                 args: [
-                    "daemon", "start", "--port", "7878", "--state-dir", "C:\\Users\\dev\\.cadre",
-                    "--wait", "3000",
+                    "daemon",
+                    "start",
+                    "--port",
+                    "7878",
+                    "--state-dir",
+                    "C:\\Users\\dev\\.cadre",
+                    "--wait",
+                    "3000",
                 ]
                 .iter()
                 .map(|s| (*s).to_string())
@@ -606,7 +642,8 @@ mod tests {
     #[test]
     fn the_task_lifts_the_72_hour_default_execution_limit() {
         // Without this the daemon would be killed after three days.
-        assert!(windows_task_xml(&windows_spec()).contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(windows_task_xml(&windows_spec())
+            .contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
     }
 
     #[test]
@@ -632,9 +669,15 @@ mod tests {
         assert!(task.contains(
             "<RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>3</Count>\n    </RestartOnFailure>"
         ));
-        assert_eq!(supervision_for(Mechanism::Schtasks), Supervision::StartAtLogon);
+        assert_eq!(
+            supervision_for(Mechanism::Schtasks),
+            Supervision::StartAtLogon
+        );
         assert_eq!(supervision_for(Mechanism::Launchd), Supervision::Keepalive);
-        assert_eq!(supervision_for(Mechanism::Systemd), Supervision::RestartOnFailure);
+        assert_eq!(
+            supervision_for(Mechanism::Systemd),
+            Supervision::RestartOnFailure
+        );
         assert_eq!(supervision_for(Mechanism::Unsupported), Supervision::None);
     }
 
@@ -653,13 +696,17 @@ mod tests {
     #[test]
     fn the_task_quotes_only_the_arguments_that_need_it() {
         let mut spec = windows_spec();
-        spec.command.args =
-            ["up", "--port", "7878", "--state-dir", "C:\\no-spaces"].iter().map(|s| (*s).to_string()).collect();
+        spec.command.args = ["up", "--port", "7878", "--state-dir", "C:\\no-spaces"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         assert!(windows_task_xml(&spec)
             .contains("<Arguments>up --port 7878 --state-dir C:\\no-spaces</Arguments>"));
         let mut spaced = windows_spec();
         spaced.command.args = vec!["C:\\Program Files\\x".into()];
-        assert!(windows_task_xml(&spaced).contains(r#"<Arguments>"C:\Program Files\x"</Arguments>"#));
+        assert!(
+            windows_task_xml(&spaced).contains(r#"<Arguments>"C:\Program Files\x"</Arguments>"#)
+        );
     }
 
     #[test]
@@ -785,7 +832,12 @@ WantedBy=default.target
     fn the_systemd_unit_quotes_whitespace_and_escapes_specifiers() {
         let mut spec = unix_spec();
         spec.command.exe = "/opt/my cadre/cadre".into();
-        spec.command.args = vec!["/opt/cadre 1/x".into(), "up".into(), "--tag".into(), "100%".into()];
+        spec.command.args = vec![
+            "/opt/cadre 1/x".into(),
+            "up".into(),
+            "--tag".into(),
+            "100%".into(),
+        ];
         spec.command.env = vec![];
         assert!(systemd_unit(&spec)
             .contains(r#"ExecStart="/opt/my cadre/cadre" "/opt/cadre 1/x" up --tag 100%%"#));
@@ -801,8 +853,14 @@ WantedBy=default.target
         assert_eq!(autostart_mechanism(&Platform::Windows), Mechanism::Schtasks);
         assert_eq!(autostart_mechanism(&Platform::MacOs), Mechanism::Launchd);
         assert_eq!(autostart_mechanism(&Platform::Linux), Mechanism::Systemd);
-        assert_eq!(autostart_mechanism(&Platform::named("freebsd")), Mechanism::Unsupported);
-        assert_eq!(autostart_identifier(&Platform::Windows), "CADRE\\cadre-daemon");
+        assert_eq!(
+            autostart_mechanism(&Platform::named("freebsd")),
+            Mechanism::Unsupported
+        );
+        assert_eq!(
+            autostart_identifier(&Platform::Windows),
+            "CADRE\\cadre-daemon"
+        );
         assert_eq!(autostart_identifier(&Platform::MacOs), "dev.cadre.daemon");
         assert_eq!(autostart_identifier(&Platform::Linux), "cadre-daemon");
     }

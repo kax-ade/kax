@@ -37,7 +37,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
 )
 
 // Pool sizing. Deliberately small and explicit, because `database/sql`'s defaults are the

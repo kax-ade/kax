@@ -47,7 +47,9 @@ impl TempDir {
     pub fn new(prefix: &str) -> Self {
         let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("create temp dir");
-        Self { path: resolved(&path) }
+        Self {
+            path: resolved(&path),
+        }
     }
 
     pub fn path(&self) -> &Path {

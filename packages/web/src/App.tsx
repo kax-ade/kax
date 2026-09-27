@@ -1,11 +1,46 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useT } from "./i18n.js";
+import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
+import { LegalLinks } from "./pages/LegalLinks.js";
 import { Login } from "./pages/Login.js";
+import { Reclaim } from "./pages/Reclaim.js";
 import { Register } from "./pages/Register.js";
 import { Verify } from "./pages/Verify.js";
+import { STYLES } from "./styles.js";
 
 const NAVIGATE_EVENT = "cadre:navigate";
+
+/* Lazy: the markdown renderer and both documents are a third of the bundle, and only these two
+   routes need them. A chunk that fails to load -- a tab left open across a deploy that renamed it,
+   most often -- renders a sentence and a way on, not a blank page: there is no error boundary here,
+   so a rejected import would otherwise unmount the whole app. */
+const Legal = lazy(() => import("./pages/Legal.js").catch(() => ({ default: LegalUnavailable })));
+
+function LegalUnavailable(): JSX.Element {
+  const t = useT();
+  return (
+    <main className="shell">
+      <section className="panel">
+        <p className="error" role="alert">{t("legal.unavailable")}</p>
+        <div className="actions">
+          <button type="button" onClick={() => location.reload()}>{t("legal.reload")}</button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function LegalLoading(): JSX.Element {
+  const t = useT();
+  return (
+    <main className="shell">
+      <section className="panel">
+        <p role="status" className="hint">{t("legal.loading")}</p>
+      </section>
+    </main>
+  );
+}
 
 export function navigate(path: string): void {
   history.pushState(null, "", path);
@@ -39,6 +74,15 @@ function Welcome(): JSX.Element {
           <button type="button" onClick={() => navigate("/login")}>{t("app.logIn")}</button>
           <button type="button" onClick={() => navigate("/register")}>{t("app.register")}</button>
         </div>
+        {/* Always offered: the page itself sends a visitor who is not signed in to log in first, and
+            this page keeps only a five-minute access token, so "is there a token here" says nothing
+            about whether the visitor has an account. */}
+        <p>
+          <a href="/account" onClick={(event) => { event.preventDefault(); navigate("/account"); }}>
+            {t("app.deleteAccount")}
+          </a>
+        </p>
+        <LegalLinks navigate={navigate} variant="footer" />
       </section>
     </main>
   );
@@ -58,8 +102,20 @@ export function App(): JSX.Element {
     case "/verify":
       page = <Verify navigate={navigate} />;
       break;
+    case "/reclaim":
+      page = <Reclaim navigate={navigate} />;
+      break;
     case "/device":
       page = <Device navigate={navigate} />;
+      break;
+    case "/account":
+      page = <Account navigate={navigate} />;
+      break;
+    case "/privacy":
+      page = <Suspense fallback={<LegalLoading />}><Legal doc="privacy" navigate={navigate} /></Suspense>;
+      break;
+    case "/terms":
+      page = <Suspense fallback={<LegalLoading />}><Legal doc="terms" navigate={navigate} /></Suspense>;
       break;
     default:
       page = <Welcome />;
@@ -67,25 +123,7 @@ export function App(): JSX.Element {
 
   return (
     <>
-      <style>{`
-        :root { color: #17202a; background: #f5f7fb; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-        body { margin: 0; }
-        button, input { font: inherit; }
-        .shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; }
-        .panel { width: min(420px, 100%); background: #fff; border: 1px solid #d7dee8; border-radius: 8px; padding: 24px; box-shadow: 0 16px 44px rgba(19, 33, 68, 0.12); box-sizing: border-box; }
-        h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
-        p { color: #526070; line-height: 1.5; }
-        form { display: grid; gap: 14px; margin-top: 18px; }
-        label { display: grid; gap: 6px; color: #344052; font-size: 14px; }
-        input { width: 100%; border: 1px solid #b9c3d2; border-radius: 6px; padding: 10px 12px; box-sizing: border-box; }
-        button { border: 0; border-radius: 6px; background: #1769aa; color: #fff; padding: 10px 14px; cursor: pointer; }
-        button.secondary { background: #e8edf4; color: #17202a; }
-        button:disabled { cursor: default; opacity: 0.65; }
-        .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-        .error { color: #a52822; }
-        .success { color: #1f7a4d; }
-        .code { font-size: 28px; letter-spacing: 0.08em; font-weight: 700; color: #17202a; }
-      `}</style>
+      <style>{STYLES}</style>
       {page}
     </>
   );

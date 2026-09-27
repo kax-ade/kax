@@ -41,6 +41,8 @@ function noopController(): Controller {
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
     interrupt: vi.fn(),
+    refreshMcp: vi.fn(),
+    restartAgent: vi.fn(),
     setModel: vi.fn(),
     setPermissionMode: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
@@ -78,6 +80,7 @@ function noopController(): Controller {
     refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    probeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     readMachinePlugins: vi.fn(async () => ({ plugins: [], broken: [], installing: [] })),
     listCommands: vi.fn(async () => []),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [], broken: [], installing: [] })),
@@ -86,6 +89,7 @@ function noopController(): Controller {
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    writeMachineProviderExecutable: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     loadOlderHistory: vi.fn(async () => ({ fetched: 0, hasMore: false })),
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     discoverProviderModels: vi.fn(async () => ({
@@ -172,6 +176,10 @@ describe("WorktreeHeader", () => {
     expect(screen.getByText(/branch/i)).toBeDefined();
     expect(screen.getByText(/cadre/)).toBeDefined();
     expect(screen.getByText(/5/)).toBeDefined();
+    // The badge never shrinks: the branch name beside it truncates, so "dirty 5" stays one line.
+    const badge = screen.getByText(/5/).closest("span")!;
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).toContain("whitespace-nowrap");
   });
 
   it("falls back to folder/path display when there is no worktree", () => {

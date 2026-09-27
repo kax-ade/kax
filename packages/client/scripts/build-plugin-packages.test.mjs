@@ -52,8 +52,10 @@ test("requiredServiceFiles names the entry, the IPC helper and the target's nati
   // A `daemon` service names an entry too: its compiled-in router supervises the Node child.
   const gearZero = { id: "cadre.gear-zero-sync", contributions: [{ kind: "service", id: "s", runtime: "daemon", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(gearZero, "aarch64-apple-darwin"), [
-    "service.mjs", "cadre-ipc.mjs", join("node_modules", "playwright-core", "package.json"),
+    "service.mjs", "cadre-ipc.mjs", join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json"),
   ]);
+  const gearZeroHelp = { ...gearZero, id: "cadre.gear-zero-help" };
+  assert.deepEqual(requiredServiceFiles(gearZeroHelp, "aarch64-apple-darwin"), requiredServiceFiles(gearZero, "aarch64-apple-darwin"));
   assert.deepEqual(requiredServiceFiles({ id: "cadre.godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
   assert.throws(() => requiredServiceFiles({ id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] }, "x86_64-pc-windows-msvc"), /lists no files for it/);
 });

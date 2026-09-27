@@ -1,0 +1,130 @@
+# Design system
+
+The desktop client (`packages/client`) and the hosted account pages (`packages/web`) take their styling from one small set of tokens. This page describes those tokens and
+the rules for using them. `packages/client/src/design-tokens.test.ts` enforces the rules that can
+be checked mechanically.
+
+## Where the tokens live
+
+| layer | file | what it holds |
+|---|---|---|
+| first-paint values | `packages/client/src/styles.css` (`:root`, `.dark`) | every CSS custom property, written out for the default palette |
+| runtime themes | `packages/client/src/theme/` (`resolve.ts`, `apply.ts`, `builtins/*.json`) | rewrites the same properties from the chosen theme, including plugin themes |
+| Tailwind bridge | `packages/client/tailwind.config.js` | maps utilities (`bg-primary`, `text-muted-foreground`, `rounded-md`, `text-2xs`) onto the properties |
+| shared recipes | `packages/client/src/components/ui/` | `button`, `input`, `select`, `dialog`, `dropdown-menu`, `popover`, `switch`, `label`, plus the class constants `FOCUS_RING*` (`focus.ts`), `HIT_TARGET_*` (`hit-target.ts`), and `EYEBROW` / `SECTION_LABEL` / `PAGE_TITLE` (`typography.ts`) |
+
+Change a value at the token, never at the call site. A theme can only restyle what reads a token.
+
+## Colour
+
+Use the semantic tokens only:
+
+- **Surfaces:** `background` (window), `card` (sidebar, panels), `popover` / `secondary` / `muted`
+  (raised: menus, chips), and `accent`, an 8% foreground wash for hovers and input fills.
+- **Text:** `foreground`, `muted-foreground` for secondary text, and `*-foreground` on its paired
+  fill.
+- **Intent:** `primary` (brand, selection), `destructive` (errors, irreversible actions), `ok`
+  (connected, running, added) and `warn` (pending, dirty, modified, degraded).
+- **Lines:** `border` for the edge of a control or card, and `divider` for the seam between chrome
+  and content.
+
+Alpha modifiers work on every token (`bg-warn/15`, `hover:bg-accent/60`); see the comment at the
+top of `tailwind.config.js` for why.
+
+**Not allowed:** Tailwind's own palette (`bg-emerald-500`, `text-zinc-800`) and hex colours in a
+utility (`bg-[#1769aa]`). Neither changes when the user picks a theme. The only exceptions are the
+two *identity* palettes, which must look the same in every theme: `Avatar.tsx`, where each person
+gets one fixed colour, and `pluginIcon.tsx`, where each plugin keeps the gradient its manifest names.
+
+Native radios, checkboxes, range sliders and progress bars take `accent-color: var(--primary)`
+from `styles.css`, so they follow the theme without any per-call-site class.
+
+## Type
+
+Families come from three tokens, and the user can change all three in Settings → Appearance:
+`font-display` (headings), `font-sans` (the body; the default) and `font-mono` (code, paths, ids,
+commands). Do not name a font family anywhere else.
+
+Sizes are Tailwind's scale plus one step below it:
+
+| class | size / line | use |
+|---|---|---|
+| `text-2xs` | 11 / 16px | badges, timestamps, counts, eyebrows, row metadata. **This is the smallest size in the product**, with one exception: avatar initials scale with the avatar (`Avatar.tsx`), so a 14px presence dot carries 8px letters. |
+| `text-xs` | 12 / 16px | secondary text, helper and explanatory text, error messages, paths, dense controls (`Button size="sm"`) |
+| `text-sm` | 14 / 20px | body text, form controls, menu items, dialog copy |
+| `text-base`, `text-lg` | 16 / 24px, 18 / 28px | dialog and page titles |
+
+The rules:
+
+- **Anything a user has to read to make a decision is `text-xs` or larger.** That covers errors,
+  warnings, explanations of a disabled control, and the path or id that tells two items apart.
+  `2xs` is for glanceable metadata only.
+- **No arbitrary absolute sizes** (`text-[10px]`, `text-[0.7rem]`). Relative `em` sizes are
+  allowed, because Markdown uses them to size inline code relative to the surrounding text.
+- **Weights:** `font-medium` for labels, row titles and buttons, and `font-semibold` for headings
+  and titles. `font-bold` appears in the chrome only through `SECTION_LABEL`.
+- **Group labels** use one of two recipes from `ui/typography.ts`. Do not hand-write
+  `uppercase tracking-*`:
+  - `EYEBROW` (`2xs`, medium, uppercase, `tracking-wide`, muted) goes over a group of rows inside
+    a menu, list or dialog.
+  - `SECTION_LABEL` (`xs`, bold, uppercase, `tracking-wide`, muted) goes over a section of a
+    page, such as a settings section or a project in the chat list.
+- **Page titles** use `PAGE_TITLE` from the same file (`font-display text-lg font-semibold
+  tracking-tight`), on every workspace page: Plugins, Archived, Members and the local home. It is
+  the same step as a dialog title.
+
+## Shape and density
+
+- **Radii:** `rounded-md` (`--radius`) for controls, cards and menus, `rounded-lg` for dialogs,
+  `rounded-sm` for small inner elements, `rounded` for tiny badges and `rounded-full` for dots,
+  avatars and pills. The Zero theme changes `--radius`, so do not use arbitrary radii.
+- **Control height:** `h-9` for default buttons and inputs (the primitives), `h-8` for
+  `Button size="sm"`, and `h-control` where density is theme-controlled.
+- **Icons:** `h-4 w-4` inside default buttons (the primitive enforces this), `h-3.5 w-3.5` in
+  dense rows and menus, and `h-3 w-3` beside `2xs` text.
+- **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
+  is smaller.
+- **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
+  and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
+  The full title stays in the tab's accessible name and hover. Themes do not change it.
+
+## Components
+
+Use the primitive in `components/ui/` rather than rebuilding one: `Button` (variants `default`,
+`secondary`, `outline`, `ghost`, `destructive`, `link`), `Input`, `Select`, `Switch`, `Dialog`,
+`DropdownMenu` and `Popover`. A hand-rolled `<button>` or `<input>` misses the theme's hover
+behaviour, the `surface-pop` treatment of the Zero theme, disabled styling and `FOCUS_RING`.
+Every interactive element needs a visible keyboard focus state, and `FOCUS_RING` (or
+`FOCUS_RING_INSET` inside a menu) is the one to use.
+
+## States
+
+Every surface that loads something has three states besides success, and each one says what
+happened:
+
+- **Loading:** `text-xs text-muted-foreground` with `role="status"`.
+- **Empty:** a sentence that explains what would appear there, and the action that fills it if one
+  exists.
+- **Error:** `text-xs text-destructive` with `role="alert"`, plus a retry when the failure is
+  transient.
+
+## The web pages
+
+`packages/web` (sign-in, registration, device approval, account deletion, the legal documents) has
+no Tailwind. `src/styles.ts` declares the same custom properties in plain CSS and draws the desktop's
+shapes: a borderless raised panel, filled fields, `--radius` corners, darken-on-hover buttons and
+the same focus ring. The values come from the **default theme, Quiet Editorial, light**
+(`theme/builtins/quiet-editorial.json`), not from the client's first-paint literals.
+`packages/web/src/tokens.test.ts` reads that theme file and fails if a value drifts. It also fails
+on a hex colour written anywhere outside the `:root` token block. The pages are light-only.
+
+## Adding a token
+
+1. Declare it in `styles.css`: a colour in both blocks (`:root` and `.dark`), a size or any other
+   value that does not change with the palette once, in `:root` (like `--control-h`).
+2. Give it a value in `theme/resolve.ts` if a theme should be able to change it.
+3. Map it in `tailwind.config.js`.
+4. Document it on this page.
+
+For colours, the existing `styles.test.ts` checks that the property is declared in both palettes
+and wired to the utility of the same name.

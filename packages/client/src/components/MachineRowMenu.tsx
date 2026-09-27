@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import type { MachineSessionSort, MachineSessionWindow } from "../store/machineSessionView.js";
+import { EYEBROW } from "./ui/typography.js";
 
 /** Where the reader right-clicked, in viewport coordinates. The menu opens there. */
 export interface MenuAnchor {
@@ -282,7 +283,7 @@ function MachineViewGroup({
   const t = useT();
   return (
     <DropdownMenuRadioGroup value={value} onValueChange={onChange} aria-label={aria}>
-      <DropdownMenuLabel className="flex items-center gap-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+      <DropdownMenuLabel className={`${EYEBROW} flex items-center gap-2 py-1`}>
         {icon}
         {label}
       </DropdownMenuLabel>

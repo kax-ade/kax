@@ -58,7 +58,14 @@ fn main() {
     }
 
     println!("--- is_absolute ---");
-    for p in [r"C:foo", r"\root\x", r"/root/x", r"\\srv\share\x", r"\\?\C:\x", r"C:\x"] {
+    for p in [
+        r"C:foo",
+        r"\root\x",
+        r"/root/x",
+        r"\\srv\share\x",
+        r"\\?\C:\x",
+        r"C:\x",
+    ] {
         println!("{p:<16} -> is_absolute {}", Path::new(p).is_absolute());
     }
 
@@ -87,7 +94,10 @@ fn main() {
 
     println!("--- interior NUL ---");
     let nul = format!("{}\\root\\a\\in.txt\0\\..\\..\\elsewhere", base.display());
-    println!("read -> {:?}", fs::read_to_string(&nul).map_err(|e| e.kind()));
+    println!(
+        "read -> {:?}",
+        fs::read_to_string(&nul).map_err(|e| e.kind())
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

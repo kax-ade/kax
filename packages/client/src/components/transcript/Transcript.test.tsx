@@ -583,6 +583,9 @@ describe("transcript rendering", () => {
     expect(screen.getByText("ship it")).toBeDefined();
     expect(turnFor("ship it").className).toContain("items-end");
     expect(bubbleFor("ship it").className).toContain("bg-primary");
+    // The focus ring inside the reader's own bubble is the bubble's text colour: `--ring` is the
+    // primary colour, so a focused link there drew primary on primary.
+    expect(bubbleFor("ship it").className).toContain("[--ring:var(--primary-foreground)]");
     // The person's own name, not "You": a shared session names everybody else that way, and one row
     // spelled differently is the row nobody else's transcript agrees with.
     expect(visibleSpeakers()).toEqual(["Grace"]);
@@ -1022,7 +1025,14 @@ describe("transcript rendering", () => {
     // The word is on the **header**, so it is readable without expanding - which matters more now
     // that the output is not: a reader who cannot see the dot must still learn the call failed from
     // the one row a closed call draws.
-    expect(screen.getByText("failed")).toBeDefined();
+    // And it is *visible* too, outside the truncated argument: a colour-blind reader sees which call
+    // failed, not only that one in the run did. The visible word is `aria-hidden`, so the toggle's
+    // name still says it exactly once.
+    const words = screen.getAllByText("failed");
+    expect(words.filter((node) => node.classList.contains("sr-only"))).toHaveLength(1);
+    const visible = words.find((node) => node.hasAttribute("data-tool-failed"));
+    expect(visible?.getAttribute("aria-hidden")).toBe("true");
+    expect(visible?.closest(".truncate")).toBeNull();
     expect(screen.queryByText("succeeded")).toBeNull();
 
     fireEvent.click(callHeader(container, "Bash"));
@@ -1701,5 +1711,27 @@ describe("transcript announcements", () => {
 
   it("says nothing at all for an empty tail", () => {
     expect(nextAnnouncement("", EMPTY_TAIL).words).toBe("");
+  });
+});
+
+describe("#893 notices and attribution", () => {
+  it("draws a local approval as claimed and unverified", async () => {
+    const { container } = mount([
+      evt(0, "approval_resolved", {
+        requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once", origin: "local",
+      }),
+    ]);
+    await waitFor(() => expect(container.textContent).toContain("Ada (local, unverified) approved r-1"));
+  });
+
+  it("says file writes are disabled for an over-broad working directory, with the daemon's reason", async () => {
+    const { container } = mount([
+      evt(0, "status", {
+        phase: "fs_writes_disabled",
+        reason: "It is your home directory, which is too broad for CADRE to write files in.",
+      }),
+    ]);
+    await waitFor(() => expect(container.textContent).toContain("File writes are disabled for this working directory"));
+    expect(container.textContent).toContain("your home directory");
   });
 });

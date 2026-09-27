@@ -9,13 +9,15 @@ import { pluginHeaderActions, type PluginHeaderAction } from "./pluginHeaderActi
 import { contributionAvailability, machineSupportedLevels, openPlugin, type PluginProjectCandidate } from "./openPlugin.js";
 import { openPluginStore } from "./workspacePages/route.js";
 import { normalize } from "../fs/sandbox.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
+import { EYEBROW } from "./ui/typography.js";
 import { cn } from "../lib/utils.js";
+import { Button } from "./ui/button.js";
 
 /** Every checkout of the active project on a machine the roster knows: where a project plugin may open. */
 export function pluginProjectTargets(model: ChatListModel): PluginProjectCandidate[] {
   if (!model.active || model.active.kind === "none") return [];
-  return model.hosts.filter((host) => host.known && !host.pending).flatMap((host) =>
+  return model.hosts.filter((host) => host.known).flatMap((host) =>
     host.paths.map(({ path }) => ({ machineId: host.machineId, machineName: host.name, workspacePath: normalize(path) })),
   );
 }
@@ -66,7 +68,7 @@ export function PluginSidebar() {
   }
   return <section aria-label={t("workspace.pluginSidebar.heading")} className="flex max-h-[30%] shrink-0 flex-col px-2 pb-2">
     <button type="button" aria-label={t("workspace.pluginSidebar.toggle")} aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(!expanded)}
-      className={cn("flex items-center gap-1 px-1 py-2 text-[10px] uppercase tracking-wider text-muted-foreground", FOCUS_RING)}>
+      className={cn(EYEBROW, "flex items-center gap-1 px-1 py-2", FOCUS_RING)}>
       {expanded ? <ChevronDown className="h-3 w-3" aria-hidden /> : <ChevronRight className="h-3 w-3" aria-hidden />}
       {t("workspace.pluginSidebar.heading")}
     </button>
@@ -82,16 +84,19 @@ export function PluginSidebar() {
         const held = holders.find(({ machineId }) => machines.get(machineId)?.online !== false) ?? holders[0];
         return <button key={`${action.pluginId}:${action.contributionId}`} type="button"
         disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
-        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING)}
+        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING_ROW)}
         onClick={() => void open(action)}>
         <span className="shrink-0">{held ? <PluginIcon machineId={held.machineId} plugin={held.plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
       </button>; })}
       {loading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.loading")}</p>}
       {outdated && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.upgrade")}</p>}
-      {failed.length > 0 && <button type="button" className="px-2 py-1 text-left text-xs text-destructive"
-        onClick={() => { void Promise.all(failed.map((id) => controller.readMachinePlugins(id))).catch(() => setError(t("workspace.pluginSidebar.readFailed"))); }}>
-        {t("workspace.pluginSidebar.readFailed")}
-      </button>}
+      {failed.length > 0 && <div className="flex flex-wrap items-center gap-2 px-2 py-1">
+        <p role="alert" className="text-xs text-destructive">{t("workspace.pluginSidebar.readFailed")}</p>
+        <Button type="button" size="xs" variant="ghost"
+          onClick={() => { void Promise.all(failed.map((id) => controller.readMachinePlugins(id))).catch(() => setError(t("workspace.pluginSidebar.readFailed"))); }}>
+          {t("workspace.pluginSidebar.retry")}
+        </Button>
+      </div>}
       {!loading && !failed.length && !actions.length && targets.length > 0 && online.length > 0 && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.empty")}</p>}
       {!actions.length && <a href="#plugins" className={cn("px-2 py-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)} onClick={(event) => { event.preventDefault(); openPluginStore(); }}>{t("workspace.pluginSidebar.browse")}</a>}
       {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}

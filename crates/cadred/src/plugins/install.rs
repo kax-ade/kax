@@ -58,7 +58,7 @@ use std::sync::Arc;
 use cadre_protocol::generated::{PluginContribution, PluginManifest, PluginServiceRuntime};
 
 use super::packages;
-use super::unpack::{self, unpack_archive, ArchiveKind};
+use super::unpack::{unpack_archive, ArchiveKind};
 use super::PluginsShared;
 use crate::node_runtime::{Downloader, NodeRuntimeStore};
 use crate::paths::{self, InstalledPluginRecord};
@@ -75,7 +75,7 @@ static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// This is **not** the unpacked ceiling -- an archive is compressed, and the tree it becomes is
 /// capped separately by [`InstallDeps::max_unpacked_bytes`]. One number for both made the unpacked
 /// limit the *archive* limit by accident, which is four times tighter than
-/// [`unpack::MAX_UNPACKED_BYTES`] and left the largest bundled package (37 MiB unpacked) inside a
+/// [`super::unpack::MAX_UNPACKED_BYTES`] and left the largest bundled package (37 MiB unpacked) inside a
 /// cap it was never measured against.
 ///
 /// Both are parameters on [`InstallDeps`] rather than constants read here, so a test can inject a
@@ -89,7 +89,11 @@ pub enum InstallSource {
     /// Resolve an id and version against a registry: read the version document, pick the asset for
     /// this platform, download it and **verify the digest the registry published** before anything
     /// is unpacked. See [`fetch_from_registry`].
-    Registry { registry: String, plugin_id: String, version: String },
+    Registry {
+        registry: String,
+        plugin_id: String,
+        version: String,
+    },
     /// Download an archive from a URL a person pasted.
     Url(String),
     /// An archive **or an unpacked package directory** already on this machine's disk. A directory is
@@ -163,7 +167,10 @@ pub fn record_installed(
 ) -> Result<Option<String>, String> {
     let mut replaced = None;
     paths::update_installed_plugins(state_dir, |index| {
-        replaced = index.plugins.insert(plugin_id.to_string(), record).map(|previous| previous.version);
+        replaced = index
+            .plugins
+            .insert(plugin_id.to_string(), record)
+            .map(|previous| previous.version);
         true
     })
     .map_err(|err| err.to_string())?;
@@ -187,7 +194,7 @@ pub struct InstallDeps {
     /// The archive cap, [`MAX_ARCHIVE_BYTES`] in anger: how many bytes may be downloaded or read
     /// off disk.
     pub max_archive_bytes: u64,
-    /// The unpacked cap, [`unpack::MAX_UNPACKED_BYTES`] in anger: how many bytes the archive (or the
+    /// The unpacked cap, [`super::unpack::MAX_UNPACKED_BYTES`] in anger: how many bytes the archive (or the
     /// copied directory) may become on disk. A separate number because an archive is compressed and
     /// its tree is what fills the volume -- the pair is also what makes a decompression bomb a
     /// refusal at the second cap rather than a pass at the first.
@@ -238,7 +245,11 @@ struct InstallClaim {
 impl Drop for InstallClaim {
     fn drop(&mut self) {
         let entry = {
-            let mut installs = self.shared.installs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut installs = self
+                .shared
+                .installs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             installs.remove(&self.key)
         };
         if let Some(entry) = entry {
@@ -257,10 +268,19 @@ impl PluginsShared {
     /// client showing "installing…" for a URL it pasted knows that from its own request.
     #[must_use]
     pub fn installing(&self) -> Vec<String> {
-        let installs = self.installs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let installs = self
+            .installs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids: Vec<String> = installs
             .values()
-            .filter_map(|entry| entry.plugin_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+            .filter_map(|entry| {
+                entry
+                    .plugin_id
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
             .collect();
         ids.sort();
         ids.dedup();
@@ -273,7 +293,11 @@ impl PluginsShared {
     ///
     /// One sentence naming the plugin (once it is known) and what was wrong, for a person to read.
     /// Nothing is left behind by a refusal -- see the module docs for the order that guarantees it.
-    pub async fn install(self: &Arc<Self>, source: InstallSource, deps: &InstallDeps) -> Result<InstallOutcome, String> {
+    pub async fn install(
+        self: &Arc<Self>,
+        source: InstallSource,
+        deps: &InstallDeps,
+    ) -> Result<InstallOutcome, String> {
         // A registry source is the one shape that names its plugin before anything is fetched, so
         // the claim carries the id and `installing()` can report it -- which is what that method's
         // doc comment already promised. A URL and a path have nothing to report until a manifest
@@ -282,13 +306,16 @@ impl PluginsShared {
             InstallSource::Registry { plugin_id, .. } => Some(plugin_id.clone()),
             _ => None,
         };
-        let claim = self.claim(format!("source:{}", source_key(&source)), announced).await;
+        let claim = self
+            .claim(format!("source:{}", source_key(&source)), announced)
+            .await;
 
         let cap = deps.max_unpacked_bytes;
         let fetched = self.fetch(&source, deps).await?;
         let plugins_dir = paths::plugins_dir(self.state_dir());
-        std::fs::create_dir_all(&plugins_dir)
-            .map_err(|err| format!("this machine's plugin directory could not be created: {err}"))?;
+        std::fs::create_dir_all(&plugins_dir).map_err(|err| {
+            format!("this machine's plugin directory could not be created: {err}")
+        })?;
         let staging = Staging(plugins_dir.join(format!(
             ".staging-{}-{}-{}",
             std::process::id(),
@@ -318,7 +345,12 @@ impl PluginsShared {
         // archive would otherwise land some other plugin under the id the caller asked for, with a
         // `registry` provenance record saying it came from there. Both values are grammar-checked
         // above, so echoing them is safe.
-        if let InstallSource::Registry { plugin_id: asked, version: asked_version, .. } = &source {
+        if let InstallSource::Registry {
+            plugin_id: asked,
+            version: asked_version,
+            ..
+        } = &source
+        {
             if &plugin_id != asked || &version != asked_version {
                 return Err(format!(
                     "this registry served {plugin_id} {version} when {asked} {asked_version} was asked for"
@@ -337,7 +369,9 @@ impl PluginsShared {
         // From here the id is known, so a second install of the same plugin from a different source
         // waits rather than interleaving its publish with this one's. Always claimed *after* the
         // source key and never the other way round, so two installs cannot wait on each other.
-        let by_id = self.claim(format!("plugin:{plugin_id}"), Some(plugin_id.clone())).await;
+        let by_id = self
+            .claim(format!("plugin:{plugin_id}"), Some(plugin_id.clone()))
+            .await;
 
         let record = InstalledPluginRecord {
             version: version.clone(),
@@ -352,9 +386,11 @@ impl PluginsShared {
             let from = staging.0.clone();
             let (id, version) = (plugin_id.clone(), version.clone());
             let write_index = Arc::clone(&deps.write_index);
-            tokio::task::spawn_blocking(move || publish(&state_dir, &from, &id, &version, record, &write_index))
-                .await
-                .map_err(|err| format!("{plugin_id} could not be installed: {err}"))??
+            tokio::task::spawn_blocking(move || {
+                publish(&state_dir, &from, &id, &version, record, &write_index)
+            })
+            .await
+            .map_err(|err| format!("{plugin_id} could not be installed: {err}"))??
         };
 
         // The `node` service's router, for the package as it is on disk *now*. A **replace**, not
@@ -364,7 +400,11 @@ impl PluginsShared {
         // replaced, with nothing left to settle it. `replace_service` settles what it displaces.
         // Only this package's id: what else the roster holds did not change here.
         if let Some(package) = self.package(&plugin_id) {
-            if let Some(router) = self.node_router(&package, &|| (deps.authorizer)(), Arc::clone(&deps.node_runtime)) {
+            if let Some(router) = self.node_router(
+                &package,
+                &|| (deps.authorizer)(),
+                Arc::clone(&deps.node_runtime),
+            ) {
                 self.replace_service(plugin_id.clone(), router);
             }
         }
@@ -373,7 +413,11 @@ impl PluginsShared {
         drop(by_id);
         drop(claim);
         self.publish_roster();
-        Ok(InstallOutcome { plugin_id, version, replaced })
+        Ok(InstallOutcome {
+            plugin_id,
+            version,
+            replaced,
+        })
     }
 
     /// Remove one package, and publish the roster that is left.
@@ -417,7 +461,9 @@ impl PluginsShared {
         // Claimed with `None`, so an uninstall never shows up in `installing()`.
         let key = match &target {
             UninstallTarget::Id(plugin_id) => plugin_id.clone(),
-            UninstallTarget::Directory(relative) => relative.split('/').next().unwrap_or_default().to_string(),
+            UninstallTarget::Directory(relative) => {
+                relative.split('/').next().unwrap_or_default().to_string()
+            }
         };
         let claim = self.claim(format!("plugin:{key}"), None).await;
 
@@ -430,7 +476,9 @@ impl PluginsShared {
                 if !packages::is_plugin_id(plugin_id) {
                     return Err(format!("{plugin_id:?} is not a plugin id"));
                 }
-                let installed = paths::read_installed_plugins(&state_dir).plugins.contains_key(plugin_id);
+                let installed = paths::read_installed_plugins(&state_dir)
+                    .plugins
+                    .contains_key(plugin_id);
                 if !installed && self.package(plugin_id).is_none() {
                     return Err(format!("{plugin_id} is not installed on this machine"));
                 }
@@ -448,9 +496,11 @@ impl PluginsShared {
             }
             UninstallTarget::Directory(relative) => {
                 let relative = relative.clone();
-                tokio::task::spawn_blocking(move || remove_package_directory(&state_dir, &relative))
-                    .await
-                    .map_err(|err| format!("this package directory could not be removed: {err}"))??;
+                tokio::task::spawn_blocking(move || {
+                    remove_package_directory(&state_dir, &relative)
+                })
+                .await
+                .map_err(|err| format!("this package directory could not be removed: {err}"))??;
             }
         }
 
@@ -465,19 +515,28 @@ impl PluginsShared {
     async fn claim(self: &Arc<Self>, key: String, plugin_id: Option<String>) -> InstallClaim {
         loop {
             let held = {
-                let mut installs = self.installs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut installs = self
+                    .installs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match installs.get(&key) {
                     Some(entry) => Some(Arc::clone(entry)),
                     None => {
                         let entry = Arc::new(InFlight::default());
-                        *entry.plugin_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = plugin_id.clone();
+                        *entry
+                            .plugin_id
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = plugin_id.clone();
                         installs.insert(key.clone(), entry);
                         None
                     }
                 }
             };
             let Some(entry) = held else {
-                return InstallClaim { shared: Arc::clone(self), key };
+                return InstallClaim {
+                    shared: Arc::clone(self),
+                    key,
+                };
             };
             // `notify_waiters` wakes only waiters already registered, and `Notified` registers on its
             // first poll -- so the waiter is enabled first and the map re-read afterwards. Without
@@ -486,8 +545,13 @@ impl PluginsShared {
             let mut notified = std::pin::pin!(notified);
             notified.as_mut().enable();
             let still_held = {
-                let installs = self.installs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                installs.get(&key).is_some_and(|current| Arc::ptr_eq(current, &entry))
+                let installs = self
+                    .installs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                installs
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &entry))
             };
             if still_held {
                 notified.await;
@@ -499,9 +563,11 @@ impl PluginsShared {
     async fn fetch(&self, source: &InstallSource, deps: &InstallDeps) -> Result<Fetched, String> {
         let cap = deps.max_archive_bytes;
         match source {
-            InstallSource::Registry { registry, plugin_id, version } => {
-                fetch_from_registry(registry, plugin_id, version, deps).await
-            }
+            InstallSource::Registry {
+                registry,
+                plugin_id,
+                version,
+            } => fetch_from_registry(registry, plugin_id, version, deps).await,
             InstallSource::Url(url) => {
                 let bytes = deps
                     .downloader
@@ -627,17 +693,23 @@ async fn fetch_from_registry(
         return Err(format!("{plugin_id:?} is not a plugin id"));
     }
     if !is_version(version) {
-        return Err(format!("{plugin_id}'s version {version:?} is not a version"));
+        return Err(format!(
+            "{plugin_id}'s version {version:?} is not a version"
+        ));
     }
     let base = registry_base(registry)?;
-    let document_url = format!("{base}{REGISTRY_ROUTE_PREFIX}/plugins/{plugin_id}/versions/{version}");
+    let document_url =
+        format!("{base}{REGISTRY_ROUTE_PREFIX}/plugins/{plugin_id}/versions/{version}");
     let raw = deps
         .downloader
         .fetch(&document_url, MAX_VERSION_DOCUMENT_BYTES)
         .await
-        .map_err(|err| format!("{plugin_id} {version} could not be resolved against {base}: {err}"))?;
-    let document: RegistryVersion = serde_json::from_slice(&raw)
-        .map_err(|err| format!("{base} answered something about {plugin_id} this daemon cannot read: {err}"))?;
+        .map_err(|err| {
+            format!("{plugin_id} {version} could not be resolved against {base}: {err}")
+        })?;
+    let document: RegistryVersion = serde_json::from_slice(&raw).map_err(|err| {
+        format!("{base} answered something about {plugin_id} this daemon cannot read: {err}")
+    })?;
 
     // Step 4. Both halves: the document's own id/version, and the manifest it carries. A registry
     // that has one of the two right and the other wrong is a registry to stop talking to.
@@ -665,16 +737,24 @@ async fn fetch_from_registry(
             )
         })?;
     if !is_sha256_hex(&asset.sha256) {
-        return Err(format!("{base} published no usable digest for {plugin_id} {version}"));
+        return Err(format!(
+            "{base} published no usable digest for {plugin_id} {version}"
+        ));
     }
-    let download_url = registry_download_url(&base, &asset.url)
-        .ok_or_else(|| format!("{base} answered with a download link for {plugin_id} this daemon will not follow"))?;
+    let download_url = registry_download_url(&base, &asset.url).ok_or_else(|| {
+        format!("{base} answered with a download link for {plugin_id} this daemon will not follow")
+    })?;
 
     let bytes = deps
         .downloader
-        .fetch_following_redirects(&download_url, usize::try_from(deps.max_archive_bytes).unwrap_or(usize::MAX))
+        .fetch_following_redirects(
+            &download_url,
+            usize::try_from(deps.max_archive_bytes).unwrap_or(usize::MAX),
+        )
         .await
-        .map_err(|err| format!("{plugin_id} {version} could not be downloaded from {base}: {err}"))?;
+        .map_err(|err| {
+            format!("{plugin_id} {version} could not be downloaded from {base}: {err}")
+        })?;
     // On the bytes actually read, as the URL and path sources do: a downloader is asked for a cap
     // and a cap is not a promise.
     if bytes.len() as u64 > deps.max_archive_bytes {
@@ -720,7 +800,12 @@ async fn fetch_from_registry(
 /// never worked here; this says so at the point a person can fix it. The refusal prints the
 /// **scrubbed** URL, because a message about a credential must not be where the credential ends up.
 fn registry_base(registry: &str) -> Result<String, String> {
-    let refused = || format!("{:?} is not an http(s) registry URL", scrub_url(registry.trim()));
+    let refused = || {
+        format!(
+            "{:?} is not an http(s) registry URL",
+            scrub_url(registry.trim())
+        )
+    };
     let trimmed = registry.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
     let rest = lower
@@ -804,15 +889,20 @@ impl Fetched {
 
 /// Read what a `path` source names: a directory as itself, a file as archive bytes.
 fn read_local(path: &Path, cap: u64) -> Result<Fetched, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|_| format!("there is no plugin package at \"{}\" on this machine", path.display()))?;
+    let metadata = std::fs::metadata(path).map_err(|_| {
+        format!(
+            "there is no plugin package at \"{}\" on this machine",
+            path.display()
+        )
+    })?;
     if metadata.is_dir() {
         return Ok(Fetched::Directory(path.to_path_buf()));
     }
     if metadata.len() > cap {
         return Err(over_cap(cap));
     }
-    let bytes = std::fs::read(path).map_err(|err| format!("\"{}\" could not be read: {err}", path.display()))?;
+    let bytes = std::fs::read(path)
+        .map_err(|err| format!("\"{}\" could not be read: {err}", path.display()))?;
     // Again, on the bytes actually read. The check above is on a `metadata` taken a moment earlier,
     // and a file can be appended to or replaced in between -- so the cap that holds is this one, the
     // same reason the unpacker counts what it writes rather than what a header declared.
@@ -826,13 +916,19 @@ fn read_local(path: &Path, cap: u64) -> Result<Fetched, String> {
 /// Put the package in `staging` and check everything about it that does not need the daemon.
 ///
 /// Blocking: unpacks or copies a tree and parses a manifest. See the module docs for why this order.
-fn stage_and_validate(fetched: &Fetched, staging: &Path, cap: u64, daemon: &semver::Version) -> Result<PluginManifest, String> {
+fn stage_and_validate(
+    fetched: &Fetched,
+    staging: &Path,
+    cap: u64,
+    daemon: &semver::Version,
+) -> Result<PluginManifest, String> {
     match fetched {
         Fetched::Archive { bytes, kind } => {
             unpack_archive(bytes, *kind, staging, cap)?;
         }
         Fetched::Directory(from) => {
-            std::fs::create_dir_all(staging).map_err(|err| format!("this package could not be staged: {err}"))?;
+            std::fs::create_dir_all(staging)
+                .map_err(|err| format!("this package could not be staged: {err}"))?;
             copy_tree(from, staging, cap, &mut 0)?;
         }
     }
@@ -841,13 +937,21 @@ fn stage_and_validate(fetched: &Fetched, staging: &Path, cap: u64, daemon: &semv
     // `plugin_package_dir` joins both, so one that is not a plain name would name a directory
     // outside the plugins root -- and would be written to, not merely read.
     if !packages::is_plugin_id(&manifest.id) {
-        return Err(format!("this package's id {:?} is not a plugin id", manifest.id));
+        return Err(format!(
+            "this package's id {:?} is not a plugin id",
+            manifest.id
+        ));
     }
     if !is_version(&manifest.version) {
-        return Err(format!("{}'s version {:?} is not a version", manifest.id, manifest.version));
+        return Err(format!(
+            "{}'s version {:?} is not a version",
+            manifest.id, manifest.version
+        ));
     }
-    packages::engine_admits(&manifest, daemon).map_err(|reason| format!("{}: {reason}", manifest.id))?;
-    packages::validate_package(staging, &manifest).map_err(|reason| format!("{}: {reason}", manifest.id))?;
+    packages::engine_admits(&manifest, daemon)
+        .map_err(|reason| format!("{}: {reason}", manifest.id))?;
+    packages::validate_package(staging, &manifest)
+        .map_err(|reason| format!("{}: {reason}", manifest.id))?;
     Ok(manifest)
 }
 
@@ -857,16 +961,19 @@ fn stage_and_validate(fetched: &Fetched, staging: &Path, cap: u64, daemon: &semv
 /// URL -- a person pastes both -- and a symlink farm under the named directory is the same hole the
 /// unpacker refuses in an archive.
 fn copy_tree(from: &Path, into: &Path, cap: u64, written: &mut u64) -> Result<(), String> {
-    let entries = std::fs::read_dir(from).map_err(|err| format!("this package's files could not be read: {err}"))?;
+    let entries = std::fs::read_dir(from)
+        .map_err(|err| format!("this package's files could not be read: {err}"))?;
     for entry in entries {
-        let entry = entry.map_err(|err| format!("this package's files could not be read: {err}"))?;
+        let entry =
+            entry.map_err(|err| format!("this package's files could not be read: {err}"))?;
         let name = entry.file_name();
         let kind = entry
             .file_type()
             .map_err(|err| format!("this package's files could not be read: {err}"))?;
         let target = into.join(&name);
         if kind.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|err| format!("this package could not be staged: {err}"))?;
+            std::fs::create_dir_all(&target)
+                .map_err(|err| format!("this package could not be staged: {err}"))?;
             copy_tree(&entry.path(), &target, cap, written)?;
         } else if kind.is_file() {
             let size = entry.metadata().map(|data| data.len()).unwrap_or_default();
@@ -874,7 +981,8 @@ fn copy_tree(from: &Path, into: &Path, cap: u64, written: &mut u64) -> Result<()
             if *written > cap {
                 return Err(over_cap(cap));
             }
-            std::fs::copy(entry.path(), &target).map_err(|err| format!("this package could not be staged: {err}"))?;
+            std::fs::copy(entry.path(), &target)
+                .map_err(|err| format!("this package could not be staged: {err}"))?;
         } else {
             return Err(format!(
                 "refusing {:?}: a package holds only files and directories",
@@ -923,10 +1031,15 @@ fn publish(
 ) -> Result<Option<String>, String> {
     let target = paths::plugin_package_dir(state_dir, plugin_id, version);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
     }
     // Everything from here to `commit` is undone by the guard, on a `?`, an early return or a panic.
-    let mut publishing = Publishing { target: target.clone(), aside: None, rollback: true };
+    let mut publishing = Publishing {
+        target: target.clone(),
+        aside: None,
+        rollback: true,
+    };
     if target.exists() {
         // Moved aside, not deleted: this is the copy that has to come back if the index write below
         // fails. Beside the staging directories rather than under `plugins/<id>/`, so a concurrent
@@ -940,11 +1053,14 @@ fn publish(
             NEXT_STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::rename(&target, &aside).map_err(|err| {
-            format!("the copy of {plugin_id} {version} already installed could not be replaced: {err}")
+            format!(
+                "the copy of {plugin_id} {version} already installed could not be replaced: {err}"
+            )
         })?;
         publishing.aside = Some(aside);
     }
-    std::fs::rename(from, &target).map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
+    std::fs::rename(from, &target)
+        .map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
 
     // Unchanged-on-error is [`IndexWriter`]'s contract, and the rollback below depends on it: the
     // record that survives an `Err` is the old one, which is the record the restore is for.
@@ -1035,7 +1151,10 @@ impl Drop for Publishing {
             // Not `NotFound`: the first rename may never have happened, and there is nothing to
             // report about a directory that was never created.
             if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("[cadre] {} could not be rolled back: {err}", self.target.display());
+                eprintln!(
+                    "[cadre] {} could not be rolled back: {err}",
+                    self.target.display()
+                );
             }
         }
         if let Some(aside) = &self.aside {
@@ -1069,7 +1188,9 @@ impl Drop for Publishing {
 /// Blocking: a read-modify-write under the plugin lock, and a tree removal.
 fn remove_installed(state_dir: &Path, plugin_id: &str) -> Result<(), String> {
     paths::update_installed_plugins(state_dir, |index| index.plugins.remove(plugin_id).is_some())
-        .map_err(|err| format!("{plugin_id} could not be removed from this machine's plugin index: {err}"))?;
+        .map_err(|err| {
+        format!("{plugin_id} could not be removed from this machine's plugin index: {err}")
+    })?;
     let dir = paths::plugins_dir(state_dir).join(plugin_id);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
@@ -1086,10 +1207,13 @@ fn remove_installed(state_dir: &Path, plugin_id: &str) -> Result<(), String> {
 /// right one here -- an index this daemon cannot parse records nothing, and the roster already reports
 /// *that* as broken, so a directory removal must not be blocked by it.
 fn recorded_by(state_dir: &Path, relative: &str) -> Option<String> {
-    paths::read_installed_plugins(state_dir).plugins.into_iter().find_map(|(id, record)| {
-        let recorded = format!("{id}/{}", record.version);
-        (recorded == relative || recorded.starts_with(&format!("{relative}/"))).then_some(id)
-    })
+    paths::read_installed_plugins(state_dir)
+        .plugins
+        .into_iter()
+        .find_map(|(id, record)| {
+            let recorded = format!("{id}/{}", record.version);
+            (recorded == relative || recorded.starts_with(&format!("{relative}/"))).then_some(id)
+        })
 }
 
 /// Remove one directory under the plugins root, named relative to it.
@@ -1115,7 +1239,8 @@ fn recorded_by(state_dir: &Path, relative: &str) -> Option<String> {
 ///
 /// Blocking: `canonicalize` and a tree removal.
 fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), String> {
-    let outside = || format!("{relative:?} is not a package directory inside this machine's plugins root");
+    let outside =
+        || format!("{relative:?} is not a package directory inside this machine's plugins root");
     if !packages::stays_inside(relative) {
         return Err(outside());
     }
@@ -1131,20 +1256,27 @@ fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), Stri
         ));
     }
     let root = paths::plugins_dir(state_dir);
-    let dir = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
+    let dir = relative
+        .split('/')
+        .fold(root.clone(), |path, segment| path.join(segment));
     if !dir.is_dir() {
-        return Err(format!("there is no plugin package directory {relative:?} on this machine"));
+        return Err(format!(
+            "there is no plugin package directory {relative:?} on this machine"
+        ));
     }
     let root = std::fs::canonicalize(&root).map_err(|_| outside())?;
     let resolved = std::fs::canonicalize(&dir).map_err(|_| outside())?;
     // The named place and the resolved place must be the same place: see the doc comment. A link
     // anywhere in the path -- out of the root, or across to another package under it -- makes these
     // differ, and every such path is refused rather than followed.
-    let named = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
+    let named = relative
+        .split('/')
+        .fold(root.clone(), |path, segment| path.join(segment));
     if resolved != named || resolved == root {
         return Err(outside());
     }
-    std::fs::remove_dir_all(&resolved).map_err(|err| format!("{relative:?} could not be removed: {err}"))
+    std::fs::remove_dir_all(&resolved)
+        .map_err(|err| format!("{relative:?} could not be removed: {err}"))
 }
 
 /// The staging directory, removed when this goes out of scope.
@@ -1162,10 +1294,15 @@ impl Drop for Staging {
 
 /// Does this package declare a service whose runtime is the daemon itself?
 fn declares_daemon_service(manifest: &PluginManifest) -> bool {
-    manifest.contributions.iter().any(|contribution| match contribution {
-        PluginContribution::PluginContributionService(service) => service.runtime == Some(PluginServiceRuntime::Daemon),
-        _ => false,
-    })
+    manifest
+        .contributions
+        .iter()
+        .any(|contribution| match contribution {
+            PluginContribution::PluginContributionService(service) => {
+                service.runtime == Some(PluginServiceRuntime::Daemon)
+            }
+            _ => false,
+        })
 }
 
 /// The wire's `source` word for this install.
@@ -1210,21 +1347,29 @@ fn scrub_url(url: &str) -> String {
         Some(at) => (&rest[..at], &rest[at..]),
         None => (rest, ""),
     };
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     format!("{scheme}://{host}{path}")
 }
 
 /// The path part of a URL, for [`ArchiveKind::detect`]'s look at the extension.
 fn url_path(url: &str) -> &str {
     let without_query = url.split(['?', '#']).next().unwrap_or_default();
-    without_query.rsplit_once('/').map_or(without_query, |(_, name)| name)
+    without_query
+        .rsplit_once('/')
+        .map_or(without_query, |(_, name)| name)
 }
 
 /// What two installs are "the same install" by: an identical URL or an identical path is one thing
 /// asked for twice.
 fn source_key(source: &InstallSource) -> String {
     match source {
-        InstallSource::Registry { registry, plugin_id, version } => format!("{registry}|{plugin_id}|{version}"),
+        InstallSource::Registry {
+            registry,
+            plugin_id,
+            version,
+        } => format!("{registry}|{plugin_id}|{version}"),
         InstallSource::Url(url) => url.to_string(),
         InstallSource::Path(path) => path.display().to_string(),
     }
@@ -1261,6 +1406,17 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::plugins::test_support::fixture;
+    use crate::plugins::unpack;
+
+    /// Remove a link to a directory, not what it points at: a Unix symlink is a file to `unlink`,
+    /// while a Windows directory symlink or junction is removed as a directory.
+    fn remove_directory_link(link: &std::path::Path) {
+        if cfg!(windows) {
+            std::fs::remove_dir(link).unwrap();
+        } else {
+            std::fs::remove_file(link).unwrap();
+        }
+    }
 
     /// The fixture package: the smallest real one, a manifest and one editor frame.
     fn fixture_package() -> PathBuf {
@@ -1274,7 +1430,10 @@ pub(crate) mod tests {
     /// Every file of the fixture package, `/`-separated, in a stable order.
     fn fixture_files() -> Vec<(String, Vec<u8>)> {
         fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
-            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(Result::unwrap).collect();
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
             entries.sort_by_key(std::fs::DirEntry::file_name);
             for entry in entries {
                 let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
@@ -1287,13 +1446,17 @@ pub(crate) mod tests {
         }
         let mut out = Vec::new();
         walk(&fixture_package(), "", &mut out);
-        assert!(out.iter().any(|(name, _)| name == "manifest.json"), "the fixture package has a manifest");
+        assert!(
+            out.iter().any(|(name, _)| name == "manifest.json"),
+            "the fixture package has a manifest"
+        );
         out
     }
 
     /// The fixture's manifest as JSON, for a case that needs one field changed.
     fn fixture_manifest() -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(fixture_package().join("manifest.json")).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(fixture_package().join("manifest.json")).unwrap())
+            .unwrap()
     }
 
     /// The fixture's files with `manifest.json` replaced and any of `without` dropped.
@@ -1327,7 +1490,10 @@ pub(crate) mod tests {
     /// `super::tests`' `installing` case, which parks there.
     pub(crate) fn hello_frame_with_node_service_tgz() -> Vec<u8> {
         let mut manifest = fixture_manifest();
-        manifest["contributions"].as_array_mut().unwrap().push(node_service_contribution());
+        manifest["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .push(node_service_contribution());
         tar_gz(&node_service_files(&manifest))
     }
 
@@ -1346,17 +1512,25 @@ pub(crate) mod tests {
     /// them -- the script is never launched here, but `validate_package` requires it to exist.
     fn node_service_files(manifest: &serde_json::Value) -> Vec<(String, Vec<u8>)> {
         let mut out = files(Some(manifest), &[]);
-        out.push(("service/service.mjs".to_string(), b"export default {};\n".to_vec()));
+        out.push((
+            "service/service.mjs".to_string(),
+            b"export default {};\n".to_vec(),
+        ));
         out
     }
 
     fn tar_gz(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         for (name, contents) in files {
             let mut header = tar::Header::new_gnu();
             header.set_size(contents.len() as u64);
             header.set_mode(0o644);
-            builder.append_data(&mut header, name, contents.as_slice()).unwrap();
+            builder
+                .append_data(&mut header, name, contents.as_slice())
+                .unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
     }
@@ -1364,7 +1538,9 @@ pub(crate) mod tests {
     fn zip_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, contents) in files {
-            writer.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+            writer
+                .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
             writer.write_all(contents).unwrap();
         }
         writer.finish().unwrap().into_inner()
@@ -1382,7 +1558,9 @@ pub(crate) mod tests {
     #[async_trait::async_trait]
     impl Downloader for NoNode {
         async fn fetch(&self, url: &str, _max_bytes: usize) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other(format!("{url} is not reachable from this test")))
+            Err(std::io::Error::other(format!(
+                "{url} is not reachable from this test"
+            )))
         }
     }
 
@@ -1446,7 +1624,10 @@ pub(crate) mod tests {
             }
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
             if self.body.len() > max_bytes {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too large"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "too large",
+                ));
             }
             Ok(self.body.clone())
         }
@@ -1465,7 +1646,10 @@ pub(crate) mod tests {
 
     impl ScriptedDownloader {
         fn new(routes: Vec<(String, Vec<u8>)>) -> Arc<Self> {
-            Arc::new(Self { routes: routes.into_iter().collect(), asked: std::sync::Mutex::new(Vec::new()) })
+            Arc::new(Self {
+                routes: routes.into_iter().collect(),
+                asked: std::sync::Mutex::new(Vec::new()),
+            })
         }
 
         fn asked(&self) -> Vec<String> {
@@ -1483,7 +1667,10 @@ pub(crate) mod tests {
                 return Err(std::io::Error::other(format!("{url} answered HTTP 404")));
             };
             if body.len() > max_bytes {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too large"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "too large",
+                ));
             }
             Ok(body.clone())
         }
@@ -1505,7 +1692,11 @@ pub(crate) mod tests {
     ///
     /// `(platform, sha256, url)` per asset, spelled out rather than derived, so a case can publish a
     /// digest that is deliberately wrong.
-    fn version_document(plugin_id: &str, version: &str, assets: &[(&str, String, String)]) -> Vec<u8> {
+    fn version_document(
+        plugin_id: &str,
+        version: &str,
+        assets: &[(&str, String, String)],
+    ) -> Vec<u8> {
         let mut manifest = fixture_manifest();
         manifest["id"] = serde_json::json!(plugin_id);
         manifest["version"] = serde_json::json!(version);
@@ -1552,7 +1743,11 @@ pub(crate) mod tests {
                     "hello-frame",
                     "1.0.0",
                     &[
-                        ("any", crate::node_runtime::sha256_hex(&generic), download_route("hello-frame", "1.0.0", "any")),
+                        (
+                            "any",
+                            crate::node_runtime::sha256_hex(&generic),
+                            download_route("hello-frame", "1.0.0", "any"),
+                        ),
                         (
                             platform.as_str(),
                             crate::node_runtime::sha256_hex(&mine),
@@ -1561,23 +1756,58 @@ pub(crate) mod tests {
                     ],
                 ),
             ),
-            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), generic),
-            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", &platform)), mine.clone()),
+            (
+                format!(
+                    "{REGISTRY}{}",
+                    download_route("hello-frame", "1.0.0", "any")
+                ),
+                generic,
+            ),
+            (
+                format!(
+                    "{REGISTRY}{}",
+                    download_route("hello-frame", "1.0.0", &platform)
+                ),
+                mine.clone(),
+            ),
         ]);
-        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let deps = install_deps(
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            &state,
+            MAX_ARCHIVE_BYTES,
+        );
 
-        let outcome = shared.install(registry_source(), &deps).await.expect("installed");
+        let outcome = shared
+            .install(registry_source(), &deps)
+            .await
+            .expect("installed");
 
-        assert_eq!(outcome, InstallOutcome { plugin_id: "hello-frame".into(), version: "1.0.0".into(), replaced: None });
+        assert_eq!(
+            outcome,
+            InstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.0.0".into(),
+                replaced: None
+            }
+        );
         // `assert_installed` insists on 1.0.0, so taking the `any` asset (9.9.9) fails here.
         assert_installed(&state, &shared, "registry", Some(REGISTRY));
-        let record = paths::read_installed_plugins(&state).plugins.remove("hello-frame").expect("recorded");
-        assert_eq!(record.sha256.as_deref(), Some(crate::node_runtime::sha256_hex(&mine).as_str()));
+        let record = paths::read_installed_plugins(&state)
+            .plugins
+            .remove("hello-frame")
+            .expect("recorded");
+        assert_eq!(
+            record.sha256.as_deref(),
+            Some(crate::node_runtime::sha256_hex(&mine).as_str())
+        );
         assert_eq!(
             downloader.asked(),
             [
                 version_document_url("hello-frame", "1.0.0"),
-                format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", &platform)),
+                format!(
+                    "{REGISTRY}{}",
+                    download_route("hello-frame", "1.0.0", &platform)
+                ),
             ],
             "the version document, then this platform's asset -- and nothing else"
         );
@@ -1596,14 +1826,27 @@ pub(crate) mod tests {
                 version_document(
                     "hello-frame",
                     "1.0.0",
-                    &[("any", crate::node_runtime::sha256_hex(&archive), download_route("hello-frame", "1.0.0", "any"))],
+                    &[(
+                        "any",
+                        crate::node_runtime::sha256_hex(&archive),
+                        download_route("hello-frame", "1.0.0", "any"),
+                    )],
                 ),
             ),
-            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), archive),
+            (
+                format!(
+                    "{REGISTRY}{}",
+                    download_route("hello-frame", "1.0.0", "any")
+                ),
+                archive,
+            ),
         ]);
         let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
 
-        shared.install(registry_source(), &deps).await.expect("installed from the any asset");
+        shared
+            .install(registry_source(), &deps)
+            .await
+            .expect("installed from the any asset");
 
         assert_installed(&state, &shared, "registry", Some(REGISTRY));
     }
@@ -1624,25 +1867,59 @@ pub(crate) mod tests {
         let downloader = ScriptedDownloader::new(vec![
             (
                 version_document_url("hello-frame", "1.0.0"),
-                version_document("hello-frame", "1.0.0", &[("any", lie.clone(), download_route("hello-frame", "1.0.0", "any"))]),
+                version_document(
+                    "hello-frame",
+                    "1.0.0",
+                    &[(
+                        "any",
+                        lie.clone(),
+                        download_route("hello-frame", "1.0.0", "any"),
+                    )],
+                ),
             ),
-            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), archive.clone()),
+            (
+                format!(
+                    "{REGISTRY}{}",
+                    download_route("hello-frame", "1.0.0", "any")
+                ),
+                archive.clone(),
+            ),
         ]);
         let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
         let before = world(&state, &shared);
 
-        let refused = shared.install(registry_source(), &deps).await.expect_err("the digest disagreed");
+        let refused = shared
+            .install(registry_source(), &deps)
+            .await
+            .expect_err("the digest disagreed");
 
-        assert!(refused.contains("hello-frame") && refused.contains("sha256"), "{refused}");
-        assert!(refused.contains(&crate::node_runtime::sha256_hex(&archive)), "it says what arrived: {refused}");
-        assert!(!refused.contains(&state.display().to_string()), "no daemon path in it: {refused}");
-        assert!(!paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(), "no package directory");
         assert!(
-            !paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"),
+            refused.contains("hello-frame") && refused.contains("sha256"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains(&crate::node_runtime::sha256_hex(&archive)),
+            "it says what arrived: {refused}"
+        );
+        assert!(
+            !refused.contains(&state.display().to_string()),
+            "no daemon path in it: {refused}"
+        );
+        assert!(
+            !paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(),
+            "no package directory"
+        );
+        assert!(
+            !paths::read_installed_plugins(&state)
+                .plugins
+                .contains_key("hello-frame"),
             "and no installed.json row"
         );
         assert_eq!(staging_left(&state), Vec::<String>::new());
-        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and nothing was enabled");
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "and nothing was enabled"
+        );
         assert_eq!(world(&state, &shared), before, "nothing changed at all");
     }
 
@@ -1652,14 +1929,31 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("install-registry-404");
         // Nothing is served, so the document read is the 404.
         let downloader = ScriptedDownloader::new(Vec::new());
-        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let deps = install_deps(
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            &state,
+            MAX_ARCHIVE_BYTES,
+        );
         let before = world(&state, &shared);
 
-        let refused = shared.install(registry_source(), &deps).await.expect_err("no such version");
+        let refused = shared
+            .install(registry_source(), &deps)
+            .await
+            .expect_err("no such version");
 
-        assert!(refused.contains("hello-frame") && refused.contains("1.0.0"), "{refused}");
-        assert!(refused.contains("404"), "the refusal keeps what the registry said: {refused}");
-        assert_eq!(downloader.asked(), [version_document_url("hello-frame", "1.0.0")], "it stopped there");
+        assert!(
+            refused.contains("hello-frame") && refused.contains("1.0.0"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("404"),
+            "the refusal keeps what the registry said: {refused}"
+        );
+        assert_eq!(
+            downloader.asked(),
+            [version_document_url("hello-frame", "1.0.0")],
+            "it stopped there"
+        );
         assert_eq!(world(&state, &shared), before);
     }
 
@@ -1674,10 +1968,22 @@ pub(crate) mod tests {
         let route = download_route("hello-frame", "1.0.0", "any");
         // Each case: what the document claims, and the manifest's own two fields.
         let cases: Vec<(&str, serde_json::Value)> = vec![
-            ("document-id", serde_json::json!({ "id": "other-plugin", "version": "1.0.0", "mid": "hello-frame", "mversion": "1.0.0" })),
-            ("document-version", serde_json::json!({ "id": "hello-frame", "version": "2.0.0", "mid": "hello-frame", "mversion": "1.0.0" })),
-            ("manifest-id", serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "other-plugin", "mversion": "1.0.0" })),
-            ("manifest-version", serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "hello-frame", "mversion": "2.0.0" })),
+            (
+                "document-id",
+                serde_json::json!({ "id": "other-plugin", "version": "1.0.0", "mid": "hello-frame", "mversion": "1.0.0" }),
+            ),
+            (
+                "document-version",
+                serde_json::json!({ "id": "hello-frame", "version": "2.0.0", "mid": "hello-frame", "mversion": "1.0.0" }),
+            ),
+            (
+                "manifest-id",
+                serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "other-plugin", "mversion": "1.0.0" }),
+            ),
+            (
+                "manifest-version",
+                serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "hello-frame", "mversion": "2.0.0" }),
+            ),
         ];
         for (case, claim) in cases {
             let (state, shared) = shared_for(&format!("install-registry-{case}"));
@@ -1690,15 +1996,28 @@ pub(crate) mod tests {
                 "yanked": false, "publishedAt": "2026-09-08T00:00:00Z",
             });
             let downloader = ScriptedDownloader::new(vec![
-                (version_document_url("hello-frame", "1.0.0"), document.to_string().into_bytes()),
+                (
+                    version_document_url("hello-frame", "1.0.0"),
+                    document.to_string().into_bytes(),
+                ),
                 (format!("{REGISTRY}{route}"), archive.clone()),
             ]);
-            let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+            let deps = install_deps(
+                Arc::clone(&downloader) as Arc<dyn Downloader>,
+                &state,
+                MAX_ARCHIVE_BYTES,
+            );
             let before = world(&state, &shared);
 
-            let refused = shared.install(registry_source(), &deps).await.expect_err(case);
+            let refused = shared
+                .install(registry_source(), &deps)
+                .await
+                .expect_err(case);
 
-            assert!(refused.contains("hello-frame") && refused.contains("1.0.0"), "{case}: {refused}");
+            assert!(
+                refused.contains("hello-frame") && refused.contains("1.0.0"),
+                "{case}: {refused}"
+            );
             assert!(refused.contains("asked for"), "{case}: {refused}");
             assert_eq!(
                 downloader.asked(),
@@ -1724,18 +2043,35 @@ pub(crate) mod tests {
         let downloader = ScriptedDownloader::new(vec![
             (
                 version_document_url("hello-frame", "1.0.0"),
-                version_document("hello-frame", "1.0.0", &[("any", crate::node_runtime::sha256_hex(&other), route.clone())]),
+                version_document(
+                    "hello-frame",
+                    "1.0.0",
+                    &[(
+                        "any",
+                        crate::node_runtime::sha256_hex(&other),
+                        route.clone(),
+                    )],
+                ),
             ),
             (format!("{REGISTRY}{route}"), other),
         ]);
         let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
         let before = world(&state, &shared);
 
-        let refused = shared.install(registry_source(), &deps).await.expect_err("the archive is another version");
+        let refused = shared
+            .install(registry_source(), &deps)
+            .await
+            .expect_err("the archive is another version");
 
-        assert!(refused.contains("9.9.9") && refused.contains("1.0.0"), "{refused}");
+        assert!(
+            refused.contains("9.9.9") && refused.contains("1.0.0"),
+            "{refused}"
+        );
         assert!(refused.contains("asked for"), "{refused}");
-        assert!(!paths::plugins_dir(&state).join("hello-frame").exists(), "nothing was published");
+        assert!(
+            !paths::plugins_dir(&state).join("hello-frame").exists(),
+            "nothing was published"
+        );
         assert_eq!(staging_left(&state), Vec::<String>::new());
         assert_eq!(world(&state, &shared), before);
     }
@@ -1746,21 +2082,39 @@ pub(crate) mod tests {
     async fn a_registry_version_with_no_asset_for_this_platform_is_refused() {
         let (state, shared) = shared_for("install-registry-platform");
         // A platform that is in the grammar and is not this machine's, whichever machine this is.
-        let elsewhere = if current_platform() == "linux-arm64" { "darwin-x64" } else { "linux-arm64" };
+        let elsewhere = if current_platform() == "linux-arm64" {
+            "darwin-x64"
+        } else {
+            "linux-arm64"
+        };
         let downloader = ScriptedDownloader::new(vec![(
             version_document_url("hello-frame", "1.0.0"),
             version_document(
                 "hello-frame",
                 "1.0.0",
-                &[(elsewhere, "a".repeat(64), download_route("hello-frame", "1.0.0", elsewhere))],
+                &[(
+                    elsewhere,
+                    "a".repeat(64),
+                    download_route("hello-frame", "1.0.0", elsewhere),
+                )],
             ),
         )]);
-        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let deps = install_deps(
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            &state,
+            MAX_ARCHIVE_BYTES,
+        );
         let before = world(&state, &shared);
 
-        let refused = shared.install(registry_source(), &deps).await.expect_err("no asset here");
+        let refused = shared
+            .install(registry_source(), &deps)
+            .await
+            .expect_err("no asset here");
 
-        assert!(refused.contains("hello-frame") && refused.contains(&current_platform()), "{refused}");
+        assert!(
+            refused.contains("hello-frame") && refused.contains(&current_platform()),
+            "{refused}"
+        );
         assert_eq!(downloader.asked().len(), 1, "nothing was downloaded");
         assert_eq!(world(&state, &shared), before);
     }
@@ -1775,12 +2129,31 @@ pub(crate) mod tests {
     /// to leave, and the digest check is what makes that safe.
     #[test]
     fn a_registry_base_and_an_asset_link_are_each_held_to_a_shape() {
-        for good in ["http://h", "https://h", "https://h:8792", "https://h/prefix", "https://h/prefix/"] {
+        for good in [
+            "http://h",
+            "https://h",
+            "https://h:8792",
+            "https://h/prefix",
+            "https://h/prefix/",
+        ] {
             assert!(registry_base(good).is_ok(), "{good}");
         }
-        assert_eq!(registry_base("https://h/prefix/").expect("base"), "https://h/prefix");
+        assert_eq!(
+            registry_base("https://h/prefix/").expect("base"),
+            "https://h/prefix"
+        );
         assert_eq!(registry_base(" https://h ").expect("base"), "https://h");
-        for bad in ["", "h", "ftp://h", "file:///etc", "https://", "https://h?x=1", "https://h#f", "https://h/../x", "http://h /x"] {
+        for bad in [
+            "",
+            "h",
+            "ftp://h",
+            "file:///etc",
+            "https://",
+            "https://h?x=1",
+            "https://h#f",
+            "https://h/../x",
+            "http://h /x",
+        ] {
             assert!(registry_base(bad).is_err(), "{bad}");
         }
 
@@ -1788,13 +2161,24 @@ pub(crate) mod tests {
         // independent review: the base is interpolated into every refusal below, and those travel
         // to whoever asked -- over a relay, someone who never typed the URL.
         let refused = registry_base("https://user:hunter2@h/prefix").expect_err("userinfo");
-        assert!(!refused.contains("hunter2"), "the refusal carries the password: {refused}");
-        assert!(refused.contains("https://h/prefix"), "and says which URL it was about: {refused}");
+        assert!(
+            !refused.contains("hunter2"),
+            "the refusal carries the password: {refused}"
+        );
+        assert!(
+            refused.contains("https://h/prefix"),
+            "and says which URL it was about: {refused}"
+        );
 
         let base = "https://h";
         assert_eq!(
-            registry_download_url(base, "/registry/v1/plugins/p/versions/1.0.0/download?platform=any"),
-            Some("https://h/registry/v1/plugins/p/versions/1.0.0/download?platform=any".to_string())
+            registry_download_url(
+                base,
+                "/registry/v1/plugins/p/versions/1.0.0/download?platform=any"
+            ),
+            Some(
+                "https://h/registry/v1/plugins/p/versions/1.0.0/download?platform=any".to_string()
+            )
         );
         for bad in [
             "https://evil.test/x.tgz",
@@ -1816,7 +2200,13 @@ pub(crate) mod tests {
     fn a_published_digest_has_to_be_sixty_four_hex_digits() {
         assert!(is_sha256_hex(&"a".repeat(64)));
         assert!(is_sha256_hex(&"A0".repeat(32)));
-        for bad in ["", "unknown", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
+        for bad in [
+            "",
+            "unknown",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"g".repeat(64),
+        ] {
             assert!(!is_sha256_hex(bad), "{bad}");
         }
     }
@@ -1831,7 +2221,11 @@ pub(crate) mod tests {
 
     /// Deps with one cap standing for both, which is what every case that does not care about the
     /// distinction wants. [`install_deps_with`] is for the one that does.
-    pub(crate) fn install_deps(downloader: Arc<dyn Downloader>, state: &Path, cap: u64) -> InstallDeps {
+    pub(crate) fn install_deps(
+        downloader: Arc<dyn Downloader>,
+        state: &Path,
+        cap: u64,
+    ) -> InstallDeps {
         install_deps_with(downloader, state, cap, cap)
     }
 
@@ -1841,7 +2235,13 @@ pub(crate) mod tests {
         archive_cap: u64,
         unpacked_cap: u64,
     ) -> InstallDeps {
-        install_deps_parts(downloader, state, archive_cap, unpacked_cap, Arc::new(record_installed))
+        install_deps_parts(
+            downloader,
+            state,
+            archive_cap,
+            unpacked_cap,
+            Arc::new(record_installed),
+        )
     }
 
     /// The same, with the index writer chosen by the caller: how the one case that needs an
@@ -1855,8 +2255,13 @@ pub(crate) mod tests {
     ) -> InstallDeps {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
-        let node_runtime =
-            Arc::new(NodeRuntimeStore::with_parts(state, Arc::new(NoNode), Arc::new(NoNode), None, Arc::new(Vec::new)));
+        let node_runtime = Arc::new(NodeRuntimeStore::with_parts(
+            state,
+            Arc::new(NoNode),
+            Arc::new(NoNode),
+            None,
+            Arc::new(Vec::new),
+        ));
         InstallDeps {
             downloader,
             authorizer: Arc::new(move || {
@@ -1879,7 +2284,8 @@ pub(crate) mod tests {
 
     /// A temp directory of its own, for the archives a `path` install reads.
     pub(crate) fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadred-install-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1890,25 +2296,46 @@ pub(crate) mod tests {
     ///
     /// The roster as a line per package rather than the `Roster` itself, so a failure prints the
     /// difference instead of seven whole manifests.
-    fn world(state: &Path, shared: &PluginsShared) -> (Option<String>, BTreeSet<String>, Vec<String>) {
+    fn world(
+        state: &Path,
+        shared: &PluginsShared,
+    ) -> (Option<String>, BTreeSet<String>, Vec<String>) {
         let index = std::fs::read_to_string(paths::installed_plugins_index_path(state)).ok();
         let entries = std::fs::read_dir(paths::plugins_dir(state))
-            .map(|dir| dir.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         let roster = shared.roster();
         let mut summary: Vec<String> = roster
             .packages
             .values()
-            .map(|package| format!("{} {} ({})", package.manifest.id, package.manifest.version, package.installed.source))
+            .map(|package| {
+                format!(
+                    "{} {} ({})",
+                    package.manifest.id, package.manifest.version, package.installed.source
+                )
+            })
             .collect();
-        summary.extend(roster.broken.iter().map(|entry| format!("broken: {}", entry.reason)));
+        summary.extend(
+            roster
+                .broken
+                .iter()
+                .map(|entry| format!("broken: {}", entry.reason)),
+        );
         (index, entries, summary)
     }
 
     /// The version directories under `plugins/<id>/`.
     fn versions_on_disk(state: &Path, plugin_id: &str) -> Vec<String> {
         let mut found: Vec<String> = std::fs::read_dir(paths::plugins_dir(state).join(plugin_id))
-            .map(|dir| dir.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         found.sort();
         found
@@ -1928,12 +2355,27 @@ pub(crate) mod tests {
     /// Everything an install has to have done, asserted once for whichever source produced it.
     fn assert_installed(state: &Path, shared: &PluginsShared, source: &str, url: Option<&str>) {
         let dir = paths::plugin_package_dir(state, "hello-frame", "1.0.0");
-        assert!(dir.join("manifest.json").is_file(), "the manifest landed in the package directory");
-        assert!(dir.join("frame").join("hello-frame.editor.html").is_file(), "and the frame document beside it");
-        assert!(dir.join("icon.svg").is_file(), "and the icon the loader probes for");
+        assert!(
+            dir.join("manifest.json").is_file(),
+            "the manifest landed in the package directory"
+        );
+        assert!(
+            dir.join("frame").join("hello-frame.editor.html").is_file(),
+            "and the frame document beside it"
+        );
+        assert!(
+            dir.join("icon.svg").is_file(),
+            "and the icon the loader probes for"
+        );
 
-        let record = paths::read_installed_plugins(state).plugins.remove("hello-frame").expect("recorded");
-        assert_eq!((record.version.as_str(), record.source.as_str()), ("1.0.0", source));
+        let record = paths::read_installed_plugins(state)
+            .plugins
+            .remove("hello-frame")
+            .expect("recorded");
+        assert_eq!(
+            (record.version.as_str(), record.source.as_str()),
+            ("1.0.0", source)
+        );
         assert_eq!(record.platform, current_platform());
         assert_eq!(record.url.as_deref(), url, "the recorded URL");
         assert!(
@@ -1942,12 +2384,22 @@ pub(crate) mod tests {
             record.installed_at
         );
 
-        assert!(crate::plugins::is_enabled(state, "hello-frame"), "an installed plugin is switched on");
-        assert_eq!(staging_left(state), Vec::<String>::new(), "no staging directory is left behind");
+        assert!(
+            crate::plugins::is_enabled(state, "hello-frame"),
+            "an installed plugin is switched on"
+        );
+        assert_eq!(
+            staging_left(state),
+            Vec::<String>::new(),
+            "no staging directory is left behind"
+        );
         let roster = shared.roster();
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
         assert_eq!(roster.packages["hello-frame"].manifest.version, "1.0.0");
-        assert!(shared.installing().is_empty(), "nothing is installing once the install returned");
+        assert!(
+            shared.installing().is_empty(),
+            "nothing is installing once the install returned"
+        );
     }
 
     #[tokio::test]
@@ -1955,11 +2407,21 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("install-tgz");
         let archive = scratch("tgz").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
-        let deps = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
-        let outcome = shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        let outcome = shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect("installed");
 
-        assert_eq!(outcome, InstallOutcome { plugin_id: "hello-frame".into(), version: "1.0.0".into(), replaced: None });
+        assert_eq!(
+            outcome,
+            InstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.0.0".into(),
+                replaced: None
+            }
+        );
         assert_installed(&state, &shared, "path", None);
     }
 
@@ -1968,19 +2430,26 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("install-zip");
         let archive = scratch("zip").join("hello-frame-1.0.0.zip");
         std::fs::write(&archive, zip_bytes(&files(None, &[]))).unwrap();
-        let deps = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(archive), &deps).await.expect("installed from a zip");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect("installed from a zip");
         assert_installed(&state, &shared, "path", None);
 
         // And an unpacked directory: the caller's build tree, which must still be there afterwards.
         let (state, shared) = shared_for("install-directory");
-        let from_directory = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
+        let from_directory =
+            install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
         shared
             .install(InstallSource::Path(fixture_package()), &from_directory)
             .await
             .expect("installed from a directory");
         assert_installed(&state, &shared, "path", None);
-        assert!(fixture_package().join("manifest.json").is_file(), "the source directory was copied, not consumed");
+        assert!(
+            fixture_package().join("manifest.json").is_file(),
+            "the source directory was copied, not consumed"
+        );
     }
 
     /// The recorded URL is scrubbed: `installed.json` is a file a person pastes into a bug report,
@@ -1989,17 +2458,37 @@ pub(crate) mod tests {
     async fn a_url_install_records_the_url_without_its_userinfo_or_query() {
         let (state, shared) = shared_for("install-url");
         let downloader = FakeDownloader::new(tar_gz(&files(None, &[])));
-        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let deps = install_deps(
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            &state,
+            MAX_ARCHIVE_BYTES,
+        );
         let url = "https://user:pw@h/p.tgz?sig=1";
 
-        shared.install(InstallSource::Url(url.to_string()), &deps).await.expect("installed");
+        shared
+            .install(InstallSource::Url(url.to_string()), &deps)
+            .await
+            .expect("installed");
 
-        assert_eq!(downloader.asked(), [url], "the full URL is what was fetched");
+        assert_eq!(
+            downloader.asked(),
+            [url],
+            "the full URL is what was fetched"
+        );
         assert_installed(&state, &shared, "url", Some("https://h/p.tgz"));
-        let record = paths::read_installed_plugins(&state).plugins.remove("hello-frame").unwrap();
-        assert_eq!(record.sha256, Some(crate::node_runtime::sha256_hex(&tar_gz(&files(None, &[])))));
+        let record = paths::read_installed_plugins(&state)
+            .plugins
+            .remove("hello-frame")
+            .unwrap();
+        assert_eq!(
+            record.sha256,
+            Some(crate::node_runtime::sha256_hex(&tar_gz(&files(None, &[]))))
+        );
         let raw = std::fs::read_to_string(paths::installed_plugins_index_path(&state)).unwrap();
-        assert!(!raw.contains("pw") && !raw.contains("sig=1"), "no credential reaches the index: {raw}");
+        assert!(
+            !raw.contains("pw") && !raw.contains("sig=1"),
+            "no credential reaches the index: {raw}"
+        );
     }
 
     #[tokio::test]
@@ -2010,15 +2499,31 @@ pub(crate) mod tests {
         let mut newer = fixture_manifest();
         newer["version"] = serde_json::json!("1.1.0");
         std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&newer), &[]))).unwrap();
-        let deps = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
-        shared.install(InstallSource::Path(dir.join("v1.tgz")), &deps).await.expect("1.0.0");
-        let upgraded = shared.install(InstallSource::Path(dir.join("v11.tgz")), &deps).await.expect("1.1.0");
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        let upgraded = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
 
         assert_eq!(upgraded.replaced.as_deref(), Some("1.0.0"));
-        assert_eq!(versions_on_disk(&state, "hello-frame"), ["1.1.0"], "exactly one version stays on disk");
-        assert_eq!(paths::read_installed_plugins(&state).plugins["hello-frame"].version, "1.1.0");
-        assert_eq!(shared.roster().packages["hello-frame"].manifest.version, "1.1.0");
+        assert_eq!(
+            versions_on_disk(&state, "hello-frame"),
+            ["1.1.0"],
+            "exactly one version stays on disk"
+        );
+        assert_eq!(
+            paths::read_installed_plugins(&state).plugins["hello-frame"].version,
+            "1.1.0"
+        );
+        assert_eq!(
+            shared.roster().packages["hello-frame"].manifest.version,
+            "1.1.0"
+        );
         assert_eq!(staging_left(&state), Vec::<String>::new());
     }
 
@@ -2035,25 +2540,50 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("install-node-service");
         let dir = scratch("node-service");
         let mut with_service = fixture_manifest();
-        with_service["contributions"].as_array_mut().unwrap().push(node_service_contribution());
-        std::fs::write(dir.join("v1.tgz"), tar_gz(&node_service_files(&with_service))).unwrap();
+        with_service["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .push(node_service_contribution());
+        std::fs::write(
+            dir.join("v1.tgz"),
+            tar_gz(&node_service_files(&with_service)),
+        )
+        .unwrap();
         let mut newer = with_service.clone();
         newer["version"] = serde_json::json!("1.1.0");
         std::fs::write(dir.join("v11.tgz"), tar_gz(&node_service_files(&newer))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
-        shared.install(InstallSource::Path(dir.join("v1.tgz")), &deps).await.expect("1.0.0");
-        let first = shared.service("hello-frame").expect("a node service gets a generic router on install");
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        let first = shared
+            .service("hello-frame")
+            .expect("a node service gets a generic router on install");
         assert_eq!(first.generation(), 0, "nothing has stopped it");
 
-        shared.install(InstallSource::Path(dir.join("v11.tgz")), &deps).await.expect("1.1.0");
+        shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
 
-        let second = shared.service("hello-frame").expect("still routed after the upgrade");
-        assert!(!Arc::ptr_eq(&first, &second), "the upgrade swapped the router rather than keeping the stale one");
+        let second = shared
+            .service("hello-frame")
+            .expect("still routed after the upgrade");
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "the upgrade swapped the router rather than keeping the stale one"
+        );
         assert_eq!(first.generation(), 1, "and settled the one it displaced");
         assert_eq!(
-            shared.service_entry("hello-frame").expect("an entry").script,
-            paths::plugin_package_dir(&state, "hello-frame", "1.1.0").join("service").join("service.mjs"),
+            shared
+                .service_entry("hello-frame")
+                .expect("an entry")
+                .script,
+            paths::plugin_package_dir(&state, "hello-frame", "1.1.0")
+                .join("service")
+                .join("service.mjs"),
             "and what the router launches is the version on disk"
         );
     }
@@ -2066,7 +2596,10 @@ pub(crate) mod tests {
         let archive = scratch("no-service").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect("installed");
         assert!(shared.service("hello-frame").is_none());
     }
 
@@ -2088,42 +2621,90 @@ pub(crate) mod tests {
         let archives: Vec<(&str, Vec<u8>, u64, &str)> = vec![
             {
                 let frame = "frame/hello-frame.editor.html";
-                ("missing-file.tgz", tar_gz(&files(None, &[frame])), MAX_ARCHIVE_BYTES, frame)
+                (
+                    "missing-file.tgz",
+                    tar_gz(&files(None, &[frame])),
+                    MAX_ARCHIVE_BYTES,
+                    frame,
+                )
             },
-            ("engine.tgz", tar_gz(&files(Some(&wrong_engine), &[])), MAX_ARCHIVE_BYTES, ">=99.0.0"),
-            ("daemon-service.tgz", tar_gz(&files(Some(&daemon_service), &[])), MAX_ARCHIVE_BYTES, "hello-frame"),
-            ("bad-id.tgz", tar_gz(&files(Some(&wrong_id), &[])), MAX_ARCHIVE_BYTES, "Hello_Frame"),
+            (
+                "engine.tgz",
+                tar_gz(&files(Some(&wrong_engine), &[])),
+                MAX_ARCHIVE_BYTES,
+                ">=99.0.0",
+            ),
+            (
+                "daemon-service.tgz",
+                tar_gz(&files(Some(&daemon_service), &[])),
+                MAX_ARCHIVE_BYTES,
+                "hello-frame",
+            ),
+            (
+                "bad-id.tgz",
+                tar_gz(&files(Some(&wrong_id), &[])),
+                MAX_ARCHIVE_BYTES,
+                "Hello_Frame",
+            ),
             // A small cap rather than a 64 MiB fixture: the cap is a parameter for this reason.
             ("too-large.tgz", tar_gz(&files(None, &[])), 64, "64 bytes"),
             // Bytes that are neither format, under a name that claims neither: refused before any
             // decoder sees them.
-            ("junk.bin", b"this is not an archive".to_vec(), MAX_ARCHIVE_BYTES, "neither a .tar.gz nor a .zip"),
+            (
+                "junk.bin",
+                b"this is not an archive".to_vec(),
+                MAX_ARCHIVE_BYTES,
+                "neither a .tar.gz nor a .zip",
+            ),
             // And the same bytes under a name that *does* claim one: `detect` believes the bytes over
             // the name, has nothing to go on, falls back to the extension, and the decoder refuses it.
-            ("mislabelled.tgz", b"this is not an archive".to_vec(), MAX_ARCHIVE_BYTES, "could not read the archive"),
+            (
+                "mislabelled.tgz",
+                b"this is not an archive".to_vec(),
+                MAX_ARCHIVE_BYTES,
+                "could not read the archive",
+            ),
         ];
         for (case, bytes, cap, names) in archives {
             let (state, shared) = shared_for(&format!("refuse-{case}"));
             let path = dir.join(case);
             std::fs::write(&path, &bytes).unwrap();
-            let deps = install_deps(FakeDownloader::new(Vec::new()), &state,cap);
+            let deps = install_deps(FakeDownloader::new(Vec::new()), &state, cap);
             let before = world(&state, &shared);
 
-            let refused = shared.install(InstallSource::Path(path), &deps).await.expect_err(case);
+            let refused = shared
+                .install(InstallSource::Path(path), &deps)
+                .await
+                .expect_err(case);
 
-            assert!(refused.contains(names), "{case}: the refusal names what was wrong: {refused}");
-            assert!(!refused.contains(&state.display().to_string()), "{case}: no daemon path in it: {refused}");
+            assert!(
+                refused.contains(names),
+                "{case}: the refusal names what was wrong: {refused}"
+            );
+            assert!(
+                !refused.contains(&state.display().to_string()),
+                "{case}: no daemon path in it: {refused}"
+            );
             assert_eq!(world(&state, &shared), before, "{case}: nothing changed");
-            assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "{case}: nothing was enabled");
+            assert!(
+                !crate::plugins::is_enabled(&state, "hello-frame"),
+                "{case}: nothing was enabled"
+            );
         }
 
         // A path that is not there at all, and a registry source whose base URL is not one.
         let (state, shared) = shared_for("refuse-missing-path");
-        let deps = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
         let before = world(&state, &shared);
         let absent = dir.join("no-such-package.tgz");
-        let refused = shared.install(InstallSource::Path(absent.clone()), &deps).await.expect_err("absent");
-        assert!(refused.contains(&absent.display().to_string()), "the refusal echoes the path asked for: {refused}");
+        let refused = shared
+            .install(InstallSource::Path(absent.clone()), &deps)
+            .await
+            .expect_err("absent");
+        assert!(
+            refused.contains(&absent.display().to_string()),
+            "the refusal echoes the path asked for: {refused}"
+        );
         let registry = shared
             .install(
                 InstallSource::Registry {
@@ -2135,8 +2716,15 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("not an http registry");
-        assert!(registry.contains("registry.example"), "the refusal echoes the URL asked for: {registry}");
-        assert_eq!(world(&state, &shared), before, "neither refusal changed anything");
+        assert!(
+            registry.contains("registry.example"),
+            "the refusal echoes the URL asked for: {registry}"
+        );
+        assert_eq!(
+            world(&state, &shared),
+            before,
+            "neither refusal changed anything"
+        );
     }
 
     /// **A failed index write leaves the world as it was**, for the reinstall that used to break it.
@@ -2158,7 +2746,10 @@ pub(crate) mod tests {
         let dir = scratch("index-write-fails");
         std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
         let ok = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(dir.join("v1.tgz")), &ok).await.expect("the first install");
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &ok)
+            .await
+            .expect("the first install");
 
         let installed = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
         // A file the reinstall's own archive does not carry, so "the old directory came back" is
@@ -2168,19 +2759,44 @@ pub(crate) mod tests {
 
         // The same version again, against an index that refuses to be written.
         let refusing: IndexWriter = Arc::new(|_, _, _| Err("no space left on device".to_string()));
-        let broken_index =
-            install_deps_parts(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES, refusing);
+        let broken_index = install_deps_parts(
+            FakeDownloader::new(Vec::new()),
+            &state,
+            MAX_ARCHIVE_BYTES,
+            MAX_ARCHIVE_BYTES,
+            refusing,
+        );
         let refused = shared
             .install(InstallSource::Path(dir.join("v1.tgz")), &broken_index)
             .await
             .expect_err("the index write failed");
 
-        assert!(refused.contains("hello-frame") && refused.contains("no space left"), "{refused}");
-        assert!(!refused.contains(&state.display().to_string()), "no daemon path in it: {refused}");
-        assert_eq!(world(&state, &shared), before, "the index, the disk and the roster are as they were");
-        assert!(installed.join("only-in-the-old-copy.txt").is_file(), "the copy that was installed came back");
-        assert!(installed.join("manifest.json").is_file(), "with its own files, not an empty directory");
-        assert_eq!(versions_on_disk(&state, "hello-frame"), ["1.0.0"], "and no second version was left");
+        assert!(
+            refused.contains("hello-frame") && refused.contains("no space left"),
+            "{refused}"
+        );
+        assert!(
+            !refused.contains(&state.display().to_string()),
+            "no daemon path in it: {refused}"
+        );
+        assert_eq!(
+            world(&state, &shared),
+            before,
+            "the index, the disk and the roster are as they were"
+        );
+        assert!(
+            installed.join("only-in-the-old-copy.txt").is_file(),
+            "the copy that was installed came back"
+        );
+        assert!(
+            installed.join("manifest.json").is_file(),
+            "with its own files, not an empty directory"
+        );
+        assert_eq!(
+            versions_on_disk(&state, "hello-frame"),
+            ["1.0.0"],
+            "and no second version was left"
+        );
         assert_eq!(staging_left(&state), Vec::<String>::new());
         assert!(
             std::fs::read_dir(paths::plugins_dir(&state))
@@ -2190,8 +2806,15 @@ pub(crate) mod tests {
             "and nothing is held aside"
         );
         // The roster still serves it, which is the whole point of restoring rather than removing.
-        assert!(shared.roster().broken.is_empty(), "{:?}", shared.roster().broken);
-        assert_eq!(shared.roster().packages["hello-frame"].manifest.version, "1.0.0");
+        assert!(
+            shared.roster().broken.is_empty(),
+            "{:?}",
+            shared.roster().broken
+        );
+        assert_eq!(
+            shared.roster().packages["hello-frame"].manifest.version,
+            "1.0.0"
+        );
     }
 
     /// A **first** install whose index write fails leaves nothing -- the other state the property
@@ -2203,21 +2826,35 @@ pub(crate) mod tests {
         std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
         let before = world(&state, &shared);
         let refusing: IndexWriter = Arc::new(|_, _, _| Err("access is denied".to_string()));
-        let deps =
-            install_deps_parts(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES, refusing);
+        let deps = install_deps_parts(
+            FakeDownloader::new(Vec::new()),
+            &state,
+            MAX_ARCHIVE_BYTES,
+            MAX_ARCHIVE_BYTES,
+            refusing,
+        );
 
-        let refused = shared.install(InstallSource::Path(dir.join("v1.tgz")), &deps).await.expect_err("refused");
+        let refused = shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect_err("refused");
 
         assert!(refused.contains("hello-frame"), "{refused}");
-        assert!(!paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(), "no package was left");
+        assert!(
+            !paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(),
+            "no package was left"
+        );
         assert_eq!(world(&state, &shared), before, "nothing changed at all");
-        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and nothing was enabled");
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "and nothing was enabled"
+        );
     }
 
     /// The archive cap and the unpacked cap are **two** numbers, and each one refuses on its own.
     ///
     /// They were one number, and the number was the archive's -- so the tree an archive became was
-    /// held to a *compressed* size, four times tighter than [`unpack::MAX_UNPACKED_BYTES`] says it
+    /// held to a *compressed* size, four times tighter than [`super::unpack::MAX_UNPACKED_BYTES`] says it
     /// should be, and 64 MiB rather than the 256 MiB spec §2.2 sets and §4.3 makes the registry's
     /// publish limit. A daemon capping below what the registry accepts lets a plugin be published and
     /// then not installed.
@@ -2230,23 +2867,51 @@ pub(crate) mod tests {
         let dir = scratch("two-caps");
         let archive = dir.join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
-        let unpacked: u64 = fixture_files().iter().map(|(_, bytes)| bytes.len() as u64).sum();
+        let unpacked: u64 = fixture_files()
+            .iter()
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum();
         let compressed = std::fs::metadata(&archive).unwrap().len();
-        assert!(compressed < unpacked, "the fixture has to compress for this test to say anything");
+        assert!(
+            compressed < unpacked,
+            "the fixture has to compress for this test to say anything"
+        );
 
         // Room to unpack, none to download: refused for the archive's own size.
         let (state, shared) = shared_for("two-caps-archive");
-        let deps = install_deps_with(FakeDownloader::new(Vec::new()), &state, compressed - 1, MAX_ARCHIVE_BYTES);
-        let refused = shared.install(InstallSource::Path(archive.clone()), &deps).await.expect_err("archive cap");
-        assert!(refused.contains(&format!("{} bytes", compressed - 1)), "{refused}");
+        let deps = install_deps_with(
+            FakeDownloader::new(Vec::new()),
+            &state,
+            compressed - 1,
+            MAX_ARCHIVE_BYTES,
+        );
+        let refused = shared
+            .install(InstallSource::Path(archive.clone()), &deps)
+            .await
+            .expect_err("archive cap");
+        assert!(
+            refused.contains(&format!("{} bytes", compressed - 1)),
+            "{refused}"
+        );
 
         // Room to download, none to unpack: refused for what it *becomes*, which is the half a
         // single shared cap could never express.
         let (state, shared) = shared_for("two-caps-unpacked");
-        let deps = install_deps_with(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, unpacked - 1);
+        let deps = install_deps_with(
+            FakeDownloader::new(Vec::new()),
+            &state,
+            MAX_ARCHIVE_BYTES,
+            unpacked - 1,
+        );
         let before = world(&state, &shared);
-        let refused = shared.install(InstallSource::Path(archive), &deps).await.expect_err("unpacked cap");
-        assert!(refused.contains(&format!("{} bytes", unpacked - 1)), "{refused}");
+        let refused = shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect_err("unpacked cap");
+        assert!(
+            refused.contains(&format!("{} bytes", unpacked - 1)),
+            "{refused}"
+        );
         assert_eq!(world(&state, &shared), before, "and it left nothing behind");
         assert_eq!(staging_left(&state), Vec::<String>::new());
     }
@@ -2258,11 +2923,17 @@ pub(crate) mod tests {
     /// nothing about and nothing in between would report.
     #[test]
     fn the_archive_cap_matches_what_the_registry_will_publish() {
-        assert_eq!(MAX_ARCHIVE_BYTES, 256 * 1024 * 1024, "spec 4.3's publish limit");
-        assert!(
-            unpack::MAX_UNPACKED_BYTES >= MAX_ARCHIVE_BYTES,
-            "an archive that fits must be allowed to unpack"
+        assert_eq!(
+            MAX_ARCHIVE_BYTES,
+            256 * 1024 * 1024,
+            "spec 4.3's publish limit"
         );
+        const {
+            assert!(
+                unpack::MAX_UNPACKED_BYTES >= MAX_ARCHIVE_BYTES,
+                "an archive that fits must be allowed to unpack"
+            )
+        };
     }
 
     /// Two installs of one package at once: the second waits for the first rather than racing it
@@ -2280,8 +2951,13 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("install-coalesce");
         let gate = Arc::new(tokio::sync::Mutex::new(()));
         let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let downloader = FakeDownloader::gated(tar_gz(&files(None, &[])), Arc::clone(&gate), started);
-        let deps = Arc::new(install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES));
+        let downloader =
+            FakeDownloader::gated(tar_gz(&files(None, &[])), Arc::clone(&gate), started);
+        let deps = Arc::new(install_deps(
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            &state,
+            MAX_ARCHIVE_BYTES,
+        ));
         let url = "https://h/p.tgz".to_string();
 
         let held = gate.lock().await;
@@ -2289,8 +2965,14 @@ pub(crate) mod tests {
             let (shared, deps, url) = (Arc::clone(&shared), Arc::clone(&deps), url.clone());
             async move { shared.install(InstallSource::Url(url), &deps).await }
         });
-        starts.recv().await.expect("the first install reached the downloader");
-        assert!(shared.installing().is_empty(), "a URL install has no id to report until its manifest is read");
+        starts
+            .recv()
+            .await
+            .expect("the first install reached the downloader");
+        assert!(
+            shared.installing().is_empty(),
+            "a URL install has no id to report until its manifest is read"
+        );
 
         let second = tokio::spawn({
             let (shared, deps, url) = (Arc::clone(&shared), Arc::clone(&deps), url.clone());
@@ -2301,7 +2983,10 @@ pub(crate) mod tests {
         let first = first.await.unwrap().expect("the first install");
         let second = second.await.unwrap().expect("the second install");
         assert_eq!(first.version, "1.0.0");
-        assert_eq!((second.version.as_str(), second.replaced.as_deref()), ("1.0.0", Some("1.0.0")));
+        assert_eq!(
+            (second.version.as_str(), second.replaced.as_deref()),
+            ("1.0.0", Some("1.0.0"))
+        );
         assert_eq!(
             downloader.most_in_flight.load(Ordering::SeqCst),
             1,
@@ -2310,7 +2995,10 @@ pub(crate) mod tests {
         assert_eq!(downloader.asked().len(), 2, "and then did its own work");
         assert_eq!(versions_on_disk(&state, "hello-frame"), ["1.0.0"]);
         assert_eq!(staging_left(&state), Vec::<String>::new());
-        assert!(shared.installing().is_empty(), "and nothing is installing afterwards");
+        assert!(
+            shared.installing().is_empty(),
+            "and nothing is installing afterwards"
+        );
     }
 
     /// A directory symlink, or `None` on a platform (or an account) that cannot plant one.
@@ -2362,22 +3050,56 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("uninstall-installed");
         let dir = scratch("uninstall-installed");
         let mut with_service = fixture_manifest();
-        with_service["contributions"].as_array_mut().unwrap().push(node_service_contribution());
-        std::fs::write(dir.join("p.tgz"), tar_gz(&node_service_files(&with_service))).unwrap();
+        with_service["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .push(node_service_contribution());
+        std::fs::write(
+            dir.join("p.tgz"),
+            tar_gz(&node_service_files(&with_service)),
+        )
+        .unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(dir.join("p.tgz")), &deps).await.expect("installed");
+        shared
+            .install(InstallSource::Path(dir.join("p.tgz")), &deps)
+            .await
+            .expect("installed");
         let router = shared.service("hello-frame").expect("routed");
 
-        shared.uninstall(UninstallTarget::Id("hello-frame".into())).await.expect("uninstalled");
+        shared
+            .uninstall(UninstallTarget::Id("hello-frame".into()))
+            .await
+            .expect("uninstalled");
 
-        assert!(shared.service("hello-frame").is_none(), "the router is gone");
+        assert!(
+            shared.service("hello-frame").is_none(),
+            "the router is gone"
+        );
         assert_eq!(router.generation(), 1, "and was settled off on the way out");
-        assert!(!paths::plugins_dir(&state).join("hello-frame").exists(), "and every version directory with it");
-        assert!(!paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"), "installed.json no longer holds it");
-        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and the enable bit is cleared");
+        assert!(
+            !paths::plugins_dir(&state).join("hello-frame").exists(),
+            "and every version directory with it"
+        );
+        assert!(
+            !paths::read_installed_plugins(&state)
+                .plugins
+                .contains_key("hello-frame"),
+            "installed.json no longer holds it"
+        );
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "and the enable bit is cleared"
+        );
         let roster = shared.roster();
-        assert!(!roster.packages.contains_key("hello-frame"), "the roster no longer lists it");
-        assert!(roster.broken.is_empty(), "and nothing is left behind to report: {:?}", roster.broken);
+        assert!(
+            !roster.packages.contains_key("hello-frame"),
+            "the roster no longer lists it"
+        );
+        assert!(
+            roster.broken.is_empty(),
+            "and nothing is left behind to report: {:?}",
+            roster.broken
+        );
     }
 
     /// A **bundled** package is not the daemon's to delete: uninstall clears its enable bit and stops
@@ -2390,12 +3112,27 @@ pub(crate) mod tests {
         let bundled = shared.roots().bundled.clone().expect("a bundled root");
         paths::set_plugin_enabled(&state, "cadre.desktop-pet", true).unwrap();
 
-        shared.uninstall(UninstallTarget::Id("cadre.desktop-pet".into())).await.expect("switched off");
+        shared
+            .uninstall(UninstallTarget::Id("cadre.desktop-pet".into()))
+            .await
+            .expect("switched off");
 
-        assert!(!crate::plugins::is_enabled(&state, "cadre.desktop-pet"), "the enable bit is cleared");
-        assert!(bundled.join("cadre.desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
+        assert!(
+            !crate::plugins::is_enabled(&state, "cadre.desktop-pet"),
+            "the enable bit is cleared"
+        );
+        assert!(
+            bundled
+                .join("cadre.desktop-pet")
+                .join("manifest.json")
+                .is_file(),
+            "the package directory is untouched"
+        );
         let roster = shared.roster();
-        assert!(roster.packages.contains_key("cadre.desktop-pet"), "and the roster still lists it, disabled");
+        assert!(
+            roster.packages.contains_key("cadre.desktop-pet"),
+            "and the roster still lists it, disabled"
+        );
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
     }
 
@@ -2406,24 +3143,35 @@ pub(crate) mod tests {
     /// cannot stop a **symlink**, whose segments are as plain as any other's -- that is what the
     /// canonical containment check is for, and it is the check a reviewer should try deleting.
     #[tokio::test]
-    async fn uninstalling_by_directory_removes_a_planted_package_and_refuses_anything_outside_the_root() {
+    async fn uninstalling_by_directory_removes_a_planted_package_and_refuses_anything_outside_the_root(
+    ) {
         let (state, shared) = shared_for("uninstall-directory");
         // An orphan: a directory under the plugins root that `installed.json` does not name, which is
         // exactly what the roster reports as broken and what this target exists to clear.
         let planted = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
         std::fs::create_dir_all(planted.join("frame")).unwrap();
         for (name, contents) in files(None, &[]) {
-            let path = name.split('/').fold(planted.clone(), |path, segment| path.join(segment));
+            let path = name
+                .split('/')
+                .fold(planted.clone(), |path, segment| path.join(segment));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, contents).unwrap();
         }
         assert_eq!(
-            shared.roster().broken.iter().map(|entry| entry.directory.clone()).collect::<Vec<_>>(),
+            shared
+                .roster()
+                .broken
+                .iter()
+                .map(|entry| entry.directory.clone())
+                .collect::<Vec<_>>(),
             ["hello-frame/1.0.0"],
             "the roster names it the way this command takes it"
         );
 
-        shared.uninstall(UninstallTarget::Directory("hello-frame/1.0.0".into())).await.expect("removed");
+        shared
+            .uninstall(UninstallTarget::Directory("hello-frame/1.0.0".into()))
+            .await
+            .expect("removed");
         assert!(!planted.exists());
         assert!(shared.roster().broken.is_empty());
 
@@ -2434,7 +3182,10 @@ pub(crate) mod tests {
             .await
             .expect_err("nothing to remove");
         assert!(absent.contains("hello-frame/9.9.9"), "{absent}");
-        assert!(!absent.contains(&state.display().to_string()), "no daemon path in it: {absent}");
+        assert!(
+            !absent.contains(&state.display().to_string()),
+            "no daemon path in it: {absent}"
+        );
         assert_eq!(world(&state, &shared), before, "nothing was removed");
 
         // A traversal, which the wire grammar refuses and this refuses again: the daemon is not the
@@ -2442,9 +3193,19 @@ pub(crate) mod tests {
         let outside = scratch("uninstall-outside");
         std::fs::write(outside.join("secret.txt"), "not the daemon's").unwrap();
         for escape in ["../../secret.txt", "/etc", "a/../../b", "C:/Windows"] {
-            let refused = shared.uninstall(UninstallTarget::Directory(escape.into())).await.expect_err(escape);
-            assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{escape}: {refused}");
-            assert_eq!(world(&state, &shared), before, "{escape}: nothing was removed");
+            let refused = shared
+                .uninstall(UninstallTarget::Directory(escape.into()))
+                .await
+                .expect_err(escape);
+            assert!(
+                refused.contains("plugins root") || refused.contains("not a package directory"),
+                "{escape}: {refused}"
+            );
+            assert_eq!(
+                world(&state, &shared),
+                before,
+                "{escape}: nothing was removed"
+            );
         }
         assert!(outside.join("secret.txt").is_file());
 
@@ -2455,11 +3216,24 @@ pub(crate) mod tests {
                 // Taken with the link in place, so the only difference a failure can show is what the
                 // uninstall did -- the link itself is expected to be there in both snapshots.
                 let planted_world = world(&state, &shared);
-                let refused = shared.uninstall(UninstallTarget::Directory("escape".into())).await.expect_err("symlink");
-                assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{refused}");
-                assert!(outside.join("secret.txt").is_file(), "and what it pointed at is still there");
-                assert_eq!(world(&state, &shared), planted_world, "and nothing under the root was removed either");
-                std::fs::remove_dir(&link).unwrap();
+                let refused = shared
+                    .uninstall(UninstallTarget::Directory("escape".into()))
+                    .await
+                    .expect_err("symlink");
+                assert!(
+                    refused.contains("plugins root") || refused.contains("not a package directory"),
+                    "{refused}"
+                );
+                assert!(
+                    outside.join("secret.txt").is_file(),
+                    "and what it pointed at is still there"
+                );
+                assert_eq!(
+                    world(&state, &shared),
+                    planted_world,
+                    "and nothing under the root was removed either"
+                );
+                remove_directory_link(&link);
             }
             // Skipped out loud, not silently passed: on Windows a symlink needs
             // SeCreateSymbolicLinkPrivilege (raw OS error 1314, whose `ErrorKind` is `Uncategorized`
@@ -2484,21 +3258,34 @@ pub(crate) mod tests {
         let archive = scratch("uninstall-alias").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect("installed");
         let real = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
         let alias = paths::plugins_dir(&state).join("alias");
 
         match plant_directory_symlink(&real, &alias) {
             Ok(()) => {
-                let refused =
-                    shared.uninstall(UninstallTarget::Directory("alias".into())).await.expect_err("alias");
-                assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{refused}");
-                assert!(real.join("manifest.json").is_file(), "the recorded package is still there");
+                let refused = shared
+                    .uninstall(UninstallTarget::Directory("alias".into()))
+                    .await
+                    .expect_err("alias");
                 assert!(
-                    paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"),
+                    refused.contains("plugins root") || refused.contains("not a package directory"),
+                    "{refused}"
+                );
+                assert!(
+                    real.join("manifest.json").is_file(),
+                    "the recorded package is still there"
+                );
+                assert!(
+                    paths::read_installed_plugins(&state)
+                        .plugins
+                        .contains_key("hello-frame"),
                     "and its record still names a directory that exists"
                 );
-                std::fs::remove_dir(&alias).unwrap();
+                remove_directory_link(&alias);
             }
             // Out loud, never silently passed: see `plant_directory_symlink`. A junction covers
             // Windows without the privilege, so this is reached only on a platform with neither.
@@ -2522,22 +3309,47 @@ pub(crate) mod tests {
         let archive = scratch("uninstall-recorded").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
-        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        shared
+            .install(InstallSource::Path(archive), &deps)
+            .await
+            .expect("installed");
         // Corrupt the manifest, so the id under test can only have come from the index.
-        std::fs::write(paths::plugin_package_dir(&state, "hello-frame", "1.0.0").join("manifest.json"), "{ not json").unwrap();
+        std::fs::write(
+            paths::plugin_package_dir(&state, "hello-frame", "1.0.0").join("manifest.json"),
+            "{ not json",
+        )
+        .unwrap();
         let before = world(&state, &shared);
 
         for named in ["hello-frame/1.0.0", "hello-frame"] {
-            let refused = shared.uninstall(UninstallTarget::Directory(named.into())).await.expect_err(named);
-            assert!(refused.contains("hello-frame"), "{named}: the refusal names the id to use: {refused}");
-            assert!(!refused.contains(&state.display().to_string()), "{named}: no daemon path in it: {refused}");
-            assert_eq!(world(&state, &shared), before, "{named}: nothing was removed");
+            let refused = shared
+                .uninstall(UninstallTarget::Directory(named.into()))
+                .await
+                .expect_err(named);
+            assert!(
+                refused.contains("hello-frame"),
+                "{named}: the refusal names the id to use: {refused}"
+            );
+            assert!(
+                !refused.contains(&state.display().to_string()),
+                "{named}: no daemon path in it: {refused}"
+            );
+            assert_eq!(
+                world(&state, &shared),
+                before,
+                "{named}: nothing was removed"
+            );
         }
 
         // And the verb it pointed at works on exactly this: record, files and all.
-        shared.uninstall(UninstallTarget::Id("hello-frame".into())).await.expect("by id");
+        shared
+            .uninstall(UninstallTarget::Id("hello-frame".into()))
+            .await
+            .expect("by id");
         assert!(!paths::plugins_dir(&state).join("hello-frame").exists());
-        assert!(!paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"));
+        assert!(!paths::read_installed_plugins(&state)
+            .plugins
+            .contains_key("hello-frame"));
     }
 
     /// An id nothing on this machine provides: refused by name, and nothing else happens. The
@@ -2547,18 +3359,30 @@ pub(crate) mod tests {
         let (state, shared) = shared_for("uninstall-absent");
         let before = world(&state, &shared);
         for id in ["sprite-tools", "../evil", "Hello_Frame"] {
-            let refused = shared.uninstall(UninstallTarget::Id(id.into())).await.expect_err(id);
+            let refused = shared
+                .uninstall(UninstallTarget::Id(id.into()))
+                .await
+                .expect_err(id);
             assert!(refused.contains(id), "{id}: {refused}");
-            assert!(!refused.contains(&state.display().to_string()), "{id}: no daemon path in it: {refused}");
+            assert!(
+                !refused.contains(&state.display().to_string()),
+                "{id}: no daemon path in it: {refused}"
+            );
             assert_eq!(world(&state, &shared), before, "{id}: nothing changed");
         }
     }
 
     #[test]
     fn a_url_keeps_only_its_scheme_host_and_path() {
-        assert_eq!(scrub_url("https://user:pw@h/p.tgz?sig=1"), "https://h/p.tgz");
+        assert_eq!(
+            scrub_url("https://user:pw@h/p.tgz?sig=1"),
+            "https://h/p.tgz"
+        );
         assert_eq!(scrub_url("https://h/p.tgz"), "https://h/p.tgz");
-        assert_eq!(scrub_url("https://h:8443/a/b.zip#frag"), "https://h:8443/a/b.zip");
+        assert_eq!(
+            scrub_url("https://h:8443/a/b.zip#frag"),
+            "https://h:8443/a/b.zip"
+        );
         assert_eq!(scrub_url("https://token@h"), "https://h");
         assert_eq!(url_path("https://h/a/p.tgz?x=1"), "p.tgz");
     }
@@ -2570,7 +3394,15 @@ pub(crate) mod tests {
         for good in ["1.0.0", "0.0.1", "1.2.3-beta.1"] {
             assert!(is_version(good), "{good}");
         }
-        for bad in ["", "1.0", "../../evil", "1.0.0/x", "1.0.0+build", "01.0.0", &"1".repeat(65)] {
+        for bad in [
+            "",
+            "1.0",
+            "../../evil",
+            "1.0.0/x",
+            "1.0.0+build",
+            "01.0.0",
+            &"1".repeat(65),
+        ] {
             assert!(!is_version(bad), "{bad}");
         }
     }

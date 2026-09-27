@@ -1,12 +1,11 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
-import { resetPluginRegistry, setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
+import { resetPluginRegistry } from "../workbench/pluginRegistry.js";
 
 const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; sessionId?: string }[]);
 vi.mock("../workbench/pluginPane.js", () => ({
@@ -16,14 +15,6 @@ vi.mock("../workbench/pluginPane.js", () => ({
     dispose(): void {}
   },
 }));
-
-const pet: MachinePluginStateMsg = {
-  enabled: true,
-  manifest: {
-    id: "cadre.desktop-pet", name: "Desktop Pet", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
-    contributions: [{ kind: "widget", id: "cadre.desktop-pet.widget", title: "Desktop Pet", entry: "cadre.desktop-pet.html", scope: { min: "app", max: "app" } }],
-  },
-};
 
 afterEach(() => { targets.length = 0; resetPluginRegistry(); });
 
@@ -48,4 +39,17 @@ it("mounts an app-level widget once and keeps its host through a chat switch", (
   // The same DOM node, and no new target: the frame followed the chat without reloading.
   expect(container.querySelector("[data-cadre-plugin-widget]")).toBe(host);
   expect(targets.length).toBe(before);
+});
+
+
+it("hides a disabled app widget without uninstalling it and restores it on Enable", () => {
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("cadre.desktop-pet", true);
+  const { container } = render(<AppProvider value={{ store, controller: {} as Controller }}><PluginWidgetLayer /></AppProvider>);
+  expect(container.querySelector("[data-cadre-plugin-widget]")).not.toBeNull();
+  act(() => store.getState().setAppPluginEnabled("cadre.desktop-pet", false));
+  expect(store.getState().installedPlugins).toContain("cadre.desktop-pet");
+  expect(container.querySelector("[data-cadre-plugin-widget]")).toBeNull();
+  act(() => store.getState().setAppPluginEnabled("cadre.desktop-pet", true));
+  expect(container.querySelector("[data-cadre-plugin-widget]")).not.toBeNull();
 });

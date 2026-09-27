@@ -48,6 +48,9 @@ export const settings = {
      * — which is the one real cost of dropping the rows rather than collapsing them into a count.
      */
     logLevelHint: "Quieter levels hide machinery rows. Nothing is deleted — raise the level to see them again.",
+    /** #977: the switch for sessions `claude -p`, Agent SDK jobs and `codex exec` started. */
+    showAutomated: "Show sessions started by scripts and agents",
+    showAutomatedHint: "Runs like claude -p, Agent SDK jobs and codex exec. Off keeps them out of the session list, search and imports; a session you open or take over always stays.",
     logLevelErrorHint: "failures only",
     logLevelWarnHint: "and warnings",
     logLevelInfoHint: "and what happened to the conversation",
@@ -79,8 +82,25 @@ export const settings = {
      */
     noLocalMachine: "There is no engine on this machine, so there is nothing to configure yet. Start one under Engine.",
     account: "Account",
+    // `settings.account.*` lives below, beside this. The rest of the Account section is hard-coded
+    // English -- see the note on `deviceApprovals`.
     keybindings: "Keybindings",
+    experiments: "Experiments",
     about: "About",
+  },
+  /**
+   * Things that are built and that the alpha is testing, each off until somebody switches it on.
+   *
+   * Every entry says what it replaces, because the reader choosing it is deciding between two ways
+   * of working, and "experimental" alone does not say which one they already have.
+   */
+  experiments: {
+    lead: "Experiments are finished enough to try, and not yet the way CADRE works by default. Each one is off until you switch it on, and only on this device.",
+    /** The chip beside each entry's name, and beside Gemini wherever a vendor is chosen. */
+    badge: "Experimental",
+    turnLock: "Turn lock",
+    turnLockAria: "turn lock experiment",
+    turnLockHint: "By default everyone in a shared session types into one queue, and turns run in order. With this on, one person holds the keyboard at a time: a row above the message box says who, and anyone else can take it after confirming.",
   },
   /**
    * Still `connection`, although the page is called Engine now.
@@ -95,6 +115,13 @@ export const settings = {
     daemonUrl: "Daemon URL",
     daemonUrlAria: "daemon url",
     applyOnNextConnect: "Changes apply on next connect.",
+    /**
+     * Where a session lives (#752, #169 §0). The alpha keeps no copy anywhere else, so the loss is
+     * stated as a loss rather than implied by the absence of a backup setting.
+     */
+    storageHeading: "Where your sessions are stored",
+    storageLocal: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
+    storageRelay: "The relay still sees that a session exists, which machine it is on, whether it is running, and when it last changed, so it can route you to it; its title is stored there encrypted. The conversation itself is not stored on the relay, and what you send from another device is end-to-end encrypted.",
     /*
       Where the Plugin Store looks for packages. One registry, not a list (spec 2026-09-08 §3.5).
       The four refusals are drawn beside the box and nothing is stored while one stands, so each has
@@ -182,6 +209,7 @@ export const settings = {
     nodePathPlaceholder: "Path to a node executable",
     nodePathSave: "Save",
     nodePathSaveAria: "save node path",
+    nodeManageDenied: "Only the machine's owner and this workspace's admins can change its Node runtime.",
     nodeSaved: "Saved.",
     nodeErrorAria: "node runtime error",
     nodeDownload: "Download Node v{{version}} (about 30 MB)",
@@ -195,15 +223,52 @@ export const settings = {
     tagline: "Multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
     version: "Version",
     connection: "Connection",
+    /** DESIGN.md Appendix B, verbatim. Not translated in spirit: the zh copy says the same thing. */
+    trademark:
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+    license: "Open source under the MIT licence.",
+    showNotices: "Show third-party notices",
+    hideNotices: "Hide third-party notices",
+    noticesLoading: "Loading…",
+    noticesFailed: "The third-party notices could not be loaded.",
+    noticesAria: "third-party notices",
   },
   keybindings: {
     navBack: "Navigate back",
     navForward: "Navigate forward",
     openSearch: "Search all chats",
+    closeSession: "Close the open chat",
     rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
     listeningAria: "press the keys for {{label}}",
     rebindAria: "rebind {{label}}, currently {{combo}}",
     pressKeys: "Press keys...",
     resetDefaults: "Reset to defaults",
+  },
+
+  /**
+   * The approval panel, and the one part of the Account section that is translated.
+   *
+   * That inconsistency is deliberate rather than overlooked. `AccountSettings`, `SecurityTier` and
+   * `RegenerateRecoveryCode` are hard-coded English, and translating the whole section is its own
+   * change; but this panel's `compare` line **is** the security mechanism -- the user is being asked
+   * to reject an approval whose digits do not match, and a sentence they cannot read is not a
+   * mechanism. Leaving it in English would have been the one untranslated string in the product that
+   * costs something more than inconvenience.
+   */
+  deviceApprovals: {
+    heading: "Machines waiting to be added",
+    compare:
+      "Check that the code below matches the one shown on the machine you are adding. If it does not match, do not approve -- the key would belong to something else.",
+    none: "None. A new machine appears here after it signs in to this account.",
+    noneLeft: "Nothing else is waiting. An approved machine picks up the key the next time it signs in.",
+    loading: "Checking for machines waiting to be added...",
+    unreachable: "Could not list this account's machines: {{detail}}",
+    signedOut: "Sign in on this server to see machines waiting for approval.",
+    unnamed: "Unnamed machine",
+    approveCta: "Approve",
+    approvingCta: "Approving...",
+    // Spelled as the idle label so the accessible name does not change mid-request; the screenshot
+    // scenarios drive buttons by `aria-label`, so this is load-bearing rather than decorative.
+    approveAria: "Approve this machine",
   },
 };

@@ -133,6 +133,14 @@ substitute identities or keys — accepted and documented, consistent with the e
   cannot un-leak already-granted ones; honest revocation therefore waits for per-user
   keys. Until then a share is irrevocable (role can be adjusted via re-share, §4 — note a
   downgrade to observer is enforcement-only; the sharee still holds decryption keys).
+  **Superseded (2026-09-25, issue #870):** revocation shipped before per-user keys, so a
+  revocation now **rotates the shared scope keys**: the daemon replaces the machine key and
+  every owned session key and re-seals them to the grantees that remain, publishing the new
+  grants before it seals anything under the new keys. The revoked user holds no key to
+  anything sealed afterwards. The relay also evicts them from `machine:`/`session:` rooms and
+  presence, and the daemon closes their WebRTC channel. Per-user keys stay the Phase 6 shape
+  (no re-seal fan-out, no key change for everybody else); nothing un-leaks what was sealed
+  before the revocation.
 - ~~**Owner-side GUI sharing** (machine picker affordance) and sharee-facing share
   visibility polish.~~ **Done (2026-06-12):** per-machine share panel in the desktop
   machine picker (owners list/upsert shares; non-owners get the uniform not-owner

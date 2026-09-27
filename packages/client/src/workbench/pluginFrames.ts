@@ -27,6 +27,8 @@ import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.j
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
+import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
+import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 
 /** The document a frame is built from, as one editor or widget contribution declares it. */
 export interface PluginFrameEntry {
@@ -46,7 +48,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 

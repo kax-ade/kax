@@ -13,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -28,8 +28,8 @@ import type { Platform } from "../platform/types.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
-import { ORG_PROJECT_PREFIX, buildChatListModel, pathOption, type ProjectEntry } from "../components/session-list.js";
-import { detectWindows } from "../workbench/fsProvider.js";
+import { ORG_PROJECT_PREFIX, buildChatListModel, type ProjectEntry } from "../components/session-list.js";
+import { inferredFoldersFor } from "../components/localFolders.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
@@ -41,6 +41,7 @@ import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
+import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -52,6 +53,8 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
+import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
+import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { MembersPage } from "../components/workspacePages/MembersPage.js";
 import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
@@ -63,14 +66,20 @@ import {
   signInScenarioDescriptions,
   routedFetch,
   CADRE_VERSION,
+  AutoClickText,
 } from "./signin-scenarios.js";
-import { installVirtualRelay } from "./virtual-relay.js";
+import { installVirtualRelay, type VerifyRefusal } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
+import { CopyDiagnostics } from "../components/CopyDiagnostics.js";
+import { buildDiagnostics } from "../diagnostics/bundle.js";
+import { AppUpdateNotice } from "../components/AppUpdateNotice.js";
+import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
+import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js";
 import { McpPanel } from "../components/McpPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
@@ -88,14 +97,19 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { ArchivedPage } from "../components/workspacePages/ArchivedPage.js";
+import { DEFAULT_MACHINE_SESSION_VIEW, MAX_MACHINE_SESSION_PAGE_SIZE } from "../store/machineSessionView.js";
+import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
-import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
+import { KeyTrustNotice } from "../components/KeyTrustNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
-import { LocalDaemonProvider } from "../daemon/context.js";
+import { LocalDaemonContext, LocalDaemonProvider } from "../daemon/context.js";
+import { INERT_LOCAL_DAEMON } from "../daemon/useLocalDaemon.js";
 import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
@@ -393,6 +407,14 @@ interface ScenarioOptions {
    * layout and keeps passing unchanged. A scenario that wants buddy says so.
    */
   layoutMode?: LayoutMode;
+  /**
+   * Which kind of install the local workspace is (#944). **`upgraded` by default**: an install that
+   * predates #944 keeps the folder of every conversation it already had, and with an upgrade moment
+   * at the end of time that is every seeded one. That is the default because it is what every
+   * scenario written before #944 seeds its sidebar with: mirrored sessions in folders nobody
+   * registered. `fresh` infers no project, and the scenarios that picture one say so.
+   */
+  localInstall?: "upgraded" | "fresh";
 }
 
 /*
@@ -608,6 +630,7 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
       // divergence here would make every scenario render a workbench the real app would not.
       contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
+      inferredFolders: state === undefined ? "all" : inferredFoldersFor(state.localKeptFolders),
     }),
   );
 }
@@ -718,7 +741,7 @@ function modeOverride(): "light" | "dark" | undefined {
  * every seeded project in this file is. A scenario that needs otherwise seeds the project itself and
  * never reaches this path.
  */
-function answerProjectAdd(mock: MockSessionTransport): void {
+function answerProjectAdd(mock: MockSessionTransport, store: StoreApi<SessionState>): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -726,23 +749,30 @@ function answerProjectAdd(mock: MockSessionTransport): void {
     const path = command.path;
     const machineId = typeof command.machineId === "string" ? command.machineId : "machine-studio";
     const name = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path;
+    // As cadred does: a folder already registered answers with the project that holds it, and a
+    // `parentProjectId` files it there (#914) -- so a scenario can show a folder moving.
+    const held = [...store.getState().projects.values()].find((project) => project.machineId === machineId && project.path === path);
+    const parentProjectId = typeof command.parentProjectId === "string" ? command.parentProjectId : held?.parentProjectId;
     queueMicrotask(() => {
       mock.emit({
         type: "project.lifecycle",
         change: "added",
         ...(typeof command.requestId === "string" ? { requestId: command.requestId } : {}),
         project: {
-          projectId: `project-${name}-${machineId}`,
-          machineId,
-          name,
-          path,
-          vcs: {
-            kind: "git",
-            refKind: "branch",
-            capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
-          },
-          defaultRef: "main",
-          health: "ok",
+          ...(held ?? {
+            projectId: `project-${name}-${machineId}`,
+            machineId,
+            name,
+            path,
+            vcs: {
+              kind: "git",
+              refKind: "branch",
+              capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+            },
+            defaultRef: "main",
+            health: "ok",
+          }),
+          ...(parentProjectId === undefined ? {} : { parentProjectId }),
         },
       } as never);
     });
@@ -754,6 +784,23 @@ function answerProjectAdd(mock: MockSessionTransport): void {
  * the same advertisement a session in that folder would get, so the draft's menu in a shot is the
  * session's menu. Wrapped over whatever `send` already is, so it stacks with the other answerers.
  */
+/**
+ * Answer `machine.providers.read` and `.probe` with `providers`, the way a daemon does, so a page
+ * that asks what the machine can run (the local home) is photographed with its answer rather than
+ * waiting for one. Wrapped over whatever `send` already is, like the answerers around it.
+ */
+function answerProvidersRead(mock: MockSessionTransport, providers: readonly MachineProvider[]): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "machine.providers.read" && command.type !== "machine.providers.probe") return;
+    const { requestId } = command;
+    queueMicrotask(() => {
+      mock.emit({ type: "machine.providers.result", requestId, providers: [...providers], models: [] } as never);
+    });
+  };
+}
+
 function answerCommandsList(mock: MockSessionTransport, commands: readonly SlashCommand[]): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
@@ -766,6 +813,9 @@ function answerCommandsList(mock: MockSessionTransport, commands: readonly Slash
   };
 }
 
+/** The upgrade moment of a scenario's `upgraded` install: after every conversation any scenario seeds. */
+const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -774,6 +824,14 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   void engine.connectWith(mock);
   const controller = createController(store, engine);
   const state = store.getState();
+  /*
+    No registry, so no scenario reaches the network. The Store mounts in far more scenarios than the
+    catalog ones -- the workbench opens plugins through it -- and each mount would otherwise fetch the
+    official catalog from the page, which fails under CORS and fails every spec that asserts a clean
+    console. An empty URL is the page's own "no registry" (`PluginStorePage`); the catalog scenarios
+    set their own URL and hand the page a client over a stubbed fetch.
+  */
+  store.setState({ registryUrl: "" });
 
   state.setDaemonUrl("ws://127.0.0.1:7878");
   state.setUserId("gui-scenario");
@@ -782,6 +840,11 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
+  // Set on every scenario: the store read whatever the previous scenario persisted to this origin.
+  store.setState({
+    localKeptFolders: [],
+    localKeptBefore: options.localInstall === "fresh" ? undefined : SCENARIO_UPGRADED_BEFORE,
+  });
   // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
   state.clearMachineSessionViews();
@@ -802,7 +865,7 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   // written on every scenario so a buddy page cannot leak into the next one navigated to.
   state.setLayoutMode(options.layoutMode ?? "workbench");
 
-  answerProjectAdd(mock);
+  answerProjectAdd(mock, store);
 
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();
@@ -1597,6 +1660,56 @@ function ScenarioExpandedRound({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * The **models** half of a Providers page, scrolled into view.
+ *
+ * Everything about a custom model lives below the fold: the rows, the add form, and the two fields
+ * it now has. A shot of the page top photographs the auth block for the fourth time and proves
+ * nothing about them, and there is no prop that scrolls a settings body — so this scrolls the real
+ * container, exactly as `ScenarioExpandedRound` does and for its stated reason: a state with no prop
+ * to seed has to be driven rather than described.
+ *
+ * Anchored on the "Added by you" heading rather than on a pixel offset, so the shot keeps framing
+ * the same thing when a paragraph above it grows.
+ */
+function ScenarioProviderModels({ heading }: { heading: string }): ReactElement {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const target = [...document.querySelectorAll<HTMLElement>("p")].find(
+        (node) => node.textContent === heading,
+      );
+      if (target) {
+        // Its own scroll parent, found rather than assumed: the settings body is a different
+        // element on the modal and the page, and hard-coding either would silently no-op on the
+        // other.
+        let parent = target.parentElement;
+        while (parent && parent.scrollHeight <= parent.clientHeight) parent = parent.parentElement;
+        if (parent) parent.scrollTop = target.offsetTop - parent.offsetTop - 120;
+        // One more frame, so the scroll is painted before `markReady` photographs it.
+        requestAnimationFrame(() => {
+          if (!cancelled) setReady(true);
+        });
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, heading]);
+  return (
+    <>
+      {ready ? null : <span data-scenario-loading="the models half to scroll into view" hidden />}
+      <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />
+    </>
+  );
+}
+
+/**
  * A session running in a terminal, with real bytes coming down the real channel.
  *
  * The frames go out through `MockSessionTransport`, so they travel the production path -
@@ -2063,7 +2176,7 @@ function WorkbenchBoot({
    */
   workspacePage?: "settings" | "members";
   /**
-   * Open an editor plugin from the session header's plugins menu after the editor layout has
+   * Open an editor plugin from the plugin store after the editor layout has
    * settled: `true` is Asset Studio, or name the plugin.
    */
   openPlugin?: boolean | PluginOpenTarget;
@@ -2334,9 +2447,9 @@ function WorkbenchBoot({
         }
       }
       if (pressMcpStrip) {
-        // Our own markup: the strip's button is what a user presses to open the column.
-        const button = document.querySelector<HTMLElement>('[data-testid="mcp-strip"] button');
-        if (!button) throw new Error("pressMcpStrip: no MCP strip above the composer");
+        // Our own markup: the icon-only plug button is what a user presses to open the column.
+        const button = document.querySelector<HTMLElement>('[data-testid="mcp-strip"]');
+        if (!button) throw new Error("pressMcpStrip: no MCP plug in the composer");
         button.click();
         for (
           let attempts = 0;
@@ -2407,32 +2520,37 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
-        // The header's plugins menu, then the plugin's item -- the reader's route. Radix opens
-        // the menu on `pointerdown` (a synthetic `click()` would not), and the item selects on click.
-        const pluginsMenu = (): HTMLButtonElement | null =>
-          document.querySelector<HTMLButtonElement>('button[aria-label="Plugins"]');
-        if (
-          !(await settleWhen(
-            marker,
-            () => unless(pluginsMenu() !== null, "the plugins menu to mount"),
-            alive,
-          ))
-        ) {
-          return;
+        if (openPlugin === "cadre.gear-zero-assets") {
+          const { openPlugin: openAssets } = await import("../components/openPlugin.js");
+          await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+        } else if (openPlugin === "gear-zero-delivery") {
+          // Delivery is reached from a downloaded task, not offered in the store.
+          const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
+          const outcome = await openDelivery({ store }, {
+            pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", title: target.title,
+          }, { machineId: WORKBENCH_PROJECT.machineId, workspacePath: WORKBENCH_PROJECT.path });
+          if (outcome !== "opened") {
+            await settleWhen(marker, () => [`the delivery project editor to open: ${JSON.stringify(outcome)}`], alive);
+            return;
+          }
+        } else {
+          // Open through the store, the same entry point used by project and session readers.
+          const { openPluginStore } = await import("../components/workspacePages/route.js");
+          openPluginStore();
+          const pluginItem = (): HTMLButtonElement | null =>
+            document.querySelector<HTMLButtonElement>(`button[aria-label="Open ${"openTitle" in target ? target.openTitle : target.title}"]`);
+          if (
+            !(await settleWhen(
+              marker,
+              () => unless(pluginItem() !== null, `the ${target.title} action to appear in the plugin store`),
+              alive,
+            ))
+          ) {
+            return;
+          }
+          pluginItem()!.click();
         }
-        pluginsMenu()!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerType: "mouse" }));
-        const pluginItem = (): HTMLElement | null =>
-          document.querySelector<HTMLElement>(`[role="menuitem"][data-cadre-plugin-action="${target.action}"]`);
-        if (
-          !(await settleWhen(
-            marker,
-            () => unless(pluginItem() !== null, `the ${target.title} item to appear in the plugins menu`),
-            alive,
-          ))
-        ) {
-          return;
-        }
-        pluginItem()!.click();
         if (
           !(await settleWhen(
             marker,
@@ -2708,6 +2826,7 @@ function WorkbenchBoot({
         if (!cancelled) setReady(true);
       });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a scenario boots once, from its own knobs; the callbacks it closes over are rebuilt each render
   }, [machineId, openPath, dirty, buddy, openSecondSession, openPlugin]);
 
   // `data-workbench-boot` is rendered in *both* states, and that is the point: it is how
@@ -2860,8 +2979,34 @@ function workbenchScenario(
      * which is what puts the worktree's copy of the file in the fixture filesystem.
      */
     openDirtyFile?: boolean;
-    /** Which switcher entry the window is scoped to; the model's own default when absent. */
-    activeProjectKey?: string;
+    /**
+     * Scope the window by **focusing this session**, which is the only thing that scopes it now.
+     *
+     * It used to be `activeProjectKey`, set directly. That stopped working when the project became
+     * derived rather than chosen: the sidebar writes the key from whichever session tab has focus,
+     * so a seeded key survives only until the editor part reports what is in it and is then
+     * overwritten -- which showed up as a scenario whose roots were right in the first frame and
+     * wrong a moment later. Naming a session says the same thing in the terms the app now uses.
+     */
+    activeSession?: string;
+    /**
+     * Answer the project list **empty**, so the chat is one running in a directory nobody
+     * registered.
+     *
+     * For a plugin like Asset Studio, whose editor accepts a project, this is what leaves the
+     * Store a **chat** anchor to open: with an eligible project checkout on the machine it
+     * deliberately prefers the *project*, so a project-capable tool survives a chat switch
+     * (`PluginStorePage`'s `openEditor`; its own "uses project scope only when the daemon supports
+     * it" test pins both directions). It is not the only way to make that preference fall through
+     * -- a contribution not offered at project scope, or a target the availability check rejects,
+     * does it too -- but it is the one a fixture can arrange without also disabling the plugin or
+     * ageing the daemon. Dropping only the chat's `projectId` does not work: the chat's directory
+     * *is* the project's, and the preference is per machine rather than per chat.
+     *
+     * Rejects the options that only mean something with a project rather than silently ignoring
+     * them, so a future scenario cannot half-configure itself.
+     */
+    noProject?: boolean;
     /**
      * Give the seeded session a name far wider than the sidebar, so the chat row is photographed
      * under the one condition that broke it.
@@ -2872,6 +3017,12 @@ function workbenchScenario(
      * refuse to overflow on its own -- see the note on `ChatList`'s section.
      */
     longChatTitle?: boolean;
+    /**
+     * Name the seeded session with a whole pasted prompt (`LONG_SESSION_TITLE`, 1,920 characters),
+     * so its editor tab is photographed under the condition that made it push every other tab out
+     * of the strip (#985). Wins over `longChatTitle` when both are set.
+     */
+    pastedPromptTitle?: boolean;
     /**
      * Put other people in the primary session, so the header's faces have somebody to draw.
      *
@@ -2903,6 +3054,13 @@ function workbenchScenario(
      */
     mcpRoster?: boolean;
     /**
+     * Run the primary session on `codex` instead of `claude`, which is what decides **which of the
+     * two refresh affordances** the MCP column draws: codex can be asked for its roster again, so
+     * each row offers a re-query; claude cannot, so each row offers a restart behind a
+     * confirmation. Only interesting with `mcpRoster`, and the reason two shots of one column exist.
+     */
+    mcpVendor?: "claude" | "codex";
+    /**
      * Enable Asset Studio on `machine-studio`, so `SessionHeader`'s plugins menu offers its editor.
      *
      * Written straight onto the store's roster row, the same fact `Controller.settlePlugins`
@@ -2922,6 +3080,8 @@ function workbenchScenario(
     pbrEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
+    gearZeroHelpEnabled?: boolean;
+    gearZeroAssetsEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2935,8 +3095,25 @@ function workbenchScenario(
      * session -- the roster, the pane, the calls -- is then addressed to that machine.
      */
     remoteMachine?: boolean;
+    /** Conversations discovered on the machine in folders no project holds (#944). */
+    mirroredSessions?: SessionSummary[];
+    /** What `machine.providers.read` answers, for a scenario whose empty editor is the local home. */
+    providers?: MachineProvider[];
+    /** With `remoteMachine`, the workspace tree the relay answered with. Absent is a tree still loading. */
+    orgTree?: OrgTree;
   },
 ): ReactElement {
+  // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
+  // file cannot be opened, `extraPluginProject` has nothing to add to, and `activeProjectKey` would
+  // name a project the list never carried. Each combination would otherwise produce a scenario that
+  // renders but means nothing, which is how fixtures rot (found by an outside review).
+  if (options.noProject) {
+    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeSession"] as const)
+      .filter((key) => options[key] !== undefined && options[key] !== false);
+    if (conflicting.length > 0) {
+      throw new Error(`workbenchScenario: noProject cannot be combined with ${conflicting.join(", ")}`);
+    }
+  }
   const { store, controller, mock } = createScenarioContext(options);
   if (options.remoteMachine) {
     // Before any seeding, so the machines, the session and the roster all land in the relay context.
@@ -2945,13 +3122,18 @@ function workbenchScenario(
       [{ machineId: MACHINES[0].machineId, permission: "write", manage: true }],
       RELAY_USER.serverId,
     );
+    if (options.orgTree !== undefined) store.getState().setOrgTree(options.orgTree);
   }
-  if (options.chooseFile) answerBrowse(mock);
+  if (options.providers !== undefined) answerProvidersRead(mock, options.providers);
+  if (options.chooseFile || options.godotPlayEnabled) answerBrowse(mock, options.godotPlayEnabled);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
   // store says is awake, and the offline one has to be present to be visibly *not* asked.
   seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
+  if (options.mirroredSessions !== undefined) {
+    store.getState().applyEvent({ type: "session.list.result", sessions: options.mirroredSessions });
+  }
   if (options.pluginEnabled) {
     const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
       ...plugin,
@@ -2961,7 +3143,9 @@ function workbenchScenario(
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
-        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync"),
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
+        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2977,8 +3161,9 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
-    if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
+    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
+    if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
+    if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
     setPluginHostRuntime({
@@ -2991,15 +3176,29 @@ function workbenchScenario(
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  // `noProject` still *answers*, with an empty list: a daemon that has no projects registered is a
+  // different state from one that never replied, and skipping the event would fixture the second
+  // while claiming the first -- leaving anything that waits for discovery stuck rather than empty
+  // (found by an outside review).
+  store.getState().applyEvent({
+    type: "project.list.result",
+    projects: options.noProject
+      ? []
+      : [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])],
+  });
   if (!options.noSession) {
   seedSession(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
-      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      machineId: "machine-studio", lastSeq: 5,
+      // A chat in an unregistered directory belongs to no project or worktree; claiming one that
+      // `project.list.result` never carried would be a dangling reference, not a fixture.
+      ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
+      ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
+      ...(options.pastedPromptTitle ? { name: LONG_SESSION_TITLE } : {}),
     }),
     { active: true },
   );
@@ -3053,6 +3252,24 @@ function workbenchScenario(
       { userId: "user-cal", name: "Cal", role: "observer", verified: true },
     ]);
   }
+  /*
+    A conversation in the *second* project, whenever there is one -- and **outside** the `noSession`
+    guard, deliberately.
+
+    The window's project is derived from the focused conversation (design 2026-09-12 §2), so a
+    project holding none can never be the one the window is in: the isolation specs that switch
+    between two projects would have no gesture left to make. `noSession` is about the project the
+    plugin opens in -- "this opens without a chat" is a claim about *that* one -- so the second
+    project having a chat leaves that premise intact while making the switch expressible.
+  */
+  if (options.extraPluginProject) {
+    seedSession(
+      store,
+      claudeSession("session-other", "C:/work/other-game", {
+        machineId: "machine-studio", projectId: "project-other", name: "Other Game groundwork", lastSeq: 1,
+      }),
+    );
+  }
   if (options.secondSession) {
     seedSession(
       store,
@@ -3070,12 +3287,23 @@ function workbenchScenario(
     // a Codex child under its thread id, finished (`close_agent` named it). Both name the primary
     // session as their parent, which is the one fact that makes them subagents rather than two more
     // rows in the sidebar. `dead` for both, as a mirror is when nothing of ours executes it.
+    //
+    // **`tracked: false`, and `claudeSession`'s default was wrong for a child.** Discovery is the
+    // only way a subagent enters the roster (design §2.1), and a discovered session is registered
+    // with `tracked: Some(false)` - `cadre-daemon/src/state.rs`, which reserves `true` for what the
+    // daemon spawned. The default said `true` here, and that is not a cosmetic slip in a fixture:
+    // `SessionPanel` reads `tracked !== true` as one half of `ownsUnattributed`, so the child's
+    // brief - which a vendor transcript records with no author at all - was drawn as *somebody
+    // else's* message, full-width and captioned with the machine owner's name, beside a parent whose
+    // own prompts say "You". Every screenshot of a subagent pane showed that, and it was the
+    // fixture's invention rather than the product's behaviour.
     seedSession(
       store,
       claudeSession("agent-a1d1f8561a527f516", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
         parentSessionId: "session-editor", parentToolCallId: "toolu_sub_a",
         name: "Refactor the parser tests", state: "dead", startedAt: minutesAgo(6),
+        tracked: false,
       }),
     );
     seedTranscript(store, "agent-a1d1f8561a527f516", [
@@ -3087,7 +3315,7 @@ function workbenchScenario(
       claudeSession("019ed048-1212-75e2-b6b0-7417d7c26b7f", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
         parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
-        status: "ended", state: "dead", startedAt: minutesAgo(4),
+        status: "ended", state: "dead", startedAt: minutesAgo(4), tracked: false,
       }),
     );
     seedTranscript(store, "019ed048-1212-75e2-b6b0-7417d7c26b7f", [
@@ -3146,7 +3374,12 @@ function workbenchScenario(
       files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
     });
   }
-  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
+  if (options.activeSession !== undefined) {
+    // Both halves, because the derivation needs both: which conversation, and that a *session*
+    // editor is the thing holding focus. See `SessionState.sessionEditorActive`.
+    store.getState().setActiveSession(options.activeSession);
+    store.getState().setSessionEditorActive(true);
+  }
   /**
    * Re-scope the workspace roots when the store changes, the way `src/main.tsx` does.
    *
@@ -3290,6 +3523,101 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * `HTMLElement.click()` never dispatches. Doing it from the scenario keeps the production
  * component free of an `open`/`defaultOpen` prop that would exist only for screenshots.
  */
+/**
+ * The same idea as {@link AutoOpenMenu}, for a **popover** rather than a menu.
+ *
+ * It has to be a separate helper because the two primitives open on different events: Radix's
+ * `DropdownMenu.Trigger` opens on `pointerdown`, and `Popover.Trigger` opens on `click`. Sending
+ * `pointerdown` at a popover trigger does nothing at all, which is exactly how the project card
+ * scenario came to render with the card shut, and the e2e test reading it to report an absent
+ * dialog rather than a closed one.
+ */
+/** A title the length of a whole pasted first prompt: what issue #976's giant hover was made of. */
+const LONG_SESSION_TITLE = (
+  "Fix the transport race where the relay reconnect drops the first frame after a resume, "
+  + "and while you are there audit every other place the socket can be replaced underneath a pending request. "
+).repeat(10).slice(0, 2000);
+
+/**
+ * Open a card that has **no trigger**, by focusing the thing it hangs off.
+ *
+ * The session card is not a `PopoverTrigger`: the row's click has to keep opening the conversation,
+ * so the card is driven from the pointer entering the row and from focus reaching it. A scenario has
+ * no pointer, and `.click()` would open the session -- but focus is the other half of the same
+ * contract and is what a keyboard reader uses, so this poses the card exactly as they meet it.
+ *
+ * The wait outlasts the row's own open delay rather than matching it, because a shot taken on the
+ * boundary is a coin toss between a card and an empty frame.
+ */
+function AutoFocusCard({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const target = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label^="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(target() !== null, `the "${label}" row to mount`), alive))) {
+        return;
+      }
+      target()!.focus();
+      await sleep(1200);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
+function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" popover trigger to mount`), alive))) {
+        return;
+      }
+      trigger()!.click();
+      // The open animation, waited out for the reason `AutoOpenMenu` gives.
+      await sleep(400);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  /*
+    The marker is **transient**, exactly as `AutoOpenMenu`'s is, and that is what makes the page
+    report itself ready. `settleWhen` writes `data-scenario-loading` onto whatever node the ref
+    holds and leaves the attribute there when it settles -- so a wrapper that survives the whole
+    scenario keeps an empty `data-scenario-loading` on screen for ever, and `gotoScenario` waits out
+    its full timeout on a page that finished rendering long before. Unmounting the marker is the
+    signal.
+  */
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
 function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
@@ -3375,10 +3703,62 @@ const SIDEBAR_WORKTREES: WorktreeInfo[] = [
 ];
 
 /**
+ * #914 fixtures. An unregistered repository with sessions in its main checkout, in an in-repo
+ * `.claude/worktrees/…` worktree and in a worktree elsewhere on disk -- each carrying the `repoRoot`
+ * the daemon resolves from git's own `.git` / `commondir` records -- and a second registered folder
+ * to file under `cadre`.
+ */
+function seedLocalWorktrees(store: StoreApi<SessionState>): void {
+  const inGear = (id: string, cwd: string, name: string, minutes: number): SessionSummary =>
+    claudeSession(id, cwd, { machineId: "machine-studio", repoRoot: "D:/work/gear", name, startedAt: minutesAgo(minutes), lastSeq: 2 });
+  seedSession(store, inGear("chat-gear-main", "D:/work/gear", "Tidy the asset pipeline", 4));
+  seedSession(store, inGear("chat-gear-inside", "D:/work/gear/.claude/worktrees/cover-upload", "Accept full-size cover uploads", 12));
+  seedSession(store, inGear("chat-gear-outside", "E:/wt/gear-godot-picker", "Show the Godot directory beside the picker", 30));
+}
+
+const NOTES_PROJECT: ProjectInfo = {
+  ...SIDEBAR_PROJECT,
+  projectId: "project-notes",
+  name: "notes",
+  path: "C:/work/notes",
+  vcs: { kind: "none", refKind: "none", capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false } },
+};
+
+/** The add-folder dialog for one entry, resolved off the live chat-list model like the menu does. */
+function AddFolderDialogFor({ entryKey }: { entryKey: string }) {
+  const entry = useChatListModel().entries.find((candidate) => candidate.key === entryKey);
+  return entry
+    ? <AddFolderToProjectDialog entry={entry} machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />
+    : null;
+}
+
+/**
  * One registered project with a spread of session shapes - named, titled from its first user
  * message, untitled, mirrored, errored - across two hosts, plus sessions in a directory nobody
  * registered and one with no cwd at all, so the project switcher has all three kinds of entry.
  */
+/**
+ * Three runs scripts and agents started on the studio machine (#977): two `claude -p` reviews and a
+ * `codex exec` one, discovered from disk (`tracked: false`) and flagged by the daemon.
+ */
+function seedAutomatedRuns(store: StoreApi<SessionState>): void {
+  const run = (id: string, name: string, overrides: Partial<SessionSummary>): SessionSummary =>
+    claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", name,
+      tracked: false, state: "dead", status: "ended", automated: true, ...overrides,
+    });
+  seedSession(store, run("run-review-sidebar", "Review the sidebar diff", {
+    vendor: "codex", spawnSource: "codex-exec", spawnSourceDetail: "codex_exec · exec",
+    startedAt: minutesAgo(26), modifiedAt: minutesAgo(21),
+  }));
+  seedSession(store, run("run-review-protocol", "Review the protocol change", {
+    spawnSource: "claude-sdk", spawnSourceDetail: "sdk-cli", startedAt: minutesAgo(47), modifiedAt: minutesAgo(44),
+  }));
+  seedSession(store, run("run-check-docs", "Check the doc links", {
+    spawnSource: "claude-sdk", spawnSourceDetail: "sdk-cli", startedAt: minutesAgo(95), modifiedAt: minutesAgo(93),
+  }));
+}
+
 function seedSidebar(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
@@ -3573,6 +3953,15 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 function seedSessionHorizon(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  /*
+    A batch big enough to hold every row, because this fixture is about the **horizon**.
+
+    Eleven conversations spread across four months is one more than a default batch, so at "all time"
+    the oldest sat behind a "1 more chat" -- and a test asking whether widening the window *reaches*
+    a conversation would have been answering whether batching *drew* it. Two controls narrow this
+    list and a fixture for one of them should not be filtered by the other.
+  */
+  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, pageSize: 25 });
 
   const DAY = 24 * 60;
   const rows: [string, string, number][] = [
@@ -3776,16 +4165,26 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * Seed one machine's roster the way `Controller.applyPlugins` lands a real `machine.plugins.result`:
  * the roster row, and -- once, for a store that never recorded one -- the app-wide installed set from
  * what is enabled there (spec §3). Scenarios must do both, or nothing is offered anywhere.
+ *
+ * The set is **recorded directly** rather than through `seedInstalledPlugins`, so a scenario is an
+ * existing install whose answer is exactly what its roster enables - not a fresh one that would also
+ * carry `DEFAULT_INSTALLED_PLUGINS` (#752). The store scenarios start with the pet uninstalled, and
+ * the e2e specs that install it from there depend on that.
  */
 function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plugins: readonly MachinePluginStateMsg[], capability?: Parameters<SessionState["setMachinePlugins"]>[2]): void {
   store.getState().setMachinePlugins(machineId, plugins, capability);
-  store.getState().seedInstalledPlugins(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+  if (store.getState().installedPlugins === undefined) {
+    store.setState({ installedPlugins: plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id) });
+  }
 }
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
-  "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync" },
+  "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
+  "cadre.gear-zero-help": { action: "cadre.gear-zero-help:cadre.gear-zero-help.editor", title: "Gear Zero Assistant" },
+  "gear-zero-delivery": { action: "cadre.gear-zero-help:cadre.gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
   "cadre.asset-studio": { action: "cadre.asset-studio:cadre.asset-studio.editor", title: "2D Asset Studio" },
   "cadre.3d-previewer": { action: "cadre.3d-previewer:cadre.3d-previewer.editor", title: "3D Asset Studio" },
   "cadre.ui-studio": { action: "cadre.ui-studio:cadre.ui-studio.editor", title: "UI Studio" },
@@ -3815,6 +4214,24 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       ],
     },
     /*
+      **Which binary, and which build** — a fact this page could not report at all until now, and
+      one no reader can work out from anywhere else on it: `CADRE_CLAUDE_PATH` outranks the `PATH`
+      search, and `claude` updates itself in place.
+
+      Deliberately *not* the `reference` path and not the `settingsFile` path — this is a third file
+      and photographing it beside the other two is what shows the three are different questions.
+    */
+    executable: {
+      path: "/home/ada/.local/bin/claude",
+      version: "2.1.251",
+      raw: "2.1.251 (Claude Code)",
+      // Found by searching, the default: nothing stored, and the variable unset.
+      method: "auto",
+      envVar: "CADRE_CLAUDE_PATH",
+      state: "ok",
+      configVersion: "exec-claude-1",
+    },
+    /*
       **A different file from the `reference` above, and that is the whole point of the fixture.**
 
       The reference is the OAuth login in `~/.claude.json`; `settings-file` mode reads an `env` block
@@ -3832,6 +4249,18 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     vendor: "codex",
     mode: "profile",
     activeProfileId: "profile-proxy",
+    // The second of the four states: a path this machine resolved, dated. See claude's above.
+    executable: {
+      path: "/home/ada/.local/share/openai/codex",
+      version: "0.153.4",
+      raw: "codex-cli 0.153.4",
+      // A path the owner chose, which is why it is not on `PATH`.
+      method: "path",
+      configuredPath: "/home/ada/.local/share/openai/codex",
+      envVar: "CADRE_CODEX_PATH",
+      state: "ok",
+      configVersion: "exec-codex-1",
+    },
     profiles: [
       { id: "profile-proxy", name: "Work proxy", baseUrl: "https://gateway.example/v1", hasToken: true, models: ["gpt-5.6-sol", "gpt-5.5"] },
     ],
@@ -3852,8 +4281,53 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       hasToken: true,
     },
   },
-  { vendor: "gemini", mode: "cli", profiles: [] },
+  {
+    vendor: "gemini",
+    mode: "cli",
+    profiles: [],
+    // **The third state: nothing installed**, said with the resolver's own sentence rather than
+    // hidden. `VendorUnavailable`'s argument, on the page where somebody would act on it.
+    executable: {
+      detail:
+        "CADRE_GEMINI_PATH is not set in the CADRE daemon's environment, so there is no Gemini CLI "
+        + "executable to launch. Set it and restart the daemon, or choose another method in "
+        + "Providers › Executable / CLI.",
+      // The variable method with the variable unset: nothing found, so the page below is hidden.
+      method: "env",
+      envVar: "CADRE_GEMINI_PATH",
+      state: "missing",
+      configVersion: "exec-gemini-1",
+    },
+  },
 ];
+
+/**
+ * Claude pointed at a program that **runs but names no vendor** — `node`, picked by mistake.
+ *
+ * The one-sided rule photographed: it is accepted (auth and models stay on the page) and the doubt is
+ * a warning beside it, never a refusal, because a renamed binary or a wrapper script would look the
+ * same and refusing those would lock a person out of a working CLI.
+ */
+const MACHINE_PROVIDERS_EXECUTABLE_WARNING: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude"
+    ? {
+        ...entry,
+        executable: {
+          path: "/opt/homebrew/bin/node",
+          version: "26.9.0",
+          raw: "v26.9.0",
+          method: "path",
+          configuredPath: "/opt/homebrew/bin/node",
+          envVar: "CADRE_CLAUDE_PATH",
+          state: "ok",
+          warning:
+            "Neither its --version output nor its file name mentions Claude Code. It was accepted "
+            + "because it runs, but check that this is the right program.",
+          configVersion: "exec-claude-2",
+        },
+      }
+    : entry,
+);
 
 /**
  * The same machine with claude on **`settings-file`**, which is the mode that changed meaning.
@@ -3909,7 +4383,7 @@ const MACHINE_PROVIDERS_DISCOVER: MachineProvider[] = MACHINE_PROVIDERS.map((ent
         mode: "profile",
         activeProfileId: "profile-alaya",
         profiles: [
-          { id: "profile-alaya", name: "Alaya proxy", baseUrl: "http://192.168.193.100:18789", hasToken: true, models: [] },
+          { id: "profile-alaya", name: "Alaya proxy", baseUrl: "http://192.0.2.20:18789", hasToken: true, models: [] },
         ],
       }
     : entry,
@@ -4327,41 +4801,6 @@ function withoutRelayDial(controller: Controller): Controller {
   return { ...controller, connectRelayFanout: async () => {} };
 }
 
-/** The org project the per-session path picker is shot against: two checkouts, both on one machine. */
-const SPAWN_ORG_PROJECT: OrgProjectNode = {
-  projectId: "org-project-cadre",
-  workspaceId: "workspace-core",
-  name: "cadre",
-  createdAt: "2026-06-25T00:00:00.000Z",
-  checkouts: [
-    { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: "project-cadre", createdAt: "2026-06-25T00:00:00.000Z" },
-    // No `daemonProjectId`: a path a teammate registered on this machine that this daemon has not
-    // been told about. Choosing it registers it on the way to the spawn, which is why the dialog can
-    // offer paths it holds no `ProjectInfo` for.
-    { checkoutId: "co-review", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre-review", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
-  ],
-};
-
-/**
- * `/machines/{id}/owner` answering 200, through the `fetchImpl` seam the hook takes.
- *
- * A screenshot cannot wait on a relay, and ownership is what decides whether "New path" is offered
- * at all - so the two-step login and the probe are answered here rather than mocked at the module
- * boundary. 401 is the interesting *other* answer and it is a different scenario.
- */
-function ownedMachineFetch(): typeof fetch {
-  return (async (url: string) => {
-    if (String(url).endsWith("/auth/challenge")) {
-      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
-    }
-    if (String(url).endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "scenario-token" }) };
-    if (String(url).includes("/owner")) {
-      return { ok: true, status: 200, json: async () => ({ userId: RELAY_USER.userId, publicKey: RELAY_USER.publicKey }) };
-    }
-    throw new Error(`ownedMachineFetch: unexpected ${String(url)}`);
-  }) as unknown as typeof fetch;
-}
-
 /**
  * The rail beside the sidebar's *contents*.
  *
@@ -4385,11 +4824,13 @@ function sidebarFrame(): ReactNode {
 function SidebarPanes() {
   return (
     <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
-      <ProjectSwitcher />
+      <MachineSwitcher />
       {/* Where `AppShell` puts it, and unconditional for the same reason: it renders null unless
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
       <StaleEngineNotice />
+      {/* Likewise: null unless the engine reports a refused key (#924). */}
+      <KeyTrustNotice />
       {/* Likewise: null unless the engine is stopped, failed or starting, so only the scenarios
           that arrange one of those draw it — in the slot `AppShell` gives it. */}
       <DaemonStoppedNotice onOpenSettings={() => {}} />
@@ -4824,6 +5265,9 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     async paths() {
       return { nativeCli: "C:/Program Files/CADRE/cadre.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
     },
+    // A scenario renders in a browser tab: no host, no `daemon.lock`, no token (#746). The stub
+    // daemon behind these scenarios is not token-protected.
+    loopbackToken: async () => null,
     status: () => answer("status"),
     start: () => answer("start"),
     async stop() {
@@ -4896,6 +5340,20 @@ function scenarioProvider(vendor: Vendor, signedIn: boolean): MachineProvider {
 }
 
 /**
+ * Conversations a machine found on disk in folders no project holds (#944): a repository, a linked
+ * worktree of it, and a scratch folder. Two folders to import, because the worktree's session is in
+ * its repository's.
+ */
+function START_PAGE_SESSIONS(machineId: string): SessionSummary[] {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  return [
+    claudeSession("mirror-api", "C:/work/api", { machineId, repoRoot: "C:/work/api", state: "dead", name: "Tidy the router", modifiedAt: at(40) }),
+    claudeSession("mirror-api-wt", "C:/work/api/.claude/worktrees/auth", { machineId, repoRoot: "C:/work/api", vendor: "codex", state: "dead", name: "Rotate the session keys", modifiedAt: at(90) }),
+    claudeSession("mirror-notes", "C:/scratch/notes", { machineId, state: "dead", name: "Outline the talk", modifiedAt: at(300) }),
+  ];
+}
+
+/**
  * The local home page in one stated condition (design 2026-09-06 §4).
  *
  * Renders the page rather than the shell, and seeds the four things it reads: the daemon's state,
@@ -4916,7 +5374,11 @@ function homeScenario(
     capabilities: Vendor[];
     unavailable?: { vendor: Vendor; reason: string }[];
     providers?: MachineProvider[];
+    providersPending?: boolean;
+    providersReadFails?: boolean;
     projects?: number;
+    /** Sessions this machine discovered, for what "Import all local sessions" offers (#944). */
+    sessions?: SessionSummary[];
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -4944,17 +5406,27 @@ function homeScenario(
       })),
     } as never);
   }
+  if (setup.sessions !== undefined) store.getState().applyEvent({ type: "session.list.result", sessions: setup.sessions });
+  const snapshot = () => ({
+    providers: setup.providers ?? [],
+    models: [],
+    harvest: undefined,
+    modelVersions: undefined,
+    providerVersions: undefined,
+    modelDefaults: undefined,
+  });
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
-      return {
-        providers: setup.providers ?? [],
-        models: [],
-        harvest: undefined,
-        modelVersions: undefined,
-        providerVersions: undefined,
-        modelDefaults: undefined,
-      };
+      if (setup.providersPending) return new Promise<ReturnType<typeof snapshot>>(() => {});
+      if (setup.providersReadFails) throw new Error("Provider settings read failed");
+      return snapshot();
+    },
+    // The page asks for a verdict on mount. Answering with the same seeded snapshot keeps a
+    // scenario's state exactly what it declared: a probe that invented verdicts here would make the
+    // photograph disagree with the description above it.
+    async probeMachineProviders() {
+      return snapshot();
     },
   };
   const daemon = scenarioDaemon(
@@ -5348,7 +5820,7 @@ function answerSessionSearch(mock: MockSessionTransport, options: { partial?: bo
   };
 }
 
-function answerBrowse(mock: MockSessionTransport): void {
+function answerBrowse(mock: MockSessionTransport, godot = false): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
     "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
@@ -5368,6 +5840,10 @@ function answerBrowse(mock: MockSessionTransport): void {
       entries: [{ name: "BUDGETS.md", path: EDITOR_MARKDOWN_PATH, isDir: false }],
     },
   };
+  if (godot) {
+    tree["C:/work"].entries.push({ name: "other-game", path: "C:/work/other-game", isDir: true });
+    tree["C:/work/other-game"] = { parent: "C:/work", entries: [] };
+  }
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -6151,6 +6627,18 @@ function virtualServerScenario(mode: "light" | "dark"): ReactElement {
   return renderApp(store, scenarioController);
 }
 
+/**
+ * A joined relay that no longer accepts this device's key (#203 §F). Nothing is posed but the
+ * relay's answer: `AppShell` starts the real machine-list registry for the active server, whose
+ * handshake reaches the virtual relay's `/auth/verify` and is refused with the relay's 403.
+ */
+function refusedAccountScenario(refusal: VerifyRefusal): ReactElement {
+  const { store, controller } = createScenarioContext({ connection: "connected" });
+  installVirtualRelay({ refuseVerify: refusal });
+  activateServer(store, RELAY_USER);
+  return renderApp(store, controller);
+}
+
 /** The roster a freshly joined server hands over: enough to fill the rail and one real project. */
 function virtualWorkspaces(): OrgWorkspaceNode[] {
   return [
@@ -6879,6 +7367,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-transcript-turn-lock",
+    title: "Session Transcript - turn-lock experiment on",
+    description:
+      "The same running session with Settings › Experiments › Turn lock switched on (#752): the "
+      + "keyboard row above the composer, free, offering Take the keyboard.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.setState({ turnLockExperiment: true });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     /**
      * **Every surface a file path reaches a reader through**, and the words that must *not* become
      * links. What to look at:
@@ -7008,20 +7509,20 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The MCP strip above the board, on a session whose roster has something wrong in it.
+     * The MCP plug in the composer, on a session whose roster has something wrong in it.
      *
      * Mixed on purpose: a roster of three connected servers reads the same as one with none of them
-     * failing, and the strip's job is to make a failed server visible without being opened. So one
+     * failing, and the plug's accessible label preserves that status without adding another box. So one
      * of CADRE's own servers is up, one of the machine's is down with the vendor's message, and a
      * third is still starting — every count the line can carry, on one line. The roster sits at the
      * *front* of the transcript, where claude's init frame puts it, so the fold has to reach past
      * every later event to find it.
      */
     id: "session-mcp-strip",
-    title: "Session - MCP servers above the board",
+    title: "Session - MCP plug in the composer",
     description:
-      "One line above the plan: how many MCP servers are connected, how many failed, how many are "
-      + "still starting. Clicking it opens the MCP column in the right group.",
+      "An icon-only plug beside Attach; its label says how many MCP servers are connected, failed, "
+      + "or starting. Clicking it opens the MCP column in the right group.",
     render() {
       const { store, controller } = createScenarioContext();
       const events = roundsTranscriptSample();
@@ -8489,6 +8990,70 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "app-update-check-failed",
+    title: "An update check that failed",
+    description:
+      "#750: a broken or unreachable update feed used to read as \"updates disabled\" and render "
+      + "nothing, so people stayed on an old build without knowing. Now it is one quiet, dismissible "
+      + "line with the host's reason, which says offline is the likely cause and that it retries.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      return renderComponent(
+        store,
+        controller,
+        <AppUpdateNotice
+          check={async () => ({
+            state: "failed",
+            reason: "cannot reach the update feed: error sending request for url (https://example.test/latest.json)",
+          })}
+          install={async () => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "silent-failures-surfaced",
+    title: "Failures that used to reach only the console",
+    description:
+      "#750: a settings write and a sign-out that did not reach the machine's stores, as the workbench "
+      + "problem cards that now say so. Before, both were a console line in a build with no console.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      reportWorkbenchProblem(SETTINGS_WRITE_FAILED, new Error("EACCES: permission denied, open '~/.cadre/gui/settings.json'"));
+      reportWorkbenchProblem(credentialWriteFailed("a sign-out", "Dee on relay.example.com"), new Error("cadre accounts upsert exited with 1"));
+      return renderComponent(store, controller, <WorkbenchProblems />);
+    },
+  },
+  {
+    id: "diagnostics-preview",
+    title: "Copy diagnostics - the preview",
+    description:
+      "#750: what \"Copy diagnostics\" shows before anything is copied. Versions, commits, platform, "
+      + "the relay host only, the data path, and the logs - with a token and a home-directory path "
+      + "planted in the log so the masking is visible.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const text = buildDiagnostics({
+        appVersion: "0.2.0",
+        appBuild: { commit: "3b13a18", committedAt: "2026-09-25T04:00:00Z" },
+        engine: { cadreVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "8516cf5", committedAt: "2026-09-25T03:00:00Z" } },
+        platform: "MacIntel — Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        relayUrls: ["https://relay.example.com/api?token=scenario_fixture_0123456789abcdefABCDEF"],
+        transportMode: "p2p",
+        transportLog: ["[cadre:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=srflx"],
+        daemonLog: [
+          "2026-09-25T04:00:00.120Z INFO cadred === start === {\"port\":7878}",
+          "2026-09-25T04:00:01.004Z INFO cadred loopback token=scenario_fixture_0123456789abcdefABCDEF accepted",
+          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/you/.cadre/logs/daemon.log)",
+        ],
+        lastServerRequestId: undefined,
+        homeDir: "/Users/you",
+        now: new Date("2026-09-25T04:10:00Z"),
+      });
+      return renderComponent(store, controller, <div className="p-6"><CopyDiagnostics defaultOpen build={() => text} /></div>);
+    },
+  },
+  {
     id: "markdown-transcript",
     title: "Markdown transcript",
     description:
@@ -8779,6 +9344,57 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-export-key",
+    title: "Settings - Account (export recovery key)",
+    description: "The warning shown before the recovery key is exported: the file is the account.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(
+        store,
+        controller,
+        // `exportKeyAvailable`, because a scenario runs in a browser page with no Tauri host, and
+        // the desktop render is the one worth a picture.
+        <AutoClickByLabel label="Export recovery key">
+          <AccountSettings statusImpl={statusImpl} exportKeyAvailable exportKeyImpl={async () => false} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
+    id: "settings-account-delete",
+    title: "Settings - Account (delete)",
+    description: "The account-deletion confirm: what is deleted, and the password it needs (#747).",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey };
+      store.setState({ servers: [signedIn] });
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Delete account...">
+          <AccountSettings statusImpl={statusImpl} fetchImpl={async () => new Response("", { status: 404 })} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "settings-account-new-code",
     title: "Settings - Account (new code)",
     description: "The regenerated code with Copy and Save to file, reached through the consent step.",
@@ -8802,6 +9418,102 @@ export const SCENARIOS: Scenario[] = [
         <AutoClickByLabel label={["Regenerate recovery code", "Generate a new code"]}>
           <AccountSettings statusImpl={statusImpl} rotateImpl={rotateImpl} />
         </AutoClickByLabel>,
+      );
+    },
+  },
+  {
+    id: "settings-account-tier-normal",
+    title: "Settings - Account (normal tier)",
+    description: "An account whose password unlocks its data, with the switch to secure offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-secure",
+    title: "Settings - Account (secure tier)",
+    description: "An account whose password cannot reach its root; only the switch to normal is offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code"],
+        secure: true,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-consent",
+    title: "Settings - Account (secure tier consent)",
+    description: "The caveat read before secure tier is adopted, while the password still works.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Switch to secure">
+          <AccountSettings statusImpl={statusImpl} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
+    id: "settings-account-approvals",
+    title: "Settings - Account (machine waiting)",
+    description: "A second machine waiting to be added, with the code to compare against its screen.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey, deviceId: "d-self" };
+      store.setState({ servers: [signedIn] });
+      // The panel lists over a bearer token from *this membership's* context, so a row with no
+      // token renders the "sign in on this server" line instead of the list.
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      // A fixed key, so the six digits in the screenshot are the same every run -- a random one
+      // changes the image on every capture and reviews as a diff.
+      const joinerKey = "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=";
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: ["d-2"],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      const listImpl: AccountSettingsProps["listImpl"] = async () => [
+        { deviceId: "d-self", publicKey: RELAY_USER.publicKey, name: "This machine", revokedAt: null },
+        { deviceId: "d-2", publicKey: joinerKey, name: "Ada's laptop", revokedAt: null },
+      ];
+      return renderComponent(
+        store,
+        controller,
+        <AccountSettings statusImpl={statusImpl} listImpl={listImpl} />,
       );
     },
   },
@@ -8901,6 +9613,66 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       seedTranscript(store, sessionId, [...transcriptSample(), agentQuestionEvent("request-q1")]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "codex-mcp-pending",
+    title: "Codex MCP call pending",
+    description: "A CUA call stays visible after command approval; the resolved approval leaves the composer.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-codex-mcp";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, { ...claudeSession(sessionId, "/projects/pond-kitchen", {
+        machineId: "machine-studio", lastSeq: 6,
+      }), vendor: "codex" }, { active: true });
+      seedTranscript(store, sessionId, [
+        { ts: minutesAgo(40), kind: "user_message", data: { text: "Inspect the macOS game window", userId: "u-1", name: "Ann" } },
+        { ts: minutesAgo(40), kind: "permission_request", data: { requestId: "r-1", tool: "commandExecution" } },
+        { ts: minutesAgo(40), kind: "approval_resolved", data: { requestId: "r-1", decision: "allow", name: "Ann" } },
+        { ts: minutesAgo(40), kind: "assistant_text", data: { text: "The game is running. I am checking its window." } },
+        { ts: minutesAgo(40), kind: "tool_call", data: { toolCallId: "mcp-1", name: "mcp__cua_repl__js",
+          input: { code: "await cua.getApp('鱼塘小馆')" } } },
+        { ts: minutesAgo(40), kind: "state_update", data: { state: "running" } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "local-attribution",
+    title: "Local approval and disabled file writes (#893)",
+    description:
+      "A session started in the home directory is told CADRE will not write files there, and an approval from a local connection names its claimed decider as unverified.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-local-attribution";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "/Users/ann", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, [
+        { ts: minutesAgo(12), kind: "status", data: { phase: "spawned" } },
+        {
+          ts: minutesAgo(12),
+          kind: "status",
+          data: {
+            phase: "fs_writes_disabled",
+            reason:
+              "It is your home directory, which is too broad for CADRE to write files in. Start the session in a project folder to edit files from CADRE.",
+          },
+        },
+        { ts: minutesAgo(11), kind: "user_message", data: { text: "List what is in my notes folder", userId: "u-1", name: "Ann" } },
+        { ts: minutesAgo(11), kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+        {
+          ts: minutesAgo(10),
+          kind: "approval_resolved",
+          data: { requestId: "r-1", userId: "u-1", name: "Ann", decision: "allow", scope: "once", origin: "local" },
+        },
+        { ts: minutesAgo(10), kind: "assistant_text", data: { text: "Your notes folder has three files." } },
+      ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -9423,6 +10195,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-timeout",
+    title: "Plugin Store — machine timeout recovery",
+    description: "A failed remote read keeps the catalog and a retry available. One machine, so no picker.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachineSettings(store);
+      return renderComponent(store, {
+        ...controller,
+        readMachinePlugins: async () => { throw new Error("The selected machine did not respond."); },
+      }, <PluginStorePage />);
+    },
+  },
+  {
     id: "plugin-store-disabled",
     title: "Plugin Store — Asset Studio available",
     description: "The local bundled catalog before Asset Studio is installed.",
@@ -9502,8 +10287,9 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin, index) => ({ ...plugin, enabled: index !== 1 }));
       seedPluginRoster(store, "machine-studio", plugins);
+      for (const plugin of plugins) store.getState().setPluginInstalled(plugin.manifest.id, true);
       return renderComponent(
         store,
         {
@@ -9631,8 +10417,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "plugin-store-remote-unavailable",
-    title: "Plugin Store — remote context",
-    description: "The local-only boundary shown while the active context is a relay.",
+    title: "Plugin Store — a relay context listing no machine of its own",
+    description:
+      "A relay workspace with no machine in its roster, so what the page can be about is decided entirely "
+      + "by this box's own connection -- and this scenario opens a real one, which makes the shot depend on "
+      + "whether a daemon is listening. With one, this machine is offered and managed from inside the shared "
+      + "workspace (#643); without one, the app-level plugins are the floor, because they need no daemon at "
+      + "all. The 'switch to Local' boundary this used to photograph is gone either way: a machine is now the "
+      + "page's subject rather than a reason to send the reader elsewhere (#682).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
@@ -9786,7 +10578,7 @@ export const SCENARIOS: Scenario[] = [
           discoverProviderModels: async () => ({
             vendor: "claude" as const,
             profileId: "profile-alaya",
-            endpoint: "http://192.168.193.100:18789/v1/models",
+            endpoint: "http://192.0.2.20:18789/v1/models",
             modelIds: DISCOVERED_MODEL_IDS,
             reported: DISCOVERED_MODEL_IDS.length,
           }),
@@ -9804,6 +10596,89 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-missing",
+    title: "Machine Settings — no usable executable",
+    description:
+      "Gemini set to read CADRE_GEMINI_PATH, which the daemon does not have: the three methods, the "
+      + "reason, and auth and models hidden until a program is found.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-restart",
+    title: "Machine Settings — restart the daemon for a variable",
+    description:
+      "Gemini on the variable method on this machine, with its daemon running: the description links "
+      + "the restart that makes a newly set CADRE_GEMINI_PATH take effect.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      // A static set of controls rather than `withDaemon`: this page only reads the status, and a
+      // scripted daemon would add a Tauri round trip that has nothing to do with what is shown.
+      const daemon = { ...INERT_LOCAL_DAEMON, available: true, status: daemonRunning("app", true) };
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <LocalDaemonContext.Provider value={daemon}>
+          <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />
+        </LocalDaemonContext.Provider>,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-warning",
+    title: "Machine Settings — an executable accepted with a doubt",
+    description:
+      "Claude pointed at a path that runs but names no vendor: accepted, with the identity warning "
+      + "beside it and the path field open.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_EXECUTABLE_WARNING,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers")} />,
       );
     },
   },
@@ -9978,11 +10853,158 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "multi-human-presence",
-    title: "Multi-Human Presence",
-    description: "Presence viewers, role controls, and turn-lock state.",
+    id: "machine-settings-providers-custom",
+    title: "Machine Settings — providers, models added by hand",
+    description:
+      "The half of the page that lives below the fold: a custom model wearing the name it was "
+      + "given, one wearing only its id, and the two fields the add form now has.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            /*
+              Both kinds of custom row, which is the comparison this shot exists to make. A named
+              one reads exactly like a harvested row — name, then the id it sends — and an unnamed
+              one is its own label, with no id repeated beside it.
+
+              `claude-fable-5-1` is not an invention: it is served by the endpoint this machine's
+              `ANTHROPIC_BASE_URL` points at and named by no CLI handshake, which is why somebody
+              would be adding it by hand in the first place.
+            */
+            models: [
+              ...MACHINE_MODELS_HARVESTED,
+              { vendor: "claude", id: "claude-fable-5-1", label: "Fable 5.1", source: "custom" },
+              { vendor: "claude", id: "glm-5.3", label: "glm-5.3", source: "custom" },
+            ],
+            harvest: [{ vendor: "claude", outcome: "ok" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="Added by you" />,
+      );
+    },
+  },
+  {
+    /**
+     * **A relay workspace whose relay is unreachable.**
+     *
+     * The whole surface at once, because the pieces only make sense together: the bar says what is
+     * wrong and how old the rest of the screen is, the cached rows say which machines are a report
+     * rather than an offer, and the one row without a "cached" mark is the box the reader is sitting
+     * at — reached over loopback, still able to start a chat.
+     *
+     * `snapshotTakenAt` is relative to now, like every other date in this file: a fixed 2026 stamp
+     * would render as a date rather than "as of 40m ago", which is the string the shot exists to
+     * show, and would rot past the sidebar's seven-day horizon.
+     */
+    id: "relay-offline",
+    title: "Relay offline",
+    description:
+      "The relay network is unreachable: the bar, the cached machine rows, and the one machine "
+      + "still reachable directly.",
     render() {
       const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      seedSession(store, claudeSession("session-here", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Wire the offline bar",
+      }));
+      seedSession(store, claudeSession("session-there", "C:/work/cadre", {
+        machineId: "machine-laptop", name: "Reviewed on the laptop",
+      }));
+      /*
+        The daemon on this box is bound to this relay, so the fan-out still reaches
+        `machine-studio` - which is what makes its row the one with a working `+`. Without this
+        every row would be cached and the shot would show only what is broken.
+      */
+      store.getState().setDaemonBindings([
+        { relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio" },
+      ]);
+      /*
+        The relay goes away, and that one call is the whole of it.
+
+        This used to be three: `markContextStale`, then the reachability flip, then a `patchContext`
+        that hand-wrote `seededMachines` to exclude this box — because otherwise every row came out
+        cached and the shot showed only what was broken. That hand-correction was the tell: it was
+        posing a state neither production writer could produce, and the e2e resting on it was
+        asserting against a fixture rather than against the app. `setRelayReachability` marks the
+        rows now, and the reconciler's `reviveLoopbackRow` takes this machine back out — so the
+        scenario states the *cause* and lets the product decide what the sidebar looks like.
+      */
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        // Dated to something a reader can see is old, since a scenario has no outage to have lived
+        // through. The rows themselves are marked by the flip above.
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      /*
+        And the reconciler's own conclusion, through the action it uses rather than a copy of it: a
+        scenario has no pool, so nothing here dials, but the *state* a successful loopback dial
+        leaves behind is what this shot is about.
+      */
+      store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
+      /*
+        The switcher is part of this shot now, and not for decoration: the "cached" mark and the
+        machine's liveness moved onto it when the machine row was retired, so a frame with only the
+        bar and the list shows an outage with the two facts about it missing.
+      */
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <RelayOfflineBar />
+          <MachineSwitcher />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
+    },
+  },
+  {
+    /**
+     * **A cached conversation, opened.**
+     *
+     * The pane a reader lands on when they click a machine the relay can no longer reach: the
+     * transcript as it was, and the composer refusing with the reason in place of the field. The
+     * point of the shot is that the transcript is *there* — a read-only pane with nothing in it
+     * would be a worse answer than a stale one, since the conversation is what the reader came back
+     * for.
+     */
+    id: "relay-offline-conversation",
+    title: "Relay offline conversation",
+    description: "A conversation on an unreachable machine: read-only, with the reason where the composer was.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      const sessionId = seedActiveTranscript(store, "session-cached");
+      // Onto the machine only the relay could reach, which is what makes it read-only.
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        const held = ctx.sessions.get(sessionId);
+        if (held !== undefined) ctx.sessions.set(sessionId, { ...held, machineId: "machine-laptop" });
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      // The flip is what marks the rows; nothing here hand-writes the seeded set. See `relay-offline`.
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "multi-human-presence",
+    title: "Multi-Human Presence",
+    description: "Presence viewers, role controls, and turn-lock state (with the turn-lock experiment on).",
+    render() {
+      const { store, controller } = createScenarioContext();
+      // The turn-lock row is an experiment, off by default (Settings › Experiments, #752). This
+      // scenario is about that row, so it is switched on.
+      store.setState({ turnLockExperiment: true });
       const sessionId = seedActiveTranscript(store, "session-presence");
       seedPresence(store, sessionId, [
         { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -10532,7 +11554,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       store.getState().setTransportMode({ mode: "direct" });
-      const managedPath = "C:\\Users\\dev\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
+      const managedPath = "C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
       const scenarioController: Controller = {
         ...controller,
         async readMachineName() {
@@ -10632,12 +11654,40 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-experiments",
+    title: "Settings - Experiments",
+    description:
+      "Settings modal open on Experiments (#752): the turn lock, labelled Experimental and off, with "
+      + "the sentence saying shared-queue is what a session does without it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="experiments" onClose={() => {}} />);
+    },
+  },
+  {
     id: "settings-about",
     title: "Settings - About",
-    description: "Settings modal open on About (app name, version, connection summary).",
+    description:
+      "Settings modal open on About: app name, version, connection summary, the non-affiliation "
+      + "disclaimer, the hosted relay's terms and privacy links (#753), and the third-party notices toggle.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-about-notices",
+    title: "Settings - About, third-party notices open",
+    description:
+      "About with the bundled THIRD_PARTY_NOTICES expanded in place (#740): the same file the "
+      + "installer ships as a resource, scrollable inside the panel.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return (
+        <AutoClickText text="Show third-party notices">
+          {renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />)}
+        </AutoClickText>
+      );
     },
   },
   {
@@ -10952,6 +12002,26 @@ export const SCENARIOS: Scenario[] = [
         ],
       }, RELAY_USER.serverId);
       store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-north" });
+      /*
+        One conversation per project, which this scenario did not need until the inversion and now
+        cannot do without.
+
+        "Which project is this workspace in" used to be a value you set on a control, so a fixture
+        with four empty projects could exercise the memory. The project is derived from the focused
+        session now, so *being* in a project means having opened a conversation in it -- and a
+        workspace with no sessions is one the reader can never be anywhere in. Seeding them is
+        restoring the fixture's ability to pose its own question, not widening its subject.
+      */
+      for (const [projectId, path, title] of [
+        ["daemon-org-north-atlas", "C:/work/atlas", "Atlas groundwork"],
+        ["daemon-org-north-beacon", "C:/work/beacon", "Beacon groundwork"],
+        ["daemon-org-south-cinder", "C:/work/cinder", "Cinder groundwork"],
+        ["daemon-org-south-drift", "C:/work/drift", "Drift groundwork"],
+      ] as const) {
+        seedSession(store, claudeSession(`session-${projectId}`, path, {
+          machineId: "machine-studio", projectId, name: title,
+        }));
+      }
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {
@@ -11059,6 +12129,27 @@ export const SCENARIOS: Scenario[] = [
     description: "The same walkable join under the dark theme.",
     render() {
       return virtualServerScenario("dark");
+    },
+  },
+  {
+    id: "account-revoked",
+    title: "An account whose device was revoked elsewhere",
+    description:
+      "#203 §F: the active relay answers this device's key with 403 `device revoked`. The real app "
+      + "and the real machine-list registry run against the virtual relay. Before, this booted into "
+      + "\"Relay network disconnected\" and a \"machine list could not be loaded\" card reading "
+      + "`relay auth failed: 401`, retried every minute. Now it is one notice that names the account "
+      + "and says to sign in again.",
+    render() {
+      return refusedAccountScenario("device revoked");
+    },
+  },
+  {
+    id: "account-suspended",
+    title: "An account the relay's operator suspended",
+    description: "The other terminal refusal (#747): the same path, the operator's remedy instead of a sign-in.",
+    render() {
+      return refusedAccountScenario("account suspended");
     },
   },
   // --- sign-in and workspaces ---------------------------------------------------------------
@@ -11179,13 +12270,13 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-loose-session",
     title: "Workbench - unregistered directory selected",
     description:
-      "The same store with the unregistered directory selected in the switcher: the tree holds "
-      + "that one directory, and the project's worktrees are the ones now off screen.",
+      "The same store with the loose session in front: the tree holds that one directory, and the "
+      + "project's worktrees are the ones now off screen.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         secondRoot: true,
-        activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
+        activeSession: "session-sidecar",
       });
     },
   },
@@ -11215,10 +12306,10 @@ export const SCENARIOS: Scenario[] = [
      * open", exercised by a reference that is not a file.
      */
     id: "buddy-mcp-strip",
-    title: "Buddy - the MCP strip, column closed",
+    title: "Buddy - the MCP plug, column closed",
     description:
-      "Buddy mode with only the conversation open and an MCP roster reported: the strip above the "
-      + "composer is the one thing that says a server failed, and pressing it opens the MCP column.",
+      "Buddy mode with only the conversation open and an MCP roster reported: the plug inside the "
+      + "composer carries the status and opens the MCP column.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", mcpRoster: true });
     },
@@ -11228,9 +12319,33 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - the MCP column open",
     description:
       "The strip has been pressed: the MCP column sits in the right group as a tab named MCP, the "
-      + "session holds the left group alone, and the list reads problems first.",
+      + "session holds the left group alone, and the list reads problems first. On claude each row's "
+      + "control offers a reconnect, because claude reports its roster once and only a restart can "
+      + "change it.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", mcpRoster: true, pressMcpStrip: true });
+    },
+  },
+  {
+    /**
+     * The same column on the vendor that *can* be asked again, which is the only difference between
+     * the two shots and the whole of what `vendorCanRequeryMcp` decides. Worth its own scenario
+     * because the control changes what it promises: "Refresh" here, "Reconnect" beside it.
+     */
+    id: "buddy-mcp-column-codex",
+    title: "Buddy - the MCP column, a codex session",
+    description:
+      "The MCP column over a codex session: each row's control re-queries the roster, because codex "
+      + "answers mcpServerStatus/list on demand. The claude shot beside this one offers a restart "
+      + "instead — the same control, the only thing the vendor makes possible.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        mcpRoster: true,
+        pressMcpStrip: true,
+        mcpVendor: "codex",
+      });
     },
   },
   {
@@ -11375,11 +12490,29 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-plugin-pane-chat-anchored",
+    title: "Buddy - Asset Studio opened for a chat, not a project",
+    description:
+      "A chat running in a directory nobody registered as a project: with no project checkout on the "
+      + "machine for the Store to prefer, Asset Studio opens anchored to the *chat*, at the chat's own "
+      + "directory. That is the anchor that ends with its chat, so it is the state "
+      + "`plugin-restore.spec.ts`'s chat-ended case needs -- the tab says the chat is gone rather than "
+      + "vanishing with it.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        noProject: true,
+      });
+    },
+  },
+  {
     id: "buddy-plugin-pane",
     title: "Buddy - Asset Studio's editor tab beside a file",
     description:
       "Asset Studio enabled on the session's machine, with a file already open in the right group. "
-      + "Opening Asset Studio from the session header's plugins menu opens a second tab in the *same* group "
+      + "Opening Asset Studio from the Plugin Store opens a second tab in the *same* group "
       + "(I2) rather than a third column, coexisting with the file the way the previewer does.",
     render() {
       return workbenchScenario({
@@ -11395,8 +12528,9 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Asset Studio for a session on a remote machine",
     description:
       "The same as buddy-plugin-pane, over a relay: the session's machine is a remote one the relay lists, "
-      + "Asset Studio is enabled *there*, and opening it from the session header lands in the right group "
-      + "exactly as it does for a local session -- every call addressed to that machine.",
+      + "there is no local machine at all, Asset Studio is enabled *there*, and opening it from the Plugin "
+      + "Store lands in the right group exactly as it does for a local session -- every call addressed to "
+      + "that machine. The Store is about the machine the session runs on, which is what #682 restored.",
     render() {
       return workbenchScenario({
         themeMode: "light",
@@ -11507,10 +12641,28 @@ export const SCENARIOS: Scenario[] = [
       godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
   },
   {
+    id: "buddy-gear-zero-help",
+    title: "Zero room assistance lobby",
+    description: "Real machine-scoped plugin with explicit cloud and import doubles.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-help" }); },
+  },
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"cadre.gear-zero-assets"}); },
+  })),
+  {
+    id: "buddy-gear-zero-assets-machine", title: "Gear Zero Assets without a project", description: "Browse without a target project; imports are unavailable.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,noProject:true,openPlugin:"cadre.gear-zero-assets"}); },
+  },
+  {
+    id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-delivery" }); },
+  },
+  {
     id: "buddy-gear-zero-sync",
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "cadre.gear-zero-sync" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
   },
   {
     id: "buddy-godot-play",
@@ -11674,6 +12826,21 @@ export const SCENARIOS: Scenario[] = [
       + "a file are three tabs in one group and nothing rearranges them.",
     render() {
       return workbenchScenario({ themeMode: "light", openFile: true, secondSession: true });
+    },
+  },
+  {
+    /**
+     * The same three tabs as `workbench-mode-tabs`, with the session named by a 1,920-character
+     * pasted prompt. The tab stops at `--tab-max-width` and ellipsizes, so the second session and
+     * the file stay in the strip and the long tab keeps its close button (#985).
+     */
+    id: "workbench-long-tab-title",
+    title: "Workbench - a session tab with a very long title",
+    description:
+      "A session named with a whole pasted prompt, beside a second session and a file: its tab is "
+      + "capped at the tab maximum width with an ellipsis instead of pushing the other tabs out of view.",
+    render() {
+      return workbenchScenario({ themeMode: "light", openFile: true, secondSession: true, pastedPromptTitle: true });
     },
   },
   {
@@ -11945,7 +13112,7 @@ export const SCENARIOS: Scenario[] = [
         start: async () => {
           throw daemonFailure({
             kind: "node-missing",
-            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\dev\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
+            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\you\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
             hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
           });
         },
@@ -12147,6 +13314,32 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
+      );
+    },
+  },
+  {
+    id: "key-trust-notice",
+    title: "Key Trust Notice",
+    description: "The engine refused to seal session keys to a device the relay listed for a sharee, because the account root did not certify it: the sidebar says so, owner-only, from the local status poll (#924).",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        sidebarFrame(),
+        scenarioDaemon(
+          daemonRunning("app", true, "0.1.0", [
+            {
+              bindingId: "b-1",
+              relayUrl: "https://relay.example",
+              machineId: "m-1",
+              trustAlerts: [
+                "relay: refusing to seal to a sharee device key (no certificate); it will receive no session keys until it is certified by the account root, which signing in on it does (machine=m-1 user=u-dana device=d-7f3a)",
+              ],
+            },
+          ]),
+        ),
       );
     },
   },
@@ -12493,13 +13686,280 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-project-menu",
-    title: "Sidebar Project Menu",
-    description: "The project switcher open: a registered project, a directory inferred from cwds, and Not in project.",
+    id: "sidebar-group-by-folder",
+    title: "Sidebar Grouped By Folder",
+    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from cadre.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      // A session living in the *worktree* rather than in the project root, which is the only thing
+      // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
+      // earns a heading of its own.
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /** #914: one repository, three checkouts, one heading -- not a folder per worktree. */
+    id: "sidebar-local-worktrees",
+    title: "Sidebar - worktree sessions under their repository",
+    description:
+      "Sessions in a repository's main checkout, an in-repo worktree and a worktree elsewhere on disk, "
+      + "grouped under the one repository they belong to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedLocalWorktrees(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /** #914: a local project with two folders, after `api` was added to `cadre`. */
+    id: "sidebar-local-project-folders",
+    title: "Sidebar - a local project with two folders",
+    description: "D:/scratch/api filed under cadre: its sessions join cadre's, and its own project is gone.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [SIDEBAR_PROJECT, { ...SIDEBAR_PROJECT, projectId: "project-api", name: "api", path: "D:/scratch/api", parentProjectId: "project-cadre" }],
+      });
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+    },
+  },
+  {
+    /** #914: the local workspace's "Add folder…" on a project, open. */
+    id: "project-add-folder",
+    title: "Add a folder to a local project",
+    description: "Detected folders and other projects' folders on this machine, each one Add away from cadre.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT, NOTES_PROJECT] });
+      seedLocalWorktrees(store);
+      return renderComponent(store, controller, <>{sidebarFrame()}<AddFolderDialogFor entryKey="project-cadre" /></>);
+    },
+  },
+  {
+    id: "sidebar-project-card",
+    title: "Sidebar Project Card",
+    description: "The card on a project heading: its session count, every folder it owns, and the one action.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+    },
+  },
+  {
+    id: "sidebar-pinned-bands",
+    title: "Sidebar Pinned Bands",
+    description: "A pinned session hoisted above the groups, and still listed under the project it belongs to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSessionPinned("machine-studio", "chat-frames", true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "workspace-archived-page",
+    title: "Archived — where filed conversations went",
+    description:
+      "The page behind the chat list's `2 archived`: what this machine filed, newest first, each "
+      + "with the one action that undoes it. Flat rather than grouped, because this is where you "
+      + "come to find one thing rather than to navigate.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, <ArchivedPage />);
+    },
+  },
+  {
+    id: "sidebar-load-more",
+    title: "Sidebar Load More",
+    description:
+      "A project with more chats than one batch: ten rows and an offer of the rest, with how many "
+      + "the rest is.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        Enough to overflow a batch and no more. The point of the shot is the *offer* -- the row that
+        says how much is left -- so a fixture with two hundred would only make the screenshot slower
+        to produce without making the claim any clearer.
+      */
+      for (let i = 0; i < 18; i += 1) {
+        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/cadre", {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main",
+          name: `Trace the retry budget, run ${i + 1}`, startedAt: minutesAgo(40 + i),
+        }));
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-archived",
+    title: "Sidebar With An Archive",
+    description: "Two conversations filed: they are out of the list, and the foot says where they went.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Filed *after* seeding, through the same flag the row's Archive sets, so the scenario poses
+      // the state the product produces rather than one hand-written to look like it.
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-session-card",
+    title: "Sidebar Session Card",
+    description: "The card on a session row: what it is about, the machine it runs on, and its folder.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-session-card-long-title",
+    title: "Sidebar Session Card, Very Long Title",
+    description: "A session named with a whole pasted prompt (2,000 characters): the card clamps it to three lines instead of growing a wall of text (#976).",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Renamed through the same lifecycle upsert the daemon sends, so the row, the card and every
+      // label derive the title exactly as they would for a real one.
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId: "chat-race",
+        change: "created",
+        summary: { ...store.getState().sessions.get("chat-race")!, name: LONG_SESSION_TITLE },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-session-card-provenance",
+    title: "Sidebar Session Card Provenance",
+    description: "The session card's provenance lines (#977): what started the conversation, when it began, and when it last moved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Re-announced with the provenance a CADRE spawn carries, through the lifecycle the daemon
+      // sends, so the card reads the same summary a real one would.
+      const race = store.getState().sessions.get("chat-race")!;
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId: "chat-race",
+        change: "created",
+        summary: { ...race, spawnSource: "cadre", spawnSourceDetail: "Ann", startedAt: minutesAgo(135), modifiedAt: minutesAgo(2) },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-automated-hidden",
+    title: "Sidebar With Agents' Runs Hidden",
+    description: "Three sessions scripts and agents started (claude -p, codex exec) are out of the list by default; the foot says how many.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-automated-shown",
+    title: "Sidebar With Agents' Runs Shown",
+    description: "The same machine with the setting on: the agents' runs are listed, and the foot offers to hide them again.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      store.getState().setShowAutomatedSessions(true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-automated-card",
+    title: "Sidebar Card On An Agent's Run",
+    description: "The card on a codex exec review, revealed: started from Codex CLI (exec), when, and when it last moved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      store.getState().setShowAutomatedSessions(true);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Review the sidebar diff">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-machine-menu",
+    title: "Sidebar Machine Menu",
+    description: "The machine switcher open: the roster with its liveness, and this machine's grouping, sort and horizon.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12524,13 +13984,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-org-project-menu",
-    title: "Sidebar Org Project Menu",
-    description: "The switcher in a relay workspace: one entry per org project, none from other workspaces.",
+    id: "sidebar-org-machine-menu",
+    title: "Sidebar Org Machine Menu",
+    description: "The machine switcher in a relay workspace: every machine of the workspace, one of them selected.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12550,16 +14010,16 @@ export const SCENARIOS: Scenario[] = [
   },
   /**
    * #51's whole point, in the state a new member actually lands in: a workspace with **no machines**,
-   * offering this box as a row you can click. Before this the sidebar simply said nothing was here, and
-   * the route to a machine was three CLI commands the GUI never mentioned.
+   * offering a separate setup callout. Before this the sidebar simply said nothing was here, and the
+   * route to a machine was three CLI commands the GUI never mentioned. The first GUI version put the
+   * call to action in a fake machine row, which made it look like an offline machine.
    */
   {
     id: "sidebar-this-machine",
-    title: "Sidebar - This machine, not added yet",
+    title: "Sidebar - add this machine",
     description:
-      "A joined workspace with an empty roster: the local daemon is offered as a \"This machine\" row "
-      + "whose `+` enrols this box. The dot beside it says not-added rather than offline - a pending row "
-      + "is not an unreachable machine, and the two call for opposite next moves.",
+      "A joined workspace with an empty roster: a setup callout offers to add the local machine. "
+      + "It is outside the ONLINE/OFFLINE roster because an unregistered box has no liveness yet.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);
@@ -12694,6 +14154,35 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "local-home-checking-agents",
+    title: "Local Home - waiting for provider settings",
+    description: "Installed Claude and Codex are still being checked; a missing Gemini is not an installation recommendation.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+        providersPending: true,
+        projects: 1,
+      });
+    },
+  },
+  {
+    id: "local-home-agent-read-failed",
+    title: "Local Home - provider settings unavailable",
+    description: "A failed provider read has a retry action without accusing an installed agent of being unconfigured.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["codex"],
+        providersReadFails: true,
+        projects: 1,
+      });
+    },
+  },
+  {
     id: "local-home-ready",
     title: "Local Home - the hub",
     description:
@@ -12706,6 +14195,183 @@ export const SCENARIOS: Scenario[] = [
         capabilities: ["claude", "codex"],
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
         projects: 2,
+      });
+    },
+  },
+  /*
+    #944: a local workspace no longer makes a project of every folder a session ran in. These two
+    are the page with sessions on the machine and no project holding their folders: at the folder
+    step of a fresh install, and in the hub of a machine that has projects and more to import.
+  */
+  {
+    id: "local-home-import",
+    title: "Local Home - import the local sessions",
+    description:
+      "A fresh install with Claude and Codex conversations already on disk. The folder step offers "
+      + "Choose a folder, and Import 2 folders beside it with what the import does. The worktree's "
+      + "session counts under its repository.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        sessions: START_PAGE_SESSIONS("local"),
+      });
+    },
+  },
+  {
+    id: "local-home-ready-import",
+    title: "Local Home - the hub, with sessions to import",
+    description:
+      "Set up, with two projects, and conversations in two more folders no project holds. The hub's "
+      + "Projects section offers Create project and Import 2 folders.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        projects: 2,
+        sessions: START_PAGE_SESSIONS("local"),
+      });
+    },
+  },
+  {
+    id: "start-page-local-fresh",
+    title: "Start page - local workspace, fresh install",
+    description:
+      "The whole window on a fresh install whose machine already has conversations on disk. The "
+      + "sidebar lists no project, because none is inferred any more, and the empty editor is the "
+      + "machine's home page.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        noSession: true,
+        noProject: true,
+        localInstall: "fresh",
+        mirroredSessions: START_PAGE_SESSIONS("machine-studio"),
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
+    id: "start-page-relay-file-open",
+    title: "Start page - shared workspace, a file open",
+    description:
+      "A shared workspace with no chat open and a file open in the editor. The file is what shows: "
+      + "the start page is for an empty editor, and it must not cover one that is not.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        remoteMachine: true,
+        noSession: true,
+        openFile: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
+      });
+    },
+  },
+  {
+    id: "start-page-relay",
+    title: "Start page - shared workspace",
+    description:
+      "A shared workspace with nothing open. The empty editor is the start page: Create project and "
+      + "Search all chats, and no local import.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        remoteMachine: true,
+        noSession: true,
+        noProject: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
+      });
+    },
+  },
+  {
+    id: "session-close-local",
+    title: "Close an open chat - local workspace",
+    description:
+      "A conversation open in the local workspace, in the default buddy layout. The header ends in a "
+      + "Close button (#975): it closes the view and returns the editor to the machine's home page, "
+      + "while the agent keeps running and the chat stays in the sidebar.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
+    id: "session-close-relay",
+    title: "Close an open chat - shared workspace",
+    description:
+      "The same Close button on a conversation in a shared workspace. Closing it returns the editor "
+      + "to the workspace's Start page rather than to a local machine's page.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        remoteMachine: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
+      });
+    },
+  },
+  {
+    id: "session-close-tabs",
+    title: "Close an open chat - two chat tabs",
+    description:
+      "Workbench layout with two conversations in tabs. Closing the focused one shows the other tab, "
+      + "not the start page: the start page is only for an editor with nothing left in it.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "workbench", secondSession: true });
+    },
+  },
+  {
+    id: "local-home-broken-agent",
+    title: "Local Home - an agent that cannot answer",
+    description:
+      "Everything is configured and Claude's own files name an account, but a real test message "
+      + "came back 401. The hub is still on screen -- a failed test warns, it does not block -- and "
+      + "the banner carries the vendor's own error, a route into Providers, and a forced retry.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [
+          {
+            ...scenarioProvider("claude", true),
+            probe: {
+              state: "fail",
+              route: "cli",
+              checkedAt: "2026-09-09T09:00:00.000Z",
+              error: "401 Unauthorized: OAuth token expired",
+            },
+          } as MachineProvider,
+        ],
+        projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-nothing-configured",
+    title: "Local Home - no agent at all",
+    description:
+      "The other half of the same banner: nothing is signed in anywhere, so it says so in different "
+      + "words and points at the step that fixes it rather than naming an error nobody has yet.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", false)],
       });
     },
   },
@@ -12813,6 +14479,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,
@@ -12835,6 +14514,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,

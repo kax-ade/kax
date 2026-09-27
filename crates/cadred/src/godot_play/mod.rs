@@ -22,6 +22,7 @@ pub const PLUGIN_ID: &str = "cadre.godot-play";
 const METHODS: &[&str] = &[
     "status",
     "project.list",
+    "directory.resolve",
     "scene.list",
     "run.start",
     "run.stop",
@@ -224,6 +225,14 @@ impl Router {
             "project.list" => tokio::task::spawn_blocking(move || projects::list_projects(&root))
                 .await
                 .map_err(|_| internal())?,
+            // Host picker only: register the directory first, then resolve its exact
+            // spelling within that authorized root (Git may canonicalize the root).
+            "directory.resolve" => {
+                let path = text(&params, "path")?.to_owned();
+                tokio::task::spawn_blocking(move || projects::resolve_directory(&root, &path))
+                    .await
+                    .map_err(|_| internal())?
+            }
             "scene.list" => {
                 let project = text(&params, "projectId")?.to_owned();
                 tokio::task::spawn_blocking(move || projects::list_scenes(&root, &project))
@@ -261,7 +270,7 @@ impl Router {
                     .authorizer
                     .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
                     .await?;
-                if current.role != Role::Owner || PathBuf::from(current.root) != root {
+                if current.role != Role::Owner || current.root != root {
                     return Err(StudioError::denied(
                         "workspace-changed",
                         "The game tab's workspace or owner permission changed.",

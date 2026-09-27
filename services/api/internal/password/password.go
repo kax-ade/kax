@@ -231,7 +231,8 @@ func Verify(ctx context.Context, encoded, plain string) bool {
 type variant int
 
 const (
-	variantUnknown variant = iota
+	// The zero value, so a variant nothing parsed into is none of the ones below.
+	_ variant = iota
 	// variantID is argon2id, the only one the relay writes and the only one Hash produces.
 	variantID
 	// variantI is argon2i, verified but never produced.

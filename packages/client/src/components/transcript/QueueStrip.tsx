@@ -14,6 +14,9 @@
 import { useMemo } from "react";
 import type { QueueEntry } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { Button } from "../ui/button.js";
+import { X } from "lucide-react";
 
 /** Longer than a sentence and shorter than a paragraph. Queued text is a person's, so it needs a ceiling. */
 const PREVIEW_LIMIT = 140;
@@ -76,49 +79,49 @@ export function QueueStrip({
       aria-label={t("session.queue.aria", { count: entries.length })}
       className="mx-2 mb-1 rounded-md border border-border bg-accent px-3 py-2"
     >
-      <div className="flex items-baseline justify-between gap-2">
+      {/* Wraps, so a narrow pane or a longer translation drops the actions under the heading
+          instead of pushing them out of the strip. */}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-xs font-medium text-foreground">
           {t("session.queue.heading", { count: entries.length })}
         </p>
         {writable && mine ? (
-          <div className="flex shrink-0 gap-2">
-            <button
-              type="button"
-              className="rounded px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-muted"
-              onClick={onFlush}
-            >
+          <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+            <Button type="button" size="xs" variant="outline" onClick={onFlush}>
               {busy ? t("session.queue.sendNow") : t("session.queue.sendNowIdle")}
-            </button>
-            <button
-              type="button"
-              className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted"
-              onClick={onClear}
-            >
+            </Button>
+            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={onClear}>
               {t("session.queue.clear")}
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>
-      <ul className="mt-1 flex flex-col gap-0.5">
+      {/* Bounded: a growing queue scrolls here instead of eating the transcript and composer. */}
+      {/* Focusable, so an observer with no buttons in it can still scroll it from the keyboard. */}
+      <ul
+        tabIndex={0}
+        aria-label={t("session.queue.listAria")}
+        className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
+      >
         {entries.map((entry) => (
-          <li key={entry.id} className="flex items-baseline gap-2 text-xs">
-            <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>
+          <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
+            <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
             {writable && entry.userId === userId ? (
               <button
                 type="button"
                 aria-label={t("session.queue.removeAria")}
-                className="shrink-0 rounded px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
                 onClick={() => onRemove(entry.id)}
               >
-                ×
+                <X className="h-3 w-3" aria-hidden />
               </button>
             ) : null}
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-[11px] text-muted-foreground">{t("session.queue.explain")}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{t("session.queue.explain")}</p>
     </section>
   );
 }

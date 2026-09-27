@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 )
 
 // Creating a workspace is two rows or none: the workspace, and its creator as `owner`. A

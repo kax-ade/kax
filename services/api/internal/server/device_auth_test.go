@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*

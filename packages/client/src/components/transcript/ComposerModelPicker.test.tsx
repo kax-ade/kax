@@ -178,6 +178,18 @@ describe("composer model picker", () => {
    * turns into a `T0` rebind. Not `session.rebind` - the narrow command exists so a model picker
    * needs no tier machinery, and sending the general one would make every switch a tier negotiation.
    */
+  // As the draft's picker does: "Default" is only explained by the machine's own description.
+  it("shows each model's description in the live menu", async () => {
+    const user = userEvent.setup();
+    const models = MACHINE.models!.map((model) =>
+      model.id === "default" ? { ...model, description: "Whatever the CLI is configured for" } : model);
+    setup({ machine: { ...MACHINE, models } });
+
+    await user.click(screen.getByLabelText(PICKER));
+    const option = await screen.findByRole("option", { name: /Default/ });
+    expect(option.textContent).toContain("Whatever the CLI is configured for");
+  });
+
   it("switches the live session's model in place when one is picked", async () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: MACHINE });

@@ -209,6 +209,25 @@ describe("confirming the password on the register tab", () => {
    * mistyping the second box and then switching to sign in would leave the button dead with
    * nothing on screen explaining why, and no way to revive it but a reload.
    */
+  // Switching flows while one is in flight would show a registration's result under the sign-in
+  // tab. The other tab is locked until the request settles.
+  it("locks the other tab while a sign-in is in flight", async () => {
+    let finish!: (response: Response) => void;
+    const fetchImpl = (() => new Promise<Response>((resolve) => { finish = resolve; })) as unknown as typeof fetch;
+    renderStep({ fetchImpl });
+    fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
+    fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
+    expect(screen.queryAllByRole("status").some((node) => node.textContent === "Working...")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", true));
+    expect(screen.getByRole("tab", { name: "Sign in" })).toHaveProperty("disabled", false);
+    // The disabled submit's busy words are announced, since a disabled button's change is not read.
+    expect(screen.getAllByRole("status").some((node) => node.textContent === "Working...")).toBe(true);
+    finish({ ok: false, status: 401, url: "https://relay.test/auth/login", json: async () => ({}), text: async () => "{}" } as unknown as Response);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", false));
+  });
+
   it("does not let a mismatch left on the register tab gate signing in", async () => {
     renderStep({ initialMode: "register" });
     fillRegister();

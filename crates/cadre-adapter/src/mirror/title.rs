@@ -130,8 +130,12 @@ pub fn normalize_title(raw: &str) -> Option<String> {
 /// can act on — a transcript being appended to right now is the ordinary case.
 pub async fn tail_lines(path: &std::path::Path, budget: u64) -> Vec<String> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-    let Ok(mut file) = tokio::fs::File::open(path).await else { return Vec::new() };
-    let Ok(size) = file.seek(std::io::SeekFrom::End(0)).await else { return Vec::new() };
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return Vec::new();
+    };
+    let Ok(size) = file.seek(std::io::SeekFrom::End(0)).await else {
+        return Vec::new();
+    };
     if size == 0 {
         return Vec::new();
     }
@@ -173,7 +177,10 @@ mod tests {
     #[test]
     fn a_control_character_is_removed_rather_than_refusing_the_title() {
         // `is_wire_safe` refuses a string with one; a human's own words are worth more than that.
-        assert_eq!(normalize_title("bell\u{7}ringer").as_deref(), Some("bellringer"));
+        assert_eq!(
+            normalize_title("bell\u{7}ringer").as_deref(),
+            Some("bellringer")
+        );
     }
 
     #[test]
@@ -209,7 +216,10 @@ mod tests {
         let filler = "y".repeat(200);
         std::fs::write(&path, format!("{filler}\nsecond\nthird\n")).unwrap();
         // A window smaller than the first record starts inside it.
-        assert_eq!(tail_lines(&path, 64).await, vec!["second".to_string(), "third".to_string()]);
+        assert_eq!(
+            tail_lines(&path, 64).await,
+            vec!["second".to_string(), "third".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -217,13 +227,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, "only\n").unwrap();
-        assert_eq!(tail_lines(&path, TAIL_BUDGET).await, vec!["only".to_string()]);
+        assert_eq!(
+            tail_lines(&path, TAIL_BUDGET).await,
+            vec!["only".to_string()]
+        );
     }
 
     #[tokio::test]
     async fn a_missing_or_empty_file_has_no_tail() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(tail_lines(&dir.path().join("nope.jsonl"), TAIL_BUDGET).await.is_empty());
+        assert!(tail_lines(&dir.path().join("nope.jsonl"), TAIL_BUDGET)
+            .await
+            .is_empty());
         let empty = dir.path().join("empty.jsonl");
         std::fs::write(&empty, "").unwrap();
         assert!(tail_lines(&empty, TAIL_BUDGET).await.is_empty());

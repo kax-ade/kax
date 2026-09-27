@@ -116,6 +116,15 @@ test.describe("no blank file from a double-click", () => {
     // would take the guard with it if it moved.
     const group = page.locator(`.${"editor-group-container"}.empty`);
     await expect(group).toHaveCount(1);
+    /*
+      Closing every tab now deselects the chat too (#975), so the workspace's start page comes up
+      over the empty group, as #944 means it to. The group's own double-click handler is still what
+      this guards - it is live under the page, and reachable the moment the page is not there - so
+      the page is taken out of the way here rather than the case being dropped.
+    */
+    const home = page.locator("[data-cadre-workspace-page='home']");
+    await expect(home).toBeVisible();
+    await home.evaluate((el) => { (el as HTMLElement).style.display = "none"; });
 
     const box = await group.boundingBox();
     playwrightExpect(box, "the empty group has no box").not.toBeNull();

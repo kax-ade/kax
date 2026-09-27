@@ -437,7 +437,7 @@ export function machineryTranscript(): SeedTranscriptEvent[] {
         detail:
           "<task-notification>\n<task-id>bfnxjmojj</task-id>\n"
           + "<tool-use-id>toolu_01UwA7EsVJNiHxdUA45aLyPB</tool-use-id>\n"
-          + "<output-file>C:\\Users\\ADMIN\\AppData\\Local\\Temp\\claude-bfnxjmojj.out</output-file>\n"
+          + "<output-file>C:\\Users\\you\\AppData\\Local\\Temp\\claude-bfnxjmojj.out</output-file>\n"
           + "</task-notification>",
       },
     },

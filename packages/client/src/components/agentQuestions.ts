@@ -38,6 +38,8 @@ export interface AgentQuestionView {
 /** Who answered, as the card names them. */
 export interface QuestionResolution {
   name: string;
+  /** The answerer's identity is only what a local connection claimed (#893). Absent otherwise. */
+  local?: true;
   outcome: "answered" | "skipped";
   /** `questionId` → the labels that were chosen, for the read-only record. */
   chosen: Map<string, string[]>;
@@ -188,6 +190,7 @@ export function agentQuestionState(events: readonly SessionEventMsg[]): AgentQue
           outcome?: string;
           notes?: string;
           answers?: unknown;
+          origin?: string;
         };
         // Labels rather than the ids on the wire: the record a person reads has to say "OAuth", and
         // the ids are CADRE's synthetic handles. Resolved against the question that was asked,
@@ -211,6 +214,7 @@ export function agentQuestionState(events: readonly SessionEventMsg[]): AgentQue
         }
         return {
           name: String(d.name ?? d.userId ?? "?"),
+          ...(d.origin === "local" ? { local: true as const } : {}),
           outcome: d.outcome === "skipped" ? ("skipped" as const) : ("answered" as const),
           chosen,
           ...(typeof d.notes === "string" && d.notes !== "" ? { notes: d.notes } : {}),

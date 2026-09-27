@@ -18,6 +18,8 @@ import type { SessionEventMsg } from "@cadre/protocol";
 export interface PermissionResolution {
   name: string;
   decision: "allow" | "deny";
+  /** The decider's identity is only what a local connection claimed (#893). Absent otherwise. */
+  local?: true;
 }
 
 export interface PermissionBarState {
@@ -103,8 +105,17 @@ export function permissionBarState(events: readonly SessionEventMsg[]): Permissi
   const resolved = resolvedById.get(requestId);
   const resolution = resolved
     ? (() => {
-        const d = resolved.event.data as { name?: string; userId?: string; decision: "allow" | "deny" };
-        return { name: String(d.name ?? d.userId ?? "?"), decision: d.decision };
+        const d = resolved.event.data as {
+          name?: string;
+          userId?: string;
+          decision: "allow" | "deny";
+          origin?: string;
+        };
+        return {
+          name: String(d.name ?? d.userId ?? "?"),
+          decision: d.decision,
+          ...(d.origin === "local" ? { local: true as const } : {}),
+        };
       })()
     : undefined;
 

@@ -58,6 +58,7 @@ function host(over: Partial<HostGroup> = {}): HostGroup {
     sessions: [],
     paths: [],
     known: true,
+    seeded: false,
     ...over,
   };
 }
@@ -426,8 +427,8 @@ describe("MachineSection - what the header says", () => {
 describe("MachineSection - right-click is the rest of the row", () => {
   /*
     The keyboard route, which is the one the `⋯` used to carry and the reason its removal is not a
-    regression: <kbd>Menu</kbd>/<kbd>Shift+F10</kbd> arrive as a `contextmenu` event that bubbles to
-    the header from whichever control inside the row has focus. The name being a button is what
+    regression: <kbd>Menu</kbd>/<kbd>Shift+F10</kbd> are handled on the header, including macOS
+    browsers that do not synthesize a contextmenu event for Shift+F10. The name being a button is what
     guarantees there *is* such a control on every enrolled row -- before this the row could be
     entered only at the fold, and a row whose name was plain text had nothing to press the key on.
 
@@ -447,7 +448,7 @@ describe("MachineSection - right-click is the rest of the row", () => {
     thrown away -- and a reader who opened the menu from the name would silently find themselves one
     control to the right of where they started.
   */
-  it("opens from the focused name, and gives it focus back", async () => {
+  it.each(["ContextMenu", "F10", "pointer"])("opens with %s from the focused name, and gives it focus back", async (key) => {
     const user = userEvent.setup();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     const { header } = headerAndSiblings();
@@ -456,10 +457,12 @@ describe("MachineSection - right-click is the rest of the row", () => {
     await user.tab();
     expect(document.activeElement).toBe(name);
 
-    // What the browser delivers for the Menu key, from the element that has focus.
-    fireEvent.contextMenu(name, { clientX: 40, clientY: 60 });
+    if (key === "pointer") fireEvent.contextMenu(name, { clientX: 40, clientY: 60 });
+    else fireEvent.keyDown(name, { key, shiftKey: key === "F10" });
 
     expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
+    // A late native contextmenu must not replace the keyboard origin after focus enters the portal.
+    if (key !== "pointer") fireEvent.contextMenu(name, { clientX: 0, clientY: 0 });
 
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 
@@ -468,8 +471,7 @@ describe("MachineSection - right-click is the rest of the row", () => {
   });
 
   /*
-    Right-click stays the fast path, and is the route the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd>
-    also produce -- so this is the case that would notice if the row stopped listening on the header.
+    Right-click stays the pointer shortcut; it still opens the same menu from the whole header.
   */
   it("opens the machine's menu, naming the machine", async () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
@@ -630,24 +632,8 @@ describe("MachineSection - the count while an answer is outstanding", () => {
     ]);
   });
 
-  it.each([
-    ["the enrol offer, which has no machine to ask", host({ pending: true, known: false })],
-    ["a synthetic off-roster row, which nothing will answer for", host({ known: false, sessions: [session("s-1")] })],
-  ] as const)("does not spin for %s", (_label, group) => {
-    mountAwaiting(group);
-    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
-  });
-
-  /*
-    And the enrol offer draws **no number either**, which is the one row that opts out of "always".
-
-    It is a box that is not on the relay yet, so there is no machine whose sessions could be counted;
-    `host.sessions` is empty by construction and "0 sessions" would be a result stated about a machine
-    that does not exist. Raised by an independent review.
-  */
-  it("draws neither a count nor a spinner on the enrol offer", () => {
-    mountAwaiting(host({ pending: true, known: false }));
-    expect(screen.queryByTitle("0 sessions")).toBeNull();
+  it("does not spin for a synthetic off-roster row, which nothing will answer for", () => {
+    mountAwaiting(host({ known: false, sessions: [session("s-1")] }));
     expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
   });
 
@@ -678,55 +664,5 @@ describe("MachineSection - the count while an answer is outstanding", () => {
     });
     expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
     expect(screen.getByTitle("0 sessions").textContent).toBe("0");
-  });
-});
-
-describe("MachineSection - the pending row", () => {
-  function mountPending() {
-    const store = createSessionStore();
-    store.getState().addServer(RELAY_USER);
-    store.getState().ensureContextForServer(RELAY_USER);
-    store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-    render(
-      <AppProvider value={{ store, controller: {} as Controller }}>
-        <MachineSection host={host({ pending: true, known: false })} addSlot={<button type="button">enrol</button>}>
-          <li>a session row</li>
-        </MachineSection>
-      </AppProvider>,
-    );
-  }
-
-  /*
-    The slot the pending row uses is the `+`'s slot, which is why it is one node and not two
-    controls: a box that is not enrolled has no id to spawn against, so offering both would offer an
-    action that cannot work.
-  */
-  it("replaces the plus with the caller's enrol button", () => {
-    mountPending();
-    const { header } = headerAndSiblings();
-    expect(within(header).getByRole("button", { name: "enrol" })).toBeTruthy();
-    expect(within(header).queryByLabelText("new chat on Studio")).toBeNull();
-  });
-
-  /*
-    ...and no menu either: nothing to order, and no settings for a machine the relay has not got.
-
-    Both routes, because they are now two: the `⋯` must be absent as well as the right-click inert.
-    Offering a button here would be offering a menu whose every item acts on an id this row does not
-    have yet.
-  */
-  it("has no context menu, and no button for one", () => {
-    mountPending();
-    expect(within(headerAndSiblings().header).queryByRole("button", { name: "more actions for Studio" })).toBeNull();
-    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-
-  /* Which also means the browser's own menu is left alone -- there is nothing of ours to put there. */
-  it("leaves the browser's menu to the browser", () => {
-    mountPending();
-    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-    headerAndSiblings().header.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
   });
 });

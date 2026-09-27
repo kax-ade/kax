@@ -69,6 +69,7 @@
 //! removed for exactly that reason: with one, two places would decide whether a build may
 //! fabricate agent output, and a gate with two doors is a gate.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -153,7 +154,13 @@ struct FakePtyChannel {
 impl std::fmt::Debug for FakePtyChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FakePtyChannel")
-            .field("size", &*self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .field(
+                "size",
+                &*self
+                    .size
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
             .field("pid", &self.pid)
             .finish()
     }
@@ -161,11 +168,17 @@ impl std::fmt::Debug for FakePtyChannel {
 
 impl crate::types::PtyChannel for FakePtyChannel {
     fn cols(&self) -> u16 {
-        self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0
+        self.size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
     }
 
     fn rows(&self) -> u16 {
-        self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1
+        self.size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     fn pid(&self) -> u32 {
@@ -181,7 +194,10 @@ impl crate::types::PtyChannel for FakePtyChannel {
     fn on_data(&self, listener: crate::types::DataListener) -> crate::types::Subscription {
         let listener = Arc::new(listener);
         let id = {
-            let mut next = self.next_listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut next = self
+                .next_listener
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *next += 1;
             *next
         };
@@ -189,25 +205,38 @@ impl crate::types::PtyChannel for FakePtyChannel {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, Arc::clone(&listener));
-        let waiting =
-            std::mem::take(&mut *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let waiting = std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         if !waiting.is_empty() {
             listener(&waiting);
         }
         // Removal, not a no-op: see the `listeners` field.
         let listeners = Arc::clone(&self.listeners);
         crate::types::Subscription::new(move || {
-            listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+            listeners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
         })
     }
 
     fn write(&self, data: &[u8]) -> bool {
-        self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(data);
+        self.written
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(data);
         true
     }
 
     fn resize(&self, cols: u16, rows: u16) -> bool {
-        *self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (cols, rows);
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (cols, rows);
         true
     }
 }
@@ -305,10 +334,18 @@ impl FakeAdapterConfig {
     /// know, or names an observation path that cannot be created. Every one of those is a mistake
     /// in the *test harness*, and the message says which.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("{FAKE_ADAPTER_ENV}={} could not be read: {e}", path.display()))?;
-        let config: Self = serde_json::from_str(&text)
-            .map_err(|e| format!("{FAKE_ADAPTER_ENV}={} is not a valid fake-adapter config: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            format!(
+                "{FAKE_ADAPTER_ENV}={} could not be read: {e}",
+                path.display()
+            )
+        })?;
+        let config: Self = serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "{FAKE_ADAPTER_ENV}={} is not a valid fake-adapter config: {e}",
+                path.display()
+            )
+        })?;
         // Refused here rather than at registration, so the message names the *file*. A fake that
         // shadows no real driver is not a double: it would add a `(vendor, mode)` pair the shipping
         // daemon does not have, and the test built on it would be asserting against a machine
@@ -345,12 +382,18 @@ impl FakeAdapterConfig {
             if let Some(parent) = observations.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent).map_err(|e| {
-                        format!("the observation directory {} could not be created: {e}", parent.display())
+                        format!(
+                            "the observation directory {} could not be created: {e}",
+                            parent.display()
+                        )
                     })?;
                 }
             }
             std::fs::write(observations, b"").map_err(|e| {
-                format!("the observation file {} could not be created: {e}", observations.display())
+                format!(
+                    "the observation file {} could not be created: {e}",
+                    observations.display()
+                )
             })?;
         }
         Ok(config)
@@ -507,7 +550,10 @@ struct ObserverState {
 
 impl Observer {
     fn new(path: Option<PathBuf>) -> Self {
-        Self { path, state: Mutex::new(ObserverState::default()) }
+        Self {
+            path,
+            state: Mutex::new(ObserverState::default()),
+        }
     }
 
     /// Record one event. `make` receives the sequence number so the caller does not have to reach
@@ -530,7 +576,10 @@ impl Observer {
     /// A harness that pointed `observations` at a FIFO or a dead network share would stall the
     /// session; don't.
     fn record(&self, make: impl FnOnce(u64) -> FakeObservation) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.seq += 1;
         let record = make(state.seq);
         if let Some(path) = &self.path {
@@ -554,7 +603,11 @@ impl Observer {
     }
 
     fn records(&self) -> Vec<FakeObservation> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).records.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .records
+            .clone()
     }
 }
 
@@ -573,7 +626,8 @@ pub struct FakeSession {
 impl AgentSession for FakeSession {
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let text = text.to_string();
-        self.observer.record(|seq| FakeObservation::Sent { seq, text });
+        self.observer
+            .record(|seq| FakeObservation::Sent { seq, text });
         Ok(())
     }
 
@@ -593,19 +647,33 @@ impl AgentSession for FakeSession {
         .to_string();
         if let Some(error) = &self.respond_permission_error {
             let error = error.clone();
-            self.observer.record(|seq| FakeObservation::DecisionRefused {
-                seq,
-                request_id,
-                decision,
-                scope,
-                error: error.clone(),
-            });
+            self.observer
+                .record(|seq| FakeObservation::DecisionRefused {
+                    seq,
+                    request_id,
+                    decision,
+                    scope,
+                    error: error.clone(),
+                });
             return Err(AdapterError::Other(error));
         }
-        let by = by.map(|d| ObservedDecider { user_id: d.user_id.clone(), name: d.name.clone() });
-        self.observer
-            .record(|seq| FakeObservation::Decision { seq, request_id, decision, scope, by });
+        let by = by.map(|d| ObservedDecider {
+            user_id: d.user_id.clone(),
+            name: d.name.clone(),
+        });
+        self.observer.record(|seq| FakeObservation::Decision {
+            seq,
+            request_id,
+            decision,
+            scope,
+            by,
+        });
         Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        // Scripted output has no foreground task to cancel.
+        Ok(InterruptOutcome::Confirmed)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -619,7 +687,9 @@ impl AgentSession for FakeSession {
     }
 
     fn pty(&self) -> Option<Arc<dyn crate::types::PtyChannel>> {
-        self.pty.clone().map(|channel| channel as Arc<dyn crate::types::PtyChannel>)
+        self.pty
+            .clone()
+            .map(|channel| channel as Arc<dyn crate::types::PtyChannel>)
     }
 }
 
@@ -679,9 +749,12 @@ impl FakeAdapter {
         self.observations()
             .into_iter()
             .filter_map(|o| match o {
-                FakeObservation::Decision { request_id, decision, scope, .. } => {
-                    Some((request_id, decision, scope))
-                }
+                FakeObservation::Decision {
+                    request_id,
+                    decision,
+                    scope,
+                    ..
+                } => Some((request_id, decision, scope)),
                 _ => None,
             })
             .collect()
@@ -767,17 +840,19 @@ impl AgentAdapter for FakeAdapter {
         // `permission_request` is produced in that mode (§8.1); a fake claiming otherwise would put
         // an approval path in front of a client that the shipping daemon does not.
         match self.config.mode() {
-            SessionMode::Pty => {
-                AdapterCapabilities { interactive_approvals: false, mode: Some(SessionMode::Pty) }
-            }
+            SessionMode::Pty => AdapterCapabilities {
+                interactive_approvals: false,
+                mode: Some(SessionMode::Pty),
+            },
             // `Acp` **does** reach here now: `mode()` reads the vendor's own table, and Gemini's
             // only mode is `acp`. It shares the `sdk` arm's `interactive_approvals` because the
             // real ACP driver declares the same — the agent asks and a human answers — but the
             // *mode* must be reported as the mode this fake stands in for, or `resolve_for_mode`
             // finds nothing and the fake shadows a driver nobody can reach.
-            mode @ (SessionMode::Sdk | SessionMode::Acp) => {
-                AdapterCapabilities { interactive_approvals: true, mode: Some(mode) }
-            }
+            mode @ (SessionMode::Sdk | SessionMode::Acp) => AdapterCapabilities {
+                interactive_approvals: true,
+                mode: Some(mode),
+            },
         }
     }
 
@@ -794,12 +869,20 @@ impl AgentAdapter for FakeAdapter {
         }
         let cwd = opts.cwd.clone();
         let (cols, rows) = (opts.cols, opts.rows);
-        self.observer.record(|seq| FakeObservation::Start { seq, cwd, cols, rows });
+        self.observer.record(|seq| FakeObservation::Start {
+            seq,
+            cwd,
+            cols,
+            rows,
+        });
         let pty = self.config.pty.as_ref().map(|config| {
             let channel = Arc::new(FakePtyChannel {
                 // 80x24 for a caller that named no size — a terminal with no opinion — and never
                 // `0`, which would describe a screen one column wide.
-                size: Mutex::new((opts.cols.unwrap_or(80).max(1), opts.rows.unwrap_or(24).max(1))),
+                size: Mutex::new((
+                    opts.cols.unwrap_or(80).max(1),
+                    opts.rows.unwrap_or(24).max(1),
+                )),
                 pid: config.pid.unwrap_or(4242),
                 written: Mutex::new(Vec::new()),
                 listeners: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
@@ -842,7 +925,10 @@ mod tests {
     async fn the_scripted_events_arrive_in_order_and_the_stream_then_closes() {
         let adapter = FakeAdapter::new(FakeAdapterConfig {
             scripted: vec![
-                ScriptedEvent { kind: EventKind::AssistantText, data: json!({ "text": "pong" }) },
+                ScriptedEvent {
+                    kind: EventKind::AssistantText,
+                    data: json!({ "text": "pong" }),
+                },
                 ScriptedEvent {
                     kind: EventKind::PermissionRequest,
                     data: json!({ "requestId": "r-1", "tool": "Bash", "input": {} }),
@@ -850,7 +936,10 @@ mod tests {
             ],
             ..FakeAdapterConfig::default()
         });
-        let (_session, mut events) = adapter.start(SpawnOptions::new("/tmp")).await.expect("started");
+        let (_session, mut events) = adapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
         let first = events.recv().await.expect("first event");
         assert_eq!(first.kind, EventKind::AssistantText);
         assert_eq!(first.data, json!({ "text": "pong" }));
@@ -876,19 +965,30 @@ mod tests {
             keep_open: true,
             ..FakeAdapterConfig::default()
         });
-        let (session, mut events) = adapter.start(SpawnOptions::new("/tmp")).await.expect("started");
-        assert_eq!(events.recv().await.expect("scripted").kind, EventKind::PermissionRequest);
+        let (session, mut events) = adapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
+        assert_eq!(
+            events.recv().await.expect("scripted").kind,
+            EventKind::PermissionRequest
+        );
         // Nothing further is scripted, and yet the stream is *not* over: this is the difference
         // between an agent that is idle and one that has left.
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), events.recv()).await.is_err(),
+            tokio::time::timeout(std::time::Duration::from_millis(50), events.recv())
+                .await
+                .is_err(),
             "the stream ended while keepOpen was set"
         );
         session.stop().await.expect("stopped");
         let ended = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await
             .expect("stop did not end the stream");
-        assert!(ended.is_none(), "an unscripted event arrived after stop: {ended:?}");
+        assert!(
+            ended.is_none(),
+            "an unscripted event arrived after stop: {ended:?}"
+        );
     }
 
     #[tokio::test]
@@ -898,7 +998,10 @@ mod tests {
             keep_open: true,
             ..FakeAdapterConfig::default()
         });
-        let (session, _events) = adapter.start(SpawnOptions::new("/tmp")).await.expect("started");
+        let (session, _events) = adapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
         let err = session
             .respond_permission("r-1", true, ApprovalScope::Once, None)
             .await
@@ -927,16 +1030,25 @@ mod tests {
         );
         let adapter = FakeAdapter::new(FakeAdapterConfig::load(&config).expect("loaded"));
         // Loading created the file, so "no records yet" is readable rather than a missing path.
-        assert_eq!(FakeObservation::read(&observations).expect("readable"), vec![]);
+        assert_eq!(
+            FakeObservation::read(&observations).expect("readable"),
+            vec![]
+        );
 
-        let (session, _events) = adapter.start(SpawnOptions::new("/work")).await.expect("started");
+        let (session, _events) = adapter
+            .start(SpawnOptions::new("/work"))
+            .await
+            .expect("started");
         session.send("hello").await.expect("sent");
         session
             .respond_permission(
                 "r-1",
                 true,
                 ApprovalScope::Once,
-                Some(&ApprovalDecider { user_id: "u1".into(), name: "Ada".into() }),
+                Some(&ApprovalDecider {
+                    user_id: "u1".into(),
+                    name: "Ada".into(),
+                }),
             )
             .await
             .expect("decided");
@@ -947,23 +1059,40 @@ mod tests {
         assert_eq!(
             records,
             vec![
-                FakeObservation::Start { seq: 1, cwd: "/work".into(), cols: None, rows: None },
-                FakeObservation::Sent { seq: 2, text: "hello".into() },
+                FakeObservation::Start {
+                    seq: 1,
+                    cwd: "/work".into(),
+                    cols: None,
+                    rows: None
+                },
+                FakeObservation::Sent {
+                    seq: 2,
+                    text: "hello".into()
+                },
                 FakeObservation::Decision {
                     seq: 3,
                     request_id: "r-1".into(),
                     decision: "allow".into(),
                     scope: "once".into(),
-                    by: Some(ObservedDecider { user_id: "u1".into(), name: "Ada".into() }),
+                    by: Some(ObservedDecider {
+                        user_id: "u1".into(),
+                        name: "Ada".into()
+                    }),
                 },
-                FakeObservation::Sent { seq: 4, text: "again".into() },
+                FakeObservation::Sent {
+                    seq: 4,
+                    text: "again".into()
+                },
                 FakeObservation::Stop { seq: 5 },
             ]
         );
         // The file and the in-process view are the same list, which is what lets a Rust test and a
         // TypeScript one assert the same thing.
         assert_eq!(adapter.observations(), records);
-        assert_eq!(adapter.sent(), vec!["hello".to_string(), "again".to_string()]);
+        assert_eq!(
+            adapter.sent(),
+            vec!["hello".to_string(), "again".to_string()]
+        );
     }
 
     #[test]
@@ -973,15 +1102,23 @@ mod tests {
         // must not take the complete ones down with it.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("obs.jsonl");
-        let complete = serde_json::to_string(&FakeObservation::Sent { seq: 1, text: "hi".into() }).unwrap();
+        let complete = serde_json::to_string(&FakeObservation::Sent {
+            seq: 1,
+            text: "hi".into(),
+        })
+        .unwrap();
         // A partial line cut mid-way through a multi-byte character, which is what makes reading
         // this file as a `String` a coin flip.
-        let mut bytes = format!("{complete}\n{{\"type\":\"sent\",\"seq\":2,\"text\":\"caf").into_bytes();
+        let mut bytes =
+            format!("{complete}\n{{\"type\":\"sent\",\"seq\":2,\"text\":\"caf").into_bytes();
         bytes.extend_from_slice(&"é".as_bytes()[..1]);
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(
             FakeObservation::read(&path).expect("a partial trailing record must not fail the read"),
-            vec![FakeObservation::Sent { seq: 1, text: "hi".into() }]
+            vec![FakeObservation::Sent {
+                seq: 1,
+                text: "hi".into()
+            }]
         );
         // A file with no complete record yet is empty, not an error.
         std::fs::write(&path, b"{\"type\":\"sen").unwrap();
@@ -996,7 +1133,8 @@ mod tests {
         let victim = dir.path().join("main.rs");
         std::fs::write(&victim, "fn main() {}\n").unwrap();
         let config = write_config(dir.path(), json!({ "observations": victim }));
-        let err = FakeAdapterConfig::load(&config).expect_err("an existing foreign file must be refused");
+        let err =
+            FakeAdapterConfig::load(&config).expect_err("an existing foreign file must be refused");
         assert!(err.contains("refusing to empty"), "{err}");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "fn main() {}\n");
 
@@ -1005,7 +1143,10 @@ mod tests {
         let ours = dir.path().join("obs.jsonl");
         std::fs::write(
             &ours,
-            format!("{}\n", serde_json::to_string(&FakeObservation::Stop { seq: 9 }).unwrap()),
+            format!(
+                "{}\n",
+                serde_json::to_string(&FakeObservation::Stop { seq: 9 }).unwrap()
+            ),
         )
         .unwrap();
         let config = write_config(dir.path(), json!({ "observations": ours }));
@@ -1042,8 +1183,10 @@ mod tests {
         let claude = FakeAdapter::new(FakeAdapterConfig::default());
         assert_eq!(claude.id(), "claude");
         assert_eq!(claude.vendor(), Vendor::Claude);
-        let codex =
-            FakeAdapter::new(FakeAdapterConfig { vendor: Some(Vendor::Codex), ..Default::default() });
+        let codex = FakeAdapter::new(FakeAdapterConfig {
+            vendor: Some(Vendor::Codex),
+            ..Default::default()
+        });
         assert_eq!(codex.id(), "codex-app-server");
         assert_eq!(codex.vendor(), Vendor::Codex);
         // `sdk` on both, because neither asked for a terminal: see `capabilities`.
@@ -1057,7 +1200,10 @@ mod tests {
     #[tokio::test]
     async fn a_pty_fake_takes_the_pty_id_claims_the_mode_and_has_a_channel_behind_it() {
         let adapter = FakeAdapter::new(FakeAdapterConfig {
-            pty: Some(FakePtyConfig { output: "claude> ready\r\n".into(), pid: Some(4242) }),
+            pty: Some(FakePtyConfig {
+                output: "claude> ready\r\n".into(),
+                pid: Some(4242),
+            }),
             keep_open: true,
             ..Default::default()
         });
@@ -1066,7 +1212,11 @@ mod tests {
         // The real `ClaudePtyAdapter`'s declaration, not a convenient one: the TUI owns its prompt.
         assert!(!adapter.capabilities().interactive_approvals);
 
-        let opts = SpawnOptions { cols: Some(120), rows: Some(40), ..SpawnOptions::new("/work") };
+        let opts = SpawnOptions {
+            cols: Some(120),
+            rows: Some(40),
+            ..SpawnOptions::new("/work")
+        };
         let (session, _events) = adapter.start(opts).await.expect("started");
         let channel = session.pty().expect("a pty binding must have a channel");
         assert_eq!((channel.cols(), channel.rows()), (120, 40));
@@ -1100,11 +1250,17 @@ mod tests {
         use crate::types::PtyChannel as _;
 
         let adapter = FakeAdapter::new(FakeAdapterConfig {
-            pty: Some(FakePtyConfig { output: "first".into(), pid: None }),
+            pty: Some(FakePtyConfig {
+                output: "first".into(),
+                pid: None,
+            }),
             keep_open: true,
             ..Default::default()
         });
-        let (session, _events) = adapter.start(SpawnOptions::new("/work")).await.expect("started");
+        let (session, _events) = adapter
+            .start(SpawnOptions::new("/work"))
+            .await
+            .expect("started");
         let channel = session.pty().expect("a channel");
 
         // Subscribed *after* `start` returned, which is when the daemon does it — and the bytes
@@ -1117,9 +1273,15 @@ mod tests {
         // this one call site would survive the wrong spelling — the first `emit` anyone adds below
         // it would not, and would fail as a silently empty `heard` rather than as a compile error.
         let _subscription = channel.on_data(Box::new(move |chunk: &[u8]| {
-            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(chunk).into_owned());
         }));
-        assert_eq!(&*heard.lock().unwrap(), &["first".to_string()], "the first bytes were dropped");
+        assert_eq!(
+            &*heard.lock().unwrap(),
+            &["first".to_string()],
+            "the first bytes were dropped"
+        );
 
         // A second channel, so `emit` is reachable: the trait has no way to make a terminal speak,
         // which is the point of it. The rules under test are the channel's, not the adapter's.
@@ -1134,7 +1296,9 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&seen);
         let live = direct.on_data(Box::new(move |chunk: &[u8]| {
-            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(chunk).into_owned());
         }));
         direct.emit(b"while listening");
         drop(live);
@@ -1147,11 +1311,16 @@ mod tests {
         // ...and the bytes nobody heard are held rather than lost, which is the same rule as above.
         let sink = Arc::clone(&seen);
         let _next = direct.on_data(Box::new(move |chunk: &[u8]| {
-            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(chunk).into_owned());
         }));
         assert_eq!(
             &*seen.lock().unwrap(),
-            &["while listening".to_string(), "after unsubscribing".to_string()]
+            &[
+                "while listening".to_string(),
+                "after unsubscribing".to_string()
+            ]
         );
 
         // The unused-field warning `written` would otherwise carry: writing is what a client does.
@@ -1175,13 +1344,19 @@ mod tests {
     #[tokio::test]
     async fn session_scoped_approvals_are_claimed_only_when_the_config_says_so() {
         let quiet = FakeAdapter::new(FakeAdapterConfig::default());
-        let (session, _events) = quiet.start(SpawnOptions::new("/tmp")).await.expect("started");
+        let (session, _events) = quiet
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
         assert!(!session.session_scoped_approvals());
         let claiming = FakeAdapter::new(FakeAdapterConfig {
             session_scoped_approvals: true,
             ..Default::default()
         });
-        let (session, _events) = claiming.start(SpawnOptions::new("/tmp")).await.expect("started");
+        let (session, _events) = claiming
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
         assert!(session.session_scoped_approvals());
     }
 }

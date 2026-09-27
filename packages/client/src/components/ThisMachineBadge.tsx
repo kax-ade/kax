@@ -45,7 +45,7 @@ export function useThisMachineId(): string | undefined {
  * true. Only the fill and the ink are left to the caller, because those are what the badges differ
  * in; everything a reader would notice as a size is here.
  */
-export const ROW_BADGE_CLASS = "shrink-0 rounded px-1 text-[9px] uppercase leading-[1.35] tracking-wide";
+export const ROW_BADGE_CLASS = "shrink-0 rounded px-1 text-2xs uppercase leading-[1.35] tracking-wide";
 
 /**
  * A small mark saying "this one is the machine you are on".
@@ -54,7 +54,7 @@ export const ROW_BADGE_CLASS = "shrink-0 rounded px-1 text-[9px] uppercase leadi
  * meaning, and a second dot would be two swatches to learn; this row also appears in lists where a
  * reader is choosing *where to run something*, which is the moment the distinction matters most.
  *
- * Sized to sit inside a row without changing its height -- `text-[9px]`, no vertical padding, the
+ * Sized to sit inside a row without changing its height -- `text-2xs`, no vertical padding, the
  * same `bg-accent` wash the surrounding fills use. The instruction was explicit that it be small
  * everywhere, so the size lives in {@link ROW_BADGE_CLASS} rather than being passed in and drifting
  * per call site.

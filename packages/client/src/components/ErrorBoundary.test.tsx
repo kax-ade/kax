@@ -184,3 +184,26 @@ describe("installGlobalErrorReporting", () => {
     expect(target.count("unhandledrejection")).toBe(0);
   });
 });
+
+describe("ErrorBoundary diagnostics (#750)", () => {
+  it("offers the bundle beside the error, with the error in it and its secrets masked", async () => {
+    const { fireEvent, render, screen } = await import("@testing-library/react");
+    const { vi } = await import("vitest");
+    const { ErrorBoundary } = await import("./ErrorBoundary.js");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const token = "fixture_token_0123456789abcdefABCDEF0123456789";
+    function Boom(): never {
+      throw new Error(`relay refused token=${token} reading /Users/alice/project`);
+    }
+    render(<ErrorBoundary label="this panel"><Boom /></ErrorBoundary>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+    const text = screen.getByLabelText<HTMLTextAreaElement>("diagnostics bundle").value;
+    expect(text).toContain("error in this panel:");
+    expect(text).toContain("relay refused");
+    expect(text).not.toContain(token);
+    expect(text).not.toContain("alice");
+    expect(text).toContain("cadre daemon logs");
+    quiet.mockRestore();
+  });
+});

@@ -299,6 +299,8 @@
   footer a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--rule); }
   footer a:hover { border-bottom-color: var(--signal); color: var(--signal); }
 
+  .legal { max-width: 62ch; margin: 0; }
+
   .colophon {
     display: flex;
     flex-wrap: wrap;
@@ -343,13 +345,28 @@
         <strong>Not signed by Apple or Microsoft.</strong> This is a Preview build: Windows
         SmartScreen will warn, and macOS needs the app opened once from the right-click menu.
         Verify what you are running against
-        <a href="https://github.com/AlayaCapybara/gear-cadre-releases/releases" rel="noopener">the
+        <a href="https://github.com/AlayaGear/gear-cadre-releases/releases" rel="noopener">the
         published releases</a> before clicking through either.
+      </p>
+      <!-- The hosted relay's alpha privacy notice and beta terms (#753), served by the relay itself.
+           The origin must be CADRE_OFFICIAL_RELAY_URL in packages/client/distribution.env;
+           release-artifacts.test.ts fails when the two disagree. -->
+      <p class="legal">
+        Signing up on the hosted relay is covered by its
+        <a href="https://cadre.tc-imba.com/privacy" rel="noopener">privacy notice</a> and
+        <a href="https://cadre.tc-imba.com/terms" rel="noopener">beta terms</a> (alpha texts, not yet
+        reviewed by a lawyer).
+      </p>
+      <!-- DESIGN.md Appendix B, verbatim; the README and the app's About box carry the same text. -->
+      <p class="legal" id="trademark">
+        Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI.
+        CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by
+        Anthropic or OpenAI.
       </p>
       <div class="colophon">
         <span id="c-arch">Every version is kept</span>
-        <a href="https://github.com/AlayaCapybara/gear-cadre-releases/releases" rel="noopener">All releases</a>
-        <a href="https://github.com/AlayaCapybara/gear-cadre-releases/releases/download/latest/latest.json" rel="noopener">Update feed</a>
+        <a href="https://github.com/AlayaGear/gear-cadre-releases/releases" rel="noopener">All releases</a>
+        <a href="https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json" rel="noopener">Update feed</a>
       </div>
     </footer>
   </main>
@@ -419,7 +436,7 @@
       // link rather than an apology.
       document.getElementById("state").innerHTML =
         'Could not read the release index. ' +
-        '<a href="https://github.com/AlayaCapybara/gear-cadre-releases/releases/tag/latest" ' +
+        '<a href="https://github.com/AlayaGear/gear-cadre-releases/releases/tag/latest" ' +
         'rel="noopener" style="color:var(--signal)">Download from GitHub instead →</a>';
     });
 </script>

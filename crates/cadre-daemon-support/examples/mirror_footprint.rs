@@ -96,6 +96,8 @@ impl MirrorLocator for FirstLineLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         })
     }
 }
@@ -115,7 +117,9 @@ fn corpus(root: &Path) -> (usize, u64) {
             return;
         };
         for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 walk(&entry.path(), files, bytes);
             } else if entry.path().extension().is_some_and(|ext| ext == "jsonl") {
@@ -177,7 +181,10 @@ async fn main() {
             (rss_bytes().saturating_sub(baseline)) as f64 / 1e6,
         );
     }
-    println!("baseline RSS before the first scan: {:.1} MB", baseline as f64 / 1e6);
+    println!(
+        "baseline RSS before the first scan: {:.1} MB",
+        baseline as f64 / 1e6
+    );
 }
 
 #[cfg(windows)]

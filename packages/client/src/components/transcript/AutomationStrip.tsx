@@ -3,6 +3,7 @@ import { CircleCheckBig, Pause, Play, Repeat, Square } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { automationOf, cadenceKey, isControllable, isTerminal, type LoopRow } from "./automation.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * Standing automation, one line per concern, directly above the composer.
@@ -91,15 +92,17 @@ function LoopLine({
     <div
       role="note"
       aria-label={t("session.automation.loopAria")}
-      className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1"
+      // Wraps: cadence, attribution and controls all refuse to shrink, so on a narrow pane a single
+      // row pushed the controls out of the strip.
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-border px-2 py-1"
     >
       <Icon aria-hidden className={`size-3.5 shrink-0 ${paused ? "text-muted-foreground" : ""}`} />
       <span className="shrink-0 font-medium">{t("session.automation.loop")}</span>
       <span className="shrink-0 text-muted-foreground">{facts}</span>
       {/* Model or user text. Rendered as text, and truncated by the derivation, never as markup. */}
-      <span className="truncate text-muted-foreground">— {row.prompt}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">— {row.prompt}</span>
       {row.setBy === undefined ? null : (
-        <span className="shrink-0 text-muted-foreground">
+        <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
           {t("session.automation.setBy", { who: row.setBy })}
         </span>
       )}
@@ -109,7 +112,7 @@ function LoopLine({
             type="button"
             onClick={paused ? onResume : onPause}
             aria-label={paused ? t("session.automation.resume") : t("session.automation.pause")}
-            className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+            className={`flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
           >
             {paused ? (
               <Play aria-hidden className="size-3.5" />
@@ -121,7 +124,7 @@ function LoopLine({
             type="button"
             onClick={onStop}
             aria-label={t("session.automation.stop")}
-            className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+            className={`flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
           >
             <Square aria-hidden className="size-3.5" />
           </button>

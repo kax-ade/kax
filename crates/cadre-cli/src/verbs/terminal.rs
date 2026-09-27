@@ -256,7 +256,10 @@ mod platform {
     pub fn enter_raw_mode() -> Option<SavedMode> {
         let input = handle(STD_INPUT_HANDLE)?;
         let output = handle(STD_OUTPUT_HANDLE)?;
-        let saved = SavedMode { input: mode(input)?, output: mode(output)? };
+        let saved = SavedMode {
+            input: mode(input)?,
+            output: mode(output)?,
+        };
         set_mode(
             input,
             (saved.input & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
@@ -373,7 +376,10 @@ mod tests {
     #[test]
     fn a_terminal_that_has_not_been_read_from_yet_has_not_started_its_reader() {
         let bytes = ProcessBytes::default();
-        assert!(bytes.rx.is_none(), "no console read may be in flight before `set_raw(true)`");
+        assert!(
+            bytes.rx.is_none(),
+            "no console read may be in flight before `set_raw(true)`"
+        );
     }
 
     /// Leaving raw mode without having entered it must be a no-op rather than restoring a mode
@@ -394,7 +400,9 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// Windows-only as a module, not only its one test: on every other target the module is empty and
+// its `use super::*` is an unused import, which `-D warnings` fails.
+#[cfg(all(test, windows))]
 mod restore_tests {
     use super::*;
 
@@ -416,7 +424,10 @@ mod restore_tests {
     fn a_panic_still_restores_the_console() {
         let sink = ProcessSink::default();
         // Stand in for a real `enter_raw_mode`, which needs a console this test does not have.
-        *sink.saved.lock().expect("saved") = Some(SavedMode { input: 0, output: 0 });
+        *sink.saved.lock().expect("saved") = Some(SavedMode {
+            input: 0,
+            output: 0,
+        });
         // The handle the assertion reads *after* the sink is gone. An earlier version of this test
         // kept an `Arc<ProcessSink>` clone instead and passed a second one into the closure, so the
         // outer clone held the last strong reference, `Drop` never ran, and the test failed for a
@@ -428,7 +439,10 @@ mod restore_tests {
             panic!("the wrapper fell over mid-session");
         }));
 
-        assert!(unwound.is_err(), "the panic must have unwound for this test to mean anything");
+        assert!(
+            unwound.is_err(),
+            "the panic must have unwound for this test to mean anything"
+        );
         assert!(
             observed.lock().expect("saved").is_none(),
             "the console was left raw after a panic — the Drop guard is missing or not running"

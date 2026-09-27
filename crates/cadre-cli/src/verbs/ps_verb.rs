@@ -23,8 +23,8 @@ use cadre_forwarder::relay_transport::{
     RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
 use cadre_forwarder::rest::RelayRest;
-use cadre_transport::SessionTransport;
 use cadre_protocol::generated::{ClientHello, DaemonEvent};
+use cadre_transport::SessionTransport;
 
 use super::ps::{format_ps_json, format_ps_roster, PsSessions};
 use super::relay_rest::fetch_machines;
@@ -110,21 +110,25 @@ async fn ps(
         secret_key: user.secret_key.clone(),
     };
 
-    // The factory the pool cannot default (see `multi_machine`'s module docs). Unpinned, and that
-    // is a stated limit rather than an oversight: a pin needs the machine's key learned out of
-    // band, which `ps` — a read across every machine at once — has no channel to obtain. The keys
-    // it does use are the ones the relay serves, exactly as the TypeScript's.
+    // The factory the pool cannot default (see `multi_machine`'s module docs). Pinned on first use
+    // (issue #876): `ps` has no out-of-band channel for a machine's key, so the first key whose
+    // grant opens is the one expected from then on, shared with `attach` and `spawn` through the
+    // same `known_machines.json`.
     let factory_relay = relay_url.clone();
     let factory_identity = identity.clone();
     let factory_http = http.clone();
+    let factory_pins = super::machine_key_pins(&relay_url);
     let pool = MultiMachineTransport::new(MultiMachineTransportOptions {
         client_factory: Arc::new(move |machine_id: &str| {
-            RelayTransportClient::new(RelayTransportClientOptions::new(
-                factory_relay.clone(),
-                machine_id,
-                factory_identity.clone(),
-                factory_http.clone(),
-            )) as Arc<dyn SessionTransport>
+            RelayTransportClient::new(RelayTransportClientOptions {
+                machine_key_pins: Some(Arc::clone(&factory_pins)),
+                ..RelayTransportClientOptions::new(
+                    factory_relay.clone(),
+                    machine_id,
+                    factory_identity.clone(),
+                    factory_http.clone(),
+                )
+            }) as Arc<dyn SessionTransport>
         }),
         client_hello: Some(ClientHello {
             r#type: ClientHello::TYPE.to_string(),

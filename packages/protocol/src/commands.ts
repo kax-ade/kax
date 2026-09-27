@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -180,6 +180,32 @@ export const SessionInterrupt = z.object({
   userId: UserId,
 });
 export type SessionInterruptMsg = z.infer<typeof SessionInterrupt>;
+
+/**
+ * Ask the vendor for this session's MCP roster again.
+ *
+ * A **re-query, not a reconnect**, and the distinction is the whole reason this message is small.
+ * It reports where the servers stand right now; a server that failed to start is still failed
+ * afterwards, only freshly so. What relaunches a failed server is a restart, which is
+ * {@link RebindTarget.restart} and is priced accordingly — this one costs a request.
+ *
+ * **Session-wide, with no server name on it.** Both vendors that report a roster report all of it
+ * at once (codex's `mcpServerStatus/list`; claude's `init` frame), so a name here would be a
+ * parameter the daemon could only ignore — and a field that is ignored is a promise the wire does
+ * not keep. A UI that puts the control on one row is welcome to; it is asking about the list.
+ *
+ * `userId` for the reason {@link SessionInterrupt} carries one: acting on someone else's session is
+ * a write, so it is role-checked, and over the relay the stamped identity wins.
+ *
+ * Refused, never silently ignored, on a vendor that cannot be asked twice — see
+ * `vendorCanRequeryMcp`, which lets a client know that before the click rather than after it.
+ */
+export const SessionMcpRefresh = z.object({
+  type: z.literal("session.mcp.refresh"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionMcpRefreshMsg = z.infer<typeof SessionMcpRefresh>;
 
 export const SessionInput = z.object({
   type: z.literal("session.input"),
@@ -359,9 +385,11 @@ export const ClientHello = z.object({
   userId: UserId,
   name: DisplayName,
   /**
-   * Loopback capability token. Optional: a daemon started without one accepts any local client,
-   * which is the pre-existing behaviour, and older clients keep connecting to a daemon that does
-   * require one only if they were told the token out of band. See the bundled-daemon design §12.3.
+   * Loopback capability token, from `daemon.lock`. Optional in the schema because relay-mode
+   * clients never carry one (the relay stamps their identity) - but a local daemon **requires** it
+   * by default (#746), and refuses every command but `daemon.info` from a connection that has not
+   * presented it. Only a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts a hello without it.
+   * See DESIGN.md §10.
    */
   token: z.string().min(1).optional(),
   /**
@@ -543,6 +571,14 @@ export const ProjectAddCmd = z.object({
   machineId: MachineId,
   path: z.string().min(1),
   requestId: RequestId.optional(),
+  /**
+   * File the folder under this project (the local workspace's "add folder to project", #914).
+   *
+   * A folder already registered is **moved**: it leaves whichever project held it, and a project
+   * left with no folder of its own disappears with it. Absent leaves an existing folder's filing as it
+   * is, so the idempotent re-add a spawn performs never un-files anything.
+   */
+  parentProjectId: ProjectId.optional(),
 });
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
@@ -675,8 +711,42 @@ export const MachineModelsWriteCmd = z.object({
   /** Which machine to configure. See {@link MachineModelsReadCmd}. */
   machineId: MachineId,
   vendor: Vendor,
-  /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
+  /**
+   * The complete set of user-added ids for `vendor`. An empty array removes them all.
+   *
+   * **Still required, and still the same list {@link MachineModelsWriteCmd.models} carries.** A
+   * client sends both; see that field for why.
+   */
   ids: z.array(z.string().min(1)),
+  /**
+   * The same list, **with a name per entry** — and the field that lets a custom row look like every
+   * other one.
+   *
+   * A harvested model arrives with a `label` a picker shows ({@link MachineModel.label}), and a
+   * hand-added id had none: the daemon filled `label` with the id, so `claude-fable-5-1` rendered as
+   * a bare slug beside "Sonnet 5". This is the name, stored beside the id in `config.json` and read
+   * back as that same `label`, so one code path renders both.
+   *
+   * # Why a second field rather than widening `ids`
+   *
+   * Because `ids` is on a wire the Go relay and the Rust daemon decode field by field from an emitted
+   * JSON Schema. Turning its items into a `string | object` union would make every consumer of the
+   * artifact parse a `oneOf` — for a field whose old form still has to work — and {@link ModelSource}
+   * has already refused exactly that shape of change once (#406). Two fields degrade in both
+   * directions instead, which is the property that matters:
+   *
+   * - a **newer client** against an **older daemon** sends both; the daemon ignores this one and
+   *   stores the ids, which is precisely what it did before the field existed;
+   * - an **older client** against a **newer daemon** sends `ids` alone, and the daemon stores them
+   *   unnamed. No name is invented for them.
+   *
+   * When it is present it is **authoritative**, and a daemon that reads it ignores `ids` — sending
+   * disagreeing lists is a client bug, and picking the richer one is the reading that loses nothing.
+   *
+   * A `name` is optional per entry, because an id is a perfectly good thing to call a model and
+   * forcing a name would make the add form refuse a paste.
+   */
+  models: z.array(CustomModelInput).optional(),
   /**
    * The `modelVersions` entry for `vendor` that came with the list this replace was computed from.
    *
@@ -834,6 +904,32 @@ export const MachineProvidersWriteCmd = z.object({
 export type MachineProvidersWriteCmdMsg = z.infer<typeof MachineProvidersWriteCmd>;
 
 /**
+ * **Choose how one vendor's program is found on a machine** — the Providers page's first section.
+ *
+ * Its own command rather than fields on {@link MachineProvidersWriteCmd}: that one is a whole-list
+ * replace of credentials under a compare-and-swap, and a path is neither — tying the two together
+ * would let a stale profile list refuse an executable fix, or the reverse.
+ *
+ * Answered with an ordinary `machine.providers.result`, re-resolved after the write, so the reply
+ * already says whether what was chosen can be launched. Owner only, like every provider write.
+ */
+export const MachineProviderExecutableWriteCmd = z.object({
+  type: z.literal("machine.providers.executable.write"),
+  machineId: MachineId,
+  vendor: Vendor,
+  method: ProviderExecutableMethod,
+  /**
+   * The absolute path `path` launches. Kept when another method is chosen, so switching away and
+   * back restores it; absent keeps the stored one, and an empty string clears it.
+   */
+  path: z.string().optional(),
+  /** {@link ProviderExecutable.configVersion}, with {@link MachineNameWriteCmd.expectedVersion}'s semantics. */
+  expectedVersion: z.string().min(1).optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineProviderExecutableWriteCmdMsg = z.infer<typeof MachineProviderExecutableWriteCmd>;
+
+/**
  * **Ask one profile's endpoint which model ids it serves** — the `GET {baseUrl}/v1/models` behind
  * the Providers page's "Ask the endpoint" button.
  *
@@ -878,6 +974,48 @@ export const MachineProviderModelsDiscoverCmd = z.object({
 });
 export type MachineProviderModelsDiscoverCmdMsg = z.infer<typeof MachineProviderModelsDiscoverCmd>;
 
+/**
+ * **Spend one trivial turn to find out whether a vendor actually works on this machine.**
+ *
+ * The answer is a {@link ProviderProbe} on the vendor's {@link MachineProvider}, so it arrives
+ * through the `machine.providers.read` a client already makes and caches — one source for the open
+ * box, the new-chat provider picker and the Providers page, and one press of Test updates every open
+ * window.
+ *
+ * # Why a command and not something the daemon does at boot
+ *
+ * Because a turn costs money and a headless `cadre up` on a build box has nobody to spend it for. A
+ * client asks; a cached verdict answers free, so the three surfaces above all asking on mount costs
+ * at most one probe per vendor.
+ *
+ * # What it may not do
+ *
+ * It is not a session and must not look like one. It takes no session id, emits no `session.*`
+ * event, appears in no chat list and writes no archive; its permissions are denied outright (`hi`
+ * needs no tool, so a tool call is a failed assumption rather than something to allow) and its cwd
+ * is a scratch directory rather than one of the machine's registered folders.
+ *
+ * **Owner only**, for the reason {@link MachineProviderModelsDiscoverCmd} is: sending it spends the
+ * machine owner's credential against a third-party host.
+ */
+export const MachineProvidersProbeCmd = z.object({
+  type: z.literal("machine.providers.probe"),
+  /** Which machine to probe *on*. The turn leaves that machine, never this client. */
+  machineId: MachineId,
+  /**
+   * Which vendors to check. Absent means every vendor the machine says it can launch — which is
+   * what the three auto-asking surfaces send, because "check what is here" is the question they have.
+   */
+  vendors: z.array(Vendor).optional(),
+  /**
+   * Ignore a cached verdict and spend a turn regardless. What **Test** sends, and the only thing
+   * that does: an automatic ask must be answerable for free or a page render would bill somebody.
+   */
+  force: z.boolean().optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineProvidersProbeCmdMsg = z.infer<typeof MachineProvidersProbeCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
@@ -897,10 +1035,17 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Providers page answers nothing, and the client's timeout is what says so.
   MachineProvidersReadCmd,
   MachineProvidersWriteCmd,
+  // Additive: an older daemon answers nothing and the client's timeout says so, as for the pair above.
+  MachineProviderExecutableWriteCmd,
   // Additive again, and here the older daemon's silence is *safe* rather than merely legible: a
   // daemon that cannot discover simply never asks an endpoint anything, and the client's timeout
   // says so.
   MachineProviderModelsDiscoverCmd,
+  // Additive, and the client's fallback is a *decision* rather than a timeout: a daemon that
+  // predates this reports no `probe` on any provider at all, which the picker reads as "no verdict
+  // is coming" and leaves every vendor selectable. Reading that silence as a failure would disable
+  // every vendor on every older daemon, with no control anywhere able to fix it.
+  MachineProvidersProbeCmd,
   SessionSpawn,
   SessionSetModel,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
@@ -911,6 +1056,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // `state_update` back learns the turn was not stopped here.
   SessionInterrupt,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
+  // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
+  // because the roster it could not refresh is the one it was already showing.
+  SessionMcpRefresh,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.

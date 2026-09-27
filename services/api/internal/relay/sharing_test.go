@@ -275,13 +275,9 @@ func TestTheSharingSwitchIsReportedToItsOwnerAlone(t *testing.T) {
 
 // ---- POST /machines/{id}/key-grants -----------------------------------------------------------
 
-// The key-grant deposit obeys the switch, which it had to be told about by hand.
-//
-// Every other route on this plane resolves a **machine** scope and is gated by the lattice. This one
-// asks about the machine's *workspace* instead -- its authorization is `CanWrite` there plus
-// "grantee or manager" -- so the lattice never sees the machine id. Without the explicit check, a
-// workspace member could keep depositing scope keys on a host whose owner had switched sharing off,
-// which is the one write this plane has.
+// The key-grant deposit obeys the switch. Since issue #876 it resolves a **machine** scope, so the
+// lattice's machine layer applies the switch as it does on every other route here, and a grant is
+// only ever the caller's own. This was the one route that had to be told about the switch by hand.
 func TestAKeyGrantIsRefusedOnAnUnsharedMachine(t *testing.T) {
 	harness := newMachineHarness(t)
 	if answer := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/sharing", testOwner,

@@ -62,9 +62,20 @@ on:
       - 'deploy/**'
       - 'services/api/**'
       - 'packages/web/**'
+      # The web image builds `@cadre/crypto` too (deploy/web.Dockerfile), since the register page
+      # imports its ALTCHA solver. Missing from this list, a crypto-only change could break the
+      # image on `main` without this workflow ever running on its pull request.
+      - 'packages/crypto/**'
+      # The web image renders the privacy notice and beta terms from docs/legal and reads the
+      # official relay from distribution.env (deploy/web.Dockerfile), so both are inputs to it.
+      - 'docs/legal/**'
+      - 'packages/client/distribution.env'
       - 'package.json'
       - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'
+      # `packages/crypto/tsconfig.json` extends it and tsup compiles that package in this image,
+      # so it is an input like the lockfile is.
+      - 'tsconfig.base.json'
       # There is no `.dockerignore` today, so this matches nothing - which is the point. Docker
       # reads `<context>/.dockerignore` implicitly, so the day someone adds one it becomes an
       # input to these builds that no COPY line mentions, and a filter written without it would
@@ -190,7 +201,14 @@ jobs:
       WEB_BASE_URL: http://127.0.0.1:8788
 
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The DSNs the boot steps hand to `cadre-api` and `cadre-relay`, built from the host ports
       # the runner published for the two services above. `--network host` means the containers
@@ -216,7 +234,7 @@ jobs:
 
       # buildx rather than the stock builder, for the cache alone: `type=gha` needs the
       # docker-container driver.
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # `load: true`, `push: false`: the images are wanted in the local daemon for the boot checks
       # and nowhere else, so this job needs no registry credentials and cannot publish anything.
@@ -229,7 +247,7 @@ jobs:
       # `context: .` because the Dockerfiles COPY from the repo root - which is also what compose
       # passes them (`context: ..`).
       - name: Build cadre-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/cadre-api.Dockerfile
@@ -240,7 +258,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=cadre-api
 
       - name: Build cadre-relay
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/cadre-relay.Dockerfile
@@ -262,7 +280,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=cadre-registry
 
       - name: Build web
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/web.Dockerfile

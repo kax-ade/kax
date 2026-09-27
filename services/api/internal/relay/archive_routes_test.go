@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // The nine routes, driven over real HTTP against an in-memory store.
@@ -225,10 +225,7 @@ func wrapKey(archiveID string, recipient ArchiveKeyWrapRecipient, keyID int) str
 func (m *memoryArchives) UpsertArchiveKeyWrap(_ context.Context, input UpsertKeyWrapInput) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.wraps[wrapKey(input.ArchiveID, input.Recipient, input.KeyID)] = ArchiveKeyWrap{
-		ArchiveID: input.ArchiveID, KeyID: input.KeyID, Recipient: input.Recipient,
-		Boxed: input.Boxed, Nonce: input.Nonce, SenderPublicKey: input.SenderPublicKey,
-	}
+	m.wraps[wrapKey(input.ArchiveID, input.Recipient, input.KeyID)] = ArchiveKeyWrap(input)
 	return nil
 }
 

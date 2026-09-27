@@ -4,6 +4,7 @@
 //! integration tests live in `tests/`, which compiles against the crate as an external consumer, and
 //! a double that only exists under `cfg(test)` is invisible there.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -60,7 +61,10 @@ impl EventQueue {
     #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { tx: Arc::new(Mutex::new(Some(tx))), rx: Arc::new(Mutex::new(Some(rx))) }
+        Self {
+            tx: Arc::new(Mutex::new(Some(tx))),
+            rx: Arc::new(Mutex::new(Some(rx))),
+        }
     }
 
     pub fn push(&self, event: NormalizedEvent) {
@@ -122,7 +126,15 @@ struct FakeState {
     /// gate and must reach no agent at all, so a test that switched them and found an entry here
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
+    /// How many times this session was asked for its MCP roster again.
+    mcp_refreshes: usize,
+    /// Set after the session is running, which is the only shape this failure has in life: a
+    /// `mcpServerStatus/list` that times out on a session that started perfectly well.
+    refresh_mcp_error: Option<String>,
     interrupts: usize,
+    interrupt_error: Option<String>,
+    interrupt_already_idle: bool,
+    interrupt_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -134,6 +146,9 @@ pub struct FakeSession {
     /// what issue #187's user could not see.
     send_error: Option<String>,
     can_set_model: bool,
+    /// Whether this session can be asked for its MCP roster again — `false` leaves the trait's own
+    /// refusal in place, which is the claude case.
+    can_refresh_mcp: bool,
     /// The agent's own slash commands, and how many times it has advertised them.
     ///
     /// Shared with the handle a test keeps, so a case can advertise *after* the session is running
@@ -169,7 +184,10 @@ impl StallGate {
     #[must_use]
     pub fn new() -> Arc<Self> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        Arc::new(Self { inner: Mutex::new(Some(tx)), slot: Mutex::new(Some(rx)) })
+        Arc::new(Self {
+            inner: Mutex::new(Some(tx)),
+            slot: Mutex::new(Some(rx)),
+        })
     }
 
     /// Fail the decision that is waiting.
@@ -203,9 +221,36 @@ impl FakeSession {
         self.state.lock().unwrap().models.clone()
     }
 
+    pub fn fail_interrupt(&self, message: &str) {
+        self.state.lock().unwrap().interrupt_error = Some(message.to_string());
+    }
+
+    pub fn already_idle_on_interrupt(&self) {
+        self.state.lock().unwrap().interrupt_already_idle = true;
+    }
+
+    pub fn hold_interrupt(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().interrupt_gate = Some(gate);
+    }
+
     #[must_use]
     pub fn interrupts(&self) -> usize {
         self.state.lock().unwrap().interrupts
+    }
+
+    /// How many times this session was asked for its MCP roster again.
+    ///
+    /// Zero is as much the assertion as any other number: a refusal that still reached the agent
+    /// would be a re-query CADRE performed and then reported as impossible.
+    #[must_use]
+    pub fn mcp_refreshes(&self) -> usize {
+        self.state.lock().unwrap().mcp_refreshes
+    }
+
+    /// Make the next re-query fail *after* being counted — a vendor that was asked and could not
+    /// answer, which is a different report from a vendor that cannot be asked.
+    pub fn fail_refresh_mcp(&self, message: &str) {
+        self.state.lock().unwrap().refresh_mcp_error = Some(message.to_string());
     }
 
     #[must_use]
@@ -261,7 +306,9 @@ impl AgentSession for FakeSession {
         if let Some(stall) = &self.stall {
             let rx = stall.slot.lock().unwrap().take();
             if let Some(rx) = rx {
-                let why = rx.await.unwrap_or_else(|_| "stalled agent dropped".to_string());
+                let why = rx
+                    .await
+                    .unwrap_or_else(|_| "stalled agent dropped".to_string());
                 return Err(AgentError::new(why));
             }
             return Err(AgentError::new("stalled agent already answered"));
@@ -318,6 +365,26 @@ impl AgentSession for FakeSession {
         self.can_set_model
     }
 
+    /// Overridden **only** when a test asked for a session that can be re-queried, so the default
+    /// case exercises the trait's own refusal rather than a copy of it living here.
+    ///
+    /// The count is taken before the configured failure, because "the agent was asked and the ask
+    /// failed" and "the agent was never asked" are the two outcomes a caller has to tell apart.
+    async fn refresh_mcp(&self) -> Result<(), AgentError> {
+        if !self.can_refresh_mcp {
+            return Err(AgentError::new(
+                "this agent reports its MCP servers once and cannot be asked again; restart it to \
+                 reconnect them",
+            ));
+        }
+        let mut state = self.state.lock().unwrap();
+        state.mcp_refreshes += 1;
+        match state.refresh_mcp_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
+    }
+
     fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
         self.vendor_commands.snapshot()
     }
@@ -341,12 +408,35 @@ impl AgentSession for FakeSession {
         if let Some(message) = self.permission_mode_error.clone() {
             return Err(AgentError::new(message));
         }
-        self.state.lock().unwrap().permission_modes.push(mode.to_string());
+        self.state
+            .lock()
+            .unwrap()
+            .permission_modes
+            .push(mode.to_string());
         Ok(())
     }
 
-    async fn interrupt(&self) {
-        self.state.lock().unwrap().interrupts += 1;
+    async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
+        let (error, gate, idle) = {
+            let mut state = self.state.lock().unwrap();
+            state.interrupts += 1;
+            (
+                state.interrupt_error.clone(),
+                state.interrupt_gate.clone(),
+                state.interrupt_already_idle,
+            )
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        match error {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(if idle {
+                InterruptOutcome::AlreadyIdle
+            } else {
+                InterruptOutcome::Confirmed
+            }),
+        }
     }
 }
 
@@ -369,13 +459,17 @@ impl AdvertisedCommands {
         // other.
         let mut held = self.commands.lock().unwrap();
         *held = commands;
-        self.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// The pair, read together — the property the production memo exists to guarantee.
     fn snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
         let held = self.commands.lock().unwrap();
-        (held.clone(), self.revision.load(std::sync::atomic::Ordering::Acquire))
+        (
+            held.clone(),
+            self.revision.load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 
     fn revision(&self) -> u64 {
@@ -410,6 +504,9 @@ pub struct FakeAdapterOptions {
     /// Defaults to `false`, matching [`crate::adapter::AgentSession::can_set_model`]: a double that
     /// claimed a capability by default would let a T0 test pass against an adapter that has none.
     pub can_set_model: bool,
+    /// Whether the sessions this adapter starts can be asked for their MCP roster again — the codex
+    /// capability. Defaults to `false`, matching the trait, so a double never claims it by accident.
+    pub can_refresh_mcp: bool,
     /// Every `set_permission_mode` on a session this adapter starts fails with this message —
     /// a `claude` build that does not know the control request.
     pub permission_mode_error: Option<String>,
@@ -529,7 +626,9 @@ impl FakeAdapter {
 
     #[must_use]
     pub fn decisions(&self) -> Vec<RecordedDecision> {
-        self.last_session().map(|s| s.decisions()).unwrap_or_default()
+        self.last_session()
+            .map(|s| s.decisions())
+            .unwrap_or_default()
     }
 }
 
@@ -544,7 +643,10 @@ impl AgentAdapter for FakeAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: self.options.mode }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: self.options.mode,
+        }
     }
 
     fn probe(&self) -> Option<AdapterAvailability> {
@@ -552,11 +654,19 @@ impl AgentAdapter for FakeAdapter {
     }
 
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
-        self.options.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.options
+            .models
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
-        self.options.harvest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.options
+            .harvest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn can_set_model(&self) -> bool {
@@ -594,6 +704,7 @@ impl AgentAdapter for FakeAdapter {
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
+            can_refresh_mcp: self.options.can_refresh_mcp,
             // Its **own** memo, as every real session has. Seeded only when a test said so before
             // the session existed; otherwise empty, which is what a real agent has not yet answered.
             vendor_commands: {
@@ -610,7 +721,10 @@ impl AgentAdapter for FakeAdapter {
         });
         let _ = session.keep_open;
         self.sessions.lock().unwrap().push(Arc::clone(&session));
-        Ok(StartedAgent { session, events: queue.take_stream() })
+        Ok(StartedAgent {
+            session,
+            events: queue.take_stream(),
+        })
     }
 }
 
@@ -672,17 +786,23 @@ impl ManualTimers {
     /// The delays that were requested, in order. Lets a test assert *which* deadline was armed.
     #[must_use]
     pub fn delays(&self) -> Vec<Duration> {
-        self.timers.lock().unwrap().iter().map(|t| t.delay).collect()
+        self.timers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.delay)
+            .collect()
     }
 }
 
 impl Timers for ManualTimers {
     fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel {
         let canceled = Arc::new(Mutex::new(false));
-        self.timers
-            .lock()
-            .unwrap()
-            .push(ManualTimer { cb: Some(cb), canceled: Arc::clone(&canceled), delay });
+        self.timers.lock().unwrap().push(ManualTimer {
+            cb: Some(cb),
+            canceled: Arc::clone(&canceled),
+            delay,
+        });
         Arc::new(move || {
             *canceled.lock().unwrap() = true;
         })
@@ -692,12 +812,20 @@ impl Timers for ManualTimers {
 /// Ids handed out in order, then `extra-N`. `seqIds` in the TypeScript.
 #[must_use]
 pub fn seq_ids(ids: &[&str]) -> Arc<dyn Fn() -> String + Send + Sync> {
-    let queue = Mutex::new(ids.iter().map(|s| (*s).to_string()).collect::<VecDeque<_>>());
+    let queue = Mutex::new(
+        ids.iter()
+            .map(|s| (*s).to_string())
+            .collect::<VecDeque<_>>(),
+    );
     let counter = Mutex::new(0usize);
     Arc::new(move || {
         let mut n = counter.lock().unwrap();
         *n += 1;
-        queue.lock().unwrap().pop_front().unwrap_or_else(|| format!("extra-{n}"))
+        queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| format!("extra-{n}"))
     })
 }
 
@@ -716,7 +844,11 @@ pub struct FixedProbe {
 impl FixedProbe {
     #[must_use]
     pub fn reporting(occupant: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self { occupant, stop_refusal: None, stopped: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            occupant,
+            stop_refusal: None,
+            stopped: Mutex::new(Vec::new()),
+        })
     }
 
     #[must_use]
@@ -766,7 +898,10 @@ pub struct MutableProbe {
 impl MutableProbe {
     #[must_use]
     pub fn new(initial: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self { current: Mutex::new(initial), refreshes: Mutex::new(0) })
+        Arc::new(Self {
+            current: Mutex::new(initial),
+            refreshes: Mutex::new(0),
+        })
     }
 
     pub fn set(&self, next: Option<SessionOccupant>) {

@@ -50,7 +50,10 @@ pub struct EventSink<T = NormalizedEvent> {
 
 impl<T> EventSink<T> {
     fn with_tx<R>(&self, f: impl FnOnce(Option<&tokio::sync::mpsc::UnboundedSender<T>>) -> R) -> R {
-        let guard = self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f(guard.as_ref())
     }
 
@@ -60,7 +63,10 @@ impl<T> EventSink<T> {
     /// `pty` adapter emits its `exited` status and *then* closes; closing first would swallow the
     /// one event that says how the session ended.
     pub fn close(&self) {
-        self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        self.tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     /// Push an item. Silent when the consumer is gone, matching `AsyncEventQueue.push`'s
@@ -134,7 +140,12 @@ impl<T> Events<T> {
 #[must_use]
 pub fn channel<T>() -> (EventSink<T>, Events<T>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    (EventSink { tx: std::sync::Arc::new(std::sync::Mutex::new(Some(tx))) }, Events { rx })
+    (
+        EventSink {
+            tx: std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+        },
+        Events { rx },
+    )
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { selectAvailableThemes } from "../theme/availableThemes.js";
 import { isPluginInstalled } from "../workbench/pluginScope.js";
-import { createSessionStore, settingsFromDocument } from "./store.js";
+import { createSessionStore, DEFAULT_INSTALLED_PLUGINS, settingsFromDocument } from "./store.js";
 
 beforeEach(() => { globalThis.localStorage?.clear(); });
 
@@ -24,7 +24,7 @@ describe("installedPlugins", () => {
     answers to, and the Store offers none of them.
   */
   it("reads a flat built-in id as the namespaced one it was renamed to", () => {
-    expect(settingsFromDocument(JSON.stringify({ installedPlugins: ["asset-studio", "gear-zero-sync", "someone-else.thing"] })).installedPlugins)
+    expect(settingsFromDocument(JSON.stringify({ installedPlugins: ["asset-studio", "gear-zero-sync", "someone-else.thing"], zeroPluginsSplitVersion: 1 })).installedPlugins)
       .toEqual(["cadre.asset-studio", "cadre.gear-zero-sync", "someone-else.thing"]);
     // A document written after the rename is unchanged, and one holding both forms of the same
     // plugin -- a downgrade and re-upgrade -- keeps one entry rather than offering it twice.
@@ -76,15 +76,37 @@ describe("installedPlugins", () => {
   it("seeds once from a roster, and never again", () => {
     const store = createSessionStore();
     store.getState().seedInstalledPlugins(["cadre.asset-studio"]);
-    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
     store.getState().seedInstalledPlugins(["cadre.ui-studio"]);
-    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
-    // An explicit empty set is a recorded answer too. (A new store reads the document the last one wrote.)
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
+  });
+
+  /**
+   * #752: the public alpha starts with the theme and the pet, and every studio plugin off. That is
+   * the *seed*, so it reaches a fresh install and nothing else.
+   */
+  it("gives a fresh install the theme and the pet, and no studio plugin", () => {
     globalThis.localStorage?.clear();
     const fresh = createSessionStore();
+    expect(fresh.getState().installedPlugins).toBeUndefined();
+    // A fresh machine's roster: every bundled plugin reported, none enabled.
     fresh.getState().seedInstalledPlugins([]);
-    fresh.getState().seedInstalledPlugins(["cadre.ui-studio"]);
-    expect(fresh.getState().installedPlugins).toEqual([]);
+    expect(fresh.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet"]);
+    expect(DEFAULT_INSTALLED_PLUGINS).toEqual(["cadre.zero-theme", "cadre.desktop-pet"]);
+    for (const studio of ["cadre.gear-zero-sync", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.godot-play", "cadre.ui-studio", "cadre.asset-studio", "cadre.3d-previewer"]) {
+      expect(fresh.getState().installedPlugins).not.toContain(studio);
+    }
+  });
+
+  it("leaves an existing install exactly as it was: nothing it enabled is removed, nothing it removed comes back", () => {
+    // The owner's team: studio plugins on, the pet uninstalled.
+    const team = createSessionStore({ settings: settingsFromDocument(JSON.stringify({ installedPlugins: ["gear-zero-sync", "godot-play"], zeroPluginsSplitVersion: 1 })) });
+    team.getState().seedInstalledPlugins(["cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio"]);
+    expect(team.getState().installedPlugins).toEqual(["cadre.gear-zero-sync", "cadre.godot-play"]);
+    // And an explicit empty set is a recorded answer too, so the defaults do not reach it either.
+    const emptied = createSessionStore({ settings: settingsFromDocument(JSON.stringify({ installedPlugins: [] })) });
+    emptied.getState().seedInstalledPlugins([]);
+    expect(emptied.getState().installedPlugins).toEqual([]);
   });
 });
 
@@ -108,4 +130,34 @@ describe("pluginWidgets", () => {
     expect(settingsFromDocument(JSON.stringify({ pluginWidgets: { a: { hidden: true, dx: 1, dy: 2 }, b: 3, c: { hidden: "yes", dx: "x", dy: null } } })).pluginWidgets)
       .toEqual({ a: { hidden: true, dx: 1, dy: 2 }, c: { hidden: false, dx: 0, dy: 0 } });
   });
+});
+
+
+it("persists app-level disable separately and clears it on uninstall", () => {
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("cadre.desktop-pet", true);
+  store.getState().setAppPluginEnabled("cadre.desktop-pet", false);
+  const saved = settingsFromDocument(globalThis.localStorage?.getItem("cadre.settings") ?? undefined);
+  expect(saved.installedPlugins).toEqual(["cadre.desktop-pet"]);
+  expect(saved.disabledAppPlugins).toEqual(["cadre.desktop-pet"]);
+  const reopened = createSessionStore({ settings: saved });
+  expect(reopened.getState().disabledAppPlugins).toEqual(["cadre.desktop-pet"]);
+  reopened.getState().setAppPluginEnabled("cadre.desktop-pet", true);
+  expect(reopened.getState().disabledAppPlugins).toEqual([]);
+  reopened.getState().setAppPluginEnabled("cadre.desktop-pet", false);
+  reopened.getState().setPluginInstalled("cadre.desktop-pet", false);
+  expect(reopened.getState().disabledAppPlugins).toEqual([]);
+});
+
+it("migrates the combined package once and respects subsequent independent choices", () => {
+  const old = settingsFromDocument(JSON.stringify({ installedPlugins: ["gear-zero-sync"], disabledAppPlugins: ["gear-zero-sync"] }));
+  expect(old.installedPlugins).toEqual(["cadre.gear-zero-sync", "cadre.gear-zero-help"]);
+  expect(old.disabledAppPlugins).toEqual(["cadre.gear-zero-sync", "cadre.gear-zero-help"]);
+  expect(old.zeroPluginsSplitVersion).toBe(1);
+  const current = settingsFromDocument(JSON.stringify({ ...old, installedPlugins: ["cadre.gear-zero-sync"], disabledAppPlugins: [] }));
+  expect(current.installedPlugins).toEqual(["cadre.gear-zero-sync"]);
+  expect(current.disabledAppPlugins).toEqual([]);
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("cadre.gear-zero-help", true);
+  expect(store.getState().installedPlugins).toEqual(["cadre.gear-zero-help"]);
 });

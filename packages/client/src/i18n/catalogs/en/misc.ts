@@ -23,6 +23,27 @@ export const misc = {
     // `status` is a porcelain status letter and `path` a file path: neither is translated.
     entryAria: "{{status}} {{path}}",
   },
+  /**
+   * "Copy diagnostics" (#750). The preview is shown before anything is copied; the preface is the
+   * sentence that makes that worth doing.
+   */
+  diagnostics: {
+    open: "Copy diagnostics",
+    preface:
+      "This is what will be copied, and you can edit it. Common token shapes and paths under your home directory are masked, but masking is not perfect: read it, and remove anything you would rather not post. CADRE never sends it anywhere itself.",
+    previewAria: "diagnostics bundle",
+    copy: "Copy",
+    refresh: "Refresh: newer details arrived",
+    close: "Close",
+    copied: "Copied. Paste it into your bug report.",
+    copyFailed: "Could not copy. Select the text above and copy it yourself.",
+    engineNotRunning: "not running",
+    engineUnavailable: "no local engine on this platform",
+    logUnavailable: "not available: run `cadre daemon logs --lines 50` and paste its output",
+    logLoading: "loading...",
+    logFailed: "could not be read ({{reason}}): run `cadre daemon logs --lines 50` and paste its output",
+    engineFromBoundary: "not read here: see Settings → About, or run `cadre --version`",
+  },
   errorBoundary: {
     /*
      * `{{label}}` is supplied by the caller as English prose -- "the app" in main.tsx, "this panel"

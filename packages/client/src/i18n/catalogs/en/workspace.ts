@@ -45,7 +45,8 @@ export const workspace = {
     offline: "The project’s machines are offline.",
     loading: "Loading plugins…",
     upgrade: "Update this machine’s background service to open plugins without a chat.",
-    readFailed: "Could not load plugins. Click to retry.",
+    readFailed: "Could not load plugins.",
+    retry: "Try again",
     empty: "No editor plugins are enabled.",
     openFailed: "Could not open the plugin. Please try again.",
     chooseTarget: "Choose a machine and directory",
@@ -54,6 +55,10 @@ export const workspace = {
     cancel: "Cancel",
     send: "Send",
   },
+  /** The page behind the nav's `Archived` row. */
+  archivedPage: {
+    empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+  },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",
@@ -61,6 +66,14 @@ export const workspace = {
     plugins: "Plugin Store",
     settings: "Settings",
     members: "Members",
+    /**
+     * Where archived conversations went.
+     *
+     * A nav row rather than a heading in the list, because the archive is the one place the sidebar
+     * deliberately does *not* show: a list you can finish is the whole point of filing something,
+     * and a collapsed section at the bottom would be the sink `done` already was.
+     */
+    archived: "Archived",
     /**
      * Why all four rows are inert while the engine is down (design 2026-09-06 §D6). Every one of
      * them needs a daemon to answer, so this is a reason rather than a refusal.
@@ -72,8 +85,12 @@ export const workspace = {
    * this machine once they are not. See `components/workspacePages/LocalHomePage.tsx`.
    */
   home: {
+    /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
+    experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
-    setupLead: "Three things, in order. Only the next one is available.",
+    setupLead: "Three things, in order, for new chats.",
+    /** The same, when the import section below is on the page: it does not wait for the steps. */
+    setupLeadWithImport: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
     readyTitle: "This machine",
     readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
 
@@ -98,6 +115,7 @@ export const workspace = {
     agentWaiting: "Waiting for the engine.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
     agentChecking: "Asking this machine what it can run…",
+    agentReadFailed: "Could not check the agents on this machine.",
     /** Never composed: `reason` is the daemon's own sentence about why it cannot launch the vendor. */
     agentMissing: "{{vendor}} is not installed — {{reason}}",
     /**
@@ -112,6 +130,15 @@ export const workspace = {
      */
     agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
     agentReady: "{{vendor}} is configured.",
+    /**
+     * The **only** string on this page allowed to say a vendor works, and the difference from
+     * `agentReady` is the whole provider-probe spec: that one reports what a file says, this one
+     * reports that a real turn against the resolved route completed.
+     */
+    agentWorking: "{{vendor}} is working.",
+    /** Never composed: `reason` is the vendor's own error text from the failed turn. */
+    agentBroken: "{{vendor}} is configured but a test message failed — {{reason}}",
+    agentTesting: "Testing {{vendor}}…",
     install: "Install {{vendor}}",
     installAria: "open the {{vendor}} install instructions",
     copyCommandAria: "copy the {{vendor}} sign-in command",
@@ -132,19 +159,74 @@ export const workspace = {
     summary_one: "{{vendors}} ready · {{count}} folder",
     summary_other: "{{vendors}} ready · {{count}} folders",
 
+    /**
+     * The warning banner. Closable, and it returns on the next mount — see `AgentWarning`, where
+     * the dismissal is deliberately component state rather than a stored preference.
+     */
+    warnBrokenTitle: "An agent on this machine is not working",
+    warnBrokenVendor: "{{vendor}}: {{reason}}",
+    warnNoneTitle: "No agent is set up on this machine",
+    warnNoneLead: "CADRE drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
+    warnConfigure: "Configure",
+    warnRetry: "Test again",
+    warnTesting: "Testing…",
+    warnDismissAria: "hide this warning",
+
+    /**
+     * Projects on this machine (#944). A local workspace no longer makes a project out of every
+     * folder a session ran in, so the page offers the two ways one comes in: create it, or import
+     * the folders the discovered sessions are in.
+     */
+    projectsHeading: "Projects",
+    createProject: "Create project",
+    createProjectAria: "create a project on this machine",
+    importTitle: "Import all local sessions",
+    /**
+     * What the import does, including the part that matters to a machine that is shared: a folder
+     * that is a project may publish its chats (`cadred::mirror::publish_scope`).
+     */
+    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is. If this machine is shared with a workspace, chats in these folders can be seen there.",
+    importCta_one: "Import {{count}} folder",
+    importCta_other: "Import {{count}} folders",
+    importAria: "import every folder with local sessions as a project",
+    importNone: "No local sessions outside a project.",
+    importing: "Importing…",
+    importDone_one: "Added {{count}} project.",
+    importDone_other: "Added {{count}} projects.",
+    /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
+    importFailed: "Not added: {{path}} ({{message}})",
+
     linksHeading: "Settings",
     linksAria: "settings for this machine",
     appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",
   },
+  /**
+   * A shared workspace's start page (#944): what the editor area shows when nothing is open. See
+   * `components/workspacePages/WorkspaceHomePage.tsx`.
+   */
+  start: {
+    title: "Start",
+    lead: "Open a chat from the sidebar, or start something new here.",
+    createProject: "Create project",
+    createProjectAria: "create a project in this workspace",
+    createLead: "A project is a name the workspace shares. Add folders on its machines to it once it exists.",
+    /** The workspace tree has not arrived, so whether this user may create a project is not known yet. */
+    createPending: "Loading this workspace…",
+    createNone: "Your role in this workspace can't create projects.",
+    searchLead: "Find a chat on any machine you can reach.",
+  },
   page: {
     /** The home page's chrome title. It has no back button; see `WorkspacePageHost`'s `backOf`. */
     homeTitle: "This machine",
+    /** The same page in a shared workspace, where it is about the workspace rather than a machine. */
+    startTitle: "Start",
     searchTitle: "Search all chats",
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",
     membersTitle: "Members",
+    archivedTitle: "Archived",
     /**
      * The `<` in the header names its destination, not the page it leaves.
      *
@@ -153,6 +235,10 @@ export const workspace = {
      * different places - see `WorkspacePageHost`'s `backOf`.
      */
     backAria: "back to the conversation",
+    /** The same `<` when no conversation or draft is open, so closing the page shows home again. */
+    backToHomeAria: "back to this machine's page",
+    backToStartAria: "back to Start",
+    backToEditorAria: "back to the editor",
     /** The one page reachable from another page goes up to it instead. */
     backToSettingsAria: "back to workspace settings",
   },
@@ -263,6 +349,14 @@ export const workspace = {
     install: "Install",
     installAria: "Install {{plugin}}",
     installing: "Installing…",
+    disable: "Disable",
+    enable: "Enable",
+    disabling: "Disabling…",
+    enabling: "Enabling…",
+    disabled: "Disabled",
+    disableAria: "Disable {{plugin}}",
+    enableAria: "Enable {{plugin}}",
+    statusDisabled: "{{plugin}} disabled",
     uninstall: "Uninstall",
     uninstallAria: "Uninstall {{plugin}}",
     enabledOn: "On {{machine}}",

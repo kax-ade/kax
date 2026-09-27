@@ -50,6 +50,11 @@ import {
 } from "../../search/query.js";
 import { Button } from "../ui/button.js";
 import { describeTokenProblem } from "./tokenProblem.js";
+import { EYEBROW } from "../ui/typography.js";
+import { Input } from "../ui/input.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { X } from "lucide-react";
 
 /** One completion offer. `insert` is what replaces the token's value; `label` is what the row reads. */
 interface Suggestion {
@@ -139,7 +144,7 @@ function suggestionsFor(token: QueryToken, roster: SearchRoster): Suggestion[] {
    * goes: `machine:Studio` must still offer `Studio Two` when there is one.
    */
   const isTyped = (text: string) => text.toLowerCase() === needle;
-  let all: Suggestion[] = [];
+  let all: Suggestion[];
   switch (token.key) {
     case "machine":
       all = roster.machines
@@ -522,7 +527,9 @@ export function SearchBar({
           An inline list moved the results by its own height the moment the box took focus, which
           is the one thing the reader was looking at. */}
       <div className="relative flex items-center gap-2">
-        <input
+        {/* The shared field, so the query box is the same slot, radius and focus ring as every other
+            input; it was a bordered box that took its outline away for a hairline ring. */}
+        <Input
           ref={input}
           data-cadre-search-input
           aria-label={t("search.panel.inputAria")}
@@ -530,7 +537,7 @@ export function SearchBar({
           aria-expanded={rows.length > 0}
           aria-controls="cadre-search-suggestions"
           aria-activedescendant={rows.length > 0 ? `cadre-search-suggestion-${highlight}` : undefined}
-          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="h-8 min-w-0 flex-1 px-2"
           placeholder={t("search.panel.placeholder")}
           value={value}
           onChange={(event) => {
@@ -627,7 +634,7 @@ export function SearchBar({
             {/* Discord's header row, and it earns its line: without it the filter list reads as a
                 completion for the word being typed rather than as the box's whole vocabulary. */}
             {options ? (
-              <div className="border-b border-border px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <div className={`${EYEBROW} border-b border-border px-2 py-1`}>
                 {t("search.options.heading")}
               </div>
             ) : null}
@@ -659,14 +666,14 @@ export function SearchBar({
                 >
                   {row.kind === "option" ? (
                     <>
-                      <span className="font-mono text-[12px]">{row.label}</span>
-                      <span className="truncate text-[11px] text-muted-foreground">{row.hint}</span>
+                      <span className="font-mono text-xs">{row.label}</span>
+                      <span className="truncate text-xs text-muted-foreground">{row.hint}</span>
                     </>
                   ) : (
                     <>
-                      <span>{row.label}</span>
+                      <span className="min-w-0 flex-1 break-words">{row.label}</span>
                       {row.hint && row.hint !== row.label ? (
-                        <span className="truncate text-[10px] text-muted-foreground">
+                        <span className="min-w-0 max-w-[50%] truncate font-mono text-xs text-muted-foreground">
                           {row.hint}
                         </span>
                       ) : null}
@@ -687,21 +694,23 @@ export function SearchBar({
               <span
                 key={`${chip.start}-${chip.text}`}
                 data-cadre-search-chip
-                {...(problem ? { title: describeTokenProblem(problem, t) } : {})}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                // The full label as the tooltip when nothing is wrong: the chip truncates, and the suffix of a
+                // machine or session name is often what tells two apart.
+                title={problem ? describeTokenProblem(problem, t) : `${chip.key}:${chipLabel(chip, roster) || chip.text}`}
+                className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-2xs ${
                   problem
                     ? "bg-destructive/15 text-destructive"
                     : "bg-secondary text-secondary-foreground"
                 }`}
               >
-                {chip.key}:{chipLabel(chip, roster) || "…"}
+                <span className="min-w-0 truncate">{chip.key}:{chipLabel(chip, roster) || "…"}</span>
                 <button
                   type="button"
                   aria-label={t("search.tokens.removeAria", { token: chip.text })}
-                  className="opacity-60 hover:opacity-100"
+                  className={`shrink-0 rounded-full opacity-60 hover:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
                   onClick={() => onChange(removeToken(value, chip))}
                 >
-                  ×
+                  <X className="h-3 w-3" aria-hidden />
                 </button>
               </span>
             );

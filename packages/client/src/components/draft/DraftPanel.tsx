@@ -473,7 +473,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     */
     <div className="h-full overflow-y-auto bg-background">
       <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-10">
-        <h1 className="text-center text-2xl font-medium tracking-tight">{t("spawn.draft.greeting")}</h1>
+        <h1 className="text-center font-display text-2xl font-semibold tracking-tight">{t("spawn.draft.greeting")}</h1>
 
         {/*
           One bordered block holding the field, the chips and the controls, and the ring is on the
@@ -605,6 +605,20 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                     section: "general",
                   })
                 }
+                /*
+                  `Configure providers…` goes to the same place by the same route, and for the same
+                  reason `Add folder…` does: Providers is the one page that lists how each vendor
+                  authenticates, and it is now also the page that can *test* one. A reader whose
+                  Codex was refused in this menu arrives at the row that refused it, beside the Test
+                  button that will say whether the fix worked.
+                */
+                onConfigureProviders={() =>
+                  openMachineSettings({
+                    machineId,
+                    machineName: machine?.name ?? host?.name ?? machineId,
+                    section: "providers",
+                  })
+                }
               />
             ) : null}
             <span className="flex-1" />
@@ -626,7 +640,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             note carries on a live session: nothing here has gone wrong.
           */}
           {reason !== undefined ? (
-            <p id={reasonId} className="text-[11px] text-muted-foreground">
+            <p id={reasonId} className="text-xs text-muted-foreground">
               {reason}
             </p>
           ) : null}
@@ -637,7 +651,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             alone is not announced to a reader who is already focused there.
           */}
           {overflow ? (
-            <p id={overflowId} role="status" className="text-[11px] text-muted-foreground">
+            <p id={overflowId} role="status" className="text-xs text-muted-foreground">
               {t("spawn.draft.overflowNote", { limit: MAX_DRAFT_TEXT })}
             </p>
           ) : null}
@@ -650,12 +664,12 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           ) : null}
           {/* The adapter's own complaint - a file too big, or a write the machine refused. */}
           {attachments.problem !== undefined ? (
-            <p role="alert" className="text-[11px] text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {attachments.problem}
             </p>
           ) : null}
           {error !== undefined ? (
-            <p id={errorId} role="alert" className="text-[11px] text-destructive">
+            <p id={errorId} role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}

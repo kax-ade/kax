@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
 )
 
 // checkoutDaemonProjectIndex is the partial unique index migration 00006 creates:

@@ -158,7 +158,6 @@ test.describe("chat list at roster size", () => {
     const few = median(smalls);
     const many = median(larges);
     const perRow = (many - few) / (ROSTER - SMALL_ROSTER);
-    // eslint-disable-next-line no-console -- the measurement is the output of this spec
     console.log(
       `[roster] paint medians: ${SMALL_ROSTER} rows ${Math.round(few)}ms `
       + `[${smalls.map(Math.round).join(", ")}], ${ROSTER} rows ${Math.round(many)}ms `
@@ -192,7 +191,6 @@ test.describe("chat list at roster size", () => {
     await storm(1); // warm the module graph, as the paint test does
     const alone = await storm(1);
     const batched = await storm(8);
-    // eslint-disable-next-line no-console -- the measurement is the output of this spec
     console.log(
       `[roster] ${ROSTER} title messages: ${Math.round(alone)}ms one-per-task, `
       + `${Math.round(batched)}ms in bursts of 8`,
@@ -205,7 +203,6 @@ test.describe("chat list at roster size", () => {
     */
     const half = await storm(1, HALF_ROSTER);
     const perFrame = alone / ROSTER;
-    // eslint-disable-next-line no-console -- the measurement is the output of this spec
     console.log(
       `[roster] ${perFrame.toFixed(1)}ms per title frame (ceiling ${MS_PER_FRAME_CEILING}ms); `
       + `growth ${(alone / half).toFixed(2)}x for ${(ROSTER / HALF_ROSTER).toFixed(2)}x the roster `

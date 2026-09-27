@@ -3,7 +3,6 @@ import type { ThreadMessageLike } from "@assistant-ui/react";
 import type { MessageKey } from "../../i18n/index.js";
 import {
   DEFAULT_LOG_LEVEL,
-  carriesDetail,
   levelOf,
   phaseLabelKey,
   showsAt,
@@ -132,9 +131,16 @@ export const DATA_PART = {
 export type LogLine = {
   key: MessageKey;
   values?: Record<string, string>;
-  /** Values that are themselves catalog keys, translated by the renderer before interpolation. */
-  keyValues?: Record<string, MessageKey>;
+  /**
+   * Values that are themselves catalog keys, translated by the renderer before interpolation. A
+   * `{ key, values }` entry is translated with its own values, which is how a name the converter
+   * knows goes inside a phrase it cannot translate ("Ann (local, unverified)").
+   */
+  keyValues?: Record<string, KeyValue>;
 };
+
+/** One `keyValues` entry: a bare key, or a key with its own interpolation values. */
+export type KeyValue = MessageKey | { key: MessageKey; values: Record<string, string> };
 
 export type CadreLogData = {
   level: LogLevel;
@@ -763,11 +769,25 @@ function statusProse(d: Record<string, unknown>): string | undefined {
   return found.length === 0 ? undefined : found.join(" ");
 }
 
+/**
+ * The `values` and `keyValues` for a line whose `{{who}}` names a decider: the name as it is, or,
+ * for a record the daemon marked `origin: "local"` (#893), the name inside the localised
+ * "(local, unverified)" phrase.
+ */
+function attributedWho(
+  who: string,
+  d: Record<string, unknown>,
+  values: Record<string, string>,
+): [Record<string, string>, Record<string, KeyValue>?] {
+  if (d.origin !== "local") return [{ who, ...values }];
+  return [values, { who: { key: "common.attribution.localUnverified", values: { name: who } } }];
+}
+
 /** One `lines` entry. A helper only so the literal keys below stay checkable at the call site. */
 function line(
   key: MessageKey,
   values?: Record<string, string>,
-  keyValues?: Record<string, MessageKey>,
+  keyValues?: Record<string, KeyValue>,
 ): LogLine {
   return {
     key,
@@ -1408,7 +1428,7 @@ export function eventsToMessages(
               d.decision === "allow"
                 ? "session.transcript.log.approvalAllowed"
                 : "session.transcript.log.approvalDenied",
-              { who, request: str(d.requestId) },
+              ...attributedWho(who, d, { request: str(d.requestId) }),
             ),
           ], { body: d.scope === undefined ? undefined : `scope: ${str(d.scope)}` }),
         );
@@ -1430,7 +1450,7 @@ export function eventsToMessages(
               d.outcome === "skipped"
                 ? "session.transcript.log.questionSkipped"
                 : "session.transcript.log.questionAnswered",
-              { who, request: str(d.requestId) },
+              ...attributedWho(who, d, { request: str(d.requestId) }),
             ),
           ], { body: typeof d.notes === "string" && d.notes !== "" ? d.notes : undefined }),
         );

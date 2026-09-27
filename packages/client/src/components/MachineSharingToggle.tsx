@@ -3,9 +3,13 @@ import { Lock, Users } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { writeMachineSharing } from "../relay/permissions.js";
-import { useT } from "../i18n/index.js";
+import { t as translate, useT } from "../i18n/index.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { cn } from "../lib/utils.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * **Whether this machine is on offer to anybody else** — one glyph on your own machine's row.
@@ -92,6 +96,9 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
   const server = useSessionState(selectActiveServer);
   const shared = useMachineSharing(machineId);
   const [busy, setBusy] = useState(false);
+  // Writing a share is a relay call (`relay/permissions.ts`), so an outage refuses it outright.
+  // Called above the early return below: a hook after it would run on some renders and not others.
+  const relayOffline = useRelayOffline();
 
   const flip = useCallback(() => {
     if (server === undefined || shared === undefined) return;
@@ -101,10 +108,15 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
         The refresh runs whether the write succeeded or not, and that is the point: on success it
         publishes the new state, and on failure it publishes the state that is actually stored, so a
         refused click leaves the mark where the relay says it belongs rather than where the click
-        implied. Both paths swallow their own error -- `refreshMachineAccess` already logs through
-        `onKeyAccessLog`, and a row has nowhere to say a second thing.
+        implied. A refused write is reported through the workbench problems strip -- a row has no
+        room for the words, and a mark that silently snaps back reads as a click that did not
+        register. The refresh swallows its own error: `refreshMachineAccess` already logs through
+        `onKeyAccessLog`.
       */
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        // `translate`, not the hook's `t`: this lands after render, in the language current then.
+        reportWorkbenchProblem(translate("machine.sharing.changeFailed"), error);
+      })
       .then(() => controller.refreshMachineAccess())
       .catch(() => undefined)
       .finally(() => { setBusy(false); });
@@ -128,11 +140,17 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
       type="button"
       aria-pressed={shared}
       aria-label={label}
-      title={hover}
-      disabled={busy || server === undefined}
+      // The outage explains itself where it is met. Kept as a `title` rather than replacing the
+      // label, because the label is what a screen reader reads and "start sharing" is still what
+      // this control is *for* - it is unavailable, not something else.
+      title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : hover}
+      // Folded in, never replacing: a switch the relay would refuse anyway must stay refused when
+      // the relay comes back.
+      disabled={busy || server === undefined || relayOffline}
       onClick={flip}
       className={cn(
-        "inline-flex shrink-0 rounded text-muted-foreground hover:text-foreground disabled:opacity-60",
+        // A 12px glyph: the 24px target is drawn around it, so it can be hit without growing the row.
+        `inline-flex shrink-0 rounded text-muted-foreground hover:text-foreground disabled:opacity-60 ${HIT_TARGET_24} ${FOCUS_RING}`,
         className,
       )}
     >
@@ -176,8 +194,37 @@ export function useMachineSharing(machineId: string): boolean | undefined {
  * has to ask first — see `useMachinePermission`'s note about the padding an empty glyph leaves
  * behind.
  */
-export function MachineAccessMark({ machineId, className }: { machineId: string; className?: string }) {
+export function MachineAccessMark({
+  machineId,
+  className,
+  interactive = true,
+}: {
+  machineId: string;
+  className?: string;
+  /**
+   * `false` where the mark sits *inside* another control - the machine switcher's trigger and its
+   * menu items. A sharing button nested in a button is two actions under one click, and the switch is
+   * one Enter away on the machine's Permissions page, so there it is drawn as the state alone.
+   */
+  interactive?: boolean;
+}) {
   const shared = useMachineSharing(machineId);
-  if (shared !== undefined) return <MachineSharingToggle machineId={machineId} className={className} />;
+  if (shared !== undefined) {
+    return interactive
+      ? <MachineSharingToggle machineId={machineId} className={className} />
+      : <MachineSharingMark shared={shared} className={className} />;
+  }
   return <MachinePermissionIcon machineId={machineId} className={className} />;
+}
+
+/** The sharing state as a glyph with a name, and nothing to press. */
+function MachineSharingMark({ shared, className }: { shared: boolean; className?: string }) {
+  const t = useT();
+  const Icon = shared ? Users : Lock;
+  const label = t(shared ? "machine.sharing.stateShared" : "machine.sharing.statePrivate");
+  return (
+    <span role="img" aria-label={label} title={label} className={cn("inline-flex shrink-0 text-muted-foreground", className)}>
+      <Icon className="h-3 w-3" aria-hidden />
+    </span>
+  );
 }

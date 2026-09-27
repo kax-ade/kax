@@ -48,12 +48,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
+import { openPluginStore } from "./_plugin-menu.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
   control,
+  interceptingProxy,
   resolveCadreBinary,
   startDaemon,
   type DaemonControl,
+  type InterceptingProxy,
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 
@@ -132,6 +135,7 @@ let archive: ArchiveServer;
 let packedSha256: string;
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
+let proxy: InterceptingProxy | undefined;
 const scratch: string[] = [];
 let requests = 0;
 
@@ -174,6 +178,8 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  await proxy?.close();
+  proxy = undefined;
   ctl?.close();
   ctl = undefined;
   await daemon?.stop();
@@ -219,8 +225,11 @@ async function boot(page: Page): Promise<void> {
   test.setTimeout(300_000);
   await startOnce();
 
+  proxy ??= await interceptingProxy(daemon!.url);
   const settings = {
-    daemonUrl: daemon!.url,
+    // Through the harness's proxy, which stands in for the desktop host that would hand a real
+    // webview the loopback token (#746): this page is plain Chromium and has no host to ask.
+    daemonUrl: proxy.url,
     userId: "plugin-install-user",
     name: "Plugin Install User",
     themeId: "quiet-editorial",
@@ -237,20 +246,13 @@ async function boot(page: Page): Promise<void> {
 }
 
 /**
- * Put the Plugin Store page on screen and answer with its region.
- *
- * Not one click, because the nav rows are **toggles** and the route is not cleared when a plugin
- * tab takes the editor area over: after opening an editor the row still reads `aria-current="page"`
- * while the store is off screen, so a single press would close it rather than bring it back. Two
- * presses at most, and the second only when the first produced nothing.
+ * Put the Plugin Store page on screen and answer with the page it draws on. The Store is the one
+ * entry point for plugins now: its cards carry each editor's *Open*, and there is no sidebar.
  */
 async function openStore(page: Page): Promise<Locator> {
-  const store = page.getByRole("region", { name: "Plugin Store" });
-  const row = page.getByRole("button", { name: "Plugin Store", exact: true });
-  await row.click();
-  await store.waitFor({ state: "visible", timeout: 3_000 }).catch(() => row.click());
-  await expect(store).toBeVisible({ timeout: 15_000 });
-  return store;
+  await openPluginStore(page);
+  await expect(page.getByRole("heading", { name: "Plugin Store", level: 2 })).toBeVisible({ timeout: 15_000 });
+  return page.locator("body");
 }
 
 /** One `machine.plugins.read`, correlated: a broadcast carries the same type and must not answer it. */
@@ -270,13 +272,12 @@ async function readRoster(): Promise<{ plugins: Record<string, unknown>[]; broke
 
 test("a packed archive installs from a URL, offers its editor, and deletes again", async ({ page }) => {
   await boot(page);
-  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
-  const open = sidebar.getByRole("button", { name: `Open ${PLUGIN_TITLE}`, exact: true });
+  const open = page.getByRole("button", { name: `Open ${PLUGIN_TITLE}`, exact: true });
+  const store = await openStore(page);
 
   // Nothing offers it yet, on either layer.
   await expect(open).toHaveCount(0);
 
-  const store = await openStore(page);
   await store.getByRole("button", { name: "Add a plugin package from a URL" }).click();
   await store.getByRole("textbox", { name: "Package URL" }).fill(archive.url);
   await store.getByRole("button", { name: "Add", exact: true }).click();
@@ -289,9 +290,9 @@ test("a packed archive installs from a URL, offers its editor, and deletes again
   await confirm.getByRole("button", { name: "Add", exact: true }).click();
 
   /*
-    **The assertion the whole file is for.** The sidebar's entries come from
-    `pluginHeaderActions(..., "project", installedPlugins)`, which is `contributionOffered` -- both
-    layers. A daemon-side install alone leaves this button absent.
+    **The assertion the whole file is for.** A card's Open is drawn only when
+    `contributionOffered` says so -- both layers. A daemon-side install alone leaves this button
+    absent.
   */
   await expect(open).toBeVisible({ timeout: 120_000 });
   await expect(open).toBeEnabled();
@@ -326,7 +327,8 @@ test("a packed archive installs from a URL, offers its editor, and deletes again
   // else is looked for -- otherwise "no such button" reads as the Store having broken.
   await expect(removal).toHaveCount(0);
 
-  await expect(store.getByText(PLUGIN_TITLE, { exact: true })).toHaveCount(0);
+  // The catalogue, not the whole page: the editor tab opened above still carries the title.
+  await expect(page.getByRole("list", { name: "Plugin Store", exact: true }).getByText(PLUGIN_TITLE, { exact: true })).toHaveCount(0);
   await expect(open).toHaveCount(0);
   await expect.poll(async () => (await readRoster()).plugins.map((plugin) => (plugin.manifest as { id?: string }).id)).not.toContain(PLUGIN_ID);
 });

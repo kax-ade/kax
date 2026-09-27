@@ -53,7 +53,9 @@ pub fn logout_lines(relay_url: &str, user_id: &str, revocation: &Revocation) -> 
         }
         Revocation::Failed(err) => {
             lines.push(format!("signed out {user_id} on {relay_url} locally"));
-            lines.push(format!("  warning: the relay would not revoke the refresh token ({err})"));
+            lines.push(format!(
+                "  warning: the relay would not revoke the refresh token ({err})"
+            ));
             lines.push(
                 "  the token is gone from this machine either way, so it cannot be spent from here"
                     .to_string(),
@@ -157,15 +159,15 @@ fn select_account(
                 });
             }
         }
-        return cadred::paths::resolve_account(config_dir, relay_url).map_err(|err| err.to_string());
+        return cadred::paths::resolve_account(config_dir, relay_url)
+            .map_err(|err| err.to_string());
     };
     let matched: Vec<cadred::paths::Account> = cadred::paths::read_accounts(config_dir)
         .into_iter()
         .filter(|account| {
             account.user_id == user_id
-                && relay_url.is_none_or(|relay| {
-                    cadred::paths::same_relay_url(&account.relay_url, relay)
-                })
+                && relay_url
+                    .is_none_or(|relay| cadred::paths::same_relay_url(&account.relay_url, relay))
         })
         .collect();
     match matched.as_slice() {
@@ -226,7 +228,9 @@ pub async fn run_logout(relay_url: Option<&str>, user_id: Option<&str>) -> u8 {
      * off this disk regardless, so it cannot be spent from here.
      */
     let token = account.refresh_token.clone();
-    if let Err(err) = cadred::paths::sign_out_account(&config_dir, &account.relay_url, &account.user_id) {
+    if let Err(err) =
+        cadred::paths::sign_out_account(&config_dir, &account.relay_url, &account.user_id)
+    {
         eprintln!("error: the account could not be signed out on disk ({err})");
         return 1;
     }
@@ -257,7 +261,10 @@ mod tests {
         ] {
             let text = report(&revocation);
             assert!(text.contains("kept, by design:"), "{text}");
-            assert!(text.contains("archive grants are sealed"), "the keys, and why: {text}");
+            assert!(
+                text.contains("archive grants are sealed"),
+                "the keys, and why: {text}"
+            );
             assert!(text.contains("relay binding"), "the binding: {text}");
             assert!(text.contains("running sessions"), "in-flight work: {text}");
         }
@@ -275,7 +282,10 @@ mod tests {
     #[test]
     fn a_failed_revocation_warns_and_still_reports_a_local_sign_out() {
         let text = report(&Revocation::Failed("status 503".to_string()));
-        assert!(text.contains("signed out dee on https://relay.test locally"), "{text}");
+        assert!(
+            text.contains("signed out dee on https://relay.test locally"),
+            "{text}"
+        );
         assert!(text.contains("warning:"), "{text}");
         assert!(text.contains("status 503"), "the reason is named: {text}");
         assert!(text.contains("cannot be spent from here"), "{text}");
@@ -330,7 +340,10 @@ mod tests {
 
         let err = select_account(&dir, None, Some("nobody")).expect_err("must refuse");
         assert!(err.contains("holds no account for nobody"), "{err}");
-        assert!(err.contains("cadre accounts list"), "it names the way to look: {err}");
+        assert!(
+            err.contains("cadre accounts list"),
+            "it names the way to look: {err}"
+        );
     }
 
     /// Signing out twice must not read as two successes -- the GUI retries, and a second "signed
@@ -343,7 +356,10 @@ mod tests {
 
         let err = select_account(&dir, None, Some("one")).expect_err("must refuse");
         assert!(err.contains("already signed out"), "{err}");
-        assert!(err.contains("archives stay readable"), "it says why the keys are still there: {err}");
+        assert!(
+            err.contains("archives stay readable"),
+            "it says why the keys are still there: {err}"
+        );
     }
 
     /// The token-to-the-wrong-relay defect, kept closed.
@@ -361,13 +377,18 @@ mod tests {
 
         // The premise: resolve_account alone would answer with the account on the *other* relay.
         assert_eq!(
-            cadred::paths::resolve_account(&dir, Some("https://a")).expect("falls through").user_id,
+            cadred::paths::resolve_account(&dir, Some("https://a"))
+                .expect("falls through")
+                .user_id,
             "live",
         );
 
         let err = select_account(&dir, Some("https://a"), None).expect_err("must refuse");
         assert!(err.contains("already signed out"), "{err}");
-        assert!(!err.contains("live"), "it must not name, or reach, the other relay's account: {err}");
+        assert!(
+            !err.contains("live"),
+            "it must not name, or reach, the other relay's account: {err}"
+        );
     }
 
     #[test]
@@ -386,7 +407,12 @@ mod tests {
         cadred::paths::append_account(&dir, &held("https://a", "one")).expect("append");
         cadred::paths::append_account(&dir, &held("https://b", "two")).expect("append");
 
-        assert_eq!(select_account(&dir, Some("https://a"), None).expect("selects").user_id, "one");
+        assert_eq!(
+            select_account(&dir, Some("https://a"), None)
+                .expect("selects")
+                .user_id,
+            "one"
+        );
     }
 
     /// One user id on two different relays is a real shape (the same person on two servers), so it
@@ -399,6 +425,9 @@ mod tests {
 
         let err = select_account(&dir, None, Some("same")).expect_err("must refuse");
         assert!(err.contains("names 2 accounts"), "{err}");
-        assert!(err.contains("https://a") && err.contains("https://b"), "{err}");
+        assert!(
+            err.contains("https://a") && err.contains("https://b"),
+            "{err}"
+        );
     }
 }

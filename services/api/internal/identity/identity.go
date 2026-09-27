@@ -37,9 +37,12 @@ package identity
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -81,6 +84,15 @@ type Device struct {
 	// RevokedAt is null for a live device. A revoked device's row is retained, so callers
 	// must check this rather than assume presence means valid.
 	RevokedAt sql.NullTime
+	// Cert is the canonical JSON body the account root signed over this device key, and CertSig
+	// its detached signature. Opaque here: neither is parsed or validated server-side, for the
+	// reason every key-material column in this schema is opaque.
+	//
+	// Both null for every device enrolled before migration 00014, and there is no backfill --
+	// only a device holding the account root can sign one. Absent therefore means *uncertified*,
+	// which is not the same as invalid, and consumers say which one they mean.
+	Cert    sql.NullString
+	CertSig sql.NullString
 }
 
 // Revoked reports whether the device has been revoked.
@@ -152,15 +164,18 @@ func (r *Repository) UserByID(ctx context.Context, id string) (User, error) {
 	return user, nil
 }
 
-// UserByEmail reads one user by email address.
-//
-// Case-sensitive, matching the relay: `User_email_key` is a plain unique index on the column,
-// so the relay's own lookups are case-sensitive too. Lower-casing here would make `cadre-api`
-// find an account the relay would not, which is exactly the divergence §10.1's equivalence
-// check is meant to catch -- so it is not done.
+// UserByEmail reads one user by email address, compared case-insensitively (#880) with an exact
+// spelling preferred. Of two accounts that differ only in case (possible only from before migration
+// 00019), a spelling that matches neither exactly finds neither, rather than an arbitrary one.
 func (r *Repository) UserByEmail(ctx context.Context, email string) (User, error) {
+	// One statement, so the ambiguity check and the answer read the same snapshot: two queries
+	// could see a case twin disappear between them and answer the other one.
 	user, err := scanUser(r.reader.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM public."User" WHERE "email" = $1`, email))
+		`WITH candidates AS (
+		   SELECT *, "email" = $1 AS exact, count(*) OVER () AS matches
+		     FROM public."User" WHERE lower("email") = lower($1))
+		 SELECT `+userColumns+` FROM candidates
+		  WHERE matches = 1 OR exact ORDER BY exact DESC LIMIT 1`, email))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("%w: no user with that email", ErrNotFound)
 	}
@@ -203,12 +218,107 @@ func (r *Repository) MachineIDByPublicKey(ctx context.Context, publicKey string)
 	return id, nil
 }
 
-const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt"`
+// KeyOverlap is one public key held by both a device and a machine (#871).
+type KeyOverlap struct {
+	DeviceID      string
+	DeviceUserID  string
+	DeviceRevoked bool
+	MachineID     string
+	// Aliased is true when the two rows spell the key differently. `/auth/verify` refuses a
+	// non-canonical spelling, so such a pair is not refused for both: the canonical row keeps
+	// authenticating, and the other is inert until deleted.
+	Aliased bool
+}
+
+// PrincipalKeyOverlaps lists every key held by both a device and a machine. Migration 00017 stops
+// new ones; this is how an operator learns of any written before it, which `/auth/verify` refuses
+// rather than resolving and which only a person can decide between.
+//
+// Keys are compared **decoded**, not as strings: `encoding/base64` accepts several spellings of one
+// Ed25519 key (CR/LF, non-zero trailing bits), each of which verifies as it, and a string join would
+// miss a device and a machine that hold the same key under two of them. A value that does not
+// decode to a key is compared as written. Both tables are read whole, which is fine at startup for
+// the sizes this service runs at.
+func (r *Repository) PrincipalKeyOverlaps(ctx context.Context) ([]KeyOverlap, error) {
+	type machineKey struct{ id, stored string }
+	machines := map[string][]machineKey{}
+	machineRows, err := r.reader.QueryContext(ctx, `SELECT "id", "publicKey" FROM public."Machine" ORDER BY "id"`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+	}
+	defer func() { _ = machineRows.Close() }()
+	for machineRows.Next() {
+		var id, key string
+		if err := machineRows.Scan(&id, &key); err != nil {
+			return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+		}
+		machines[principalKeyIdentity(key)] = append(machines[principalKeyIdentity(key)], machineKey{id, key})
+	}
+	if err := machineRows.Err(); err != nil {
+		return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+	}
+	_ = machineRows.Close()
+
+	deviceRows, err := r.reader.QueryContext(ctx,
+		`SELECT "id", "userId", "revokedAt" IS NOT NULL, "publicKey" FROM public."Device" ORDER BY "id"`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing device keys: %w", err)
+	}
+	defer func() { _ = deviceRows.Close() }()
+	var overlaps []KeyOverlap
+	for deviceRows.Next() {
+		var o KeyOverlap
+		var key string
+		if err := deviceRows.Scan(&o.DeviceID, &o.DeviceUserID, &o.DeviceRevoked, &key); err != nil {
+			return nil, fmt.Errorf("identity: listing device keys: %w", err)
+		}
+		for _, machine := range machines[principalKeyIdentity(key)] {
+			o.MachineID, o.Aliased = machine.id, machine.stored != key
+			overlaps = append(overlaps, o)
+		}
+	}
+	return overlaps, deviceRows.Err()
+}
+
+// principalKeyIdentity is what two stored keys must share to be the same key: the canonical
+// encoding of the decoded Ed25519 key, or the string itself when it does not decode to one.
+func principalKeyIdentity(stored string) string {
+	raw, err := base64.StdEncoding.DecodeString(stored)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return "raw:" + stored
+	}
+	return "key:" + base64.StdEncoding.EncodeToString(raw)
+}
+
+// EmailCaseCollisions lists the accounts that share an address up to case (#880): each inner
+// slice is one address's account ids. Migration 00019 lower-cases every other address and leaves
+// these as they are -- merging accounts is not a migration's decision -- so this is how an operator
+// learns there is one to make. Ids only: the addresses are personal data.
+func (r *Repository) EmailCaseCollisions(ctx context.Context) ([][]string, error) {
+	rows, err := r.reader.QueryContext(ctx,
+		`SELECT array_to_string(array_agg("id" ORDER BY "createdAt"), ',') FROM public."User"
+		  WHERE "email" IS NOT NULL GROUP BY lower("email") HAVING count(*) > 1 ORDER BY 1`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing email case collisions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var groups [][]string
+	for rows.Next() {
+		var joined string
+		if err := rows.Scan(&joined); err != nil {
+			return nil, fmt.Errorf("identity: listing email case collisions: %w", err)
+		}
+		groups = append(groups, strings.Split(joined, ","))
+	}
+	return groups, rows.Err()
+}
+
+const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt", "cert", "certSig"`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var device Device
 	err := row.Scan(&device.ID, &device.UserID, &device.PublicKey, &device.Kind, &device.Name,
-		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt)
+		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt, &device.Cert, &device.CertSig)
 	return device, err
 }
 

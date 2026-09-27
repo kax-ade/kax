@@ -65,8 +65,15 @@ const REGISTRY_ROUTE_PREFIX: &str = "/registry/v1";
 /// person who typed `win-x64` needs to be told the seven words, and a refusal that quoted a regexp
 /// would be a refusal only its author can read. Pinned to the schema by
 /// [`tests::the_platform_vocabulary_is_the_wires_own`].
-const PLATFORMS: [&str; 7] =
-    ["any", "win32-x64", "win32-arm64", "darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"];
+const PLATFORMS: [&str; 7] = [
+    "any",
+    "win32-x64",
+    "win32-arm64",
+    "darwin-x64",
+    "darwin-arm64",
+    "linux-x64",
+    "linux-arm64",
+];
 
 /// The default `--platform`: a package with no native code is installable everywhere.
 const ANY_PLATFORM: &str = "any";
@@ -199,7 +206,10 @@ impl Drop for Staging {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -227,8 +237,10 @@ pub fn registry_base(registry: &str) -> Result<String, String> {
     let refused = || format!("{registry:?} is not an http(s) registry URL");
     let trimmed = registry.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-    let rest =
-        lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).ok_or_else(refused)?;
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(refused)?;
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     if host_end == 0
         || trimmed.contains(['?', '#'])
@@ -268,10 +280,13 @@ fn valid_authority(authority: &str) -> bool {
     let (host, port): (&str, Option<&str>) = if let Some(rest) = authority.strip_prefix('[') {
         // An IPv6 literal is bracketed and full of colons, so the port is what follows the bracket.
         match rest.split_once(']') {
-            Some((inside, after)) if !inside.is_empty() => (inside, match after {
-                "" => None,
-                _ => Some(after.strip_prefix(':').unwrap_or("not a port")),
-            }),
+            Some((inside, after)) if !inside.is_empty() => (
+                inside,
+                match after {
+                    "" => None,
+                    _ => Some(after.strip_prefix(':').unwrap_or("not a port")),
+                },
+            ),
             _ => return false,
         }
     } else if authority.contains(']') {
@@ -343,13 +358,24 @@ pub async fn publish_archive(
             method: "PUT",
             url: url.clone(),
             headers: vec![
-                ("authorization".to_string(), format!("Bearer {}", request.token)),
-                ("content-type".to_string(), request.archive.content_type.to_string()),
+                (
+                    "authorization".to_string(),
+                    format!("Bearer {}", request.token),
+                ),
+                (
+                    "content-type".to_string(),
+                    request.archive.content_type.to_string(),
+                ),
             ],
             body: Some(request.archive.bytes.clone()),
         })
         .await
-        .map_err(|err| format!("{} could not be published: {err}", request.archive.plugin_id))?;
+        .map_err(|err| {
+            format!(
+                "{} could not be published: {err}",
+                request.archive.plugin_id
+            )
+        })?;
     answered(request, &response).map_err(|message| without_token(message, request.token))
 }
 
@@ -375,14 +401,26 @@ fn answered(request: &Publish<'_>, response: &HttpResponse) -> Result<Published,
             "{} {} is already published; publish a new version.",
             request.archive.plugin_id, request.archive.version
         )),
-        413 => Err(format!("{} is larger than this registry accepts.", request.archive.plugin_id)),
+        413 => Err(format!(
+            "{} is larger than this registry accepts.",
+            request.archive.plugin_id
+        )),
         // The registry's own description of the archive -- a manifest field path, a file the
         // manifest names and the archive lacks. Worth repeating; truncated all the same.
-        422 => Err(format!("{} refused this archive: {}", request.registry, detail(response))),
-        429 => Err(format!("{} is rate-limiting this address; try again shortly.", request.registry)),
-        status => {
-            Err(format!("{} answered HTTP {status}: {}", request.registry, detail(response)))
-        }
+        422 => Err(format!(
+            "{} refused this archive: {}",
+            request.registry,
+            detail(response)
+        )),
+        429 => Err(format!(
+            "{} is rate-limiting this address; try again shortly.",
+            request.registry
+        )),
+        status => Err(format!(
+            "{} answered HTTP {status}: {}",
+            request.registry,
+            detail(response)
+        )),
     }
 }
 
@@ -409,7 +447,9 @@ fn without_token(message: String, token: &str) -> String {
 
 /// The publisher prefix of a namespaced id, or the whole id when it has none.
 fn publisher_of(plugin_id: &str) -> &str {
-    plugin_id.split_once('.').map_or(plugin_id, |(publisher, _)| publisher)
+    plugin_id
+        .split_once('.')
+        .map_or(plugin_id, |(publisher, _)| publisher)
 }
 
 /// `PublishedResponse` (`catalog.go`), narrowly: the download URL and the digest.
@@ -438,7 +478,10 @@ fn decode_published(request: &Publish<'_>, response: &HttpResponse) -> Result<Pu
         sha256: String,
     }
     let body: Body = serde_json::from_slice(&response.body).map_err(|err| {
-        format!("{} answered something this CLI cannot read: {err}", request.registry)
+        format!(
+            "{} answered something this CLI cannot read: {err}",
+            request.registry
+        )
     })?;
     if !body.sha256.eq_ignore_ascii_case(&request.archive.sha256) {
         return Err(format!(
@@ -453,11 +496,21 @@ fn decode_published(request: &Publish<'_>, response: &HttpResponse) -> Result<Pu
     );
     let usable = body.url.len() <= 512
         && body.url.starts_with(&format!("{REGISTRY_ROUTE_PREFIX}/"))
-        && !body.url.chars().any(|c| c.is_control() || c.is_whitespace());
-    let url = if usable { format!("{}{}", request.registry, body.url) } else { composed };
+        && !body
+            .url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace());
+    let url = if usable {
+        format!("{}{}", request.registry, body.url)
+    } else {
+        composed
+    };
     // The local digest, deliberately: it is the one that describes the bytes on disk, and the
     // comparison above has already established that the registry agrees with it.
-    Ok(Published { url, sha256: request.archive.sha256.clone() })
+    Ok(Published {
+        url,
+        sha256: request.archive.sha256.clone(),
+    })
 }
 
 /// A remote body on its way into a message a person reads: trimmed, unwrapped from `{"error":...}`
@@ -518,7 +571,10 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
             return 1;
         }
     };
-    let relay_url = args.relay_url.clone().unwrap_or_else(|| user.relay_url.clone());
+    let relay_url = args
+        .relay_url
+        .clone()
+        .unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn HttpTransport> = Arc::new(cadred::http::DaemonHttpTransport::default());
     // The **relay** audience: the registry verifies the same api-token the relay issues (§4.1), so
     // there is no second credential to obtain and no second key to keep.
@@ -538,12 +594,20 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
 
     let published = publish_archive(
         http.as_ref(),
-        &Publish { registry: &registry, archive: &archive, platform: &platform, token: &token },
+        &Publish {
+            registry: &registry,
+            archive: &archive,
+            platform: &platform,
+            token: &token,
+        },
     )
     .await;
     match published {
         Ok(published) => {
-            println!("published {} {} ({platform})", archive.plugin_id, archive.version);
+            println!(
+                "published {} {} ({platform})",
+                archive.plugin_id, archive.version
+            );
             println!("url    {}", published.url);
             println!("sha256 {}", published.sha256);
             EXIT_OK
@@ -595,7 +659,11 @@ mod tests {
 
     impl Canned {
         fn new(status: u16, body: &str) -> Arc<Self> {
-            Arc::new(Self { status, body: body.as_bytes().to_vec(), seen: Mutex::new(Vec::new()) })
+            Arc::new(Self {
+                status,
+                body: body.as_bytes().to_vec(),
+                seen: Mutex::new(Vec::new()),
+            })
         }
 
         fn only(&self) -> HttpRequest {
@@ -609,7 +677,10 @@ mod tests {
     impl HttpTransport for Canned {
         async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
             self.seen.lock().expect("seen").push(request);
-            Ok(HttpResponse { status: self.status, body: self.body.clone() })
+            Ok(HttpResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
         }
     }
 
@@ -624,7 +695,8 @@ mod tests {
     /// The happy path: the address is built from the **archive's** id and version, the archive's
     /// bytes are the body, the token is a header, and what is printed is the registry's answer.
     #[tokio::test]
-    async fn a_publish_addresses_the_archives_own_id_and_version_and_carries_the_token_as_a_header() {
+    async fn a_publish_addresses_the_archives_own_id_and_version_and_carries_the_token_as_a_header()
+    {
         let scratch = temp("happy");
         let archive = read_archive(&packed(&scratch)).expect("reads");
         let http = Canned::new(
@@ -656,9 +728,19 @@ mod tests {
             "http://127.0.0.1:8792/registry/v1/plugins/hello-frame/versions/1.0.0?platform=any",
             "the id and version come from the manifest, and the platform is a query parameter"
         );
-        assert_eq!(header(&request, "authorization").as_deref(), Some("Bearer tok-secret"));
-        assert_eq!(header(&request, "content-type").as_deref(), Some("application/gzip"));
-        assert_eq!(request.body.as_deref(), Some(archive.bytes.as_slice()), "the archive is the body");
+        assert_eq!(
+            header(&request, "authorization").as_deref(),
+            Some("Bearer tok-secret")
+        );
+        assert_eq!(
+            header(&request, "content-type").as_deref(),
+            Some("application/gzip")
+        );
+        assert_eq!(
+            request.body.as_deref(),
+            Some(archive.bytes.as_slice()),
+            "the archive is the body"
+        );
         // The token is a header and only a header: a URL reaches a proxy log.
         assert!(!request.url.contains("tok-secret"), "{}", request.url);
         assert_eq!(
@@ -666,7 +748,10 @@ mod tests {
             "http://127.0.0.1:8792/registry/v1/plugins/hello-frame/versions/1.0.0/download?platform=any",
             "the root-relative answer is joined back onto the base"
         );
-        assert_eq!(published.sha256, archive.sha256, "the digest printed is the archive's own");
+        assert_eq!(
+            published.sha256, archive.sha256,
+            "the digest printed is the archive's own"
+        );
     }
 
     /// The id and the version are the **archive's**, read out of its manifest rather than asked
@@ -681,7 +766,9 @@ mod tests {
         }
         std::fs::create_dir_all(package.join("frame")).expect("mkdir");
         std::fs::copy(
-            fixture_package().join("frame").join("hello-frame.editor.html"),
+            fixture_package()
+                .join("frame")
+                .join("hello-frame.editor.html"),
             package.join("frame").join("hello-frame.editor.html"),
         )
         .expect("copy");
@@ -695,10 +782,16 @@ mod tests {
 
         let archive = read_archive(&out).expect("reads");
 
-        assert_eq!((archive.plugin_id.as_str(), archive.version.as_str()), ("hello-frame", "2.3.4"));
+        assert_eq!(
+            (archive.plugin_id.as_str(), archive.version.as_str()),
+            ("hello-frame", "2.3.4")
+        );
         let http = Canned::new(
             201,
-            &format!(r#"{{"url":"/registry/v1/x","sha256":"{}"}}"#, archive.sha256),
+            &format!(
+                r#"{{"url":"/registry/v1/x","sha256":"{}"}}"#,
+                archive.sha256
+            ),
         );
         publish_archive(
             http.as_ref(),
@@ -727,14 +820,22 @@ mod tests {
 
         let refused = publish_archive(
             http.as_ref(),
-            &Publish { registry: "http://r.test", archive: &archive, platform: "any", token: "t" },
+            &Publish {
+                registry: "http://r.test",
+                archive: &archive,
+                platform: "any",
+                token: "t",
+            },
         )
         .await
         .expect_err("409");
 
         assert!(refused.contains("already published"), "{refused}");
         assert!(refused.contains("publish a new version"), "{refused}");
-        assert!(refused.contains("hello-frame") && refused.contains("1.0.0"), "{refused}");
+        assert!(
+            refused.contains("hello-frame") && refused.contains("1.0.0"),
+            "{refused}"
+        );
         assert_ne!(report_error(&refused), EXIT_OK, "a refusal exits non-zero");
     }
 
@@ -747,7 +848,12 @@ mod tests {
 
         let refused = publish_archive(
             http.as_ref(),
-            &Publish { registry: "http://r.test", archive: &archive, platform: "any", token: "t" },
+            &Publish {
+                registry: "http://r.test",
+                archive: &archive,
+                platform: "any",
+                token: "t",
+            },
         )
         .await
         .expect_err("401");
@@ -764,10 +870,22 @@ mod tests {
         let archive = read_archive(&packed(&scratch)).expect("reads");
         let long = "x".repeat(500);
         let cases: Vec<(u16, String, &str)> = vec![
-            (404, r#"{"error":"not found"}"#.to_string(), "publisher prefix"),
-            (422, r#"{"error":"manifest: /id: does not match"}"#.to_string(), "/id: does not match"),
+            (
+                404,
+                r#"{"error":"not found"}"#.to_string(),
+                "publisher prefix",
+            ),
+            (
+                422,
+                r#"{"error":"manifest: /id: does not match"}"#.to_string(),
+                "/id: does not match",
+            ),
             (413, r#"{"error":"too large"}"#.to_string(), "larger than"),
-            (429, r#"{"error":"too many writes"}"#.to_string(), "rate-limiting"),
+            (
+                429,
+                r#"{"error":"too many writes"}"#.to_string(),
+                "rate-limiting",
+            ),
             (500, format!("{{\"error\":\"{long}\"}}"), "HTTP 500"),
         ];
         for (status, body, names) in cases {
@@ -784,8 +902,15 @@ mod tests {
             .await
             .expect_err("refused");
             assert!(refused.contains(names), "{status}: {refused}");
-            assert!(!refused.contains("tok-secret"), "{status}: the token reached a message: {refused}");
-            assert!(refused.len() < 400, "{status}: a remote body is clipped: {}", refused.len());
+            assert!(
+                !refused.contains("tok-secret"),
+                "{status}: the token reached a message: {refused}"
+            );
+            assert!(
+                refused.len() < 400,
+                "{status}: a remote body is clipped: {}",
+                refused.len()
+            );
         }
     }
 
@@ -796,23 +921,43 @@ mod tests {
         let scratch = temp("reflected-token");
         let archive = read_archive(&packed(&scratch)).expect("reads");
         let token = "tok-secret-abcdef";
-        let http = Canned::new(422, &format!(r#"{{"error":"Bearer {token} was not accepted"}}"#));
+        let http = Canned::new(
+            422,
+            &format!(r#"{{"error":"Bearer {token} was not accepted"}}"#),
+        );
 
         let refused = publish_archive(
             http.as_ref(),
-            &Publish { registry: "http://r.test", archive: &archive, platform: "any", token },
+            &Publish {
+                registry: "http://r.test",
+                archive: &archive,
+                platform: "any",
+                token,
+            },
         )
         .await
         .expect_err("422");
 
-        assert!(!refused.contains(token), "the token reached the message: {refused}");
-        assert!(refused.contains("<redacted>"), "and the sentence still reads: {refused}");
+        assert!(
+            !refused.contains(token),
+            "the token reached the message: {refused}"
+        );
+        assert!(
+            refused.contains("<redacted>"),
+            "and the sentence still reads: {refused}"
+        );
         assert!(refused.contains("was not accepted"), "{refused}");
-        assert!(token.len() >= MIN_REDACTABLE_TOKEN, "the case has to use a credential-shaped token");
+        assert!(
+            token.len() >= MIN_REDACTABLE_TOKEN,
+            "the case has to use a credential-shaped token"
+        );
 
         // And the sweep has a floor: a one-character "token" matches most words in a sentence, so
         // redacting it would eat the message rather than a secret. See MIN_REDACTABLE_TOKEN.
-        assert_eq!(without_token("the target is not there".to_string(), "t"), "the target is not there");
+        assert_eq!(
+            without_token("the target is not there".to_string(), "t"),
+            "the target is not there"
+        );
     }
 
     /// **Neither printed field is taken on the registry's word.**
@@ -834,8 +979,9 @@ mod tests {
 
         // A digest that is not the archive's: refused, naming the plugin.
         let wrong = Canned::new(201, r#"{"url":"/registry/v1/x","sha256":"0000"}"#);
-        let refused =
-            publish_archive(wrong.as_ref(), &publish("any")).await.expect_err("a different digest");
+        let refused = publish_archive(wrong.as_ref(), &publish("any"))
+            .await
+            .expect_err("a different digest");
         assert!(refused.contains("different sha256"), "{refused}");
         assert!(refused.contains("hello-frame"), "{refused}");
 
@@ -857,8 +1003,9 @@ mod tests {
                     archive.sha256
                 ),
             );
-            let published =
-                publish_archive(http.as_ref(), &publish("any")).await.expect("published");
+            let published = publish_archive(http.as_ref(), &publish("any"))
+                .await
+                .expect("published");
             assert_eq!(published.url, composed, "{hostile:?}");
             assert!(!published.url.chars().any(char::is_control), "{hostile:?}");
         }
@@ -871,18 +1018,30 @@ mod tests {
     /// machine's disk, which is the trade `install.rs`'s own cap tests make and for the same reason.
     #[test]
     fn the_local_archive_cap_is_the_registrys_and_not_the_unpacked_one() {
-        assert_eq!(MAX_ARCHIVE_BYTES, 256 * 1024 * 1024, "spec 4.3's publish limit");
-        assert!(
-            MAX_UNPACKED_BYTES > MAX_ARCHIVE_BYTES,
-            "the unpacked cap is the looser one, which is why it cannot stand in for this"
+        assert_eq!(
+            MAX_ARCHIVE_BYTES,
+            256 * 1024 * 1024,
+            "spec 4.3's publish limit"
         );
+        const {
+            assert!(
+                MAX_UNPACKED_BYTES > MAX_ARCHIVE_BYTES,
+                "the unpacked cap is the looser one, which is why it cannot stand in for this"
+            )
+        };
         let scratch = temp("over-cap");
         let archive = scratch.join("big.tgz");
         std::fs::write(&archive, b"x").expect("write");
         // The message a person would get, composed for the file they named.
         let refused = over_cap(&archive);
-        assert!(refused.contains(&archive.display().to_string()), "{refused}");
-        assert!(refused.contains(&MAX_ARCHIVE_BYTES.to_string()), "{refused}");
+        assert!(
+            refused.contains(&archive.display().to_string()),
+            "{refused}"
+        );
+        assert!(
+            refused.contains(&MAX_ARCHIVE_BYTES.to_string()),
+            "{refused}"
+        );
     }
 
     /// **The platform vocabulary is checked here**, before an upload, because a typo in a flag
@@ -893,9 +1052,21 @@ mod tests {
         for good in PLATFORMS {
             assert_eq!(platform_word(good).expect(good), good);
         }
-        for bad in ["", "win-x64", "windows-x64", "win32", "x64", "ANY", "linux-x86", "any "] {
+        for bad in [
+            "",
+            "win-x64",
+            "windows-x64",
+            "win32",
+            "x64",
+            "ANY",
+            "linux-x86",
+            "any ",
+        ] {
             let refused = platform_word(bad).expect_err(bad);
-            assert!(refused.contains("darwin-arm64"), "{bad}: the refusal lists the words: {refused}");
+            assert!(
+                refused.contains("darwin-arm64"),
+                "{bad}: the refusal lists the words: {refused}"
+            );
         }
     }
 
@@ -903,8 +1074,7 @@ mod tests {
     #[test]
     fn the_platform_vocabulary_is_the_wires_own() {
         let schema = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/protocol/src/plugins.ts"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/protocol/src/plugins.ts"),
         )
         .expect("the Zod source");
         let line = schema
@@ -918,18 +1088,43 @@ mod tests {
         }
         // And nothing outside the seven: the regex is two alternations, so its cross product is the
         // vocabulary and a count is enough to catch a word added on one side only.
-        assert_eq!(PLATFORMS.len(), 1 + 3 * 2, "any, plus three systems by two architectures");
+        assert_eq!(
+            PLATFORMS.len(),
+            1 + 3 * 2,
+            "any, plus three systems by two architectures"
+        );
     }
 
     /// A base URL is held to a shape **before the token is attached to a request for it**: the
     /// caller's relay credential goes to whatever host this admits.
     #[test]
     fn a_registry_base_is_normalised_and_a_non_http_one_is_refused() {
-        assert_eq!(registry_base("http://127.0.0.1:8792/").expect("base"), "http://127.0.0.1:8792");
-        assert_eq!(registry_base(" https://h/prefix// ").expect("base"), "https://h/prefix");
-        assert_eq!(registry_base(DEV_REGISTRY_URL).expect("the default is one"), DEV_REGISTRY_URL);
-        assert!(registry_base("http://[::1]:8792/x").is_ok(), "a bracketed v6 authority is one");
-        for bad in ["", "h", "ftp://h", "file:///etc", "https://", "https://h?x", "https://h#f", "https://h/../x"] {
+        assert_eq!(
+            registry_base("http://127.0.0.1:8792/").expect("base"),
+            "http://127.0.0.1:8792"
+        );
+        assert_eq!(
+            registry_base(" https://h/prefix// ").expect("base"),
+            "https://h/prefix"
+        );
+        assert_eq!(
+            registry_base(DEV_REGISTRY_URL).expect("the default is one"),
+            DEV_REGISTRY_URL
+        );
+        assert!(
+            registry_base("http://[::1]:8792/x").is_ok(),
+            "a bracketed v6 authority is one"
+        );
+        for bad in [
+            "",
+            "h",
+            "ftp://h",
+            "file:///etc",
+            "https://",
+            "https://h?x",
+            "https://h#f",
+            "https://h/../x",
+        ] {
             assert!(registry_base(bad).is_err(), "{bad}");
         }
         // Two an independent review pass added, and both are about refusing **before** an account
@@ -964,7 +1159,10 @@ mod tests {
         let junk = scratch.join("notes.txt");
         std::fs::write(&junk, b"this is not an archive").expect("write");
         let refused = read_archive(&junk).expect_err("refused");
-        assert!(refused.contains("neither a .tar.gz nor a .zip"), "{refused}");
+        assert!(
+            refused.contains("neither a .tar.gz nor a .zip"),
+            "{refused}"
+        );
 
         let absent = scratch.join("no-such-file.tgz");
         let missing = read_archive(&absent).expect_err("refused");
@@ -980,13 +1178,17 @@ mod tests {
     #[test]
     fn an_archive_with_a_dot_root_entry_is_refused_before_anything_is_uploaded() {
         let scratch = temp("dot-root");
-        let mut builder =
-            tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         let mut header = tar::Header::new_gnu();
         header.set_size(0);
         header.set_mode(0o755);
         header.set_entry_type(tar::EntryType::Directory);
-        builder.append_data(&mut header, "./", std::io::empty()).expect("root entry");
+        builder
+            .append_data(&mut header, "./", std::io::empty())
+            .expect("root entry");
         let archive = scratch.join("dot-root.tgz");
         std::fs::write(
             &archive,
@@ -996,7 +1198,10 @@ mod tests {
 
         let refused = read_archive(&archive).expect_err("a `./` root entry is not a package");
 
-        assert!(refused.contains(&archive.display().to_string()), "{refused}");
+        assert!(
+            refused.contains(&archive.display().to_string()),
+            "{refused}"
+        );
     }
 
     /// The publisher prefix a `404` names, for both id shapes.

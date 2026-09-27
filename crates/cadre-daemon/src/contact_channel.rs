@@ -73,7 +73,12 @@ impl InMemoryContactChannel {
 
     #[must_use]
     pub fn was_requested(&self, request_id: &str) -> bool {
-        self.inner.lock().unwrap().requests.iter().any(|r| r.request_id == request_id)
+        self.inner
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|r| r.request_id == request_id)
     }
 
     /// Deliver an out-of-band answer. `session_id` is only needed when two sessions raised the same
@@ -96,7 +101,11 @@ impl InMemoryContactChannel {
                 .map(|r| r.session_id.clone())
         };
         if let Some(session) = target {
-            self.settle(&session, request_id, Some(ChannelDecision { decision, approver }));
+            self.settle(
+                &session,
+                request_id,
+                Some(ChannelDecision { decision, approver }),
+            );
         }
     }
 
@@ -104,7 +113,12 @@ impl InMemoryContactChannel {
         // The sender is taken out under the lock and fired outside it: `send` on a oneshot wakes the
         // waiting task, and waking a task while holding a lock the woken task may want is the same
         // hazard the manager's outbox exists to avoid.
-        let sender = self.inner.lock().unwrap().pending.remove(&pending_key(session_id, request_id));
+        let sender = self
+            .inner
+            .lock()
+            .unwrap()
+            .pending
+            .remove(&pending_key(session_id, request_id));
         if let Some(sender) = sender {
             let _ = sender.send(decision);
         }
@@ -117,14 +131,20 @@ impl ContactChannel for InMemoryContactChannel {
         let (tx, rx) = oneshot::channel();
         {
             let mut state = self.inner.lock().unwrap();
-            state.pending.insert(pending_key(&ctx.session_id, &ctx.request_id), tx);
+            state
+                .pending
+                .insert(pending_key(&ctx.session_id, &ctx.request_id), tx);
             state.requests.push(ctx);
         }
         rx.await.ok().flatten()
     }
 
     fn cancel(&self, session_id: &str, request_id: &str) {
-        self.inner.lock().unwrap().canceled.push(request_id.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .canceled
+            .push(request_id.to_string());
         self.settle(session_id, request_id, None);
     }
 }

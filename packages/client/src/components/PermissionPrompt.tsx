@@ -2,6 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, X } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
+import { Button } from "./ui/button.js";
+import { attributedName } from "./attribution.js";
+import type { PermissionResolution } from "./permissionBar.js";
 
 /**
  * How long **Allow** stays inert after a request appears.
@@ -50,7 +53,7 @@ export function PermissionPrompt({
   requestId: string;
   tool: string;
   onDecide: (requestId: string, decision: "allow" | "deny") => void;
-  resolution?: { name: string; decision: "allow" | "deny" };
+  resolution?: PermissionResolution;
   /**
    * The request can no longer be answered, and why (`permission_withdrawn`).
    *
@@ -152,6 +155,7 @@ export function PermissionPrompt({
       // time an unmount's cleanup runs (the nodes are already detached), and it is the Deny button
       // when the prompt merely stops being actionable - both mean the user has not moved elsewhere.
       const active = document.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
       const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;
@@ -163,7 +167,8 @@ export function PermissionPrompt({
     <div
       ref={container}
       {...(pending ? { role: "alertdialog", "aria-labelledby": titleId, "aria-describedby": bodyId } : { role: "status" })}
-      className="m-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm"
+      // Wraps: a long tool identifier used to push Allow and Deny out of a narrow pane.
+      className="m-2 flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm"
       style={{
         // The warn ring is gone with every other ring; the wash goes 12% -> 18% to keep the same
         // "this one is different" weight it had when an edge was doing half the work. Still
@@ -175,8 +180,8 @@ export function PermissionPrompt({
       <span className="sr-only" id={titleId}>
         {t("spawn.permissionPrompt.title")}
       </span>
-      <span id={bodyId}>{t("spawn.permissionPrompt.body", { tool })}</span>
-      <span className="ml-auto flex gap-2">
+      <span id={bodyId} className="min-w-0 max-w-full [overflow-wrap:anywhere]">{t("spawn.permissionPrompt.body", { tool })}</span>
+      <span className={`ml-auto flex min-w-0 max-w-full gap-2 [overflow-wrap:anywhere] ${pending ? "shrink-0" : ""}`}>
         {resolution ? (
           /*
             The decision and the decider are one key rather than "Approved" beside a hand-written
@@ -186,8 +191,8 @@ export function PermissionPrompt({
           */
           <span className="text-muted-foreground">
             {resolution.decision === "allow"
-              ? <><Check className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.approvedBy", { name: resolution.name })}</>
-              : <><X className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.deniedBy", { name: resolution.name })}</>}
+              ? <><Check className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.approvedBy", { name: attributedName(t, resolution) })}</>
+              : <><X className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.deniedBy", { name: attributedName(t, resolution) })}</>}
           </span>
         ) : withdrawal ? (
           // "Withdrawn", never "Denied by …": the reason travels verbatim from whoever withdrew it,
@@ -203,26 +208,26 @@ export function PermissionPrompt({
               approved by a click aimed at its predecessor. `aria-disabled` is not enough here - this
               must not be actionable, not merely announced as inert.
             */}
-            <button
-              className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            <Button
+              size="sm" variant="default"
               disabled={decided || !armed}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "allow"); }}
             >
               {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.allow")}
-            </button>
+            </Button>
             {/*
               **Deny is never delayed and never gated on `armed`.** It is the conservative answer, and
               a design that makes the safe direction harder to reach than the dangerous one has the
               trade backwards. It is still disabled once decided, because sending twice is noise.
             */}
-            <button
+            <Button
               ref={denyButton}
-              className="rounded-md px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              size="sm" variant="ghost"
               disabled={decided}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "deny"); }}
             >
               {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.deny")}
-            </button>
+            </Button>
           </>
         )}
       </span>

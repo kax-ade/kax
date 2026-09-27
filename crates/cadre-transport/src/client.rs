@@ -146,7 +146,9 @@ pub struct TransportClientOptions {
 
 impl Default for TransportClientOptions {
     fn default() -> Self {
-        Self { connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS }
+        Self {
+            connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
+        }
     }
 }
 
@@ -162,16 +164,25 @@ struct HandlerSet<H> {
 
 impl<H: Clone + Send + 'static> HandlerSet<H> {
     fn new() -> Self {
-        Self { next_id: AtomicU64::new(0), entries: Mutex::new(Vec::new()) }
+        Self {
+            next_id: AtomicU64::new(0),
+            entries: Mutex::new(Vec::new()),
+        }
     }
 
     fn add(self: &Arc<Self>, handler: H) -> Subscription {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.entries.lock().expect("handler set poisoned").push((id, handler));
+        self.entries
+            .lock()
+            .expect("handler set poisoned")
+            .push((id, handler));
         let weak = Arc::downgrade(self);
         Subscription::new(move || {
             if let Some(set) = weak.upgrade() {
-                set.entries.lock().expect("handler set poisoned").retain(|(each, _)| *each != id);
+                set.entries
+                    .lock()
+                    .expect("handler set poisoned")
+                    .retain(|(each, _)| *each != id);
             }
         })
     }
@@ -190,8 +201,13 @@ impl<H: Clone + Send + 'static> HandlerSet<H> {
 
 enum Conn {
     Idle,
-    Connecting { pending: Vec<ClientCommand> },
-    Open { outbox: mpsc::UnboundedSender<Outgoing>, task: JoinHandle<()> },
+    Connecting {
+        pending: Vec<ClientCommand>,
+    },
+    Open {
+        outbox: mpsc::UnboundedSender<Outgoing>,
+        task: JoinHandle<()>,
+    },
     Closed,
 }
 
@@ -318,7 +334,9 @@ impl TransportClient {
     /// [`ClientError::Tls`] for a URL this build cannot reach at all (a non-WebSocket scheme, a
     /// configured proxy) or a `wss://` peer whose certificate is not trusted. Never a silent
     /// downgrade to plaintext; see [`crate::tls`].
-    pub fn connect(&self) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + '_ {
+    pub fn connect(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + '_ {
         // Claimed at call time, with the state change, so a `send` or a second `connect` racing
         // this line is ordered against it rather than around it.
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -358,8 +376,12 @@ impl TransportClient {
     /// for a memory leak. Returns `false` when nothing was sent.
     pub fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) -> bool {
         let conn = self.inner.conn.lock().expect("client state mutex poisoned");
-        let Conn::Open { outbox, .. } = &*conn else { return false };
-        let Ok(frame) = encode_binary_frame(header, payload) else { return false };
+        let Conn::Open { outbox, .. } = &*conn else {
+            return false;
+        };
+        let Ok(frame) = encode_binary_frame(header, payload) else {
+            return false;
+        };
         outbox.send(Outgoing::Binary(frame)).is_ok()
     }
 
@@ -381,13 +403,20 @@ impl TransportClient {
     /// The refusal, if this connection was rejected for protocol skew.
     #[must_use]
     pub fn protocol_mismatch(&self) -> Option<DaemonProtocolMismatch> {
-        self.inner.refusal.lock().expect("refusal mutex poisoned").clone()
+        self.inner
+            .refusal
+            .lock()
+            .expect("refusal mutex poisoned")
+            .clone()
     }
 
     /// Always [`TransportMode::Direct`]: this client is the loopback path by construction.
     #[must_use]
     pub fn transport_info(&self) -> TransportInfo {
-        TransportInfo { mode: TransportMode::Direct, relay_only: false }
+        TransportInfo {
+            mode: TransportMode::Direct,
+            relay_only: false,
+        }
     }
 
     /// Close the connection.
@@ -403,7 +432,9 @@ impl TransportClient {
 
 impl std::fmt::Debug for TransportClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TransportClient").field("url", &self.inner.url).finish_non_exhaustive()
+        f.debug_struct("TransportClient")
+            .field("url", &self.inner.url)
+            .finish_non_exhaustive()
     }
 }
 
@@ -429,20 +460,22 @@ impl Inner {
         // Refuse before dialling. A scheme this client cannot speak, or a proxy it would silently
         // bypass, is a configuration answer rather than a network one — and dialling first would
         // report it as `websocket connection error`, which names nothing. See `crate::tls`.
-        let (connector, tls_note) = match crate::tls::refuse_unreachable_url(&url)
-            .and_then(|()| inner.connector())
-        {
-            Ok(resolved) => resolved,
-            Err(err) => {
-                inner.fail_connect(generation);
-                let detail = err.to_string();
-                inner.announce_close(
-                    generation,
-                    &TransportCloseInfo { code: None, reason: Some(detail.clone()) },
-                );
-                return Err(ClientError::Tls { url, detail });
-            }
-        };
+        let (connector, tls_note) =
+            match crate::tls::refuse_unreachable_url(&url).and_then(|()| inner.connector()) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    inner.fail_connect(generation);
+                    let detail = err.to_string();
+                    inner.announce_close(
+                        generation,
+                        &TransportCloseInfo {
+                            code: None,
+                            reason: Some(detail.clone()),
+                        },
+                    );
+                    return Err(ClientError::Tls { url, detail });
+                }
+            };
         let attempt = tokio::time::timeout(
             inner.connect_timeout,
             tokio_tungstenite::connect_async_tls_with_config(&url, None, false, connector),
@@ -464,14 +497,20 @@ impl Inner {
                         .map_or_else(|| refusal.clone(), |note| format!("{refusal} — {note}"));
                     inner.announce_close(
                         generation,
-                        &TransportCloseInfo { code: None, reason: Some(detail.clone()) },
+                        &TransportCloseInfo {
+                            code: None,
+                            reason: Some(detail.clone()),
+                        },
                     );
                     return Err(ClientError::Tls { url, detail });
                 }
-                inner.announce_close(generation, &TransportCloseInfo {
-                    code: None,
-                    reason: Some("websocket connection error".to_owned()),
-                });
+                inner.announce_close(
+                    generation,
+                    &TransportCloseInfo {
+                        code: None,
+                        reason: Some("websocket connection error".to_owned()),
+                    },
+                );
                 return Err(ClientError::Connect(err));
             }
             Err(_elapsed) => {
@@ -482,7 +521,10 @@ impl Inner {
                 let reason = format!("connection to {url} timed out after {timeout_ms}ms");
                 inner.announce_close(
                     generation,
-                    &TransportCloseInfo { code: None, reason: Some(reason) },
+                    &TransportCloseInfo {
+                        code: None,
+                        reason: Some(reason),
+                    },
                 );
                 return Err(ClientError::Timeout { url, timeout_ms });
             }
@@ -510,7 +552,10 @@ impl Inner {
             for command in pending {
                 let _ = outbox_tx.send(Outgoing::Text(encode_client_command(&command)));
             }
-            *conn = Conn::Open { outbox: outbox_tx, task };
+            *conn = Conn::Open {
+                outbox: outbox_tx,
+                task,
+            };
         }
         Ok(())
     }
@@ -535,7 +580,9 @@ impl Inner {
                 _ => None,
             }
         };
-        let Some((outbox, mut task)) = open else { return };
+        let Some((outbox, mut task)) = open else {
+            return;
+        };
         let _ = outbox.send(Outgoing::Close);
         // `close()` starts a handshake the peer has to finish. A peer that never replies — a
         // stalled process, or a test server torn down without draining — would leave this pending
@@ -555,7 +602,9 @@ impl Inner {
     }
 
     fn on_text(&self, raw: &str) {
-        let Some(event) = decode_daemon_frame(raw) else { return };
+        let Some(event) = decode_daemon_frame(raw) else {
+            return;
+        };
         if let DaemonEvent::DaemonProtocolMismatch(mismatch) = &event {
             *self.refusal.lock().expect("refusal mutex poisoned") = Some(mismatch.clone());
         }
@@ -703,11 +752,18 @@ async fn pump<S>(
         }
     }
 
-    let refusal_reason =
-        inner.refusal.lock().expect("refusal mutex poisoned").as_ref().map(|r| r.reason.clone());
+    let refusal_reason = inner
+        .refusal
+        .lock()
+        .expect("refusal mutex poisoned")
+        .as_ref()
+        .map(|r| r.reason.clone());
     let reason = refusal_reason
         .or_else(|| {
-            close_frame.as_ref().map(|(_, reason)| reason.clone()).filter(|r| !r.is_empty())
+            close_frame
+                .as_ref()
+                .map(|(_, reason)| reason.clone())
+                .filter(|r| !r.is_empty())
         })
         .unwrap_or_else(|| {
             if errored && !saw_close {
@@ -722,7 +778,10 @@ async fn pump<S>(
         });
     inner.announce_close(
         generation,
-        &TransportCloseInfo { code: close_frame.map(|(code, _)| code), reason: Some(reason) },
+        &TransportCloseInfo {
+            code: close_frame.map(|(code, _)| code),
+            reason: Some(reason),
+        },
     );
 }
 

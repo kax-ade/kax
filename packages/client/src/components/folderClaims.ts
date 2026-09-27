@@ -125,6 +125,27 @@ export function claimFor(machineId: string, path: string, sources: ClaimSources)
 }
 
 /**
+ * The **local** project a daemon folder is in (#914): the project the daemon filed it under, else
+ * the folder itself, which is its own project until somebody adds it to another.
+ *
+ * A parent this client has not been told about files nothing -- the same reading the chat list
+ * gives it (`buildChatListModel`), so the two cannot disagree about who holds a folder.
+ */
+export function localProjectOf(project: ProjectInfo, projects: Iterable<ProjectInfo>): ProjectInfo {
+  if (project.parentProjectId === undefined) return project;
+  for (const candidate of projects) {
+    if (candidate.projectId === project.parentProjectId && candidate.machineId === project.machineId) return candidate;
+  }
+  return project;
+}
+
+/** Every folder of the local project rooted at `root`, `root` itself first. */
+export function localProjectFolders(root: ProjectInfo, projects: Iterable<ProjectInfo>): ProjectInfo[] {
+  const all = [...projects];
+  return [root, ...all.filter((p) => p.projectId !== root.projectId && localProjectOf(p, all).projectId === root.projectId)];
+}
+
+/**
  * The id of the project holding a claim, for comparison against the project a caller is adding to.
  *
  * `undefined` for a free folder. Note the two ids live in different spaces -- an org `projectId` is

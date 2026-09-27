@@ -14,7 +14,7 @@ import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
+import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
@@ -253,7 +253,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
        * so this has to be turned off rather than merely handled.
        */
       draggable={false}
-      className={className}
+      className={cn(className, FOCUS_RING)}
       data-markdown-link="external"
       data-markdown-link-conceals={concealed}
       title={concealed ? target : undefined}
@@ -305,7 +305,9 @@ function ImagePlaceholder({
   // itself and only the border made the placeholder a box; the wash steps in from a page and from
   // a chat bubble alike.
   const className =
-    "rounded bg-accent px-1 font-mono text-xs text-muted-foreground";
+    // Opaque, not the wash: inside the reader's own `bg-primary` bubble a translucent fill let the
+    // primary through, and muted ink on that was the one unreadable label in the transcript.
+    "rounded bg-muted px-1 font-mono text-xs text-foreground";
   const body = (
     <>
       {`[image: ${label}]`}
@@ -502,6 +504,7 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
       live = false;
     };
     // `source` is rebuilt every render; its two fields are the whole input to the tokenizer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see the line above
   }, [code, language, source !== null]);
 
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
@@ -591,7 +594,9 @@ function componentsFor(variant: MarkdownVariant): Components {
     h3: heading(3, "text-sm", compact ? "font-bold" : "font-semibold"),
     h4: heading(4, "text-sm"),
     h5: heading(5, "text-sm", "font-medium"),
-    h6: heading(6, cn("text-sm", "text-muted-foreground"), "font-medium"),
+    // Muted on a page; the bubble's own ink inside the reader's `bg-primary` bubble, where muted
+    // grey on the primary fill was unreadable.
+    h6: heading(6, cn("text-sm", "text-muted-foreground [.bg-primary_&]:text-inherit"), "font-medium"),
     p: (props) => {
       const { className, ...stamp } = sourceLineProps(props);
       return (
@@ -813,9 +818,14 @@ export function mightContainMath(text: string, variant: MarkdownVariant): boolea
   return variant === "compact" ? text.includes("$$") : text.includes("$");
 }
 
+/** The workbench problem a failed KaTeX load raises (#750). */
+export const MATH_UNAVAILABLE = "Math formulas cannot be rendered: the formula renderer did not load";
+
 /** One import per page, shared by every renderer, and remembered so a second document paints at once. */
 let mathModule: Promise<typeof import("./math.js")> | undefined;
 let loadedMath: typeof import("./math.js") | undefined;
+/** Whether the load failure has been said already. Reset only by the reload the card offers. */
+let mathFailureReported = false;
 
 function useMath(wanted: boolean, variant: MarkdownVariant): MathPlugins | undefined {
   const [module, setModule] = useState(loadedMath);
@@ -830,8 +840,14 @@ function useMath(wanted: boolean, variant: MarkdownVariant): MathPlugins | undef
       })
       .catch((err: unknown) => {
         // A document renders without its formulas rather than not at all - the TeX source stays
-        // on screen as text, which is what it was before the plugin ran.
-        console.error("[cadre] could not load KaTeX", err);
+        // on screen as text, which is what it was before the plugin ran. Said, though (#750): raw
+        // TeX with no explanation reads as a broken renderer. Reload rather than retry, because the
+        // failed `import()` is remembered by the module map (and by `mathModule`) until a reload.
+        // Once per page: the rejection is cached, so every later document with a `$` in it lands
+        // here too, and a card re-raised per mount would make Dismiss useless.
+        if (mathFailureReported) return;
+        mathFailureReported = true;
+        reportWorkbenchProblem(MATH_UNAVAILABLE, err, { offerReload: true });
       });
     return () => {
       live = false;

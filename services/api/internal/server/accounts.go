@@ -2,16 +2,18 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/challenge"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/email"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -100,6 +102,13 @@ type AccountRoutes struct {
 	// unconditionally. Non-nil does not mean "this service writes" either -- it means "this
 	// service will write once the generation row says so".
 	Writes *accounts.Writer
+	// Erase serves `DELETE /auth/account` (account_delete.go). It is the org writer because the
+	// deletion spans workspaces, memberships and machines in one transaction. Nil mounts the
+	// route answering 501, as every unconfigured write does.
+	Erase *org.Writer
+	// Events carries a deletion's notices to the relay: the same sink OrgRoutes sends through.
+	// Nil drops them, with the cost OrgEventSink's doc states.
+	Events OrgEventSink
 	// RefreshTokenTTL is how long an issued refresh token lasts.
 	RefreshTokenTTL time.Duration
 	// RequireEmailVerification mirrors the relay's flag. True makes `POST /auth/register` create
@@ -120,6 +129,21 @@ type AccountRoutes struct {
 	// withdraws `GET /auth/altcha/challenge` and makes register ask for no proof; altcha.go
 	// argues that default and what it costs.
 	AltchaHMACKey []byte
+	// RequireKeyProof refuses to bind a device key to an account -- `POST /auth/devices` and
+	// `POST /auth/device/start` -- without proof that the caller holds it (#871). A proof that is
+	// sent is checked either way; this decides only whether one may be *omitted*.
+	//
+	// A switch, and off by default, because clients released before #871 send no proof: turning
+	// it on refuses their sign-in. Machine/device key disjointness (migration 00017) is what closes
+	// #871's lock-out, and does not depend on this; the proof additionally stops an account
+	// claiming a key it does not hold that is in neither table, such as one freed by a deletion.
+	// Turn it on once the clients that send a proof are what users run.
+	RequireKeyProof bool
+
+	// Logger receives the account surface's security events -- today, one warn line per
+	// refused refresh-token reuse (issue #95). Nil discards them, which is what a test that
+	// does not care gets.
+	Logger *slog.Logger
 }
 
 // registerAccounts mounts the group.
@@ -149,6 +173,10 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 		mux.HandleFunc("GET /auth/altcha/challenge", notServedHere)
 	}
 
+	// What a sign-in page needs to know about this deployment before it registers anyone. See
+	// authConfig.
+	mux.HandleFunc("GET /auth/config", handlers.authConfig)
+
 	// Authenticated reads.
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
 
@@ -157,10 +185,26 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// refusal set is different -- 413 for an oversized image is not something the seven account
 	// writes can produce. See avatar.go.
 	registerAvatarRoutes(mux, routes)
+	// Self-service deletion (#747). Its own file for the same reason: its refusals (403 on the
+	// password, 409 naming the workspaces it would orphan) are its own.
+	registerAccountDeletion(mux, routes)
 }
 
 type accountHandlers struct {
 	routes *AccountRoutes
+}
+
+// authConfigResponse is `AuthConfigResponse`.
+type authConfigResponse struct {
+	EmailVerificationRequired bool `json:"emailVerificationRequired"`
+}
+
+// authConfig serves `GET /auth/config`: whether this deployment verifies email, which a public
+// deployment with no mail server does not (owner decision, 2026-09-26). The web pages read it to
+// withhold address reclaim (#880), which needs mail and is inert without verification. Nothing in
+// it is secret -- `POST /auth/register` states the same fact to anyone who registers.
+func (h *accountHandlers) authConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, authConfigResponse{EmailVerificationRequired: h.routes.RequireEmailVerification})
 }
 
 // --- response bodies -------------------------------------------------------------------------
@@ -230,9 +274,9 @@ func decodeChallengeRequest(raw []byte) (challengeRequest, error) {
 // The public key is stored unvalidated, matching `createChallenge` -- see internal/challenge
 // for why validating it here would make the route an oracle for key well-formedness.
 //
-// The one answer the relay cannot give is 503, and it appears here because this store is
-// bounded where the relay's map is not: a full pending map is a transient condition an
-// unauthenticated flood can produce, and "try again" is the true thing to say about it.
+// There is no "too many pending" answer, and that is the fix for #873 rather than an omission:
+// issuance writes nothing (see internal/challenge), so no flood of challenge requests, from however
+// many addresses, can make this route refuse the next caller.
 func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeChallengeRequest)
 	if parseErr != nil || body.PublicKey == "" {
@@ -242,14 +286,10 @@ func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
 	issued, err := h.routes.Challenges.Create(body.PublicKey)
 	if errors.Is(err, challenge.ErrPublicKeyTooLong) {
 		// A divergence from the relay, which stores any string and fails the verification a
-		// request later. See challenge.MaxPublicKeyLength: without the bound, the pending map's
-		// count-only cap lets an anonymous caller retain gigabytes for a minute. Nothing in the
-		// permitted range is refused that any real client sends.
+		// request later. See challenge.MaxPublicKeyLength: the key travels inside the challenge id,
+		// so the bound is on what a caller is handed and presents back. Nothing in the permitted
+		// range is refused that any real client sends.
 		writeBadRequest(w)
-		return
-	}
-	if errors.Is(err, challenge.ErrTooManyPending) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service unavailable"})
 		return
 	}
 	if err != nil {
@@ -292,10 +332,10 @@ type verifyResponse struct {
 //
 //	parse (400) -> consume the challenge (401) -> a live device's user, else a machine, else 401
 //
-// The order of the two lookups is the relay's and matters: a public key is looked up as a
-// *device* first, and only then as a machine. Nothing enforces that the two spaces are
-// disjoint, so reversing them would change which principal a key that exists in both
-// authenticates as.
+// A public key is looked up as a *device* first, and only then as a machine. The two spaces are
+// disjoint for every row written since migration 00017 (#871); a key that is in both from before
+// it -- a device, live or revoked, and a machine -- authenticates as neither, rather than as
+// whichever lookup ran first.
 //
 // `AuthVerifyRequest` is `z.object({ challengeId: z.string(), signature: z.string() })` --
 // note `.string()` without `.min(1)`, unlike every other schema here, so an empty string is a
@@ -308,7 +348,12 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	publicKey, ok := h.routes.Challenges.Consume(body.ChallengeID, body.Signature)
-	if !ok {
+	// #871: a non-canonical spelling of a key authenticates as nothing. Every lookup below compares
+	// strings, so a row stored under an alias (possible before the binding routes refused them) would
+	// otherwise be a second principal for one key; refusing the alias leaves the canonical row, if
+	// any, as the only thing that key can be. No client this service has shipped spells a key any
+	// other way.
+	if !ok || aliasedPublicKey(publicKey) {
 		writeUnauthorized(w)
 		return
 	}
@@ -317,14 +362,33 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	// `Device_publicKey_key` is unique, so "find the row, then check revocation" is the same
 	// query as the relay's `findFirst({ publicKey, revokedAt: null })`.
 	device, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
-	switch {
-	case err == nil && !device.Revoked():
-		h.mintAndWrite(w, r, tokens.KindUser, device.UserID)
-		return
-	case err != nil && !errors.Is(err, identity.ErrNotFound):
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
 		writeInternalError(w)
 		return
 	}
+	if err == nil {
+		// #871: fail closed on a key that is both a device's -- live *or revoked* -- and a
+		// machine's. Migration 00017 stops new overlaps; one written before it cannot be resolved
+		// here without choosing a principal, and choosing the device is exactly how a machine's
+		// key was taken over. A revoked device is no evidence either way: before 00017 a device row
+		// did not show that anybody held the key, so which row is legitimate is an operator's
+		// call, and the startup report is how they learn there is one to make.
+		if _, machineErr := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey); machineErr == nil {
+			writeUnauthorized(w)
+			return
+		} else if !errors.Is(machineErr, identity.ErrNotFound) {
+			writeInternalError(w)
+			return
+		}
+		if !device.Revoked() {
+			h.mintDeviceAndWrite(w, r, publicKey, device)
+			return
+		}
+	}
+	// Past the block above, a device row here is a revoked one whose key no machine holds (#871
+	// refuses the overlap outright). Remembered for the 403 below rather than answered here, so the
+	// machine lookup still decides first.
+	revokedDevice := err == nil && device.Revoked()
 
 	machineID, err := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey)
 	switch {
@@ -343,28 +407,67 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.mintAndWriteBound(w, r, tokens.KindMachine, machineID, thumbprint)
+	case errors.Is(err, identity.ErrNotFound) && revokedDevice:
+		// A revoked device's own key (#203 §F). Still no token -- the device stays revoked -- but
+		// a 403 that says so, because the bare 401 below made the desktop report "sign in failed"
+		// for what is really "this device was signed out of the account from elsewhere", and the
+		// remedy differs. This tells nothing to anyone who does not hold that device's secret key:
+		// the signature above was verified, so the only caller who can reach this line is the
+		// device itself, learning that its own key was revoked. Same reasoning, and the same
+		// status, as the suspension answer `mintAndWriteBound` gives a key holder (#747).
+		writeDeviceRevoked(w)
 	case errors.Is(err, identity.ErrNotFound):
-		// A key that is neither a live device's nor a machine's. The signature was valid, which
-		// is exactly the fact that must not be distinguishable from an invalid one: both are
-		// 401, so a caller cannot use this route to test whether a key is enrolled.
+		// A key that is neither a device's nor a machine's. The signature was valid, which is
+		// exactly the fact that must not be distinguishable from an invalid one: both are 401, so
+		// a caller cannot use this route to test whether a key it does not hold is enrolled.
 		writeUnauthorized(w)
 	default:
 		writeInternalError(w)
 	}
 }
 
-// mintAndWrite stamps the epoch and answers with the token, for a principal with no key binding.
+// mintDeviceAndWrite mints a user token bound to the device whose key just signed (#869).
 //
-// User principals only now: every machine mint goes through mintAndWriteBound, and
-// tokens.IssueAccessToken refuses a machine principal with no thumbprint, so a machine reaching
-// this helper is an error at the mint rather than a bearer token that slipped out.
-func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, kind tokens.Kind, id string) {
-	h.mintAndWriteBound(w, r, kind, id, "")
+// The device's epoch is read **before** its revocation is re-checked, and the re-check is the
+// point: the lookup that resolved the device ran before the epoch read, so a revocation committing
+// between them would otherwise stamp the new epoch onto a token for a device that is now revoked --
+// a token the floor it was meant to be refused by admits. In this order a revocation is either
+// seen by the re-read or lands above the epoch already stamped.
+func (h *accountHandlers) mintDeviceAndWrite(w http.ResponseWriter, r *http.Request, publicKey string, device identity.Device) {
+	deviceEpoch, err := h.routes.Epoch.DeviceFloor(r.Context(), device.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	again, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
+	switch {
+	case err == nil && again.ID == device.ID && again.Revoked():
+		// Revoked between the two reads: the same answer `verify` gives a revoked device's key
+		// (#203 §F), so a sign-in racing its own revocation is not told something different.
+		writeDeviceRevoked(w)
+		return
+	case errors.Is(err, identity.ErrNotFound) || (err == nil && again.ID != device.ID):
+		writeUnauthorized(w)
+		return
+	case err != nil:
+		writeInternalError(w)
+		return
+	}
+	h.mint(w, r, tokens.KindUser, device.UserID, "", device.ID, &deviceEpoch)
 }
 
 // mintAndWriteBound stamps the epoch, binds the token to a key when there is one, and answers.
 func (h *accountHandlers) mintAndWriteBound(
 	w http.ResponseWriter, r *http.Request, kind tokens.Kind, id, keyThumbprint string,
+) {
+	h.mint(w, r, kind, id, keyThumbprint, "", nil)
+}
+
+// mint is the whole of every `/auth/verify` mint: epoch, suspension, issue, answer. `deviceID`
+// and `deviceEpoch` bind a user token to a device (#869) and are empty/nil otherwise.
+func (h *accountHandlers) mint(
+	w http.ResponseWriter, r *http.Request, kind tokens.Kind, id, keyThumbprint, deviceID string,
+	deviceEpoch *int64,
 ) {
 	epoch, err := h.routes.Epoch.FloorFor(r.Context(), kind, id)
 	if err != nil {
@@ -374,8 +477,23 @@ func (h *accountHandlers) mintAndWriteBound(
 		writeInternalError(w)
 		return
 	}
+	// A suspended user, or a machine whose owner is suspended, is issued nothing (#747). Read
+	// *after* the epoch, for the reason accountWriteHandlers.mint gives: in this order a suspension
+	// committing between the two reads is either seen here or leaves the token already below the
+	// floor it is about to raise. This is the only mint of a machine token and the device-key mint
+	// of a user one.
+	suspended, err := h.routes.Epoch.Suspended(r.Context(), kind, id)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	if suspended {
+		writeAccountSuspended(w)
+		return
+	}
 	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: kind, ID: id, Aze: &epoch, KeyThumbprint: keyThumbprint,
+		DeviceID: deviceID, DeviceAze: deviceEpoch,
 	})
 	if err != nil {
 		writeInternalError(w)

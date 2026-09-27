@@ -28,6 +28,7 @@ import type { SessionSearchHitMsg, SearchRangeMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { groupBySession, type HitGroup } from "../../search/results.js";
 import { relativeTime } from "../session-list.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 export interface SearchResultsProps {
   hits: readonly SessionSearchHitMsg[];
@@ -105,6 +106,19 @@ function authorLabel(author: string, t: ReturnType<typeof useT>): string {
   }
 }
 
+/**
+ * The words that name one hit: up to 80 characters around its first match, cut on code points so an
+ * emoji is never split in half. The daemon may shift an excerpt back from the end of a message, so
+ * the match is not always at the start of it - and the match is the part that tells two hits apart.
+ */
+export function hitSnippet(hit: { excerpt: string; ranges: readonly { start: number; len: number }[] }): string {
+  const text = hit.excerpt.replace(/\s+/g, " ").trim();
+  const first = hit.ranges[0];
+  const around = first !== undefined && Number.isFinite(first.start) ? Math.max(0, first.start - 20) : 0;
+  const chars = Array.from(text.slice(around));
+  return (around > 0 ? "…" : "") + chars.slice(0, 80).join("") + (chars.length > 80 ? "…" : "");
+}
+
 export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps) {
   const t = useT();
   const groups = useMemo(() => groupBySession(hits), [hits]);
@@ -125,15 +139,15 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
       {groups.map((group: HitGroup) => (
         <li key={group.key} data-cadre-search-group className="rounded-md border border-border">
           <div className="flex items-baseline justify-between gap-2 border-b border-border px-2 py-1">
-            <span className="truncate text-xs font-medium">
+            <span className="min-w-0 flex-1 truncate text-xs font-medium">
               {group.sessionName || t("search.results.unnamedSession")}
             </span>
-            <span className="shrink-0 text-[10px] text-muted-foreground">
+            <span className="min-w-0 max-w-[50%] shrink-0 truncate text-2xs text-muted-foreground">
               {machineName(group.machineId)} · {group.vendor}
             </span>
           </div>
           {group.cwd ? (
-            <div className="truncate px-2 pt-1 text-[10px] text-muted-foreground">{group.cwd}</div>
+            <div className="px-2 pt-1 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{group.cwd}</div>
           ) : null}
           <ul className="flex flex-col">
             {group.hits.map((hit) => {
@@ -147,8 +161,12 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                       rows.current[at] = node;
                     }}
                     data-cadre-search-hit
-                    aria-label={t("search.results.openAria", {
+                    // The session *and* this hit's own words: every hit in a session used to share one
+                    // name, so arrowing through them announced the same thing over and over.
+                    aria-label={t("search.results.openHitAria", {
                       session: group.sessionName || group.sessionId,
+                      n: group.hits.indexOf(hit) + 1,
+                      excerpt: hitSnippet(hit),
                     })}
                     title={t("search.results.opensSession")}
                     onClick={() => onOpen(hit)}
@@ -161,9 +179,9 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                         move(at, -1);
                       }
                     }}
-                    className="flex w-full flex-col gap-1 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                    className={`flex w-full flex-col gap-1 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent ${FOCUS_RING_ROW}`}
                   >
-                    <span className="flex items-baseline gap-2 text-[10px] text-muted-foreground">
+                    <span className="flex items-baseline gap-2 text-2xs text-muted-foreground">
                       <span className="rounded bg-secondary px-1 text-secondary-foreground">
                         {authorLabel(hit.author, t)}
                       </span>

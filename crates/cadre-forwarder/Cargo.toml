@@ -55,6 +55,8 @@ cadre-daemon = { path = "../cadre-daemon" }
 cadre-webrtc = { path = "../cadre-webrtc" }
 
 async-trait = { workspace = true }
+# Reading a relay JWT's `iat`/`exp` (unverified) to schedule its replacement. See `rest.rs`.
+base64 = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

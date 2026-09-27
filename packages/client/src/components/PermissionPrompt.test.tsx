@@ -199,6 +199,18 @@ describe("PermissionPrompt", () => {
     expect(document.getElementById(second!.getAttribute("aria-describedby") ?? "")?.textContent).toContain("Write");
   });
 
+  it("names a local decider as claimed and unverified (#893)", () => {
+    render(
+      <PermissionPrompt
+        requestId="r-1"
+        tool="Bash"
+        onDecide={vi.fn()}
+        resolution={{ name: "Ada", decision: "allow", local: true }}
+      />,
+    );
+    expect(screen.getByText("Approved by Ada (local, unverified)")).toBeDefined();
+  });
+
   it("does not steal focus for a request that is already decided", () => {
     const composer = document.createElement("textarea");
     document.body.appendChild(composer);

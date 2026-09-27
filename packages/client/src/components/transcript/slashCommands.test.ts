@@ -112,13 +112,12 @@ describe("/loop", () => {
     expect(parse("/loop 2h x")).toMatchObject({ schedule: { mode: "interval", everySeconds: 7200 } });
   });
 
-  /** No interval means the agent paces itself — the mode that suits waiting on something. */
-  it("falls back to dynamic when the first word is not an interval", () => {
-    expect(parse("/loop check the deploy")).toEqual({
-      kind: "loop",
-      prompt: "check the deploy",
-      schedule: { mode: "dynamic" },
-    });
+  /**
+   * No interval is refused, not sent as a self-paced loop (#752): the daemon refuses `dynamic` as
+   * "not supported yet", so the reader is told what to type instead.
+   */
+  it("asks for an interval when the first word is not one", () => {
+    expect(parse("/loop check the deploy")).toEqual({ kind: "needsInterval", name: "loop" });
   });
 
   /**

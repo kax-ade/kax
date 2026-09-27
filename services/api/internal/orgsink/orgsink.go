@@ -26,9 +26,9 @@ package orgsink
 import (
 	"context"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/server"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/server"
 )
 
 // Sink is `server.OrgEventSink` over `relay.OrgPublisher`.

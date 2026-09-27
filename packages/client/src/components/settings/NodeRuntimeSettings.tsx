@@ -11,7 +11,7 @@
  * window has none.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { NodeRuntimeSource } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
@@ -67,6 +67,7 @@ export function NodeRuntimeSettings({
   standalone = false,
 }: { machineId?: string; standalone?: boolean } = {}) {
   const t = useT();
+  const deniedId = useId();
   const controller = useController();
   const daemon = useLocalDaemonControls();
   const localMachineId = useLocalMachineId();
@@ -261,8 +262,15 @@ export function NodeRuntimeSettings({
     <div className="flex flex-col gap-3 text-sm" data-testid="node-runtime-settings">
       <div className="flex flex-col">
         <span className="text-xs font-medium text-muted-foreground">{t("settings.connection.node")}</span>
-        <span className="text-[10px] text-muted-foreground">{t("settings.connection.nodeHint")}</span>
+        <span className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</span>
       </div>
+      {/* Why every control below is disabled, for a reader who may look at this machine but not
+          manage it -- the same sentence the machine's other owner-only settings give. */}
+      {!mayChange ? (
+        <p id={deniedId} className="text-xs text-muted-foreground">
+          {t("settings.connection.nodeManageDenied")}
+        </p>
+      ) : null}
 
       {/*
         **What a service would actually run on**, kept above the picker and separate from it.
@@ -291,6 +299,7 @@ export function NodeRuntimeSettings({
       <div
         role="radiogroup"
         aria-label={t("settings.connection.nodeSourceAria")}
+        aria-describedby={mayChange ? undefined : deniedId}
         className="flex flex-col gap-2"
       >
         {states.map((state) => {
@@ -309,20 +318,20 @@ export function NodeRuntimeSettings({
                 />
                 <span className="flex min-w-0 flex-col">
                   <span className="font-medium">{t(SOURCE_TITLE_KEYS[state.source])}</span>
-                  <span className="text-[10px] text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
+                  <span className="text-xs text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
                   {/* What this row would supply, or the machine's own words for why it supplies
                       nothing. Never both, and never a sentence composed here. */}
                   {state.located !== null ? (
-                    <span className="break-all text-[10px] text-muted-foreground">
+                    <span className="break-all text-xs text-muted-foreground">
                       {t("settings.connection.nodeSourceFound", {
                         version: state.located.version,
                         path: state.located.path,
                       })}
                     </span>
                   ) : state.reason !== undefined ? (
-                    <span className="break-all text-[10px] text-destructive">{state.reason}</span>
+                    <span className="break-all text-xs text-destructive">{state.reason}</span>
                   ) : state.source === "bundled" ? (
-                    <span className="text-[10px] text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}
                     </span>
                   ) : null}
@@ -345,7 +354,7 @@ export function NodeRuntimeSettings({
                     placeholder={t("settings.connection.nodePathPlaceholder")}
                     value={path}
                     disabled={locked}
-                    className="h-7 min-w-0 flex-1 text-xs"
+                    className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
                     onChange={(event) => setPath(event.target.value)}
                   />
                   {/*
@@ -407,12 +416,12 @@ export function NodeRuntimeSettings({
       </div>
 
       {error === undefined ? null : (
-        <p aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">
+        <p role="alert" aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">
           {error}
         </p>
       )}
       {notice !== undefined && error === undefined ? (
-        <p role="status" className="text-[10px] text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           {notice === "saved"
             ? t("settings.connection.nodeSaved")
             : t("settings.connection.nodeDownloaded", { version: resolution.managed?.version ?? resolution.managedVersion })}

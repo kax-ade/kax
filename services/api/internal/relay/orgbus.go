@@ -152,6 +152,11 @@ type MachineShareInfo struct {
 	PublicKey   string      `json:"publicKey"`
 	Devices     []DeviceKey `json:"devices"`
 	DisplayName string      `json:"displayName"`
+	// UPK is the sharee's root public key (`User."recoveryPublicKey"`), for machineOwnerResponse's
+	// reason: a daemon pins it the first time it sees this sharee and from then on seals only to
+	// devices whose certificate verifies against the pin (issue #924). `omitempty` because an
+	// account that never provisioned recovery has none, and an empty pin would refuse everything.
+	UPK string `json:"upk,omitempty"`
 }
 
 // sameShare reports whether two announcements say the same thing.
@@ -438,10 +443,12 @@ func (s *Server) OrgBusStatus() (OrgBusStatus, bool) {
 // RunOrgBus subscribes to the org channel and applies what arrives, until ctx is done. Blocks;
 // start it in a goroutine. A relay with no carrier returns immediately.
 func (s *Server) RunOrgBus(ctx context.Context) {
+	// The resync worker runs with or without a carrier: the relay's own share routes queue to it
+	// too (emitToUplink), and a single-node relay has no bus at all.
+	go s.runOrgResync(ctx)
 	if s.orgBus == nil {
 		return
 	}
-	go s.runOrgResync(ctx)
 	for ctx.Err() == nil {
 		// Set by the carrier on confirmation, cleared unconditionally when the subscription ends.
 		// Not set here: see OrgBusStatus.Subscribed for the flap that produced.
@@ -488,12 +495,15 @@ func (s *Server) DeliverOrg(message OrgMessage) {
 			s.hub.emit(payload, userRoom(userID))
 		}
 		if orgChangesThatMoveMembership[message.Event.Change] {
+			s.entitlementsMayHaveNarrowed(message.UserIDs...)
 			s.queueOrgResync(message.UserIDs...)
 		}
 	case OrgKindShare:
 		if message.Share == nil || message.Share.MachineID == "" {
 			return
 		}
+		// A `share` can narrow as well as widen: a role change, or a `denied` row. So it bumps too.
+		s.entitlementsMayHaveNarrowed(message.Share.UserID)
 		s.hub.emit(event("share", message.Share), uplinkRoom(message.Share.MachineID))
 		// A full re-derivation rather than a bare join, for `live-core.ts`'s reason: this kind
 		// carries two different things -- a real `Share` row, and a `MachineShareInfo` fanned out
@@ -505,6 +515,7 @@ func (s *Server) DeliverOrg(message OrgMessage) {
 		if message.Revoked == nil || message.Revoked.MachineID == "" {
 			return
 		}
+		s.entitlementsMayHaveNarrowed(message.Revoked.UserID)
 		s.hub.emit(event("share.revoked", message.Revoked), uplinkRoom(message.Revoked.MachineID))
 		s.queueOrgResync(message.Revoked.UserID)
 	}

@@ -123,6 +123,20 @@ export default {
       borderRadius: { lg: "var(--radius-lg)", md: "var(--radius)", sm: "var(--radius-sm)" },
       fontFamily: { display: "var(--font-display)", sans: "var(--font-body)", mono: "var(--font-mono)" },
       height: { control: "var(--control-h)" },
+      maxWidth: { tab: "var(--tab-max-width)" },
+      /*
+        **The one size below Tailwind's scale, and the floor.** Before this the app wrote its small
+        text as five arbitrary pixel sizes - `text-[8px]` through `text-[12px]`, 184 call sites - so
+        "a caption" had no single answer and the smallest of them sat well under what a reader can
+        take in at 100% scaling. `2xs` is 11px on a 16px line: every badge, timestamp, eyebrow and
+        piece of row metadata uses it, and nothing in the product is smaller
+        except avatar initials, which scale with the avatar itself (`Avatar.tsx`).
+
+        Explanatory, error and path text - anything a user reads to make a decision - is `text-xs`
+        or larger, not `2xs`. `src/design-tokens.test.ts` fails on a new arbitrary pixel size, so
+        the scale stays the scale. See docs/design-system.md.
+      */
+      fontSize: { "2xs": ["0.6875rem", { lineHeight: "1rem" }] },
       /*
         `@tailwindcss/typography`, driven by **this app's tokens rather than by `prose-invert`.**
 

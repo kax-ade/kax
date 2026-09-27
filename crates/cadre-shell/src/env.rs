@@ -64,7 +64,8 @@ const RULES: &[EnvRule] = &[
         matches: |name| name.starts_with("CADRE_"),
     },
     EnvRule {
-        why: "NODE_OPTIONS, NODE_PATH — arbitrary code execution handed to anything the shell starts",
+        why:
+            "NODE_OPTIONS, NODE_PATH — arbitrary code execution handed to anything the shell starts",
         matches: |name| name.starts_with("NODE_"),
     },
     EnvRule {
@@ -72,12 +73,22 @@ const RULES: &[EnvRule] = &[
         // happens to be written in — a shell can still start any of them.
         why: "interpreter search paths, the NODE_PATH hazard for every other language",
         matches: |name| {
-            matches!(name, "PYTHONPATH" | "PYTHONSTARTUP" | "PERL5LIB" | "PERL5OPT" | "RUBYOPT" | "RUBYLIB" | "GEM_PATH")
+            matches!(
+                name,
+                "PYTHONPATH"
+                    | "PYTHONSTARTUP"
+                    | "PERL5LIB"
+                    | "PERL5OPT"
+                    | "RUBYOPT"
+                    | "RUBYLIB"
+                    | "GEM_PATH"
+            )
         },
     },
     EnvRule {
         // Not in the prose either, and one layer *below* the interpreter: no interpreter required.
-        why: "dynamic loader injection — LD_PRELOAD and friends run attacker code in every process \
+        why:
+            "dynamic loader injection — LD_PRELOAD and friends run attacker code in every process \
               the shell starts, including ones that read no environment of their own",
         matches: |name| name.starts_with("LD_") || name.starts_with("DYLD_"),
     },
@@ -110,7 +121,10 @@ pub fn allowlist_violations(names: &[&str]) -> Vec<AllowlistViolation> {
         let upper = name.to_uppercase();
         for rule in RULES {
             if (rule.matches)(&upper) {
-                found.push(AllowlistViolation { name: (*name).to_string(), rule: rule.why });
+                found.push(AllowlistViolation {
+                    name: (*name).to_string(),
+                    rule: rule.why,
+                });
                 break;
             }
         }
@@ -132,7 +146,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     #[test]
@@ -217,8 +234,12 @@ mod tests {
         for platform in [Platform::Windows, Platform::Posix] {
             let out = shell_child_env(&source, platform, "xterm-256color");
             assert_eq!(out.get("PATH").map(String::as_str), Some("/usr/bin"));
-            for name in ["PATHOLOGICAL_TOKEN", "PATH_TO_KEYS", "XPATH", "HOMEBREW_GITHUB_API_TOKEN"]
-            {
+            for name in [
+                "PATHOLOGICAL_TOKEN",
+                "PATH_TO_KEYS",
+                "XPATH",
+                "HOMEBREW_GITHUB_API_TOKEN",
+            ] {
                 assert!(!out.contains_key(name), "{platform:?} forwarded {name}");
             }
         }
@@ -244,9 +265,17 @@ mod tests {
         // Exactly PATH and the always-set TERM.
         let mut keys: Vec<&str> = out.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, vec!["PATH", "TERM"], "the fold admitted a name it does not list");
-        assert!(!SHELL_ENV_ALLOWLIST.iter().any(|n| n.contains('K') || n.contains('k')),
-            "an entry now contains a K, which is where the KELVIN SIGN fold would start to matter");
+        assert_eq!(
+            keys,
+            vec!["PATH", "TERM"],
+            "the fold admitted a name it does not list"
+        );
+        assert!(
+            !SHELL_ENV_ALLOWLIST
+                .iter()
+                .any(|n| n.contains('K') || n.contains('k')),
+            "an entry now contains a K, which is where the KELVIN SIGN fold would start to matter"
+        );
     }
 
     /// **Issue #148's S8.** Two spellings of one win32 variable forward **one** entry, not two.
@@ -262,7 +291,11 @@ mod tests {
         let out = shell_child_env(&source, Platform::Windows, "xterm-256color");
         let mut keys: Vec<&str> = out.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, vec!["PATH", "TERM"], "one variable must not become several");
+        assert_eq!(
+            keys,
+            vec!["PATH", "TERM"],
+            "one variable must not become several"
+        );
         // The first spelling in the (ordered) block wins, which is what `GetEnvironmentVariable`'s
         // case-insensitive search answers with.
         assert_eq!(out.get("PATH").map(String::as_str), Some("first"));
@@ -275,12 +308,17 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_the_allowlist_names_is_still_forwarded_which_is_what_stops_this_being_a_denylist() {
+    fn a_variable_the_allowlist_names_is_still_forwarded_which_is_what_stops_this_being_a_denylist()
+    {
         // The other direction: an allowlist tightened until nothing passes is a shell with no PATH
         // and no SystemRoot, which on Windows is a guaranteed spawn failure (error 87) rather than
         // a neutral default. The suite has to fail if the list is emptied, not only if it grows.
         let out = shell_child_env(
-            &env_of(&[("PATH", "/usr/bin"), ("SystemRoot", r"C:\Windows"), ("HOME", "/home/u")]),
+            &env_of(&[
+                ("PATH", "/usr/bin"),
+                ("SystemRoot", r"C:\Windows"),
+                ("HOME", "/home/u"),
+            ]),
             Platform::Posix,
             "xterm-256color",
         );

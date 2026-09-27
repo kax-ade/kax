@@ -63,7 +63,22 @@ services:
   web:
     profiles: ["proxy"]
 
-  # MinIO is **not** overridden here any more: dev runs the same official `minio/minio`
+  # Published here rather than in the base file (#748): a host port on a production
+  # machine serves only local tooling, and every script in deploy/ goes through
+  # `docker compose exec` instead. Loopback only. 15433 because 5432 is often taken by a
+  # native Postgres; the services still use postgres:5432 internally.
+  postgres:
+    ports: ["127.0.0.1:15433:5432"]
+
+  # Only when minio is enabled: it is behind the `minio` profile in the base file (#782), and
+  # this block adds ports to it without putting it back in the default. See `x-archive-guard`
+  # in docker-compose.yml for the two .env lines that enable it.
+  minio:
+    ports:
+      - "127.0.0.1:9000:9000"   # S3 API
+      - "127.0.0.1:9001:9001"   # console
+
+  # MinIO's *image* is **not** overridden here any more: dev runs the same official `minio/minio`
   # image the base file pins, so the object store a developer tests against is the object
   # store a deployment runs.
   #

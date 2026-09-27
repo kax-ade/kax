@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 )
 
 // The Redis implementations of cluster.go's two seams: pub/sub for fan-out, and one Lua script for
@@ -460,6 +463,13 @@ func (r *RedisCluster) Apply(ctx context.Context, key string, sets map[string]st
 
 // Ping is the health route's probe: the cheapest round trip that proves the connection works.
 func (r *RedisCluster) Ping(ctx context.Context) error { return r.client.Ping(ctx).Err() }
+
+// RateLimitStore is this connection offered to internal/ratelimit, so a node's request counters
+// live in the same Redis, under the same prefix, as its fan-out and presence -- one Redis per
+// deployment, as EnvRedisURL argues, rather than a second DSN to keep in step.
+func (r *RedisCluster) RateLimitStore(service string, logger *slog.Logger) ratelimit.Shared {
+	return ratelimit.Shared{Client: r.client, Prefix: r.prefix, Service: service, Logger: logger}
+}
 
 // Close releases the pool. Idempotent enough for the two callers that reach it -- Cluster.Close and
 // a failed construction -- because go-redis returns an error rather than panicking on a second

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/server"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/server"
 )
 
 // recordingBus is an OrgBus that keeps what was published, in order.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // LifecycleFloor reads §4.3's revocation floor from `authorization_epoch`, the table
@@ -51,6 +51,22 @@ func (f *LifecycleFloor) FloorFor(ctx context.Context, kind tokens.Kind, id stri
 		return 0, err
 	}
 	return f.store.CurrentEpoch(ctx, f.reader, subject)
+}
+
+// DeviceFloor is a device's current epoch (#869). See EpochFloor.DeviceFloor.
+func (f *LifecycleFloor) DeviceFloor(ctx context.Context, deviceID string) (int64, error) {
+	return f.store.CurrentEpoch(ctx, f.reader, lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID})
+}
+
+// Suspended reports whether a principal may not be issued a token (#747): a suspended user, or a
+// machine whose owner is suspended. On the reader pool, for the mint path that has no write
+// transaction (`POST /auth/verify`).
+func (f *LifecycleFloor) Suspended(ctx context.Context, kind tokens.Kind, id string) (bool, error) {
+	subject, err := lifecycleSubject(kind, id)
+	if err != nil {
+		return false, err
+	}
+	return f.store.Suspended(ctx, f.reader, subject.Kind, subject.ID)
 }
 
 // lifecycleSubject maps a token principal onto a lifecycle subject.

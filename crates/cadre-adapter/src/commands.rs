@@ -58,7 +58,10 @@ impl VendorCommands {
     /// The list as it stands.
     #[must_use]
     pub fn get(&self) -> Vec<SlashCommand> {
-        self.commands.lock().expect("vendor commands poisoned").clone()
+        self.commands
+            .lock()
+            .expect("vendor commands poisoned")
+            .clone()
     }
 
     /// The list **and the revision it is**, read together.

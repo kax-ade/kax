@@ -6,7 +6,7 @@ import type { SessionSummary } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { ROW_BADGE_CLASS } from "./ThisMachineBadge.js";
 import { terminalAvailability, type TerminalAvailability } from "./SpawnModeChoice.js";
 
@@ -194,7 +194,7 @@ const MODE_NOTES = {
  *
  * # What it replaced, and why it is a badge
  *
- * The Preview gate's paragraph - "Terminal (pty) bindings are gated off for the CADRE Preview…" -
+ * The Preview gate's paragraph - "Terminal (pty) bindings are not available in this release…" -
  * used to be a standing banner across the top of every chat session. Every clause of it is
  * load-bearing (see `spawn.spawnModeChoice.terminalGated`), and none of it ever changes: it was
  * four lines of unchanging product policy occupying the first thing a reader sees inside a
@@ -239,6 +239,12 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
    * itself the moment anybody clicked the paragraph they had just opened.
    */
   const panelRef = useRef<HTMLDivElement>(null);
+  /*
+    Focus goes into the panel when it opens. It is portaled to the end of the document, so as a tab
+    stop in its own place it would come after every other control in the app; taken here, a long
+    explanation scrolls from the keyboard straight away, and Escape (handled on the wrapper, which a
+    portal's events still bubble to) hands focus back to the badge.
+  */
   const [placement, setPlacement] = useState<PanelPlacement | undefined>(undefined);
 
   /**
@@ -341,6 +347,10 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
    * is careful to avoid.
    */
   const placed = open && placement !== undefined;
+  // Once, when the panel first appears (it renders only once placed): not on every re-placement.
+  useEffect(() => {
+    if (placed) panelRef.current?.focus({ preventScroll: true });
+  }, [placed]);
 
   return (
     <span
@@ -418,7 +428,9 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
                would have stopped matching the moment the panel left that subtree. */
             data-testid="session-mode-badge-panel"
             aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
-            className="fixed z-50 w-80 space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
+            // Focusable (and focused on open), so a long explanation scrolls from the keyboard.
+            tabIndex={-1}
+            className={`surface-pop fixed z-50 max-h-[60dvh] w-80 space-y-1.5 overflow-y-auto rounded-md bg-popover [overflow-wrap:anywhere] scrollbar-monaco p-2.5 text-left text-xs text-popover-foreground shadow-md ${FOCUS_RING_ROW}`}
             style={{ top: placement.top, right: placement.right, maxWidth: placement.maxWidth }}
           >
             <p className="text-xs font-medium text-foreground">{modeName}</p>

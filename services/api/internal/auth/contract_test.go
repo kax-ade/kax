@@ -9,19 +9,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
-The verifier meets the same corpus the relay does.
+The verifier meets the committed token corpus.
 
 `services/api/testdata/relay-contract.json` was written for spec 2b so that a Go *issuer* and
-a TypeScript *verifier* could be proved to agree. This file makes the Go verifier a third
-party to that agreement, and it is the strongest test in the package for one reason: the
-verdicts were not written for it. They were derived from `packages/relay/src/auth.ts` and are
-asserted, token for token, by `packages/relay/src/api-token-contract.test.ts`. A rule this
-verifier gets wrong therefore shows up as a disagreement with a file it cannot edit into
-agreement.
+a TypeScript *verifier* could be proved to agree. The verdicts were derived from the TypeScript
+relay's `auth.ts` and asserted token for token by its own test suite -- which is what used to
+make this file strong: a rule this verifier got wrong showed up as a disagreement with a file it
+could not edit into agreement.
+
+**That is no longer true, and the property had to be replaced rather than assumed.** The
+TypeScript relay was deleted (#112), so the issuer, the fixture, `-update`, and this verifier are
+now one codebase: a signer that drifted could regenerate the fixture and every check here would
+agree with it. The independent party is now contract_claims_test.go (#159), which holds the
+committed file against keys, thumbprints, headers, claim sets, verdicts, and signatures written
+out and derived there with the standard library alone. Changing either side fails one of the two
+fences: the signer against that table, a hand edit against the freshness test in
+internal/tokens.
 
 That is what "do not weaken the relay's rules" means operationally: the nine rule-strength
 cases (`wrong-iss`, `both-audiences`, the two kind/audience crossings, `unknown-kind`,
@@ -71,6 +78,10 @@ type mapFloor map[string]int64
 
 func (m mapFloor) FloorFor(_ context.Context, kind tokens.Kind, id string) (int64, error) {
 	return m[string(kind)+":"+id], nil
+}
+
+func (m mapFloor) DeviceFloor(_ context.Context, id string) (int64, error) {
+	return m["device:"+id], nil
 }
 
 func loadFixture(t *testing.T) contractFixture {

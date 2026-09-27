@@ -41,7 +41,7 @@ export type RelayProbe =
   | { kind: "not-cadre" }
   | { kind: "incompatible"; minClientVersion: string };
 
-import { RELAY_REQUEST_TIMEOUT_MS, withRequestTimeout } from "./timeout.js";
+import { withRequestTimeout } from "./timeout.js";
 
 export interface ProbeOptions {
   fetchImpl?: typeof fetch;

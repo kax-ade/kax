@@ -60,27 +60,41 @@ describe("convert cost", () => {
       .toBeLessThan(2000);
   });
 
-  it("does not degrade super-linearly between 2k and 8k events", () => {
+  it("does not degrade super-linearly between 1k and 8k events", () => {
     // The failure mode worth fencing: an O(n^2) pairing pass reads as "fine in tests, blank window
     // on a real conversation", because test fixtures are short and real transcripts are not.
-    const small = transcript(500);
+    //
+    // 8x the input: linear is 8x the time, pure quadratic 64x. A limit of 24 leaves 3x for
+    // constants and noise, and still catches a quadratic term costing only about half the linear
+    // work at the small size - a narrower 4x spread (500 vs 2000 turns, limit 12) let one of up to
+    // twice the linear work through.
+    const small = transcript(250);
     const large = transcript(2000);
-
+    // Each sample repeats the conversion so that even the small one is several milliseconds: a
+    // single ~1ms sample is at the mercy of one preemption, and of timer resolution.
+    const REPS = 8;
     const timeOf = (events: SessionEventMsg[]): number => {
       const started = performance.now();
-      eventsToMessages(events, "s-1");
+      for (let rep = 0; rep < REPS; rep += 1) eventsToMessages(events, "s-1");
       return performance.now() - started;
     };
     // Warm, so the first run's JIT does not read as the small case being slow.
     timeOf(small);
     timeOf(large);
 
-    const smallMs = Math.max(timeOf(small), 0.5);
-    const largeMs = timeOf(large);
+    // **Interleaved rounds, fastest per size.** Scheduling noise only ever adds time, so the
+    // minimum estimates the real cost; alternating the sizes means a burst of contention on the
+    // shared self-hosted Mac lands on both rather than on one size's whole block. That burst is how
+    // a one-shot version of this failed there (1.0ms vs 22.4ms, #754's first macOS nightly) with no
+    // change to `convert`. A genuinely quadratic pass is slow in every round, so it still fails.
+    let smallMs = Number.POSITIVE_INFINITY;
+    let largeMs = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 7; round += 1) {
+      smallMs = Math.min(smallMs, timeOf(small));
+      largeMs = Math.min(largeMs, timeOf(large));
+    }
     const ratio = largeMs / smallMs;
-    // 4x the input for at most 12x the time. Linear is 4x; this leaves room for constants and for
-    // a noisy runner without admitting a quadratic.
-    expect(ratio, `500 turns ${smallMs.toFixed(1)}ms vs 2000 turns ${largeMs.toFixed(1)}ms`)
-      .toBeLessThan(12);
+    expect(ratio, `250 turns ${smallMs.toFixed(1)}ms vs 2000 turns ${largeMs.toFixed(1)}ms (x${REPS})`)
+      .toBeLessThan(24);
   });
 });

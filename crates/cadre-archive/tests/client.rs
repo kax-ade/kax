@@ -77,7 +77,11 @@ fn archive_json() -> serde_json::Value {
     })
 }
 
-fn client(transport: Arc<dyn HttpTransport>, token: &str, source: Arc<FixedToken>) -> ArchiveClient {
+fn client(
+    transport: Arc<dyn HttpTransport>,
+    token: &str,
+    source: Arc<FixedToken>,
+) -> ArchiveClient {
     ArchiveClient::new(ArchiveClientOptions {
         // The trailing slash is stripped, so this must produce `http://relay/archives`.
         base_url: "http://relay/".to_owned(),
@@ -101,11 +105,7 @@ fn create_body() -> ArchiveCreateRequest {
 #[tokio::test]
 async fn creates_an_archive() {
     let fetch = MapFetch::new(&[("POST http://relay/archives", 200, archive_json())]);
-    let c = client(
-        fetch.clone(),
-        "T",
-        Arc::new(FixedToken("T", Mutex::new(0))),
-    );
+    let c = client(fetch.clone(), "T", Arc::new(FixedToken("T", Mutex::new(0))));
 
     let info = c.create_archive(create_body()).await.expect("create");
 
@@ -139,7 +139,11 @@ async fn gets_archive_contents_with_and_without_fork_grant_selectors() {
         "urlTtlSeconds": 60
     });
     let fetch = MapFetch::new(&[
-        ("GET http://relay/archives/S/contents", 200, contents.clone()),
+        (
+            "GET http://relay/archives/S/contents",
+            200,
+            contents.clone(),
+        ),
         (
             "GET http://relay/archives/S/contents?grantMachineId=m-1&grantSessionId=s-new",
             200,
@@ -232,10 +236,7 @@ async fn refreshes_the_token_once_on_a_401_and_retries() {
     assert_eq!(*source.1.lock().unwrap(), 1, "token refreshed exactly once");
     assert_eq!(
         transport.seen.lock().unwrap().clone(),
-        vec![
-            Some("Bearer OLD".to_owned()),
-            Some("Bearer NEW".to_owned())
-        ]
+        vec![Some("Bearer OLD".to_owned()), Some("Bearer NEW".to_owned())]
     );
 }
 
@@ -285,11 +286,7 @@ async fn omits_lease_fields_entirely_when_there_is_no_lease() {
         200,
         json!({ "index": 0, "keyId": 0, "objectKey": "k", "putUrl": "u", "ttlSeconds": 60 }),
     )]);
-    let c = client(
-        fetch.clone(),
-        "T",
-        Arc::new(FixedToken("T", Mutex::new(0))),
-    );
+    let c = client(fetch.clone(), "T", Arc::new(FixedToken("T", Mutex::new(0))));
 
     c.register_chunk(
         "S",
@@ -315,11 +312,7 @@ async fn carries_the_lease_on_rotate_key() {
         200,
         json!({ "newKeyId": 3 }),
     )]);
-    let c = client(
-        fetch.clone(),
-        "T",
-        Arc::new(FixedToken("T", Mutex::new(0))),
-    );
+    let c = client(fetch.clone(), "T", Arc::new(FixedToken("T", Mutex::new(0))));
 
     c.rotate_key_epoch(
         "S",

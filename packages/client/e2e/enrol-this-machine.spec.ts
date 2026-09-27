@@ -14,23 +14,22 @@ import { gotoScenario } from "./_ready";
  * ## Why here and not only in a component test
  *
  * `AddThisMachine.test.tsx` mounts `ChatList` and asserts the branches. What it cannot assert is that
- * the offer survives the *shell*: the row is drawn by the sidebar's own host grouping, and the spawn
- * dialog is hoisted out of the row it came from, because a successful enrolment is exactly what removes
- * that row. Both are claims about composition, so they belong in a real page.
+ * the setup callout survives the *shell* and that enrollment replaces it with the relay's real
+ * machine row plus a draft. Those are claims about composition, so they belong in a real page.
  *
  * Its own file because CI shards by file. Nothing below shares state - each test navigates to its own
  * scenario - so no `describe.serial`.
  */
 
-/** The row's `+`. Not a spawn button: there is no machine to spawn on until this click lands. */
+/** The setup callout's button. There is no machine to spawn on until this click lands. */
 const ADD = "add this machine to the workspace";
 
-test("an empty workspace offers this box as a row you can add", async ({ page }) => {
+test("an empty workspace offers enrollment outside the machine roster", async ({ page }) => {
   await gotoScenario(page, "sidebar-this-machine");
 
-  // `.first()`: the row's own label, not the `+`'s screen-reader name, which repeats it.
-  await expect(page.getByText("This machine").first()).toBeVisible();
+  await expect(page.getByText("Work from this machine")).toBeVisible();
   await expect(page.getByLabel(ADD)).toBeEnabled();
+  await expect(page.getByRole("heading", { level: 3, name: "This machine" })).toHaveCount(0);
   /*
     **The offer is in neither category** (design 2026-09-02). It used to say so with a hollow dot
     labelled "not on this server yet"; it says so now by sitting outside both groups, which is the same
@@ -61,8 +60,7 @@ test("an empty workspace offers this box as a row you can add", async ({ page })
  *
  * The dialog it used to end in is gone with `SpawnFlow` (design 2026-08-21 §3.6). What the click
  * leaves is a draft under the machine the relay just named, which is a stronger claim than the dialog
- * was: the dialog was owned by the row that enrolment *removes*, and this row belongs to the machine
- * that replaced it.
+ * was: the draft belongs to the real machine that replaces the setup callout.
  */
 test("one click enrols and leaves a draft chat on the new machine, with no restart banner", async ({ page }) => {
   await gotoScenario(page, "sidebar-this-machine-added");

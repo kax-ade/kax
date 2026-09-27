@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/migrations"
+	"github.com/AlayaGear/gear-cadre/services/api/migrations"
 )
 
 // GooseTableName is the unqualified name of goose's own version table, for `cadre-api`'s set.

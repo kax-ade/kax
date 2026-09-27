@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
 )
 
 /*
@@ -83,6 +83,9 @@ type OrgRoutes struct {
 	// Nil drops them -- see OrgEventSink for why that is a deployment state rather than a bug, and
 	// what it costs.
 	Events OrgEventSink
+	// MaxMachinesPerAccount is the soft quota on `POST /enroll/machine` (#747). Zero takes
+	// DefaultMaxMachinesPerAccount.
+	MaxMachinesPerAccount int
 	// InviteTTL is `deps.inviteTtlMs`: how long a minted workspace invite lasts, and the fallback
 	// lifetime of an auth key whose request names none. **The fallback is clamped** to
 	// AuthKeyMaxTTL; see createAuthKey.
@@ -235,13 +238,6 @@ type orgHandlers struct {
 	routes *OrgRoutes
 }
 
-func (h *orgHandlers) now() time.Time {
-	if h.routes.Now != nil {
-		return h.routes.Now()
-	}
-	return time.Now()
-}
-
 // --- concealment ------------------------------------------------------------------------------
 
 // conceal is the answer 29 of the 40 routes give to every authorization refusal, including "the
@@ -267,7 +263,8 @@ type workspaceInfoResponse struct {
 	Name        string `json:"name"`
 	CreatedAt   string `json:"createdAt"`
 	// Role is **the caller's** effective role, not a property of the workspace.
-	Role string `json:"role"`
+	Role      string `json:"role"`
+	TrustMode string `json:"trustMode"`
 }
 
 func toWorkspaceInfo(workspace org.Workspace, role org.Role) workspaceInfoResponse {
@@ -276,6 +273,7 @@ func toWorkspaceInfo(workspace org.Workspace, role org.Role) workspaceInfoRespon
 		Name:        workspace.Name,
 		CreatedAt:   isoTimestamp(workspace.CreatedAt),
 		Role:        string(role),
+		TrustMode:   string(workspace.TrustMode),
 	}
 }
 
@@ -403,6 +401,7 @@ type orgWorkspaceNode struct {
 	Name        string           `json:"name"`
 	Role        string           `json:"role"`
 	CreatedAt   string           `json:"createdAt"`
+	TrustMode   string           `json:"trustMode"`
 	Projects    []orgProjectNode `json:"projects"`
 }
 
@@ -470,6 +469,7 @@ func (h *orgHandlers) orgTree(w http.ResponseWriter, r *http.Request) {
 			Name:        membership.Workspace.Name,
 			Role:        string(membership.Role),
 			CreatedAt:   isoTimestamp(membership.Workspace.CreatedAt),
+			TrustMode:   string(membership.Workspace.TrustMode),
 			Projects:    nodes,
 		})
 	}
@@ -728,4 +728,16 @@ func (h *orgHandlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// DefaultMaxMachinesPerAccount is the machine quota when a deployment names none: well above what
+// a person runs (a laptop, a desktop, a few servers) and far below what an automated sign-up would
+// want to enrol to farm relay bandwidth. internal/config reads the override.
+const DefaultMaxMachinesPerAccount = 25
+
+func (routes *OrgRoutes) maxMachinesPerAccount() int {
+	if routes.MaxMachinesPerAccount <= 0 {
+		return DefaultMaxMachinesPerAccount
+	}
+	return routes.MaxMachinesPerAccount
 }

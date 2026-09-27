@@ -37,6 +37,15 @@ The whole local test surface is about **eighty seconds**, measured on 2026-08-18
 | Every TS package + Go | `pnpm test` | **32s** |
 | Go alone | `cd services/api && DATABASE_URL=… go test ./...` | **5s** unset, **~7m** against Postgres |
 | Playwright e2e (the one genuinely slow suite) | `pnpm --filter @cadre/client test:e2e` | **77s** |
+| Lint, TypeScript (ESLint) | `pnpm lint` | **11s** |
+| Lint, Go (`gofmt` + `staticcheck`) | `pnpm lint:go` | **4s** |
+| Lint, Rust (`rustfmt` + `clippy -D warnings`) | `pnpm lint:rust` | **8s** warm |
+
+The three lint commands are the lint floor (#737), and CI runs each of them. A lint you decide
+against at one site takes a disable **with a reason** — `// eslint-disable-next-line <rule> --
+why`, `#[allow(clippy::…)] // why`, `//lint:ignore <check> why` — and ESLint fails on a disable
+that no longer suppresses anything. A lint that points at a real bug is fixed or filed, never
+silenced. The lint timings were measured on 2026-09-25, on macOS.
 
 So do not spend thought on selecting a minimal subset — running everything costs less than
 deciding what to skip, and far less than a red `main`. Skip only the e2e run when your change
@@ -54,12 +63,16 @@ want `CADRE_ARCHIVE_S3_TEST=1` with the `S3_*` credentials, and skip loudly with
 
 Two facts about the Rust suite worth knowing before you read its output:
 
-- **`cargo test --workspace` is red by default.** Sixteen tests in
-  `crates/cadre-relay-client/tests/live_relay.rs` hard-fail when `CADRE_GO_RELAY_BIN` is unset,
-  by design — a suite that silently skips is worse than one that shouts. Either build the relay
+- **`cargo test --workspace` is red by default.** Twenty-nine tests hard-fail when
+  `CADRE_GO_RELAY_BIN` is unset: eighteen in `crates/cadre-relay-client/tests/live_relay.rs` and
+  eleven in `crates/cadre-forwarder/tests/live_relay.rs`. That is by design — a suite that silently
+  skips is worse than one that shouts. Either build the relay
   (`cd services/api && go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay`) and point the
   variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out deliberately. Do not read those
-  sixteen failures as your change breaking something.
+  twenty-nine failures as your change breaking something.
+- **`CADRE_LIVE_RELAY=skip` checks nothing.** Each of those tests then reports `ok` in 0.00s and
+  prints "SKIPPED … Nothing was checked". It is for a local inner loop only. No workflow sets it:
+  every CI job that runs the workspace builds the relay and sets `CADRE_GO_RELAY_BIN` instead.
 - **The build dominates, not the tests.** A no-op `cargo test` still spends **12s** on freshness
   checks; editing `cadre-protocol` rebuilds fifteen crates in **41s** before a single test runs.
   If an inner loop feels slow, it is the compiler, and narrowing `-p` is what helps.

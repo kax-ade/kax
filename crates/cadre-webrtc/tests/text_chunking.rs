@@ -41,7 +41,10 @@ fn rebuild(chunks: Vec<BinaryEnvelope>) -> Option<String> {
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut done = None;
     for chunk in chunks {
-        assert!(is_transport_chunk(&chunk.header), "every carrier is a transport.chunk");
+        assert!(
+            is_transport_chunk(&chunk.header),
+            "every carrier is a transport.chunk"
+        );
         if let Some(whole) = reassembler.accept(from_binary_envelope(chunk)?) {
             assert!(done.is_none(), "a group completes once");
             done = Some(whole);
@@ -56,7 +59,9 @@ fn rebuild(chunks: Vec<BinaryEnvelope>) -> Option<String> {
 fn the_text_constants_match_the_typescript_source() {
     let source = typescript_source();
     assert!(
-        source.contains(&format!(r#"export const TRANSPORT_TEXT = "{TRANSPORT_TEXT}""#)),
+        source.contains(&format!(
+            r#"export const TRANSPORT_TEXT = "{TRANSPORT_TEXT}""#
+        )),
         "TRANSPORT_TEXT has drifted from chunking.ts"
     );
     // `MAX_CHUNKED_TEXT_BYTES` is an expression there, so what is compared is the expression's
@@ -88,7 +93,10 @@ fn a_message_over_the_budget_round_trips_with_its_routing_scope_on_every_chunk()
 
     let chunks = chunk_text_frame(&message, Some("m-1"), Some("s-1"), &ChunkOptions::default())
         .expect("a 2 MiB message splits");
-    assert!(chunks.len() > 1, "the case is only meaningful if it really splits");
+    assert!(
+        chunks.len() > 1,
+        "the case is only meaningful if it really splits"
+    );
     for chunk in &chunks {
         assert_eq!(chunk.header.machine_id.as_deref(), Some("m-1"));
         assert_eq!(chunk.header.session_id.as_deref(), Some("s-1"));
@@ -101,14 +109,22 @@ fn a_message_over_the_budget_round_trips_with_its_routing_scope_on_every_chunk()
 /// large inputs.
 #[test]
 fn a_small_message_round_trips_in_one_carrier() {
-    let chunks = chunk_text_frame(r#"{"type":"session.list"}"#, None, None, &ChunkOptions::default())
-        .expect("a small message wraps");
+    let chunks = chunk_text_frame(
+        r#"{"type":"session.list"}"#,
+        None,
+        None,
+        &ChunkOptions::default(),
+    )
+    .expect("a small message wraps");
     assert_eq!(chunks.len(), 1);
     // Absent rather than null, so an older peer's header parse sees the same keys the TypeScript's
     // conditional spread produces.
     assert_eq!(chunks[0].header.machine_id, None);
     assert_eq!(chunks[0].header.session_id, None);
-    assert_eq!(rebuild(chunks).expect("rebuild"), r#"{"type":"session.list"}"#);
+    assert_eq!(
+        rebuild(chunks).expect("rebuild"),
+        r#"{"type":"session.list"}"#
+    );
 }
 
 /// Over [`MAX_CHUNKED_TEXT_BYTES`] the answer is `None` and the caller does what it did before.
@@ -155,13 +171,19 @@ fn only_a_text_wrapper_decodes_and_only_when_its_bytes_are_utf8() {
 
     assert!(is_transport_text(&header(TRANSPORT_TEXT)));
     assert!(!is_transport_text(&header("fs.readFile.chunk")));
-    assert_eq!(text_from_frame(&frame(TRANSPORT_TEXT, b"hello")).as_deref(), Some("hello"));
+    assert_eq!(
+        text_from_frame(&frame(TRANSPORT_TEXT, b"hello")).as_deref(),
+        Some("hello")
+    );
     // A bulk payload is not text however valid its bytes: the wrapper is the whole signal.
     assert_eq!(text_from_frame(&frame("fs.readFile.chunk", b"hello")), None);
     // Invalid UTF-8 is **refused**, not repaired. The TypeScript uses a `fatal: true` decoder for
     // exactly this: a lossy decode produces a string that then fails to parse for a reason nobody
     // can trace back to the bytes.
-    assert_eq!(text_from_frame(&frame(TRANSPORT_TEXT, &[0xff, 0xfe, 0x00])), None);
+    assert_eq!(
+        text_from_frame(&frame(TRANSPORT_TEXT, &[0xff, 0xfe, 0x00])),
+        None
+    );
 }
 
 /// Two groups minted in a row do not collide, which is the only property of either id format that
@@ -175,8 +197,15 @@ fn only_a_text_wrapper_decodes_and_only_when_its_bytes_are_utf8() {
 fn the_two_group_id_counters_do_not_collide() {
     let one = chunk_text_frame("{}", None, None, &ChunkOptions::default()).expect("split");
     let two = chunk_text_frame("{}", None, None, &ChunkOptions::default()).expect("split");
-    assert_ne!(one[0].header.request_id, two[0].header.request_id, "carrier group ids differ");
-    assert!(one[0].header.request_id.starts_with("chk-"), "{}", one[0].header.request_id);
+    assert_ne!(
+        one[0].header.request_id, two[0].header.request_id,
+        "carrier group ids differ"
+    );
+    assert!(
+        one[0].header.request_id.starts_with("chk-"),
+        "{}",
+        one[0].header.request_id
+    );
 
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut wrappers = Vec::new();

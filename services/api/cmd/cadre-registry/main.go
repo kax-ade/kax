@@ -29,13 +29,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/registry"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
-	registrymigrations "github.com/AlayaCapybara/gear-cadre/services/api/migrations/registry"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/registry"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	registrymigrations "github.com/AlayaGear/gear-cadre/services/api/migrations/registry"
 )
 
 // How long an in-flight request gets once a shutdown signal arrives.

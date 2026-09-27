@@ -9,7 +9,7 @@ import {
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
 } from "@cadre/protocol";
 import { fromBinaryEnvelope } from "./binary-frame.js";
-import { RelayTransportClient } from "./relay-client.js";
+import { RelayCredentialRefusedError, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
 import type { RelaySocket } from "./relay-ws-socket.js";
 import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
 import {
@@ -477,6 +477,284 @@ describe("RelayTransportClient", () => {
       serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-9", ...sealed });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(events).toHaveLength(0);
+    });
+  });
+
+  /**
+   * Issue #870: a revocation rotates every scope key. A reply the machine queued on a data channel
+   * under the old key can arrive after the new grant, so the replaced key must still open inbound
+   * frames -- while everything this client sends is sealed under the new one.
+   */
+  it("still opens a frame sealed under the key a rotation just replaced", async () => {
+    await client.connect();
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const rotated = generateSymmetricKey();
+    serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", rotated, "s-1") });
+    const event = (seq: number) => ({ type: "session.event", sessionId: "s-1", seq, ts: new Date().toISOString(), event: { kind: "status", data: {} } });
+    // The grant push lands before anything sealed under the new key can be opened.
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event(1)), rotated) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    const before = events.length;
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event(2)), sessionKey) });
+    await vi.waitFor(() => expect(events.length).toBe(before + 1));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
+  /**
+   * Issue #870: a frame that no held key opens is most likely under a key the machine rotated, and
+   * the client re-fetches its grants -- once per key change, not once per frame.
+   */
+  it("re-fetches grants once when a frame opens under no key it holds", async () => {
+    await client.connect();
+    const fetchesAfterConnect = keysFetches;
+    const rotated = generateSymmetricKey();
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    const frame = () => ({ type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+    serverSockets[0]!.emit("frame", frame());
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", nonce: "x", ciphertext: "y" });
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesAfterConnect + 1));
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", frame());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(keysFetches).toBe(fetchesAfterConnect + 1);
+  });
+
+  /**
+   * Issue #870, from the independent review: a grant fetch in flight when a rotated grant is pushed
+   * returns the rows as they stood before it, and applying them would reinstate the old key -- the
+   * one a revoked user holds -- while hiding the rollback behind the previous-key fallback.
+   */
+  it("does not let a fetch overtaken by a pushed rotation reinstate the old key", async () => {
+    await client.connect();
+    let release: (() => void) | undefined;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const snapshot = [...grants];
+    const baseline = fetchImpl.getMockImplementation()!;
+    fetchImpl.mockImplementationOnce(async (url: string) => {
+      if (!url.endsWith(`/machines/${MACHINE_ID}/keys`)) return baseline(url);
+      keysFetches += 1;
+      await stalled;
+      return { ok: true, status: 200, json: async () => snapshot };
+    });
+    const fetchesBefore = keysFetches;
+    // A miss starts the fetch that stalls.
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-unknown", ...secretboxSeal("{}", generateSymmetricKey()) });
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+
+    const rotated = generateSymmetricKey();
+    serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", rotated, "s-1") });
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    release!();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
+  /**
+   * Issue #870: two fetches can answer out of order, and no client-side ordering can tell which saw
+   * the newer rows. A fetched key equal to the one the scope's current key replaced is a rollback.
+   */
+  it("ignores a later fetch that would roll a rotated key back", async () => {
+    await client.connect();
+    const rotated = generateSymmetricKey();
+    const miss = (sessionId: string) =>
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId, ...secretboxSeal("{}", generateSymmetricKey()) });
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    let before = keysFetches;
+    miss("s-miss-1");
+    await vi.waitFor(() => expect(keysFetches).toBe(before + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A stale answer, as a fetch the relay served before the rotation would give.
+    grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
+    before = keysFetches;
+    miss("s-miss-2");
+    await vi.waitFor(() => expect(keysFetches).toBe(before + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
+  /** A re-fetch that failed recovered nothing, so the next unopenable frame may ask again. */
+  it("asks again after a re-fetch for an unopenable frame fails", async () => {
+    await client.connect();
+    const rotated = generateSymmetricKey();
+    const fetchesBefore = keysFetches;
+    keysStatus = 503;
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    const frame = () => ({ type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+    serverSockets[0]!.emit("frame", frame());
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    keysStatus = 200;
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    const events: unknown[] = [];
+    client.onEvent((e) => events.push(e));
+    serverSockets[0]!.emit("frame", frame());
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 2));
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", frame());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  /**
+   * Issue #876: trust on first use. With no out-of-band key the client used to believe whatever
+   * `senderPublicKey` the relay served; now the first grant that opens pins its sender.
+   */
+  describe("trust-on-first-use machine key pinning", () => {
+    const impostorKp = generateSigningKeyPair();
+    const impostorGrant = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
+      const sealed = boxSeal(key, convertPublicKey(userKp.publicKey)!, convertSecretKey(impostorKp.secretKey));
+      return {
+        scope, machineId: MACHINE_ID, sessionId, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: impostorKp.publicKey,
+      };
+    };
+    const memoryPins = () => {
+      const pins = new Map<string, string>();
+      return {
+        pins,
+        store: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+      };
+    };
+    const tofuClient = (store: { get(id: string): string | undefined; trust(id: string, key: string): string }, changes: unknown[], explicit?: string) =>
+      new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: store,
+        onMachineKeyChanged: (change) => changes.push(change),
+        log: () => undefined,
+        ...(explicit === undefined ? {} : { pinnedMachinePublicKey: explicit }),
+      });
+
+    it("pins the first key whose grant opens", async () => {
+      const { pins, store } = memoryPins();
+      client = tofuClient(store, []);
+      await client.connect();
+      expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey);
+    });
+
+    it("refuses a later grant sealed by another key, and says so once", async () => {
+      const { store } = memoryPins();
+      store.trust(MACHINE_ID, machineKp.publicKey);
+      const changes: unknown[] = [];
+      client = tofuClient(store, changes);
+      await client.connect();
+      const planted = generateSymmetricKey();
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: impostorGrant("session", planted, "s-1") });
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: impostorGrant("session", planted, "s-2") });
+      await vi.waitFor(() => expect(changes).toHaveLength(1));
+      expect(changes[0]).toEqual({ machineId: MACHINE_ID, pinned: machineKp.publicKey, offered: impostorKp.publicKey });
+      // The substituted key opens nothing, and the genuine one is still in use.
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), planted) });
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), sessionKey) });
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toHaveLength(1);
+    });
+
+    it("stays quiet about a row from another key that this identity cannot open", async () => {
+      const { store } = memoryPins();
+      store.trust(MACHINE_ID, machineKp.publicKey);
+      // The fork dialog's own deposit: sealed by this user *to* the machine, served back on /keys.
+      const deposit = boxSeal(generateSymmetricKey(), convertPublicKey(machineKp.publicKey)!, convertSecretKey(userKp.secretKey));
+      grants = [...grants, {
+        scope: "session", machineId: MACHINE_ID, sessionId: "s-forked", granteeUserId: "u-1",
+        boxedKey: deposit.ciphertext, nonce: deposit.nonce, senderPublicKey: userKp.publicKey,
+      }];
+      const changes: unknown[] = [];
+      client = tofuClient(store, changes);
+      await client.connect();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(changes).toHaveLength(0);
+    });
+
+    it("installs nothing when another tab pinned a different key first", async () => {
+      // The store already trusts somebody else by the time this client asks: its `get` ran before.
+      const pins = new Map<string, string>();
+      let asked = false;
+      const store = {
+        get: () => (asked ? pins.get(MACHINE_ID) : undefined),
+        trust: (id: string, key: string) => {
+          asked = true;
+          if (!pins.has(id)) pins.set(id, impostorKp.publicKey);
+          void key;
+          return pins.get(id)!;
+        },
+      };
+      const changes: unknown[] = [];
+      client = tofuClient(store, changes);
+      await client.connect();
+      expect(changes).toHaveLength(1);
+      // The genuine machine's grants lost the race for the pin, so nothing they sealed is installed:
+      // neither the machine key (the grant that asked the store) nor the session key.
+      uplink.frames.length = 0;
+      client.send({ type: "session.list" });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-9", mentions: [], queueWhenBusy: false });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(uplink.frames).toHaveLength(0);
+    });
+
+    it("ignores another machine's grant rather than pinning or installing it", async () => {
+      const { pins, store } = memoryPins();
+      const other = generateSigningKeyPair();
+      const foreignKey = generateSymmetricKey();
+      const sealed = boxSeal(foreignKey, convertPublicKey(userKp.publicKey)!, convertSecretKey(other.secretKey));
+      // Served first, so without the check it would win the pin for this machine.
+      grants = [{
+        scope: "session", machineId: "m-other", sessionId: "s-1", granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: other.publicKey,
+      }, ...grants];
+      client = tofuClient(store, []);
+      await client.connect();
+      expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey);
+    });
+
+    it("never writes an explicit pin to the store", async () => {
+      const { pins, store } = memoryPins();
+      client = tofuClient(store, [], machineKp.publicKey);
+      await client.connect();
+      expect(pins.size).toBe(0);
     });
   });
 
@@ -1351,5 +1629,55 @@ describe("RelayTransportClient", () => {
       // ...and the machine notice is still up, because it is still true.
       expect(seen.restored).toBe(0);
     });
+  });
+});
+
+/*
+ * #203 §F. A revoked device used to reach every surface as `relay auth failed: 401`, the relay's
+ * anonymous answer, so the app could only say "sign-in failed". The relay now answers a revoked
+ * device's own key with 403 `device revoked`, and this is the seam that turns it into something a
+ * caller can act on - and stop retrying.
+ */
+describe("relayAuthenticate refusals", () => {
+  const RELAY = "https://relay.example:8443";
+  const keys = generateSigningKeyPair();
+
+  /** `raw` sends the body as written, so a test can hand the parser something that is not JSON. */
+  function relay(verify: { status: number; body: unknown; raw?: boolean }): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/challenge")) {
+        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "bm9uY2U=" }), { status: 200 });
+      }
+      return new Response(verify.raw ? String(verify.body) : JSON.stringify(verify.body), { status: verify.status });
+    }) as typeof fetch;
+  }
+
+  it.each([
+    ["device revoked", "device-revoked", "this device was revoked on relay.example:8443"],
+    ["account suspended", "account-suspended", "this account is suspended on relay.example:8443"],
+  ] as const)("reads a 403 %j as a typed, terminal refusal", async (error, reason, message) => {
+    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status: 403, body: { error } }))
+      .then(() => undefined, (err: unknown) => err);
+    expect(failure).toBeInstanceOf(RelayCredentialRefusedError);
+    expect((failure as RelayCredentialRefusedError).reason).toBe(reason);
+    expect((failure as RelayCredentialRefusedError).relayUrl).toBe(RELAY);
+    expect((failure as Error).message).toBe(message);
+  });
+
+  it.each([
+    [401, { error: "unauthorized" }],
+    [403, { error: "forbidden" }],
+    [403, "not json", true],
+    [403, null],
+    // Inherited names on a plain object: a bare lookup would find them and call this a refusal.
+    [403, { error: "constructor" }],
+    [403, { error: "toString" }],
+    [500, {}],
+  ])("keeps the old message for anything else (%i %j)", async (status, body, raw = false) => {
+    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status, body, raw }))
+      .then(() => undefined, (err: unknown) => err);
+    expect(failure).not.toBeInstanceOf(RelayCredentialRefusedError);
+    expect((failure as Error).message).toBe(`relay auth failed: ${status}`);
   });
 });

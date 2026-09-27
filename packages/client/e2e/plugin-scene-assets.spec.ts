@@ -25,6 +25,7 @@ test("a failed scene model read clears the old renderer and can be retried",asyn
 });
 
 test("asset thumbnails use real geometry without disturbing the selected preview",async({page})=>{
+  test.setTimeout(60_000);
   await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
@@ -42,11 +43,19 @@ test("asset thumbnails use real geometry without disturbing the selected preview
   await frame.locator('[data-env="room"]').click();
   await expect(frame.locator('[data-env="room"]')).toHaveAttribute("aria-pressed","true");
   const canvas=frame.locator(".pbr-stage > canvas");
+  // The viewer redraws every frame with damped controls, so two equal screenshots back to back
+  // prove only a pause. With no thumbnail taken at all, 2 of 12 local runs had all 20 samples taken
+  // over the next two seconds differ from such a baseline -- the comparison below then fails for a
+  // change the thumbnail did not make, as it did on CI. Five equal captures at least 250ms apart
+  // left 16 of 16 runs with no later difference; reaching them took 3.1-5.0s locally, hence the
+  // longer budget for this case.
   let before!: Buffer;
   await expect(async()=>{
-    const first=await canvas.screenshot();before=await canvas.screenshot();
-    expect(before.equals(first)).toBe(true);
-  }).toPass({timeout:10000});
+    const frames=[await canvas.screenshot()];
+    for(let i=0;i<4;i++){await page.waitForTimeout(250);frames.push(await canvas.screenshot());}
+    expect(frames.every(frame=>frame.equals(frames[0]!))).toBe(true);
+    before=frames[0]!;
+  }).toPass({timeout:15000});
   const pixels=await frame.locator(".pbr-stage").evaluate(async stage=>{
     const data=(stage as HTMLElement)._pbrThumbnail!(["TreeTrunk","TreeCanopy"]);
     const image=new Image();image.src=data;await image.decode();

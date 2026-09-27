@@ -80,13 +80,20 @@ pub fn camel_case_status(raw: &str) -> &'static str {
 /// `priority` is always `medium`: no vendor CADRE drives reports one, and `PlanEntry` requires the
 /// field because ACP does.
 #[must_use]
-pub fn plan_entries(items: &[Value], content_key: &str, status_of: StatusMap) -> Option<Vec<Value>> {
+pub fn plan_entries(
+    items: &[Value],
+    content_key: &str,
+    status_of: StatusMap,
+) -> Option<Vec<Value>> {
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         // The one rejecting condition. Not `filter_map`: skipping the item here is what produced a
         // truncated replacement, and a replacement missing a step is a claim that it was dropped.
         let content = item.get(content_key)?.as_str()?;
-        let status = item.get("status").and_then(Value::as_str).map_or("pending", status_of);
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .map_or("pending", status_of);
         out.push(json!({ "content": content, "priority": "medium", "status": status }));
     }
     Some(out)
@@ -136,9 +143,17 @@ mod tests {
     #[test]
     fn the_two_vendors_spell_in_progress_differently_and_only_their_own_spelling_counts() {
         assert_eq!(camel_case_status("inProgress"), "in_progress");
-        assert_eq!(camel_case_status("in_progress"), "pending", "codex never sends snake_case");
+        assert_eq!(
+            camel_case_status("in_progress"),
+            "pending",
+            "codex never sends snake_case"
+        );
         assert_eq!(snake_case_status("in_progress"), "in_progress");
-        assert_eq!(snake_case_status("inProgress"), "pending", "TodoWrite never sends camelCase");
+        assert_eq!(
+            snake_case_status("inProgress"),
+            "pending",
+            "TodoWrite never sends camelCase"
+        );
     }
 
     #[test]
