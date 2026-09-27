@@ -114,8 +114,9 @@ export function createPortalSlot(element: HTMLElement): PortalSlot {
     show(node) {
       const mine = ++generation;
       if (portal) {
+        // An update commits synchronously too, so a `hide` can overtake it just as it can a creation.
         portal.update(node);
-        return true;
+        return generation === mine;
       }
       const added = addPortal(element, node);
       if (generation !== mine) {
