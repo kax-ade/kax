@@ -1363,6 +1363,18 @@
           "$ref": "#/$defs/MachineNodeInstallCmd"
         },
         {
+          "$ref": "#/$defs/MachinePromptEnhancementReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachinePromptEnhancementWriteCmd"
+        },
+        {
+          "$ref": "#/$defs/PromptEnhanceCmd"
+        },
+        {
+          "$ref": "#/$defs/PromptEnhanceCancelCmd"
+        },
+        {
           "$ref": "#/$defs/BinaryEnvelope"
         }
       ]
@@ -1509,6 +1521,10 @@
           }
         },
         "relayRefreshError": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relaySenderWarning": {
           "type": "string",
           "minLength": 1
         }
@@ -1685,6 +1701,12 @@
         },
         {
           "$ref": "#/$defs/MachineNodeResult"
+        },
+        {
+          "$ref": "#/$defs/MachinePromptEnhancementResult"
+        },
+        {
+          "$ref": "#/$defs/PromptEnhanceResult"
         },
         {
           "$ref": "#/$defs/BinaryEnvelope"
@@ -4470,6 +4492,89 @@
       ],
       "additionalProperties": true
     },
+    "MachinePromptEnhancementReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.promptEnhancement.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": true
+    },
+    "MachinePromptEnhancementResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.promptEnhancement.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "settings": {
+          "$ref": "#/$defs/PromptEnhancementSettings"
+        },
+        "version": {
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "blocked": {
+          "$ref": "#/$defs/PromptEnhanceErrorCode"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "settings",
+        "version",
+        "ready"
+      ],
+      "additionalProperties": true
+    },
+    "MachinePromptEnhancementWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.promptEnhancement.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "settings": {
+          "$ref": "#/$defs/PromptEnhancementSettings"
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "settings"
+      ],
+      "additionalProperties": true
+    },
     "MachineProvider": {
       "type": "object",
       "properties": {
@@ -7164,6 +7269,156 @@
       "required": [
         "type",
         "projectId"
+      ],
+      "additionalProperties": true
+    },
+    "PromptEnhanceCancelCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "prompt.enhance.cancel"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
+      ],
+      "additionalProperties": true
+    },
+    "PromptEnhanceCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "prompt.enhance"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "draft": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "draft"
+      ],
+      "additionalProperties": true
+    },
+    "PromptEnhanceErrorCode": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "refused",
+        "disabled",
+        "no-model",
+        "provider-missing",
+        "not-signed-in",
+        "model-unavailable",
+        "timeout",
+        "busy",
+        "empty",
+        "failed"
+      ]
+    },
+    "PromptEnhanceResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "prompt.enhance.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "cancelled",
+            "error"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "model": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/PromptEnhanceErrorCode"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "outcome"
+      ],
+      "additionalProperties": true
+    },
+    "PromptEnhancementSettings": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "instruction": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "enabled"
       ],
       "additionalProperties": true
     },

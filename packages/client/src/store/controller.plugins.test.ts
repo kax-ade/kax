@@ -205,12 +205,12 @@ describe("controller machine.plugins", () => {
     it("sends an archive path as the install source and resolves with the roster afterwards", async () => {
       const { controller, engine, sent, store } = harness();
       store.getState().setMachines([machineRow("m-1")]);
-      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" });
+      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "C:\\Users\\ann\\hello-frame-1.0.0.tgz" });
       const cmd = sent();
       expect(cmd).toMatchObject({
         type: "machine.plugins.install",
         machineId: "m-1",
-        source: { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" },
+        source: { kind: "path", path: "C:\\Users\\ann\\hello-frame-1.0.0.tgz" },
       });
       expect(typeof cmd.requestId).toBe("string");
       engine.emit({
