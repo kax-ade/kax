@@ -379,7 +379,26 @@ pub async fn publish_archive(
                 request.archive.plugin_id
             )
         })?;
+    let response = with_body_redacted(response, request.token);
     answered(request, &response).map_err(|message| without_token(message, request.token))
+}
+
+/// The response with every occurrence of `token` in its body replaced, **before** anything reads
+/// the body. [`detail`] cuts a body at 200 characters, and a token echoed across that cut would
+/// leave a prefix [`without_token`] can no longer recognise -- so the sweep has to happen while the
+/// token is still whole. `without_token` still runs on the finished message as well.
+fn with_body_redacted(response: HttpResponse, token: &str) -> HttpResponse {
+    if token.len() < MIN_REDACTABLE_TOKEN {
+        return response;
+    }
+    let text = String::from_utf8_lossy(&response.body);
+    if !text.contains(token) {
+        return response;
+    }
+    HttpResponse {
+        status: response.status,
+        body: text.replace(token, "<redacted>").into_bytes(),
+    }
 }
 
 /// The status, as a sentence. Split from [`publish_archive`] so that **one** exit sweeps the token
@@ -691,6 +710,7 @@ pub async fn github_oidc_token(
                 &request_token,
             )
         })?;
+    let response = with_body_redacted(response, &request_token);
     if response.status != 200 {
         return Err(without_token(
             format!(
@@ -1397,6 +1417,14 @@ mod tests {
             .expect_err("refused");
         assert!(refused.contains("403"), "{refused}");
         assert!(!refused.contains(REQUEST_TOKEN), "leaked: {refused}");
+
+        // Echoed across the 200-character cut `detail` makes: the sweep must see the token whole.
+        let padded = format!(r#"{{"error":"{}{REQUEST_TOKEN}"}}"#, "x".repeat(190));
+        let http = Canned::new(403, &padded);
+        let cut = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect_err("refused");
+        assert!(!cut.contains(&REQUEST_TOKEN[..8]), "a prefix leaked: {cut}");
 
         let http = Canned::new(200, r#"{"value":""}"#);
         let empty = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
