@@ -8,8 +8,9 @@ import { APP_BUILD } from "../../platform/buildVersion.js";
 import { CopyDiagnostics } from "../CopyDiagnostics.js";
 import { buildDiagnostics, describeServerRequests, homeFromStateDir } from "../../diagnostics/bundle.js";
 import { clientTransportLog } from "../../diagnostics/clientLog.js";
-import { officialLegalUrls } from "../../platform/legalUrls.js";
+import { officialKnownIssuesUrl, officialLegalUrls } from "../../platform/legalUrls.js";
 import { Button } from "../ui/button.js";
+import { FOCUS_RING } from "../ui/focus.js";
 import { LegalLinks } from "../signin/LegalLinks.js";
 import { loadThirdPartyNotices } from "./thirdPartyNotices.js";
 
@@ -74,6 +75,7 @@ export function AboutSettings({
         {t("settings.about.connection")} <span className="text-foreground">{connection}</span>
         {transportMode ? <> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {transportMode.mode}</> : null}
       </div>
+      <KnownIssuesLink url={officialKnownIssuesUrl(officialRelayUrl)} />
       <div>
         <CopyDiagnostics
           variant="outline"
@@ -140,6 +142,42 @@ export function AboutSettings({
           </pre>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/**
+ * What the alpha already knows is broken (#756), beside the version a tester would quote in a
+ * report, so they can check before writing one. Opens the browser; when that hop fails, which in a
+ * packaged window is otherwise silent (#47), the URL is printed so the page can still be reached.
+ */
+function KnownIssuesLink({ url }: { url: string | null }) {
+  const t = useT();
+  const platform = usePlatform();
+  const [failed, setFailed] = useState(false);
+  if (url === null) return null;
+  return (
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      <p>
+        <a
+          href={url}
+          rel="noreferrer noopener"
+          draggable={false}
+          className={`rounded-sm underline underline-offset-2 hover:text-foreground ${FOCUS_RING}`}
+          onClick={(event) => {
+            event.preventDefault();
+            setFailed(false);
+            void Promise.resolve(platform.openExternal(url)).catch(() => setFailed(true));
+          }}
+        >
+          {t("settings.about.knownIssues")}
+        </a>
+      </p>
+      {failed ? (
+        <p role="alert" className="text-destructive">
+          {t("signin.legal.openFailed", { url })}
+        </p>
+      ) : null}
     </div>
   );
 }

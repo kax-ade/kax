@@ -111,6 +111,7 @@ export const settings = {
     tagline: "面向 Claude Code / Codex 的多智能体、多机器、多人协作控制平面。",
     version: "版本",
     connection: "连接",
+    knownIssues: "本测试版的已知问题（英文）",
     trademark:
       "Claude 和 Claude Code 是 Anthropic, PBC 的商标。Codex 是 OpenAI 的商标。CADRE 是一个独立项目，与 Anthropic 或 OpenAI 没有关联，也未获得其认可或赞助。",
     license: "基于 MIT 许可证开源。",

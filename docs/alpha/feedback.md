@@ -74,7 +74,10 @@ The triage owner:
 - de-duplicates against [known-issues.md](./known-issues.md), and links the tester to the
   known issue instead of closing them out silently;
 - links anything that blocks the release from EPIC #757;
-- runs the weekly bug bash and keeps [known-issues.md](./known-issues.md) current;
+- runs the weekly bug bash and keeps [known-issues.md](./known-issues.md) current. Testers
+  read it at `/known-issues` on the hosted relay, linked from the desktop app's About box,
+  and that page is built into the relay's web image: an edit reaches them when the web image
+  is next redeployed, not when it merges;
 - posts the weekly numbers from [metrics.md](./metrics.md) on #756.
 
 ## Response times

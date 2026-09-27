@@ -11,6 +11,15 @@ export type LegalDocument = "privacy" | "terms";
 export const LEGAL_PATHS: Record<LegalDocument, string> = { privacy: "/privacy", terms: "/terms" };
 
 /**
+ * The alpha's known-issues page (#756), rendered by the same page as the two legal texts. It is not
+ * one of them, so the footer below does not link it; the desktop app's About box does.
+ */
+export const KNOWN_ISSUES_PATH = "/known-issues";
+
+/** Every document `Legal.tsx` renders. */
+export type ServedDocument = LegalDocument | "knownIssues";
+
+/**
  * What someone is agreeing to, as two links. `consent` is the sentence under the register form;
  * `footer` is the bare pair, for the welcome page.
  */
