@@ -59,7 +59,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 [dev-dependencies]
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
 # Already in the tree as tauri's menu backend; no features of its own.
-muda = { version = "0.19", default-features = false }
+muda = { version = "0.20", default-features = false }
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine
 # lands without running a full `tauri build`. Already in the tree as a `tauri` dependency; the
 # `resources` feature is what the bundler-side module is gated behind.
