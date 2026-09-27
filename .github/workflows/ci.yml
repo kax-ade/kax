@@ -610,6 +610,12 @@ jobs:
           --health-cmd "redis-cli ping | grep -q PONG"
           --health-interval 5s --health-timeout 5s --health-retries 12
 
+    # The registry's DB tests skip without DATABASE_URL like every other (dbtest's rule, and what
+    # the node job's `pnpm test` relies on); here, where Postgres is the point, a missing
+    # DATABASE_URL must fail them instead of reporting `ok` for SQL nobody ran.
+    env:
+      CADRE_REQUIRE_DATABASE: '1'
+
     steps:
       # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
       - name: Undo a sparse checkout an earlier job left in this workspace
@@ -688,13 +694,15 @@ jobs:
           # the sharpest case: it downgrades an *unreachable* server to a skip, so a Redis
           # that dies mid-run costs nothing but a quieter log.
           #
-          # An allowlist of names rather than a pattern match on the skip *messages*. Three
+          # An allowlist of names rather than a pattern match on the skip *messages*. Four
           # legitimate skips remain and they are enumerated here, so anything else is red
           # whatever its wording — including `t.Skip("temporarily disabled")`, which is
-          # exactly the edit this guard should not be talked out of by. Adding a fourth is
+          # exactly the edit this guard should not be talked out of by. Adding a fifth is
           # then a deliberate act with a diff to argue for, which is the point.
           #
           #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST (see below on MinIO)
+          #   - its plugin-registry twin, behind the same variable for the same reason: the registry's
+          #     object store is the relay's S3 adapter, and no S3 image is pullable until #997
           #   - the `-update` rewriter for the password contract golden file
           #   - the Prisma reference freshness fence, whose second schema was deleted with
           #     the TypeScript relay, so it has nothing left to compare against
@@ -708,7 +716,7 @@ jobs:
           # run is *outside* this allowlist, so any of them ceasing to run is red here for
           # any reason at all — an unset variable, a dead service, or a bare `t.Skip` — and
           # guard two is only the additional fence against the name disappearing entirely.
-          expected='TestThePrismaReferenceIsStillCurrent|TestUpdatePasswordContract|TestPresignedURLsRoundTripThroughRealObjectStorage'
+          expected='TestThePrismaReferenceIsStillCurrent|TestUpdatePasswordContract|TestPresignedURLsRoundTripThroughRealObjectStorage|TestTheS3AdapterWritesThroughToARealObjectStore'
           unexpected=$(grep -E '^[[:space:]]*--- SKIP: ' "$RUNNER_TEMP/go-db.log" \
             | sed -E 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/' \
             | grep -vxE "$expected" || true)

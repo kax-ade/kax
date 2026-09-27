@@ -123,8 +123,11 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
 
     // A bundle is a directory with at least one package (`<id>/manifest.json`) in it; the packer
     // decides which, so nothing here names them.
-    let plugin_root =
-        paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &paths::any_child_has_manifest);
+    let plugin_root = paths::resolve_plugin_bundle(
+        is_dev,
+        resource_dir.as_deref(),
+        &paths::any_child_has_manifest,
+    );
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),

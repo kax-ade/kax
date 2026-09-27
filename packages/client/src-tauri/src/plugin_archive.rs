@@ -89,8 +89,14 @@ mod tests {
     fn the_filter_extensions_are_in_the_shape_add_filter_wants() {
         assert!(!ARCHIVE_EXTENSIONS.is_empty());
         for extension in ARCHIVE_EXTENSIONS {
-            assert!(!extension.starts_with('.'), "{extension:?} carries a leading dot");
-            assert!(!extension.contains('.'), "{extension:?} is more than one trailing segment");
+            assert!(
+                !extension.starts_with('.'),
+                "{extension:?} carries a leading dot"
+            );
+            assert!(
+                !extension.contains('.'),
+                "{extension:?} is more than one trailing segment"
+            );
             assert!(!extension.is_empty(), "an empty extension matches nothing");
             assert_eq!(
                 *extension,
@@ -104,7 +110,11 @@ mod tests {
     /// hides files the daemon would have installed. `gz` is what covers `.tar.gz`.
     #[test]
     fn every_kind_the_daemon_unpacks_can_be_picked() {
-        for name in ["asset-studio-1.2.0.tgz", "cadre.asset-studio.tar.gz", "cadre.asset-studio.zip"] {
+        for name in [
+            "asset-studio-1.2.0.tgz",
+            "cadre.asset-studio.tar.gz",
+            "cadre.asset-studio.zip",
+        ] {
             let extension = name.rsplit('.').next().unwrap();
             assert!(
                 ARCHIVE_EXTENSIONS.contains(&extension),
