@@ -29,6 +29,7 @@ import {
   useSummaryContent,
 } from "./summary/SummaryCard.js";
 import { useSummaryCard } from "./summary/useSummaryCard.js";
+import { SubagentHeader } from "./SubagentHeader.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
@@ -1807,6 +1808,20 @@ export function SessionPanel({
         above is unaffected. `PermissionPrompt` sits inside it only for layout order - approvals
         never touch the runtime (spec §8.2).
       */}
+      {readOnlyChild ? (
+        <SubagentHeader
+          sessionId={sessionId}
+          parentSessionId={parentSessionId}
+          parentTitle={parentTitle ?? parentSessionId}
+          onOpenParent={() => controller.openSession(parentSessionId)}
+          onRefresh={() => {
+            // A second attach while this pane holds one: the count stays balanced (the pane's own
+            // detach on unmount pairs with its own attach), and the daemon replays from our seq.
+            controller.detach(sessionId);
+            controller.attach(sessionId);
+          }}
+        />
+      ) : null}
       <TranscriptRuntimeProvider
         events={events}
         sessionId={sessionId}

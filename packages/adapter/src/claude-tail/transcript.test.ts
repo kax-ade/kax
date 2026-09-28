@@ -79,6 +79,35 @@ describe("normalizeClaudeTranscript", () => {
     ]);
   });
 
+  /**
+   * A subagent's own file (`<session>/subagents/agent-<id>.jsonl`, #1035), shaped like the real ones:
+   * every record `isSidechain` with the same `agentId`, the brief as a bare-string user turn, then
+   * the child's tool call, its result, and the final answer. Opened in its own tab it must read as
+   * that subagent's conversation - the brief as the prompt, no lane markers, nothing dropped.
+   */
+  it("reads a subagent's own sidechain file as its conversation: brief, tool calls, result", () => {
+    const side = (rec: Record<string, unknown>) => line({ isSidechain: true, agentId: "a3345f1a08bda99d0", ...rec });
+    const jsonl = [
+      side({ type: "user", uuid: uuid("s1"), parentUuid: null, message: { role: "user", content: "Map every grammar rule in the parser." } }),
+      side({
+        type: "assistant", uuid: uuid("s2"), parentUuid: uuid("s1"),
+        message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "toolu_r1", name: "Read", input: { file_path: "/repo/src/parser.ts" } }] },
+      }),
+      side({
+        type: "user", uuid: uuid("s3"), parentUuid: uuid("s2"),
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_r1", content: "export const rules = 14;" }] },
+      }),
+      side({ type: "assistant", uuid: uuid("s4"), parentUuid: uuid("s3"), message: { id: "m2", role: "assistant", content: [{ type: "text", text: "Mapped 14 rules." }] } }),
+    ].join("\n");
+
+    const events = normalizeClaudeTranscript(jsonl, silent);
+    expect(events.map((event) => event.kind)).toEqual(["user_message", "tool_call", "tool_result", "assistant_text"]);
+    expect(events[0]!.data).toEqual({ text: "Map every grammar rule in the parser." });
+    expect(events[1]!.data).toMatchObject({ toolCallId: "toolu_r1", name: "Read", input: { file_path: "/repo/src/parser.ts" } });
+    expect(events[2]!.data).toMatchObject({ toolCallId: "toolu_r1" });
+    expect(events[3]!.data).toEqual({ text: "Mapped 14 rules." });
+  });
+
   it("tolerates a trailing newline, CRLF and a torn final line", () => {
     const seen: string[] = [];
     const events = normalizeClaudeTranscript(`${root}\r\n${human("u2", "a1", "final")}\r\n{"type":"assis`, {
