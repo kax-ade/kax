@@ -738,28 +738,56 @@ function installChatImageFileSystem(): void {
 
 /**
  * Starts the workbench-theme watcher `AppShell` runs in the app, for a scenario that renders a
- * transcript alone. A fenced block's `.mtk*` token colours come from the workbench's active theme
- * (see `MarkdownDocumentBoot`), so without this a dark chat shot paints the light theme's dark-grey
- * tokens on a dark fence - a harness artefact that reads exactly like an unreadable product.
+ * transcript alone, and holds the scenario's loading marker until the theme has applied **and**
+ * every language-tagged fence under it has tokenized.
+ *
+ * A fenced block's `.mtk*` token colours come from the workbench's active theme (see
+ * `MarkdownDocumentBoot`), so without the watcher a dark chat shot paints the light theme's
+ * dark-grey tokens on a dark fence - a harness artefact that reads exactly like an unreadable
+ * product. And tokenizing waits on a grammar load, which on a loaded machine outlasts any fixed
+ * wait a spec could pick; making it part of readiness is what `MarkdownDocumentBoot` does too.
  */
 function WorkbenchThemed({ children }: { children: ReactNode }) {
+  const host = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLSpanElement>(null);
   // Starts `false`, so the marker exists from the first commit (see `scenarios/main.tsx`).
-  const [applied, setApplied] = useState(false);
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
     let alive = true;
+    let themed = false;
     const stop = watchWorkbenchTheme();
     const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
-    void applyWorkbenchTheme(mode).finally(() => alive && setApplied(true));
+    const outstanding = () => {
+      const missing: string[] = [];
+      if (!themed) missing.push("the workbench theme");
+      const plain = host.current?.querySelectorAll('pre[data-markdown-fence-language]:not([data-markdown-fence="tokenized"])');
+      if (plain?.length) missing.push(`${plain.length} fence(s) to tokenize`);
+      return missing;
+    };
+    const tick = () => {
+      if (!alive) return;
+      const missing = outstanding();
+      if (missing.length === 0) {
+        setSettled(true);
+        return;
+      }
+      marker.current?.setAttribute("data-scenario-loading", missing.join(", "));
+      requestAnimationFrame(tick);
+    };
+    void applyWorkbenchTheme(mode).finally(() => {
+      themed = true;
+      tick();
+    });
     return () => {
       alive = false;
       stop();
     };
   }, []);
   return (
-    <>
-      {applied ? null : <span data-scenario-loading="workbench theme" />}
+    <div ref={host} className="contents">
+      {settled ? null : <span ref={marker} data-scenario-loading="the workbench theme" />}
       {children}
-    </>
+    </div>
   );
 }
 

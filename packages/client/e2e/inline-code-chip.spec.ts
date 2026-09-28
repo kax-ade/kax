@@ -156,8 +156,8 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
 
   test(`a fenced block is a filled, legible block that scrolls inside itself (${mode})`, async ({ page }) => {
     await gotoScenario(page, id);
-    // Retried as a whole: the `ts` fence is repainted with tokens after its grammar loads, and their
-    // colours arrive with the workbench theme - both after mount, and both slower on a cold start.
+    // The scenario is only ready once its fences have tokenized under the applied workbench theme
+    // (`WorkbenchThemed`); retried anyway, because the theme's token stylesheet lands a frame later.
     await expect(async () => {
       const { fences, transcript } = await page.evaluate(() => {
         const surfaceOf = (el: Element | null): string => {
@@ -228,7 +228,7 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
       // ...and never the transcript or the page.
       expect(transcript.scroll, "transcript scrolls sideways").toBeLessThanOrEqual(transcript.client + 1);
       expect(transcript.page, "page scrolls sideways").toBeLessThanOrEqual(0);
-    }).toPass({ timeout: 20_000 });
+    }).toPass({ timeout: 10_000 });
   });
 
   test(`a long chat fence scrolls from the keyboard, not the transcript (${mode})`, async ({ page }) => {
