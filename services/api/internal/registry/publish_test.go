@@ -1132,7 +1132,7 @@ func TestTheS3AdapterWritesThroughToARealObjectStore(t *testing.T) {
 	if os.Getenv("CADRE_ARCHIVE_S3_TEST") != "1" {
 		t.Skip("CADRE_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
 			"with S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY to run it " +
-			"against a MinIO; the objects it writes are under a prefix of its own and are deleted.")
+			"against an S3-compatible store (the dev stack's Garage); the objects it writes are under a prefix of its own and are deleted.")
 	}
 	endpoint := strings.TrimSuffix(envOr("S3_ENDPOINT", "http://127.0.0.1:9000"), "/")
 	bucket := envOr("S3_BUCKET", "")

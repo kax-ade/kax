@@ -99,7 +99,7 @@ func chunkObjectKey(in ChunkObjectKeyInput) string {
 
 // ArchiveS3Config is `ArchiveS3Config` from s3.ts, plus an injectable clock.
 type ArchiveS3Config struct {
-	// Endpoint is the base URL of the object store (`http://minio:9000`). Empty means AWS S3
+	// Endpoint is the base URL of the object store (`http://garage:3900`). Empty means AWS S3
 	// proper, addressed as `https://s3.<region>.amazonaws.com`.
 	Endpoint string
 	// PublicEndpoint is the origin a *client* reaches the object store at (`https://relay.example.com`,
@@ -126,7 +126,7 @@ type ArchiveS3Config struct {
 // after construction and nothing is cached.
 //
 // Path style is forced, exactly as `s3.ts` sets `forcePathStyle: true`. Virtual-host addressing
-// (`https://<bucket>.<host>/`) needs DNS per bucket, which MinIO in the dev stack does not have,
+// (`https://<bucket>.<host>/`) needs DNS per bucket, which the bundled Garage in the compose stack does not have,
 // and a signature computed for one addressing style does not verify under the other.
 type S3ArchiveStorage struct {
 	cfg ArchiveS3Config
@@ -313,7 +313,7 @@ var deleteClient = &http.Client{Timeout: archiveDeleteTimeout}
 //
 // The request is a DELETE against a URL this file's own SigV4 presigner produced. That is not a
 // shortcut: it means the deletion path exercises exactly the signer that
-// TestPresignedURLsRoundTripThroughRealObjectStorage proves against a live MinIO, instead of a
+// TestPresignedURLsRoundTripThroughRealObjectStorage proves against a live object store, instead of a
 // second signing code path whose only oracle would be the first one.
 //
 // # A missing key is a success

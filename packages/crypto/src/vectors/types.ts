@@ -155,7 +155,7 @@ export interface ArchiveChunkFixture {
   deltaUtf8: string;
   /** secretbox nonce, as stored on the `ArchiveChunk` row. */
   nonce: string;
-  /** Body of the MinIO object `ws/{ws}/sess/{sess}/{keyId}-{index}.bin`, base64-encoded. */
+  /** Body of the object-store object `ws/{ws}/sess/{sess}/{keyId}-{index}.bin`, base64-encoded. */
   ciphertext: string;
 }
 

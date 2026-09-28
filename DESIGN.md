@@ -46,7 +46,7 @@ Build a system where:
 | v1 client | Desktop (Win / macOS / Linux) | Single desktop client first; mobile/web later |
 | Trust | **Trusted relay** per workspace (2026-09-26); zero-trust is a future *private* mode | Every workspace is `trustMode: "trusted"` and none can be created `private` yet (§10). The E2E machinery below is still on the wire, but the relay is now trusted by policy, so it may be relaxed |
 
-**Carve-out (Phase 6 transcript archival, T2 onward):** workspaces may opt into durable, end-to-end-encrypted archival. The relay/MinIO retain `secretbox(K_s)` ciphertext + metadata (manifest, chunk index/size, vendor, parent session). They hold no key they can open: `K_s` is sealed only to authorized humans, the session owner's `UPK`, optionally `OPK` for org recovery, and to shared device key grants. This is opt-in (`archiveEnabled`), per-workspace, and bounded; the live-only "relay never retains payloads" decision holds for everything else. See `docs/superpowers/specs/2026-06-26-transcript-archival-design.md` section 13.
+**Carve-out (Phase 6 transcript archival, T2 onward):** workspaces may opt into durable, end-to-end-encrypted archival. The relay and its object store (Garage, bundled; or any S3-compatible store) retain `secretbox(K_s)` ciphertext + metadata (manifest, chunk index/size, vendor, parent session). They hold no key they can open: `K_s` is sealed only to authorized humans, the session owner's `UPK`, optionally `OPK` for org recovery, and to shared device key grants. This is opt-in (`archiveEnabled`), per-workspace, and bounded; the live-only "relay never retains payloads" decision holds for everything else. See `docs/superpowers/specs/2026-06-26-transcript-archival-design.md` section 13.
 
 ### Out of scope for v1
 

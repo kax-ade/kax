@@ -98,7 +98,7 @@ const REGISTRY = {
     kind: "allowlisted-skip",
     allowlistedTest: "TestPresignedURLsRoundTripThroughRealObjectStorage",
     why:
-      "`=1` runs the presigned-URL round trip against the dev stack's MinIO. Nothing sets it, so it " +
+      "`=1` runs the presigned-URL round trip against the dev stack's object store (Garage). Nothing sets it, so it " +
       "skips in CI - but `go-db`'s skip guard allowlists that test **by name**, and any other skip " +
       "in those suites is red. That named exception is the difference between this and #245.",
   },

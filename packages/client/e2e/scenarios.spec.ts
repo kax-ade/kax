@@ -655,7 +655,7 @@ test("archived session renders decrypted transcript", async ({ page }) => {
   // but only when it lands while the announcement is still posted, which a fast machine usually
   // misses and a CI runner does not.
   await expect(
-    page.getByText("Archived transcript restored from MinIO.", { exact: true }),
+    page.getByText("Archived transcript restored from the object store.", { exact: true }),
   ).toBeVisible();
 });
 

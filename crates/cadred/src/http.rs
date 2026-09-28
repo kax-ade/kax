@@ -512,7 +512,7 @@ impl DaemonHttpTransport {
             // Absolute only, and the scheme is `parse`'s to accept on the next turn of the loop.
             // A relative `Location` is legal HTTP and is refused rather than resolved: resolving one
             // means implementing RFC 3986 §5 reference resolution here, and the two services this
-            // follows (the registry, then MinIO or S3) both send an absolute URL.
+            // follows (the registry, then the object store it redirects to) both send an absolute URL.
             if !may_follow(&location, was_secure) {
                 return Err(std::io::Error::other(format!(
                     "{url} redirected somewhere this transport will not follow"
