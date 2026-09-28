@@ -4,9 +4,10 @@
  * # A container other features add sections to
  *
  * Several features want a place at the end of an assistant turn — the images it produced (here),
- * the files it edited with a way to review them (the turn-diff work), and whatever comes next. So
+ * the files it edited with a way to review them (`components/diff/TurnEditsCard.tsx`), and whatever
+ * comes next. So
  * the area is a **list of sections** rather than a component each of them edits: a feature adds an
- * entry to {@link TURN_SUMMARY_SECTIONS} with an `order`, and its `render` returns `null` for a turn
+ * entry to {@link TURN_SUMMARY_SECTIONS} with an `order`, and its `Component` returns `null` for a turn
  * it has nothing to say about. A turn where every section is empty draws nothing at all — no border,
  * no gap — so a turn that only answered a question looks exactly as it did before this existed.
  *
@@ -30,6 +31,7 @@ import { ImageStrip } from "../chatImages/ChatImages.js";
 import type { GalleryImage } from "../chatImages/source.js";
 import type { TurnImage } from "./turnImages.js";
 import { imageMimeType } from "../markdown/images.js";
+import { TurnEditsCard } from "../diff/TurnEditsCard.js";
 
 /** What a section is told about the turn it summarises. */
 export interface TurnSummarySectionProps {
@@ -95,6 +97,7 @@ function TurnImagesSection({ round }: TurnSummarySectionProps) {
 
 /** Every section, in draw order. Add yours here; see the header. */
 export const TURN_SUMMARY_SECTIONS: readonly TurnSummarySection[] = [
+  { id: "edits", order: 10, Component: TurnEditsCard },
   { id: "images", order: 20, Component: TurnImagesSection },
 ];
 

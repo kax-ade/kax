@@ -682,6 +682,17 @@ export const session = {
     toolPending: "此调用尚未完成，这些修改可能尚未应用。",
     addedLine: "新增：",
     removedLine: "删除：",
+    card: {
+      aria_one: "本轮修改了 {{count}} 个文件",
+      aria_other: "本轮修改了 {{count}} 个文件",
+      title_one: "已修改 {{count}} 个文件",
+      title_other: "已修改 {{count}} 个文件",
+      review: "审阅",
+      collapse: "收起文件",
+      expand_one: "显示 {{count}} 个文件",
+      expand_other: "显示 {{count}} 个文件",
+      binary: "二进制",
+    },
   },
   images: {
     loading: "正在加载图片",

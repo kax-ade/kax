@@ -96,6 +96,14 @@ press Enter on it) to see the full command, its output and how long it took. Lon
 the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
 
+A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
+in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
+panel as a diff, one file after another. Click a file in the card to open the diff at that file. The
+menu at the top of the Review tab switches to an earlier turn, or to every change the session has
+made. The counts add up each edit the agent made, in order, so a line edited twice in one turn
+counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared
+machine. They come from the chat itself, not from reading your files.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,

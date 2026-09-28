@@ -12855,6 +12855,17 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true, openReview: true });
     },
   })),
+  ...(["dark", "light"] as const).map((mode) => ({
+    id: `buddy-turn-edits-card-${mode}`,
+    title: `Buddy - the edited-files card at the end of a turn (${mode})`,
+    description:
+      "A chat whose last two turns edited files: each ends with an \"Edited N files\" card - totals, one "
+      + "row per file with its own counts, a Review button that opens that turn's diff in the right "
+      + "panel, and Collapse files.",
+    render() {
+      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true });
+    },
+  })),
   {
     id: "buddy-review-at-file",
     title: "Buddy - the Review tab opened at one file",

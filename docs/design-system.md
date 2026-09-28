@@ -129,6 +129,36 @@ images (a `Write` of an image file, a generation's saved file, an image block in
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
 
+## Per-turn summary
+
+The end of an assistant turn has one area for what the turn left behind: `TurnSummary` in
+`packages/client/src/components/transcript/TurnSummary.tsx`. `RoundBlock` mounts it after the reply
+and outside the round's fold, so it stays on screen when a finished turn folds its work away.
+
+It is a list of sections, not a component each feature edits. To add one, append a
+`TurnSummarySection` to `TURN_SUMMARY_SECTIONS`:
+
+```ts
+{ id: "images", order: 20, Component: TurnImagesSection }
+```
+
+- **`Component`** receives `{ round, sessionId, running }`. `round.toolCallIds` joins the turn to the
+  session's events; `running` is true while the turn is still going. Return `null` for a turn the
+  section has nothing to say about. A turn where every section returns `null` draws nothing, not
+  even a gap (`empty:hidden`).
+- **`order`** leaves gaps: `10` is the edited-files card (`components/diff/TurnEditsCard.tsx`), `20`
+  is the generated images. Pick a number between two to sit between them.
+- A section is a card of its own: `rounded-md border border-border bg-card`, a `font-medium` title,
+  and actions as `Button size="xs"`.
+
+The edited-files card opens the **Review** tab (`workbench/reviewPane.tsx`) through
+`openReview(sessionId, scope, path?)` in `components/openReview.ts`. A session has one Review tab,
+and every entry point retargets it: a turn (`{ kind: "turn", key }`), one tool call
+(`{ kind: "tool", toolCallId }`), the whole session, or `{ kind: "last" }`. Diffs are drawn by
+`components/diff/DiffBlock.tsx`: rows are tinted `ok/15` and `destructive/15`, the line-number
+gutter is pinned, code scrolls sideways inside the block and never widens the panel, and long
+unchanged runs fold behind "N unmodified lines".
+
 ## States
 
 Every surface that loads something has three states besides success, and each one says what
