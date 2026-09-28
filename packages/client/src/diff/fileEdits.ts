@@ -1,6 +1,7 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 import { diffLines, diffStats, splitLines, type DiffLine, type DiffStats } from "./lineDiff.js";
 import { uniqueToolCallId } from "../components/transcript/convert.js";
+import { isSubagentEvent } from "../store/subagents.js";
 
 /**
  * Which files an agent edited, read off the session's own events.
@@ -156,7 +157,11 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /** Read every edit out of a session's events. Pure; memoise it on the events array. */
-export function sessionEdits(events: readonly SessionEventMsg[]): SessionEdits {
+export function sessionEdits(allEvents: readonly SessionEventMsg[]): SessionEdits {
+  // Exactly the events the transcript builds its rows from (`eventsToMessages` drops a subagent's,
+  // #1033): the ids minted below and each prompt's index must be the ones the rows carry, or a
+  // parent's row could show a child's edit and a round could find another's turn.
+  const events = allEvents.filter((event) => !isSubagentEvent(event));
   const calls = new Map<string, CallRecord>();
   const turns: TurnRecord[] = [{ number: 0, prompt: "", calls: [] }];
   /*
@@ -304,6 +309,22 @@ function editsOfCall(call: CallRecord): ToolFileEdit[] {
 }
 
 type EditBase = Pick<ToolFileEdit, "toolCallId" | "toolName" | "status">;
+
+/**
+ * One call's edits from what a tool row holds - its name and input, and the result when there is
+ * one - for a row drawn with no session behind it (an archive, a unit test). A row inside a live
+ * transcript reads `sessionEdits(...).byToolCall` instead, which also has the result's patch.
+ */
+export function editsOfToolCall(
+  toolCallId: string,
+  name: string,
+  input: unknown,
+  result?: Record<string, unknown>,
+): ToolFileEdit[] {
+  if (!isEditToolName(name)) return [];
+  const call: CallRecord = { toolCallId, name, input, turn: 0, data: {}, ...(result ? { result } : {}) };
+  return editsOfCall(call);
+}
 
 function claudeEdit(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
   const path = text(input["file_path"]);

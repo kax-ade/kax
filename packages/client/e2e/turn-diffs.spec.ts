@@ -43,4 +43,22 @@ test.describe.serial("turn diffs", () => {
     const target = pane.locator('[data-review-file$="known-limitations.md"]');
     await expect(target).toBeInViewport();
   });
+
+  test("an edit call's Open diff opens the Review on that one call", async ({ page }) => {
+    await gotoScenario(page, "buddy-tool-inline-diff-dark");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const call = page.locator("[data-tool-call]").filter({ has: page.locator("[data-tool-diff]") }).first();
+    // The inline diff replaced the raw Edit JSON.
+    await expect(call.locator('[data-tool-card] [aria-label="Input"]')).toHaveCount(0);
+    await expect(call.locator("[data-tool-diff] [data-diff-line='add']").first()).toBeVisible();
+    // The diff scrolls sideways inside itself; the card does not.
+    const card = call.locator("[data-tool-card]");
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+    await call.locator("[data-tool-open-diff]").click();
+    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    await expect(pane.locator("[data-review-scope]")).toHaveText(/One tool call/);
+    await expect(pane.locator("[data-review-file]")).toHaveCount(1);
+  });
 });
+
