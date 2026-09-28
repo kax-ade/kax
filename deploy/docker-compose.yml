@@ -23,46 +23,52 @@ x-logging: &logging
     max-file: "${CADRE_LOG_MAX_FILE:-5}"
 
 # ---------------------------------------------------------------------------------------
-# Archive storage is opt-in, and MinIO with it (#782).
+# Archive storage is opt-in, and the bundled object store with it (#782, #997).
 #
-# The `minio` service below is behind the `minio` profile, so the default stack neither
-# pulls nor starts it. That default is the supported "no archive storage" deployment:
-# every S3_* unset, which both Go services read as "this deployment keeps no objects".
-# It has to be the default because the pinned `minio/minio` image can no longer be pulled
-# (Docker Hub deleted the repository, Quay refuses anonymous pulls of the tag). While
-# MinIO sat in `cadre-relay`'s startup path, a missing image stopped a relay that never
-# touches S3.
+# The object store is Garage (`garage` below, provisioned by `garage-init`), behind the `s3`
+# profile, so the default stack neither pulls nor starts it. That default is the supported
+# "no archive storage" deployment: every S3_* unset, which both Go services read as "this
+# deployment keeps no objects". (It was MinIO until #997; MinIO stopped publishing images and
+# its pinned tag can no longer be pulled.)
 #
-# Turning archive storage on takes three settings in .env, and all three are needed:
+# Turning archive storage on takes these settings in .env, and all are needed:
 #
 #   S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET   what the relay stores with
-#   COMPOSE_PROFILES=minio                                starts the object store
-#   CADRE_MINIO=true                                      says it is meant to be running
+#   GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN                Garage's own secrets
+#   COMPOSE_PROFILES=s3                                   starts the object store
+#   CADRE_S3=true                                         says it is meant to be running
 #
-# CADRE_MINIO looks redundant with the profile, and it exists because compose cannot see
-# its own profiles from inside this file. It does two jobs, and both make a half-enabled
-# deployment refuse to start rather than quietly lose its archives:
+# CADRE_S3 looks redundant with the profile, and it exists because compose cannot see its own
+# profiles from inside this file. It does two jobs, and both make a half-enabled deployment
+# refuse to start rather than quietly lose its archives:
 #
-#   - **The guard below.** If any S3_* is set but CADRE_MINIO is not, every compose
-#     command fails with the message below. The case it catches is the upgrade: a .env
-#     written before #782 configures S3 and has never heard of the profile. Without the
-#     guard, that stack would come up with the relay pointed at a `minio` that is no
-#     longer there. It would be healthy, and it would fail every archive upload.
-#     All three variables are checked, not only the bucket, because the relay counts
-#     any one of them as "archive storage is configured".
-#   - **`required` on cadre-relay's edge to minio.** With CADRE_MINIO=true the edge is
-#     required, so a missing `minio` profile fails as
-#     `service "cadre-relay" depends on undefined service "minio"`. Unset, it is `false`,
-#     and compose lets the relay start without the service.
+#   - **The guard below.** If any S3_* is set but CADRE_S3 is not, every compose command fails
+#     with the message below. Without it, a stack would come up with the relay pointed at a
+#     `garage` that is not running: healthy, and failing every archive upload. All three
+#     variables are checked, not only the bucket, because the relay counts any one of them as
+#     "archive storage is configured".
+#   - **`required` on the edges to garage-init.** With CADRE_S3=true they are required, so a
+#     missing `s3` profile fails as `service "cadre-relay" depends on undefined service
+#     "garage-init"`. Unset, they are `false`, and compose starts the relay without it.
 #
-# CADRE_MINIO=false while S3_* is set is not caught: it says "no bundled object store"
-# out loud, and compose cannot tell that apart from an operator who means it. backup.sh
-# refuses that state (S3 configured, no minio container), so the first scheduled backup
-# names it.
+# **An .env from the MinIO era is refused, not reinterpreted.** CADRE_MINIO set to anything
+# fails every command with the rename (the second extension field below). Treating it as
+# CADRE_S3 would start an empty Garage in front of the relay while the objects still sit in the
+# old `miniodata` volume, so every archived transcript would 404; the refusal points at the
+# migration instead.
 #
-# `x-` because compose interpolates extension fields and ignores them otherwise. The value
-# is always empty when it does not fail.
-x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_MINIO:?S3_ACCESS_KEY_ID is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${CADRE_MINIO:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${CADRE_MINIO:?S3_BUCKET is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
+# CADRE_S3=false while S3_* is set is not caught: it says "no bundled object store" out loud,
+# which is also what an external S3 store looks like. backup.sh refuses that state (S3
+# configured, no garage service), so the first scheduled backup names it.
+#
+# `x-` because compose interpolates extension fields and ignores them otherwise. The value is
+# always empty when it does not fail.
+x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_S3:?S3_ACCESS_KEY_ID is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${CADRE_S3:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${CADRE_S3:?S3_BUCKET is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
+# Garage's two secrets, required only when the bundled store is meant to run. A missing one would
+# otherwise surface as a Garage that exits at boot (rpc_secret) or a garage-init refused by the
+# admin API (admin_token), each named only in a container log.
+x-garage-guard: "${CADRE_S3:+${GARAGE_RPC_SECRET:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_RPC_SECRET is required: openssl rand -hex 32. See deploy/README.md, Archive storage.}${GARAGE_ADMIN_TOKEN:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_ADMIN_TOKEN is required: openssl rand -base64 32. See deploy/README.md, Archive storage.}}"
+x-minio-retired: "${CADRE_MINIO:+${CADRE_MINIO_WAS_RETIRED_BY_997:?CADRE_MINIO is set, but MinIO was replaced by Garage (#997) and this setting does nothing now. Rename it to CADRE_S3=true, change COMPOSE_PROFILES=minio to COMPOSE_PROFILES=s3, add GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN, and move the objects first: see deploy/README.md, Migrating from MinIO to Garage.}}"
 
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
@@ -77,8 +83,8 @@ services:
     environment:
       CADRE_RELAY_DOMAIN: ${CADRE_RELAY_DOMAIN}
       CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE}
-      # The bucket whose objects the Caddyfile's @registry_objects route forwards to MinIO, so
-      # the route names the same bucket the registry and MinIO's entrypoint use.
+      # The bucket whose objects the Caddyfile's @registry_objects route forwards to Garage, so
+      # the route names the same bucket the registry and garage-init use.
       S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
       # Caddy's proxy transport is Go's, which reads HTTP_PROXY/HTTPS_PROXY from the
       # environment - and Docker Desktop injects those into every container when the
@@ -88,8 +94,8 @@ services:
       # NO_PROXY covered localhost and 127.0.0.1, neither of which the upstreams are.
       # Only the upstreams are excluded, so ACME still goes out through the proxy on
       # hosts that require it.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # caddydata holds the issued certificates and the ACME account key, and losing it
@@ -304,12 +310,12 @@ services:
       # genuinely serves cadre-api from a public origin behind an egress proxy still works.
       # Both spellings because the resolution order is not worth relying on.
       #
-      # `minio` was missing here until a review of the registry's copy of these lines noticed
-      # it. Latent rather than fatal on this service - presigning is arithmetic and opens no
+      # The object store (`garage`, `minio` before #997) was missing here until a review of the
+      # registry's copy of these lines noticed it. Latent rather than fatal on this service - presigning is arithmetic and opens no
       # socket, so what an injected proxy breaks is the GC sweep's deletes and nothing at boot -
       # but it is the same compose-network name reached by the same Go transport.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
       CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
@@ -327,11 +333,12 @@ services:
       TURN_TLS_URL: ${TURN_TLS_URL}
       TURN_SECRET: ${TURN_SECRET}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS}
-      S3_ENDPOINT: http://minio:9000
+      # The bundled Garage, path-style. The region must equal garage.toml's `s3_region`.
+      S3_ENDPOINT: http://garage:3900
       S3_REGION: us-east-1
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      # No `:-cadre-archives` default here, unlike the bucket-init service below: a
+      # No `:-cadre-archives` default here, unlike the registry's bucket: a
       # bucket name with no credentials beside it is a *partial* archive configuration,
       # which the relay refuses. Defaulting it would make "no archive storage" - a
       # supported deployment - impossible to express.
@@ -357,26 +364,16 @@ services:
       # finish. `service_healthy` and not `service_started`, because cadre-api's health
       # check is what reports the migrations done.
       cadre-api: { condition: service_healthy }
-      # This used to be `minio-bucket-init: service_completed_successfully`, defended at
-      # length by a comment about the relay validating its bucket "exactly once, at boot -
-      # one HeadBucket in packages/relay/src/server.ts". That was the TypeScript relay,
-      # which is deleted. The Go relay has no startup bucket probe at all
-      # (internal/relay/archive_s3.go: the HeadBucket helpers' "only callers are the GC
-      # sweep and the startup bucket probe, and neither is in this slice"), so the boot-time
-      # race that edge prevented cannot happen and the one-shot it waited on is gone.
+      # garage-init, not garage: a healthy Garage has no layout, key or bucket until the one-shot
+      # has run, and a client archiving in the first seconds after a cold start would get
+      # avoidable failures. (The Go relay has no startup bucket probe, so this is a request-time
+      # race rather than a boot failure.)
       #
-      # `service_healthy` rather than `service_started`, though, because a *request*-time
-      # race survives the removal of the boot-time one: compose satisfies `service_started`
-      # the moment the container is created, which is before MinIO listens and possibly
-      # before the entrypoint below has created the bucket. A client archiving in the first
-      # seconds after a cold start would get avoidable failures.
-      #
-      # Required only when CADRE_MINIO=true. See `x-archive-guard` at the top for why that
-      # switch exists (#782). `minio` is behind a profile. Unset, `required: false` lets
-      # the default stack start the relay without it. Set, a missing profile is a startup
-      # error, not a relay that points at nothing. With the profile on, compose still
-      # waits for `service_healthy` either way.
-      minio: { condition: service_healthy, required: "${CADRE_MINIO:-false}" }
+      # Required only when CADRE_S3=true. See `x-archive-guard` at the top for why that switch
+      # exists. `garage-init` is behind the `s3` profile. Unset, `required: false` lets the
+      # default stack start the relay without it. Set, a missing profile is a startup error,
+      # not a relay that points at nothing.
+      garage-init: { condition: service_completed_successfully, required: "${CADRE_S3:-false}" }
     restart: unless-stopped
     logging: *logging
     # Memory scales with open sockets: CADRE_RELAY_MAX_SOCKETS (default 20000) is the node's
@@ -411,9 +408,9 @@ services:
   # the revocation floor from there and writes only its own four tables.
   #
   # **Opt-in: `COMPOSE_PROFILES=registry`.** It cannot start without an object store, and the
-  # bundled minio is itself opt-in since #782, so a default stack leaves the registry out
-  # rather than restart-looping it. Its object store is either that minio (the shared S3_*
-  # credentials, CADRE_MINIO=true and the `minio` profile) or an external S3-compatible one
+  # bundled object store is itself opt-in (#782, #997), so a default stack leaves the registry out
+  # rather than restart-looping it. Its object store is either that Garage (the shared S3_*
+  # credentials, CADRE_S3=true and the `s3` profile) or an external S3-compatible one
   # named by the CADRE_REGISTRY_S3_* variables below, which leave the archive switch alone.
   cadre-registry:
     profiles: ["registry"]
@@ -458,29 +455,31 @@ services:
       # cadre-relay above. This one fetches the key set from `cadre-api` at boot and refuses to
       # start without it, so without these it restart-loops on a 502 from the host's proxy.
       #
-      # **`minio` is in this list and is not in the older ones**, which is a difference on
-      # purpose rather than a copy that drifted. This service makes a signed round trip to the
-      # bucket before it listens and dies when it fails, and `minio` is a compose-network name
-      # exactly like `cadre-api` - so an injected HTTP_PROXY sends the boot probe to a proxy
-      # that cannot resolve it, and the service restart-loops while MinIO sits there healthy.
+      # **`garage` (the object store) is in this list**, and was the first time round only by
+      # review. This service makes a signed round trip to the bucket before it listens and dies
+      # when it fails, and `garage` is a compose-network name exactly like `cadre-api` - so an
+      # injected HTTP_PROXY sends the boot probe to a proxy that cannot resolve it, and the
+      # service restart-loops while the store sits there healthy.
       # Found in review. It is added to cadre-relay above for the same reason, where it is
       # latent rather than fatal: presigning is offline, so only the GC sweep's deletes go out.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
       TRUST_PROXY: ${TRUST_PROXY:-1}
       CADRE_REGISTRY_RATE_LIMIT_MAX: ${CADRE_REGISTRY_RATE_LIMIT_MAX}
       CADRE_REGISTRY_RATE_LIMIT_WINDOW: ${CADRE_REGISTRY_RATE_LIMIT_WINDOW}
       # CADRE_REGISTRY_S3_* first, then the shared S3_*. The registry-only names exist so an
       # external store for plugin archives does not also switch transcript archives on:
       # S3_ACCESS_KEY_ID alone would trip `x-archive-guard` above and half-configure the relay.
-      S3_ENDPOINT: ${CADRE_REGISTRY_S3_ENDPOINT:-http://minio:9000}
+      # The bundled Garage unless an external store is named. With Garage the region must stay
+      # us-east-1, garage.toml's `s3_region`.
+      S3_ENDPOINT: ${CADRE_REGISTRY_S3_ENDPOINT:-http://garage:3900}
       S3_REGION: ${CADRE_REGISTRY_S3_REGION:-us-east-1}
       S3_ACCESS_KEY_ID: ${CADRE_REGISTRY_S3_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID}}
       S3_SECRET_ACCESS_KEY: ${CADRE_REGISTRY_S3_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY}}
       # The origin a download or icon redirect is signed for. Unset, it is S3_ENDPOINT above --
-      # `http://minio:9000`, a name only this compose network resolves -- so a client following
+      # `http://garage:3900`, a name only this compose network resolves -- so a client following
       # the redirect cannot reach it. Set it to this deployment's public origin; the Caddyfile's
-      # @registry_objects route forwards `/<bucket>/*` from there to MinIO unchanged.
+      # @registry_objects route forwards `/<bucket>/*` from there to Garage unchanged.
       S3_PUBLIC_ENDPOINT: ${CADRE_REGISTRY_S3_PUBLIC_ENDPOINT:-}
       # Its own bucket, not the relay's S3_BUCKET, because it is a different bucket reached
       # with the same credentials: `cadre-archives` holds end-to-end-encrypted transcript
@@ -491,8 +490,8 @@ services:
       # postures rather than an oversight. "No object store" is a supported *relay*
       # deployment, so defaulting its bucket would make that impossible to express. There is
       # no registry without a bucket - every read is a redirect to a presigned URL and every
-      # write is an archive - so this service refuses to start without one, and the value the
-      # minio service below provisions belongs beside it.
+      # write is an archive - so this service refuses to start without one, and the value
+      # garage-init below provisions belongs beside it.
       S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
       CADRE_REGISTRY_URL_TTL: ${CADRE_REGISTRY_URL_TTL}
     depends_on:
@@ -506,19 +505,19 @@ services:
       # Harder than the relay's edge to the same service, and for a reason worth stating: the
       # relay has no boot-time bucket probe at all, while this binary makes one signed round
       # trip to `S3_REGISTRY_BUCKET` before it listens and **fails the start** when it cannot
-      # (cmd/cadre-registry/main.go, probeObjectStore). So minio being healthy - which is also
-      # when the entrypoint below has finished provisioning the bucket - is a real ordering
-      # constraint here rather than a courtesy against request-time races.
+      # (cmd/cadre-registry/main.go, probeObjectStore). So garage-init having finished - the
+      # layout applied, the key imported and the bucket granted - is a real ordering constraint
+      # here rather than a courtesy against request-time races.
       #
       # The honest cost: a deployment with no object store cannot run this service at all. It
       # will restart-loop on "the object store could not be reached at boot" rather than come
       # up degraded, because a registry with no bucket is not a degraded registry. Put it
       # behind a compose profile rather than expect it to be soft.
       #
-      # Required only with CADRE_MINIO=true, as on cadre-relay: with an external store named by
-      # CADRE_REGISTRY_S3_ENDPOINT there is no minio to wait for. Using the bundled minio means
+      # Required only with CADRE_S3=true, as on cadre-relay: with an external store named by
+      # CADRE_REGISTRY_S3_ENDPOINT there is no Garage to wait for. Using the bundled Garage means
       # the shared S3_* credentials, which the archive guard then holds to all three.
-      minio: { condition: service_healthy, required: "${CADRE_MINIO:-false}" }
+      garage-init: { condition: service_completed_successfully, required: "${CADRE_S3:-false}" }
     restart: unless-stopped
     logging: *logging
     deploy:
@@ -698,147 +697,81 @@ services:
       retries: 3
       start_period: 10s
 
-  minio:
-    # Opt-in (#782): see `x-archive-guard` at the top of this file. The default stack has
-    # no object store and never pulls this image.
-    profiles: ["minio"]
-    # **This image cannot be pulled any more.** Docker Hub deleted the `minio/minio`
-    # repository outright, not only this tag, and Quay answers 401 to an anonymous pull of
-    # the tag. MinIO stopped publishing community images in October 2025 and archived its
-    # repository. A host that already cached the image keeps working. A fresh host does not,
-    # so enabling the profile there needs a replacement image first. The candidates, and
-    # what each does to existing `miniodata` volumes and backups, are listed on #782. The
-    # choice is deferred until after the alpha, which runs with archive storage off.
-    #
-    # Pinned to an exact release rather than a floating `latest` (issue #25). An exact tag
-    # is reproducible: two hosts brought up a month apart run the same object store. It
-    # rots in silence, though, and this one did, because nothing about a compose file
-    # notices when a tag stops existing. `.github/workflows/deploy-drill.yml` is the job
-    # that brings the stack up. It runs weekly, and with this profile off, because it
-    # cannot pull the image either.
-    #
-    # A `-cpuv1` variant of this tag exists for hosts older than x86-64-v2; the default
-    # image requires that instruction set.
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
-    # No `command:` - the entrypoint below carries the server arguments, because a command
-    # is what an entrypoint receives as `$@` and this one does not forward it.
+  garage:
+    # The object store (#997), opt-in behind the `s3` profile: see `x-archive-guard` at the top
+    # of this file. The default stack has no object store and never pulls this image.
+    profiles: ["s3"]
+    # Pinned to a release (issue #25): two hosts brought up a month apart run the same store.
+    # Multi-arch (amd64, arm64, arm, 386). The image is the `/garage` binary and nothing else -
+    # no shell, no curl, no wget - which decides both the healthcheck and why provisioning is a
+    # second container.
+    image: dxflrs/garage:v2.4.1
+    # `/garage server` is the image's own command; it reads /etc/garage.toml, mounted below.
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
-      # Read by the entrypoint below, and passed as environment variables rather than
-      # interpolated into the command text: compose splits a string command shell-style,
-      # so a value containing a space or a quote would break the command apart.
-      S3_BUCKET: ${S3_BUCKET}
-      # The plugin registry's bucket (§4.1), provisioned beside the archives one by the same
-      # entrypoint. Defaulted here exactly as it is on cadre-registry above, from the same
-      # variable, so the bucket this creates cannot be a different name from the bucket that
-      # service probes at boot.
-      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
-    # The buckets are provisioned by the service that owns the data, replacing a `minio/mc`
-    # one-shot that did the same thing from a second container.
-    #
-    # MinIO exposes each top-level directory of its data root as a bucket, so `mkdir` is
-    # the whole provisioning step - which is what made the one-shot removable: it existed
-    # to run `mc mb`, and `mc` was a second image to pull for one directory. Verified
-    # against the running stack: /data/cadre-archives is a directory and the S3 API
-    # answers 403 (credentials required) rather than 404 (no such bucket).
-    #
-    # Two buckets now, not one: `cadre-archives` for the relay's encrypted transcript chunks
-    # and `cadre-plugins` for the registry's packages (§4.1). Separate because their
-    # lifecycles are opposite - one is swept on a retention policy, the other holds public
-    # artefacts nothing deletes - so one name for both would put them under one rule.
-    #
-    # Running with no object store at all stays supported - hence the guard. An unset
-    # S3_BUCKET provisions nothing and MinIO still serves; the relay refuses a partial
-    # S3_* configuration on its own side, so the two cannot disagree about whether this
-    # deployment has archive storage. `cadre-registry` has no such mode and does not start
-    # without its bucket, which is why that one is defaulted where S3_BUCKET is not.
-    #
-    # `exec` so minio is PID 1 and receives SIGTERM directly, for the reason
-    # cadre-api.Dockerfile gives at length: a shell that stays PID 1 forwards nothing, and
-    # a successful `docker stop` then proves only that the shell exited.
-    entrypoint:
-      - sh
-      - -c
-      - |
-        set -e
-        # The name is validated before it reaches mkdir, which `mc mb` did for free and a
-        # shell does not: `S3_BUCKET=../evil` would otherwise make a directory outside the
-        # data root and provision no bucket at all, and a name S3 considers invalid would
-        # produce a directory MinIO never serves.
-        #
-        # A function because there are two buckets to provision now and the check is the
-        # load-bearing part: two copies of a validation rule is two places for `../evil` to
-        # stop being caught, and the second copy is the one nobody re-reads. It takes the
-        # variable's *name* as well as its value so the refusal still names the variable an
-        # operator has to go and fix.
-        #
-        # `case` rather than `grep`, and that is not style: **this image has no grep**
-        # (nor sed, awk or wget - it ships mkdir, curl, ls and a shell). The first version
-        # used `grep -Eq` and every container died with "grep: command not found" reported
-        # as "S3_BUCKET is not a valid S3 bucket name" - failing closed, but blaming the
-        # wrong thing. Pattern matching in `case` is a shell builtin and needs nothing.
-        #
-        # The patterns are S3's bucket-naming rule: lowercase alphanumeric, dots and
-        # hyphens only, not starting or ending with a dot or hyphen, 3-63 characters. `/`
-        # and `..` fall out of the character class rather than being blocklisted.
-        #
-        # `exit` and not `return` on a bad name: this runs before `exec minio`, so failing
-        # the container is the point - a MinIO that came up having quietly provisioned no
-        # bucket is the outcome the guard exists to prevent.
-        provision_bucket() {
-          bucket_var="$$1"
-          bucket_name="$$2"
-          if [ -z "$$bucket_name" ]; then
-            return 0
-          fi
-          case "$$bucket_name" in
-            *[!a-z0-9.-]*|.*|-*|*.|*-)
-              echo "$$bucket_var=$$bucket_name is not a valid S3 bucket name; refusing" >&2
-              exit 1;;
-          esac
-          if [ $${#bucket_name} -lt 3 ] || [ $${#bucket_name} -gt 63 ]; then
-            echo "$$bucket_var must be 3-63 characters; refusing" >&2
-            exit 1
-          fi
-          # Checked, because this shell has no `set -e`: an unchecked mkdir that failed - a
-          # regular file already at that path, a read-only or full volume - let the next call
-          # and then `exec minio` run anyway, and MinIO came up healthy with a bucket that does
-          # not exist. Every service then starts, and the first archive write is where it
-          # surfaces. Raised by an independent review pass.
-          mkdir -p "/data/$$bucket_name" || {
-            echo "$$bucket_var=$$bucket_name could not be created under /data; refusing" >&2
-            exit 1
-          }
-        }
-        # One bucket for both would be accepted by everything above and is wrong: cadre-archives
-        # holds end-to-end-encrypted transcript chunks under a retention sweep and the registry's
-        # holds public artefacts nothing sweeps, so sharing a name puts plugin packages inside the
-        # archive lifecycle rule. Refused here, where the two names are side by side.
-        if [ -n "$$S3_BUCKET" ] && [ "$$S3_BUCKET" = "$$S3_REGISTRY_BUCKET" ]; then
-          echo "S3_BUCKET and S3_REGISTRY_BUCKET name the same bucket ($$S3_BUCKET); refusing" >&2
-          exit 1
-        fi
-        provision_bucket S3_BUCKET "$$S3_BUCKET"
-        provision_bucket S3_REGISTRY_BUCKET "$$S3_REGISTRY_BUCKET"
-        exec minio server /data --console-address :9001
-    # No `ports:` here: the relay reaches it as minio:9000 and backup.sh tars its volume.
-    # The S3 API and the console are published on loopback by docker-compose.dev.yml, for
-    # local tooling only.
+      # garage.toml holds no secret; these two are read from the environment instead
+      # (Garage's GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN). Required with CADRE_S3=true by
+      # `x-garage-guard` at the top of this file - not by `:?` here, because compose
+      # interpolates every service, profile on or off, so a `:?` would refuse the default stack.
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN}
+    # No `ports:` here: the relay and the registry reach it as garage:3900 (S3) and garage-init
+    # as garage:3903 (admin), both on this compose network only. The admin API is never
+    # published; docker-compose.dev.yml publishes the S3 port on loopback for local tooling.
     volumes:
-      - "miniodata:/data"
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - "garage-meta:/var/lib/garage/meta"
+      - "garage-data:/var/lib/garage/data"
     restart: unless-stopped
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_MINIO_CPUS:-1}", memory: "${CADRE_MINIO_MEMORY:-512m}" }
+        limits: { cpus: "${CADRE_GARAGE_CPUS:-1}", memory: "${CADRE_GARAGE_MEMORY:-512m}" }
+    # Garage's own CLI, because there is nothing else in the image to run. `garage status`
+    # connects to this node over RPC (garage.toml's rpc_bind_addr) with the secret above and
+    # fails when the daemon does not answer; it succeeds before a layout exists, which is what
+    # lets garage-init - the thing that applies the layout - wait on this. Verified against
+    # v2.4.1: exit 0 before and after the layout, non-zero with the daemon down.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      test: ["CMD", "/garage", "status"]
       interval: 10s
+      timeout: 5s
       retries: 12
+      start_period: 10s
+
+  # One-shot: the single-node layout, the stack's S3 key and its buckets, through Garage's admin
+  # API (deploy/garage/garage-init.sh, which explains each step). Idempotent, so it runs on every
+  # `up`; cadre-relay and cadre-registry wait for it to exit 0.
+  garage-init:
+    profiles: ["s3"]
+    # `alpine` for busybox's sh/wget/grep/sed, and this tag because it is the one
+    # cadre-registry.Dockerfile already builds on - so a host that runs the registry has it,
+    # including one that cannot reach Docker Hub.
+    image: alpine:3.22
+    entrypoint: ["sh", "/garage-init.sh"]
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN}
+      GARAGE_CAPACITY: ${GARAGE_CAPACITY:-1000000000000}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      # As the relay reads it: no default, because an unset S3_BUCKET is "no archive storage".
+      S3_BUCKET: ${S3_BUCKET}
+      # As the registry reads it, defaulted identically, so the bucket this creates cannot be a
+      # different name from the one that service probes at boot.
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+      # Not dialled through a proxy Docker Desktop may inject: `garage` is a compose-network name.
+      NO_PROXY: garage
+      no_proxy: garage
+    volumes:
+      - ./garage/garage-init.sh:/garage-init.sh:ro
+    depends_on:
+      garage: { condition: service_healthy }
+    restart: "no"
+    logging: *logging
 
 volumes:
   pgdata:
-  miniodata:
+  garage-meta:
+  garage-data:
   caddydata:
   caddyconfig:
