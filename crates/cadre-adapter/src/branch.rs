@@ -43,10 +43,16 @@ pub enum Anchor {
     Prompt {
         text: String,
         later_matches: usize,
+        /// How many turns the ring saw after this one. When given, the transcript must agree
+        /// exactly, or the point is refused: a disagreement means the two are not describing the
+        /// same stretch of conversation, and guessing is how a later turn would leak in.
+        turns_after: Option<usize>,
         side: Side,
     },
-    /// A live-ring branch point whose prompt the ring no longer holds: the turn with
-    /// `later_turns` turns after it.
+    /// The turn with `later_turns` turns after it. Unchecked against anything, so the daemon does
+    /// **not** produce it for a live-ring point (an interrupted turn with no output can make the
+    /// ring's count and the file's disagree, and an unchecked count can land late); it refuses
+    /// instead. Kept for callers that know the count is exact.
     TurnsFromEnd { later_turns: usize, side: Side },
 }
 
@@ -145,6 +151,7 @@ pub fn cut(entries: &[TranscriptEntry], anchor: &Anchor) -> Result<Cut, String> 
         Anchor::Prompt {
             text,
             later_matches,
+            turns_after,
             side,
         } => {
             let wanted = normalize_prompt(text);
@@ -164,6 +171,16 @@ pub fn cut(entries: &[TranscriptEntry], anchor: &Anchor) -> Result<Cut, String> 
                         .to_string(),
                 );
             };
+            if let Some(expected) = turns_after {
+                let after = starts.iter().filter(|s| **s > start).count();
+                if after != *expected {
+                    return Err(
+                        "could not line that message up with the transcript; wait for the agent \
+                         to finish and try again"
+                            .to_string(),
+                    );
+                }
+            }
             through(start, *side)
         }
         Anchor::TurnsFromEnd { later_turns, side } => {
@@ -642,6 +659,7 @@ mod tests {
             &Anchor::Prompt {
                 text: "two".into(),
                 later_matches: 1,
+                turns_after: None,
                 side: Side::Assistant,
             },
         )
@@ -652,6 +670,7 @@ mod tests {
             &Anchor::Prompt {
                 text: " two ".into(),
                 later_matches: 0,
+                turns_after: None,
                 side: Side::Assistant,
             },
         )
@@ -662,6 +681,7 @@ mod tests {
             &Anchor::Prompt {
                 text: "nowhere".into(),
                 later_matches: 0,
+                turns_after: None,
                 side: Side::Assistant
             },
         )
@@ -677,6 +697,47 @@ mod tests {
         assert_eq!(by_count.keep, 6);
     }
 
+    /// Codex review of #1027: a later turn whose `fullText` carries the chosen prompt (a held
+    /// exchange folded into "continue") is a second match the ring did not count. The turn count
+    /// the ring saw after the point is what refuses the later candidate instead of taking it.
+    #[test]
+    fn a_later_turn_carrying_the_prompt_is_refused_rather_than_taken() {
+        let entries = vec![
+            user(10, "alpha", "1"),
+            said(20, "A", "1"),
+            entry(
+                30,
+                EventKind::UserMessage,
+                json!({ "text": "continue", "fullText": "<held>alpha</held>continue" }),
+                "2",
+            ),
+            said(40, "LATER", "2"),
+        ];
+        // The ring counted no later match for "alpha" (it compared visible text), and one turn after.
+        let refused = cut(
+            &entries,
+            &Anchor::Prompt {
+                text: "alpha".into(),
+                later_matches: 0,
+                turns_after: Some(1),
+                side: Side::Assistant,
+            },
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        // Counted consistently — the daemon now compares `fullText` too — it lands on the right turn.
+        let resolved = cut(
+            &entries,
+            &Anchor::Prompt {
+                text: "alpha".into(),
+                later_matches: 1,
+                turns_after: Some(1),
+                side: Side::Assistant,
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.keep, 2);
+    }
+
     #[test]
     fn a_merged_queue_prompt_matches_each_of_its_parts() {
         let entries = vec![
@@ -688,6 +749,7 @@ mod tests {
             &Anchor::Prompt {
                 text: "second   ask".into(),
                 later_matches: 0,
+                turns_after: None,
                 side: Side::Assistant,
             },
         )

@@ -15,6 +15,9 @@
 //! | the Codex "in progress" condition dropped | `a_codex_branch_at_a_turn_still_running_is_seeded` |
 //! | the fork args not merged in `spawn_inner` | `same_vendor_claude_forks_at_the_chain_entry`, `same_vendor_codex_forks_through_the_turn` |
 //! | the cwd condition dropped from the Claude plan | `a_claude_branch_into_another_folder_is_seeded` |
+//! | the fork args recorded as the conversation's args (review) | `a_rebind_resumes_the_branch_rather_than_forking_its_source_again` |
+//! | the branch-key reservation removed from `spawn_inner` (review) | `a_spawn_naming_a_fork_key_is_refused` |
+//! | the seed not restored when the first send is refused (review) | `a_refused_first_send_leaves_the_seed_for_the_next_message` |
 //! | the seed not prepended in `input` | `another_vendor_is_seeded_…`, `without_a_follow_up_…` |
 //! | `branched_from` not threaded into `StartParams` | six, every case that reads the provenance |
 
@@ -29,8 +32,8 @@ use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{AdapterRegistry, Deps, ReplyContext, SessionManager};
 use cadre_protocol::generated::{
     BranchMethod, BranchPoint, BranchSeed, BranchSeqSpace, BranchSide, ClientCommand, DaemonEvent,
-    EventKind, Role, SessionBranch, SessionBranchExport, SessionInput, SessionSpawn, SpawnArgs,
-    Vendor,
+    EventKind, RebindTarget, RebindTier, Role, SessionBranch, SessionBranchExport, SessionInput,
+    SessionRebind, SessionSpawn, SpawnArgs, Vendor,
 };
 use common::{ctx, Sink};
 use serde_json::{json, Value};
@@ -87,6 +90,10 @@ struct Built {
 }
 
 fn build(source_vendor: Vendor) -> Built {
+    build_with(source_vendor, None)
+}
+
+fn build_with(source_vendor: Vendor, send_error: Option<&str>) -> Built {
     let claude = FakeAdapter::new(FakeAdapterOptions {
         id: "claude".into(),
         vendor: Some(Vendor::Claude),
@@ -97,6 +104,8 @@ fn build(source_vendor: Vendor) -> Built {
         id: "codex-app-server".into(),
         vendor: Some(Vendor::Codex),
         keep_open: true,
+        send_error: send_error.map(str::to_owned),
+        vendor_session_id: Some("t-native".into()),
         ..FakeAdapterOptions::default()
     });
     let mut registry = AdapterRegistry::new();
@@ -410,6 +419,7 @@ async fn a_live_point_is_named_to_the_reader_by_its_prompt() {
         Anchor::Prompt {
             text: "the first ask".into(),
             later_matches: 0,
+            turns_after: Some(0),
             side: Side::User
         }
     );
@@ -566,4 +576,135 @@ async fn a_seed_from_another_machine_is_spawned_under_the_targets_own_gate() {
     assert_eq!(origin.title.as_deref(), Some("Over there"));
     assert_eq!(origin.truncated, Some(true));
     assert_eq!(b.claude.sessions()[0].sent().len(), 1);
+}
+
+/// Codex review of #1027: the fork identity is this launch's alone. Recorded as the conversation's
+/// args, a T1 rebind relaunched it and forked the **source** again, discarding the branch.
+#[tokio::test]
+async fn a_rebind_resumes_the_branch_rather_than_forking_its_source_again() {
+    let b = build(Vendor::Codex);
+    spawn_source(&b, Vendor::Codex).await;
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(branch(Vendor::Codex)),
+            &local(&Sink::new()),
+        )
+        .await;
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionRebind(SessionRebind {
+                r#type: SessionRebind::TYPE.into(),
+                session_id: "s-branch".into(),
+                to: RebindTarget {
+                    permission_mode: None,
+                    vendor: None,
+                    mode: None,
+                    model: Some("another".into()),
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                    restart: None,
+                },
+                accept_tier: RebindTier::T1,
+                interrupt: false,
+            }),
+            &local(&replies),
+        )
+        .await;
+    let starts = starts_of(&b.codex);
+    assert_eq!(
+        starts.len(),
+        3,
+        "the rebind relaunched: {}",
+        replies.error_text()
+    );
+    let relaunch = &starts[2];
+    assert!(!relaunch.contains_key("forkThreadId"), "{relaunch:?}");
+    assert!(!relaunch.contains_key("forkLastTurnId"), "{relaunch:?}");
+    assert!(relaunch.contains_key("resumeThreadId"), "{relaunch:?}");
+}
+
+/// The cut keys are the branch's alone: a caller naming them on `session.spawn` is refused.
+#[tokio::test]
+async fn a_spawn_naming_a_fork_key_is_refused() {
+    let b = build(Vendor::Codex);
+    let replies = Sink::new();
+    let mut extra = std::collections::BTreeMap::new();
+    extra.insert("forkThreadId".to_string(), json!("t-someone-elses"));
+    b.manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.into(),
+                machine_id: "m".into(),
+                vendor: Vendor::Codex,
+                cwd: Some("/repo".into()),
+                args: SpawnArgs {
+                    adapter_id: None,
+                    cols: None,
+                    endpoint: None,
+                    env: None,
+                    mcp_servers: None,
+                    mode: None,
+                    model: None,
+                    permission_mode: None,
+                    rows: None,
+                    extra,
+                },
+                conversation_id: None,
+                request_id: None,
+                target: None,
+            }),
+            &local(&replies),
+        )
+        .await;
+    assert!(b.codex.starts().is_empty());
+    assert!(
+        b.out.error_text().contains("only session.branch"),
+        "{}",
+        b.out.error_text()
+    );
+}
+
+/// A refused first send does not lose the carried conversation: the next message carries it.
+#[tokio::test]
+async fn a_refused_first_send_leaves_the_seed_for_the_next_message() {
+    let b = build_with(Vendor::Claude, Some("the agent refused it"));
+    spawn_source(&b, Vendor::Claude).await;
+    let mut cmd = branch(Vendor::Codex);
+    cmd.follow_up = Some("first".into());
+    b.manager
+        .handle(ClientCommand::SessionBranch(cmd), &local(&Sink::new()))
+        .await;
+    b.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                client_msg_id: "c-next".into(),
+                mentions: Vec::new(),
+                queue_when_busy: false,
+                session_id: "s-branch".into(),
+                text: "second".into(),
+                r#type: SessionInput::TYPE.into(),
+                user_id: OWNER.0.into(),
+            }),
+            &local(&Sink::new()),
+        )
+        .await;
+    let logged: Vec<Value> = b
+        .out
+        .session_events(EventKind::UserMessage)
+        .into_iter()
+        .filter(|e| e.session_id == "s-branch")
+        .filter_map(|e| e.event.data)
+        .collect();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(
+        logged[1]["fullText"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(SEED),
+        "{logged:?}"
+    );
+    assert_eq!(logged[1]["text"], json!("second"));
 }

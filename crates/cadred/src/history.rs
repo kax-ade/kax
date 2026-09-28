@@ -291,10 +291,12 @@ impl cadre_daemon::branch::BranchSource for HistoryService {
             Anchor::Prompt {
                 text,
                 later_matches,
+                turns_after,
                 side: s,
             } => cut::Anchor::Prompt {
                 text,
                 later_matches,
+                turns_after,
                 side: side(s),
             },
             Anchor::TurnsFromEnd {
@@ -743,6 +745,7 @@ mod tests {
                 anchor: Anchor::Prompt {
                     text: "message 2".into(),
                     later_matches: 0,
+                    turns_after: Some(2),
                     side: Side::Assistant,
                 },
                 source_title: Some("Five".into()),
@@ -767,6 +770,7 @@ mod tests {
                 anchor: Anchor::Prompt {
                     text: "never said".into(),
                     later_matches: 0,
+                    turns_after: None,
                     side: Side::Assistant,
                 },
                 source_title: None,

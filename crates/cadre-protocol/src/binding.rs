@@ -872,6 +872,33 @@ pub fn reserved_spawn_arg_refusal(key: &str, vendor: Vendor) -> String {
     )
 }
 
+/// The spawn `args` keys only `session.branch` sets (#1027): where a native fork cuts.
+///
+/// Daemon-owned like `sessionId`, and for the same reason: they decide which conversation — and
+/// how much of it — the process joins, and the branch that sets them has already applied both of
+/// its gates (read on the source, spawn on the target). A caller naming them on `session.spawn`
+/// would fork a transcript through a door with neither. Refused whatever the value, and whatever
+/// the vendor: a key the adapter ignores is still a claim about the conversation nobody checked.
+pub const BRANCH_ARG_KEYS: &[&str] = &["resumeSessionAt", "forkThreadId", "forkLastTurnId"];
+
+/// The first [`BRANCH_ARG_KEYS`] key in `args`, or `None`.
+#[must_use]
+pub fn reserved_branch_arg(args: &ArgsRecord) -> Option<&'static str> {
+    BRANCH_ARG_KEYS
+        .iter()
+        .copied()
+        .find(|key| args.contains_key(*key))
+}
+
+/// Why the key was refused, naming the door that does exist.
+#[must_use]
+pub fn reserved_branch_arg_refusal(key: &str) -> String {
+    format!(
+        "args.{key} is reserved by the daemon: it says where a branched conversation is cut, and \
+         only session.branch may set it. Branch the conversation instead."
+    )
+}
+
 // ----------------------------------------------------------------- rebinding
 
 /// The cost order of the tiers (design §4.1), cheapest first.
@@ -1875,6 +1902,19 @@ mod tests {
             reserved_spawn_arg(Vendor::Claude, &args(json!({ "persistSession": null }))),
             None
         );
+    }
+
+    #[test]
+    fn the_branch_cut_keys_are_the_daemons_alone_whatever_their_value() {
+        for key in ["resumeSessionAt", "forkThreadId", "forkLastTurnId"] {
+            for value in [json!("x"), json!(null), json!(false)] {
+                let mut record = args(json!({}));
+                record.insert(key.to_string(), value);
+                assert_eq!(reserved_branch_arg(&record), Some(key));
+            }
+        }
+        assert_eq!(reserved_branch_arg(&args(json!({ "resume": "s" }))), None);
+        assert!(reserved_branch_arg_refusal("forkThreadId").contains("session.branch"));
     }
 
     #[test]

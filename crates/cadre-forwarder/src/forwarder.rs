@@ -3606,10 +3606,14 @@ impl RelayForwarder {
     /// Neither is answered, both time out, and the log says why. See [`PendingSpawn::sender`] for
     /// why the entry stays behind rather than being deleted.
     fn remember_spawn(&self, command: &ClientCommand, sender: Option<&str>) {
-        let ClientCommand::SessionSpawn(spawn) = command else {
-            return;
+        // A branch (#1027) is answered exactly as a spawn is — a `created` carrying its `requestId`,
+        // or a refusal carrying it — so its requester is remembered the same way.
+        let request_id = match command {
+            ClientCommand::SessionSpawn(spawn) => spawn.request_id.as_deref(),
+            ClientCommand::SessionBranch(branch) => Some(branch.request_id.as_str()),
+            _ => return,
         };
-        let (Some(request_id), Some(sender)) = (spawn.request_id.as_deref(), sender) else {
+        let (Some(request_id), Some(sender)) = (request_id, sender) else {
             // An unstamped spawn keeps today's behaviour exactly: nothing is remembered, nothing is
             // mirrored, and the client is on its own. That is the pre-#181 contract, and a daemon
             // is not entitled to invent a correlation the caller did not ask for.

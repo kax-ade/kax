@@ -72,6 +72,7 @@ pub enum Anchor {
     Prompt {
         text: String,
         later_matches: usize,
+        turns_after: Option<usize>,
         side: Side,
     },
     TurnsFromEnd {
@@ -180,6 +181,58 @@ fn is_prompt(event: &SessionEvent) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
+/// The prompt's visible text and, when it differs, what the agent was sent — the same two fields
+/// the transcript side matches on (`cadre_adapter::branch`), so both sides count alike.
+fn prompt_matches(event: &SessionEvent, wanted: &str) -> bool {
+    let data = event.event.data.as_ref();
+    ["text", "fullText"].into_iter().any(|key| {
+        data.and_then(|d| d.get(key))
+            .and_then(Value::as_str)
+            .is_some_and(|t| normalize_prompt(t).contains(wanted))
+    })
+}
+
+/// Agent output: what separates one vendor turn from the next in the ring.
+fn is_agent_output(event: &SessionEvent) -> bool {
+    matches!(
+        event.event.kind,
+        EventKind::AssistantText
+            | EventKind::ToolCall
+            | EventKind::ToolResult
+            | EventKind::AgentThoughtChunk
+    )
+}
+
+/// How many **vendor turns** the ring holds after `index`.
+///
+/// Not a count of prompts: a queue flush logs several `user_message`s back to back that the vendor
+/// receives as one prompt, so a prompt opens a new turn only when agent output came since the last
+/// one. An interrupted turn with no output at all is folded the same way, which undercounts — and
+/// an undercount is a refusal at the cut, never a later turn.
+fn turns_after(ring: &[SessionEvent], index: usize) -> usize {
+    let mut turns = 0;
+    // A turn a prompt just opened has had no output yet: the prompts straight after it (a queue
+    // flush) are the same vendor turn.
+    let mut output_since = !is_prompt(&ring[index]);
+    for event in &ring[index + 1..] {
+        if is_prompt(event) {
+            if output_since {
+                turns += 1;
+            }
+            output_since = false;
+        } else if is_agent_output(event) {
+            output_since = true;
+        }
+    }
+    turns
+}
+
+/// The newest prompt's `seq`: what moves when somebody sends while a branch is read. A position
+/// rather than a count, because the ring is bounded and a new prompt can evict an old one.
+fn last_prompt(ring: &[SessionEvent]) -> Option<i64> {
+    ring.iter().rev().find(|e| is_prompt(e)).map(|e| e.seq)
+}
+
 fn prompt_text(event: &SessionEvent) -> String {
     event
         .event
@@ -217,20 +270,23 @@ fn live_anchor(ring: &[SessionEvent], seq: i64, side: Side) -> Result<Anchor, St
             let wanted = normalize_prompt(&prompt_text(&ring[at]));
             let later_matches = ring[at + 1..]
                 .iter()
-                .filter(|e| is_prompt(e) && normalize_prompt(&prompt_text(e)).contains(&wanted))
+                .filter(|e| is_prompt(e) && prompt_matches(e, &wanted))
                 .count();
             Ok(Anchor::Prompt {
                 text: wanted,
                 later_matches,
+                turns_after: Some(turns_after(ring, at)),
                 side,
             })
         }
-        // No prompt text to match (the ring lost it, or it was an image alone): count turns.
-        _ => {
-            let from = prompt.unwrap_or(index);
-            let later_turns = ring[from + 1..].iter().filter(|e| is_prompt(e)).count();
-            Ok(Anchor::TurnsFromEnd { later_turns, side })
-        }
+        // No prompt text to match — the ring no longer holds it, or it was an image alone. Counting
+        // turns instead cannot be checked against the transcript (an interrupted turn with no output
+        // folds into the next), and an unchecked count can land late, so it is refused.
+        _ => Err(
+            "that message cannot be lined up with the transcript from the live view; scroll up to \
+             load it from history and branch from there"
+                .to_string(),
+        ),
     }
 }
 
@@ -287,12 +343,15 @@ impl SessionManager {
             let summary = state.summaries.get(session_id)?.clone();
             let live = state.sessions.get(session_id);
             let ring = live.map(|s| s.buffered(0)).unwrap_or_default();
-            let idle = live.is_none_or(|s| *s.lifecycle.state() == SessionActivityState::Idle);
+            // Unknown is not idle: a mirror this daemon does not run may be mid-turn in the CLI that
+            // does, and `thread/fork` refuses a turn in progress.
+            let idle = live.is_some_and(|s| *s.lifecycle.state() == SessionActivityState::Idle);
             Some((summary, ring, idle))
         });
         let Some((summary, ring, idle)) = found else {
             return Err("there is no such session on this machine".to_string());
         };
+        let prompts_before = last_prompt(&ring);
         let anchor = match at {
             None => Anchor::Latest,
             Some(point) => {
@@ -325,6 +384,20 @@ impl SessionManager {
                 target_model: target_model.map(str::to_owned),
             })
             .await?;
+        // Somebody sent while the transcript was read: the file may now hold a turn the ring's
+        // anchor never counted, and resolving against it could carry that turn. Refused, not
+        // guessed; the next attempt reads a settled pair.
+        let moved = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(session_id)
+                .and_then(|s| last_prompt(&s.buffered(0)))
+        });
+        if moved != prompts_before {
+            return Err(
+                "the conversation moved on while it was being branched; try again".to_string(),
+            );
+        }
         Ok(Resolved {
             cwd: summary.cwd.clone(),
             title,
@@ -526,47 +599,47 @@ impl SessionManager {
         (BranchMethod::Seeded, native)
     }
 
-    /// After the branch's session started: persist its provenance, and send its first message.
+    /// After the branch's session started: send its first message, then persist its provenance.
+    ///
+    /// The seed itself was installed before the session was published (`spawn_inner`), reserved for
+    /// the message sent here.
     pub(crate) async fn follow_through_branch(
         &self,
         session_id: &str,
+        first_message: &str,
         branch: BranchLaunch,
         ctx: &ReplyContext,
     ) {
         let origin = serde_json::to_string(&branch.origin).ok();
         let changed = self.inner.with_state(|state| {
-            if let Some(seed) = &branch.seed {
-                state
-                    .pending_branch_seeds
-                    .insert(session_id.to_owned(), seed.clone());
-            }
             let now = state.now();
             origin
                 .as_deref()
                 .is_some_and(|o| state.session_meta.set_branched_from(session_id, o, &now))
         });
+        if branch.seed.is_some() || branch.follow_up.is_some() {
+            let who = identity_of(ctx, None);
+            let input = SessionInput {
+                client_msg_id: first_message.to_owned(),
+                mentions: Vec::new(),
+                queue_when_busy: false,
+                session_id: session_id.to_owned(),
+                text: branch.follow_up.unwrap_or_default(),
+                r#type: SessionInput::TYPE.to_owned(),
+                user_id: who.user_id,
+            };
+            self.input(input, ctx, false).await;
+            // Refused before it was logged (a turn held elsewhere, say): the seed is no longer
+            // reserved for a message that will not come again, so the next one carries it.
+            self.inner.with_state(|state| {
+                if let Some(seed) = state.pending_branch_seeds.get_mut(session_id) {
+                    seed.for_msg = None;
+                }
+            });
+        }
         if changed {
             self.persist_session_meta(session_id).await;
         }
-        if branch.seed.is_none() && branch.follow_up.is_none() {
-            return;
-        }
-        let who = identity_of(ctx, None);
-        let input = SessionInput {
-            client_msg_id: format!("branch-{session_id}"),
-            mentions: Vec::new(),
-            queue_when_busy: false,
-            session_id: session_id.to_owned(),
-            text: branch.follow_up.unwrap_or_default(),
-            r#type: SessionInput::TYPE.to_owned(),
-            user_id: who.user_id,
-        };
-        self.input(input, ctx, false).await;
-        // Never left behind: a seed the send did not take (a refusal before the log) must not ride a
-        // later, unrelated turn.
-        self.inner.with_state(|state| {
-            state.pending_branch_seeds.remove(session_id);
-        });
     }
 }
 
@@ -607,6 +680,7 @@ mod tests {
             Anchor::Prompt {
                 text: "go".into(),
                 later_matches: 1,
+                turns_after: Some(1),
                 side: Side::Assistant
             }
         );
@@ -615,6 +689,7 @@ mod tests {
             Anchor::Prompt {
                 text: "go".into(),
                 later_matches: 0,
+                turns_after: Some(0),
                 side: Side::User
             }
         );
@@ -638,13 +713,14 @@ mod tests {
             Anchor::Prompt {
                 text: "go".into(),
                 later_matches: 0,
+                turns_after: Some(0),
                 side: Side::Assistant
             }
         );
     }
 
     #[test]
-    fn without_a_prompt_in_the_ring_turns_are_counted() {
+    fn without_a_prompt_in_the_ring_the_point_is_refused_rather_than_counted() {
         let ring = vec![
             ev(
                 5,
@@ -653,10 +729,53 @@ mod tests {
             ),
             prompt(6, "next"),
         ];
+        assert!(live_anchor(&ring, 5, Side::Assistant).is_err());
+    }
+
+    /// The first member of a queue flush: the prompt straight after it is the same vendor turn.
+    #[test]
+    fn a_queued_batch_is_one_turn_counted_from_its_first_member() {
+        let ring = vec![
+            prompt(1, "alpha"),
+            ev(2, EventKind::AssistantText, json!({ "text": "a" })),
+            prompt(3, "queued one"),
+            prompt(4, "queued two"),
+            ev(5, EventKind::AssistantText, json!({ "text": "b" })),
+        ];
         assert_eq!(
-            live_anchor(&ring, 5, Side::Assistant).unwrap(),
-            Anchor::TurnsFromEnd {
-                later_turns: 1,
+            live_anchor(&ring, 3, Side::User).unwrap(),
+            Anchor::Prompt {
+                text: "queued one".into(),
+                later_matches: 0,
+                turns_after: Some(0),
+                side: Side::User
+            }
+        );
+    }
+
+    /// A queue flush: two prompts back to back are one vendor turn, and a prompt carrying the
+    /// chosen text in its `fullText` is a match on both sides alike.
+    #[test]
+    fn queued_prompts_are_one_turn_and_carried_text_is_a_match() {
+        let ring = vec![
+            prompt(1, "alpha"),
+            ev(2, EventKind::AssistantText, json!({ "text": "a" })),
+            prompt(3, "queued one"),
+            prompt(4, "queued two"),
+            ev(5, EventKind::AssistantText, json!({ "text": "b" })),
+            ev(
+                6,
+                EventKind::UserMessage,
+                json!({ "text": "continue", "fullText": "<held>alpha</held>continue" }),
+            ),
+            ev(7, EventKind::AssistantText, json!({ "text": "c" })),
+        ];
+        assert_eq!(
+            live_anchor(&ring, 2, Side::Assistant).unwrap(),
+            Anchor::Prompt {
+                text: "alpha".into(),
+                later_matches: 1,
+                turns_after: Some(2),
                 side: Side::Assistant
             }
         );

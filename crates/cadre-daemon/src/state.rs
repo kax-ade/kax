@@ -522,6 +522,15 @@ impl<V> OrderedMap<V> {
     }
 }
 
+/// A branch's carried conversation, waiting for its turn (#1027).
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSeed {
+    pub text: String,
+    /// The `clientMsgId` it is reserved for, while the branch's own first message is on its way.
+    /// `None` once that message was refused: the next one takes it.
+    pub for_msg: Option<String>,
+}
+
 pub(crate) struct State {
     pub deps: Arc<Deps>,
     /// For timer callbacks and spawned tasks. `Weak` so the timers a session owns cannot keep the
@@ -694,7 +703,7 @@ pub(crate) struct State {
     pub spawn_requests: HashMap<String, String>,
     /// A branch's carried conversation (#1027), waiting for the one turn it rides — the first send
     /// the branch makes itself, immediately after the session starts. See `SessionManager::branch`.
-    pub pending_branch_seeds: HashMap<String, String>,
+    pub pending_branch_seeds: HashMap<String, PendingSeed>,
     /// Awakenings in flight. Invariant I1 at the one entry that is triggered *implicitly*: two
     /// messages typed into a dead conversation in quick succession must not start two agents against
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
