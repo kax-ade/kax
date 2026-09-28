@@ -2041,7 +2041,8 @@ impl SessionManager {
             Some(agent)
         });
         let Some(agent) = agent else { return };
-        self.interrupt_agent(&session_id, agent, ctx).await;
+        self.interrupt_agent_with(&session_id, agent, ctx, StopScope::Everything)
+            .await;
     }
 
     /// `session.mcp.refresh` — ask the vendor for the session's MCP roster again.
@@ -2143,6 +2144,18 @@ impl SessionManager {
         agent: Arc<dyn crate::adapter::AgentSession>,
         ctx: &ReplyContext,
     ) -> bool {
+        self.interrupt_agent_with(session_id, agent, ctx, StopScope::Turn)
+            .await
+    }
+
+    /// [`Self::interrupt_agent`], saying how much it stops. See [`StopScope`].
+    async fn interrupt_agent_with(
+        &self,
+        session_id: &str,
+        agent: Arc<dyn crate::adapter::AgentSession>,
+        ctx: &ReplyContext,
+        scope: StopScope,
+    ) -> bool {
         let activity = self.inner.with_state(|state| {
             let session = state.sessions.get_mut(session_id)?;
             if !Arc::ptr_eq(&session.agent, &agent) {
@@ -2163,6 +2176,16 @@ impl SessionManager {
         let Some(mut activity) = activity else {
             return false;
         };
+        // **Subagents first, then the turn**, and the order is measured rather than chosen: a
+        // `stop_task` wakes the parent for a turn about the agent it stopped (claude 2.1.280), and
+        // the interrupt that follows is what cancels that turn. The other way round leaves the
+        // session running a fresh turn after its Stop. A failure here does not skip the
+        // interrupt — the turn is still the thing the person can see running.
+        if scope == StopScope::Everything {
+            // Best-effort, per task, inside the adapter; nothing it can refuse is news the
+            // person needs before the interrupt lands.
+            let _ = agent.stop_all_subagents().await;
+        }
         let mut result = agent.interrupt().await;
         if matches!(
             result,
@@ -3819,4 +3842,18 @@ fn mode_name(mode: SessionMode) -> &'static str {
         SessionMode::Pty => "pty",
         SessionMode::Acp => "acp",
     }
+}
+
+/// How much an interrupt stops.
+///
+/// A Claude session declares `perTaskStopAffordance` (see `cadre_claude_sdk::tasks`), so its
+/// interrupt aborts the turn and **spares background subagents**. That is what a queue flush and a
+/// model rebind want — neither is a person asking for the agents to die — and it is not what the
+/// Stop button means, so the one command a person sends to stop the session says so explicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopScope {
+    /// The turn in flight only: `session.queue.flush`, the T0 rebind.
+    Turn,
+    /// The turn and every subagent and workflow: `session.interrupt`.
+    Everything,
 }

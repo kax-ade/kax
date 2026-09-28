@@ -680,6 +680,12 @@ async fn an_interrupt_stops_the_turn_and_settles_it_as_cancelled() {
         h.adapter.last_session().expect("one session").interrupts(),
         1
     );
+    // #1032: the Stop button stops the session's subagents too, and before the interrupt — a
+    // `stop_task` wakes the parent for a turn the interrupt then cancels.
+    assert_eq!(
+        h.adapter.last_session().expect("one session").stop_calls(),
+        ["stop_all_subagents", "interrupt"]
+    );
     let seen = states(&h.out);
     assert_eq!(seen.len(), 1, "one settle: {seen:?}");
     assert_eq!(

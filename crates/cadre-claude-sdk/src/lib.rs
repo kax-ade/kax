@@ -76,6 +76,7 @@ mod error;
 mod options;
 mod permission;
 mod session;
+pub mod tasks;
 pub mod wire;
 
 pub use error::{ClaudeError, CwdProblem, Result};
@@ -85,6 +86,7 @@ pub use session::{
     Event, Events, InterruptReceipt, PermissionRequest, Session, SessionTuning,
     DEFAULT_CONTROL_TIMEOUT,
 };
+pub use tasks::RunningTask;
 pub use wire::{
     ApiMessage, AssistantMessage, CanUseToolRequest, CapabilitySpec, ContentBlock, Direction,
     FrameSpec, Inbound, Message, MessageContent, Provenance, Reliance, ResultMessage,

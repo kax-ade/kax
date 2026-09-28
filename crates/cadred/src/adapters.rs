@@ -498,6 +498,27 @@ impl dm::AgentSession for BridgedSession {
         self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
 
+    async fn stop_all_subagents(&self) -> Result<(), dm::AgentError> {
+        self.inner
+            .stop_all_subagents()
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    async fn stop_subagent(&self, agent_id: &str) -> Result<(), dm::AgentError> {
+        self.inner
+            .stop_subagent(agent_id)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    async fn background_subagent(&self, tool_call_id: &str) -> Result<(), dm::AgentError> {
+        self.inner
+            .background_subagent(tool_call_id)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     fn tail_offset(&self) -> Option<u64> {
         self.inner.tail_offset()
     }

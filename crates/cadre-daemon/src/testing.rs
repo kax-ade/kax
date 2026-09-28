@@ -132,6 +132,9 @@ struct FakeState {
     /// `mcpServerStatus/list` that times out on a session that started perfectly well.
     refresh_mcp_error: Option<String>,
     interrupts: usize,
+    /// Every call, in order: `interrupt` and `stop_all_subagents`, so a test can assert the
+    /// session Stop stops the subagents *before* interrupting and the queue flush never does.
+    stop_calls: Vec<&'static str>,
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
     interrupt_gate: Option<Arc<tokio::sync::Notify>>,
@@ -234,6 +237,11 @@ impl FakeSession {
     }
 
     #[must_use]
+    /// The order `stop_all_subagents` and `interrupt` were called in.
+    pub fn stop_calls(&self) -> Vec<&'static str> {
+        self.state.lock().unwrap().stop_calls.clone()
+    }
+
     pub fn interrupts(&self) -> usize {
         self.state.lock().unwrap().interrupts
     }
@@ -416,10 +424,20 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
+    async fn stop_all_subagents(&self) -> Result<(), AgentError> {
+        self.state
+            .lock()
+            .unwrap()
+            .stop_calls
+            .push("stop_all_subagents");
+        Ok(())
+    }
+
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
         let (error, gate, idle) = {
             let mut state = self.state.lock().unwrap();
             state.interrupts += 1;
+            state.stop_calls.push("interrupt");
             (
                 state.interrupt_error.clone(),
                 state.interrupt_gate.clone(),
