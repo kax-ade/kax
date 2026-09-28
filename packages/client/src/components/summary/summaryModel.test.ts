@@ -4,7 +4,6 @@ import { agentBoard } from "../transcript/board.js";
 import {
   SUMMARY_CARD_BREAKPOINT_PX,
   loadSummaryCardPrefs,
-  patchPaths,
   sessionOutputs,
   summaryCardMode,
   summarySubagents,
@@ -49,52 +48,65 @@ describe("loadSummaryCardPrefs", () => {
 });
 
 describe("sessionOutputs", () => {
-  it("lists the files Claude wrote or edited, newest first, each once", () => {
+  it("lists the files Claude wrote or edited, newest first, each once, with the diff model's counts", () => {
     const outputs = sessionOutputs([
-      call(1, "a", "Write", { file_path: "/repo/src/a.ts", content: "x" }),
-      result(2, "a"),
-      call(3, "b", "Edit", { file_path: "/repo/src/b.ts", old_string: "x", new_string: "y" }),
-      result(4, "b"),
-      call(5, "c", "MultiEdit", { file_path: "/repo/src/a.ts", edits: [] }),
-      result(6, "c"),
-      call(7, "d", "NotebookEdit", { notebook_path: "/repo/n.ipynb" }),
-      result(8, "d"),
+      evt(1, "user_message", { text: "go" }),
+      call(2, "a", "Write", { file_path: "/repo/src/a.ts", content: "one\ntwo\n" }),
+      result(3, "a"),
+      call(4, "b", "Edit", { file_path: "/repo/src/b.ts", old_string: "x", new_string: "y\nz" }),
+      result(5, "b"),
+      evt(6, "user_message", { text: "again" }),
+      call(7, "c", "MultiEdit", { file_path: "/repo/src/a.ts", edits: [{ old_string: "one", new_string: "1" }] }),
+      result(8, "c"),
     ]);
-    expect(outputs.map((output) => output.path)).toEqual(["/repo/n.ipynb", "/repo/src/a.ts", "/repo/src/b.ts"]);
-    expect(outputs.map((output) => output.name)).toEqual(["n.ipynb", "a.ts", "b.ts"]);
+    expect(outputs.map((output) => output.path)).toEqual(["/repo/src/a.ts", "/repo/src/b.ts"]);
+    expect(outputs.map((output) => output.name)).toEqual(["a.ts", "b.ts"]);
+    const edited = outputs[1]!;
+    expect([edited.added, edited.removed]).toEqual([2, 1]);
   });
 
   it("counts a call only once it has come back without an error", () => {
     const outputs = sessionOutputs([
-      call(1, "a", "Write", { file_path: "/repo/in-flight.ts" }),
-      call(2, "b", "Write", { file_path: "/repo/refused.ts" }),
-      result(3, "b", { isError: true }),
-      call(4, "c", "Read", { file_path: "/repo/read-only.ts" }),
-      result(5, "c"),
+      evt(1, "user_message", { text: "go" }),
+      call(2, "a", "Write", { file_path: "/repo/in-flight.ts", content: "x" }),
+      call(3, "b", "Write", { file_path: "/repo/refused.ts", content: "x" }),
+      result(4, "b", { isError: true }),
+      call(5, "c", "Read", { file_path: "/repo/read-only.ts" }),
+      result(6, "c"),
     ]);
     expect(outputs).toEqual([]);
   });
 
   it("marks images by extension", () => {
-    const outputs = sessionOutputs([call(1, "a", "Write", { file_path: "/repo/chart.PNG" }), result(2, "a")]);
-    expect(outputs).toEqual([{ path: "/repo/chart.PNG", name: "chart.PNG", image: true }]);
+    const outputs = sessionOutputs([
+      evt(1, "user_message", { text: "go" }),
+      call(2, "a", "Write", { file_path: "/repo/chart.PNG", content: "" }),
+      result(3, "a"),
+    ]);
+    expect(outputs.map((output) => [output.name, output.image])).toEqual([["chart.PNG", true]]);
   });
 
-  it("reads the files a Codex patch added or updated, under their new name when moved", () => {
+  it("reads a Codex patch's added and updated files, and leaves out a deleted one", () => {
     const patch = [
       "*** Begin Patch",
-      "*** Add File: src/new.ts",
+      "*** Add File: /repo/src/new.ts",
       "+export {};",
-      "*** Update File: src/old.ts",
-      "*** Move to: src/renamed.ts",
+      "*** Update File: /repo/src/kept.ts",
       "@@",
-      "*** Delete File: src/gone.ts",
-      "*** Update File: src/kept.ts",
+      "-a",
+      "+b",
+      "*** Delete File: /repo/src/gone.ts",
       "*** End Patch",
     ].join("\n");
-    expect(patchPaths(patch)).toEqual(["src/new.ts", "src/renamed.ts", "src/kept.ts"]);
-    const outputs = sessionOutputs([call(1, "p", "apply_patch", { input: patch }), result(2, "p")]);
-    expect(outputs.map((output) => output.path)).toEqual(["src/kept.ts", "src/renamed.ts", "src/new.ts"]);
+    const outputs = sessionOutputs([
+      evt(1, "user_message", { text: "go" }),
+      call(2, "p", "apply_patch", { input: patch }),
+      result(3, "p"),
+    ]);
+    expect(outputs.map((output) => [output.path, output.change]).sort()).toEqual([
+      ["/repo/src/kept.ts", "modified"],
+      ["/repo/src/new.ts", "added"],
+    ]);
   });
 });
 

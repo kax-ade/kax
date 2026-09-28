@@ -44,6 +44,8 @@ export const summary = {
   },
   outputs: {
     title: "Outputs",
+    /** A file row: its diff, in the session's Review tab. */
+    openDiff: "Open the changes to {{name}} in the Review tab",
     open: "Open {{name}} in the right panel",
     image: "image",
   },

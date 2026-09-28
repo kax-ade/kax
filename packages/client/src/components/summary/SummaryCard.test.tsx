@@ -39,8 +39,10 @@ const FULL: SessionEventMsg[] = [
   evt(5, "tool_result", { toolCallId: "toolu_b", output: "done", agentId: "bbb" }),
   evt(6, "tool_call", { toolCallId: "toolu_sh", name: "Bash", input: { command: "pnpm test", description: "Run the suite" } }),
   evt(7, "tool_result", { toolCallId: "toolu_sh", output: "", backgroundTaskId: "task-1" }),
-  evt(8, "tool_call", { toolCallId: "toolu_w", name: "Write", input: { file_path: "src/card.tsx" } }),
+  evt(8, "tool_call", { toolCallId: "toolu_w", name: "Write", input: { file_path: "src/card.tsx", content: "x" } }),
   evt(9, "tool_result", { toolCallId: "toolu_w", output: "ok" }),
+  evt(11, "tool_call", { toolCallId: "toolu_i", name: "Write", input: { file_path: "out/chart.png", content: "" } }),
+  evt(12, "tool_result", { toolCallId: "toolu_i", output: "ok" }),
   evt(10, "mcp_status", { servers: [{ name: "github", status: "connected", tools: 12 }] }),
 ];
 
@@ -55,11 +57,13 @@ function Panel({
   onOpenMcp = () => {},
   onOpenSubagent,
   onOpenShell,
+  onOpenDiff = () => {},
 }: {
   events: readonly SessionEventMsg[];
   onOpenMcp?: () => void;
   onOpenSubagent?: (id: string) => void;
   onOpenShell?: (id: string, task: string) => void;
+  onOpenDiff?: (id: string, path: string) => void;
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const state = useSummaryCard(element);
@@ -79,6 +83,7 @@ function Panel({
             state={state}
             toggle={toggle}
             onOpenMcp={onOpenMcp}
+            onOpenDiff={onOpenDiff}
             {...(onOpenSubagent ? { onOpenSubagent } : {})}
             {...(onOpenShell ? { onOpenShell } : {})}
           />
@@ -247,7 +252,9 @@ describe("the Summary card's sections", () => {
     const agents = screen.getAllByTestId("summary-subagent");
     expect(agents.map((row) => [row.textContent?.includes("Refactor the tests") || row.textContent?.includes("Write the migration"), row.getAttribute("data-status")]))
       .toEqual([[true, "running"], [true, "done"]]);
-    expect(screen.getByTestId("summary-output").getAttribute("data-path")).toBe("/repo/src/card.tsx");
+    const outputs = screen.getAllByTestId("summary-output");
+    expect(outputs.map((row) => row.getAttribute("data-kind"))).toEqual(["image", "file"]);
+    expect(outputs[1]!.getAttribute("data-path")).toBe("src/card.tsx");
     expect(screen.getByTestId("summary-source").textContent).toContain("github");
   });
 
@@ -287,11 +294,12 @@ describe("the Summary card's sections", () => {
 });
 
 describe("opening what the Summary card lists", () => {
-  it("opens a subagent, a background command, a file and the MCP servers in the right panel", async () => {
+  it("opens a subagent, a background command, a file's diff, an image and the MCP servers in the right panel", async () => {
     const onOpenSubagent = vi.fn();
     const onOpenShell = vi.fn();
     const onOpenMcp = vi.fn();
-    mount({ onOpenSubagent, onOpenShell, onOpenMcp });
+    const onOpenDiff = vi.fn();
+    mount({ onOpenSubagent, onOpenShell, onOpenMcp, onOpenDiff });
 
     // Only the delegation whose child the roster holds is a button.
     const agents = screen.getAllByTestId("summary-subagent");
@@ -302,10 +310,14 @@ describe("opening what the Summary card lists", () => {
     fireEvent.click(screen.getByTestId("summary-shell"));
     expect(onOpenShell).toHaveBeenCalledWith("s", "task-1");
 
+    const [image, file] = screen.getAllByTestId("summary-output");
+    // A file opens at its diff in the Review tab; an image opens as itself.
+    fireEvent.click(file!);
+    expect(onOpenDiff).toHaveBeenCalledWith("s", "src/card.tsx");
     await act(async () => {
-      fireEvent.click(screen.getByTestId("summary-output"));
+      fireEvent.click(image!);
     });
-    expect(host.open).toHaveBeenCalledWith("m-1", "/repo/src/card.tsx");
+    expect(host.open).toHaveBeenCalledWith("m-1", "/repo/out/chart.png");
 
     fireEvent.click(screen.getByTestId("summary-source"));
     expect(onOpenMcp).toHaveBeenCalled();

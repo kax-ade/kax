@@ -27,6 +27,7 @@ export const summary = {
   },
   outputs: {
     title: "产出",
+    openDiff: "在审阅标签页中查看 {{name}} 的改动",
     open: "在右侧面板中打开 {{name}}",
     image: "图片",
   },

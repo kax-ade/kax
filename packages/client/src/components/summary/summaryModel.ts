@@ -10,11 +10,12 @@
  *   The card is a summary of the whole conversation — Codex's lists every agent the chat ever
  *   started — so the board's rows (which know running/failed and when) are merged with the roster's
  *   children (which outlive the turn that spawned them).
- * - **Outputs** are the files the agent wrote or edited, newest first, read off the tool calls.
+ * - **Outputs** are the files the agent wrote or edited, newest first, from the diff model.
  * - **Sources** are `transcript/mcp.ts`'s roster; nothing to derive here.
  */
 
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
 
 /**
@@ -159,116 +160,54 @@ function compareStamps(a: string | undefined, b: string | undefined): number {
 
 /** One file the session produced. */
 export interface SummaryOutput {
-  /** The path as the tool call wrote it. Resolving a relative one needs the session's cwd. */
+  /** As the edit model (`diff/fileEdits.ts`) has it — the key the Review tab scrolls to. */
   readonly path: string;
   /** The last path segment, for the row. */
   readonly name: string;
-  /** Drawn and opened as an image rather than as text. */
+  /** Drawn and opened as an image rather than as a diff. */
   readonly image: boolean;
+  readonly change: FileChangeKind;
+  readonly added: number;
+  readonly removed: number;
+  /** A whole-file write whose earlier contents nobody reported: its counts say nothing. */
+  readonly rewritten: boolean;
 }
-
-/** Claude's file-writing tools, and the input key that names the file. */
-const FILE_TOOLS: Record<string, readonly string[]> = {
-  Write: ["file_path"],
-  Edit: ["file_path"],
-  MultiEdit: ["file_path"],
-  NotebookEdit: ["notebook_path", "file_path"],
-};
-
-/** Codex's patch tool. Its input is the patch text, whose headers name every file it touches. */
-const PATCH_TOOL = "apply_patch";
-const PATCH_HEADER = /^\*\*\* (Add|Update) File: (.+)$/u;
-/** A rename lands the content under the new name; that is the file that now exists. */
-const PATCH_MOVE = /^\*\*\* Move to: (.+)$/u;
 
 const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif|ico)$/iu;
 
 /**
- * The files the agent wrote or edited, **newest first**, each once.
- *
- * A call counts only once its result has come back without an error: a call still in flight has
- * changed nothing yet, and a refused or failed one never did. Deleted files (`*** Delete File:`)
- * are not outputs — there is nothing left to open.
+ * The files the agent wrote or edited, **newest first**, each once — read off the per-turn diff
+ * model (`diff/fileEdits.ts`, #1041) rather than a second parse of the edit tools, so the card and
+ * the Review tab cannot disagree about which files a session touched or by how much. Only applied
+ * edits count (that model drops failed and pending ones), and a deleted file is not an output:
+ * there is nothing left to open.
  *
  * Generated images that are not files the agent wrote (Codex's `image_generation`) are the chat
- * images work's to recognise (`transcript/turnImages.ts`, pending) and are not read here.
+ * images work's to recognise, and are not listed here yet.
  */
 export function sessionOutputs(events: readonly SessionEventMsg[]): SummaryOutput[] {
-  const pending = new Map<string, string[]>();
-  const order: string[] = [];
-  for (const event of events) {
-    const kind = event.event.kind;
-    if (kind !== "tool_call" && kind !== "tool_result") continue;
-    const data = dataOf(event);
-    const id = idOf(data);
-    if (id === undefined) continue;
-    if (kind === "tool_call") {
-      const paths = pathsOf(data);
-      if (paths.length > 0) pending.set(id, paths);
-      continue;
-    }
-    const paths = pending.get(id);
-    if (paths === undefined) continue;
-    pending.delete(id);
-    if (data.isError === true) continue;
-    for (const path of paths) {
-      const at = order.indexOf(path);
-      if (at !== -1) order.splice(at, 1);
-      order.push(path);
+  const { turns } = sessionEdits(events);
+  const out: SummaryOutput[] = [];
+  const seen = new Set<string>();
+  for (const turn of [...turns].reverse()) {
+    for (const file of [...turn.files].reverse()) {
+      if (file.change === "deleted" || seen.has(file.path)) continue;
+      seen.add(file.path);
+      out.push({
+        path: file.path,
+        name: basename(file.path),
+        image: IMAGE_EXT.test(file.path),
+        change: file.change,
+        added: file.added,
+        removed: file.removed,
+        rewritten: file.rewritten,
+      });
     }
   }
-  return order.reverse().map((path) => ({ path, name: basename(path), image: IMAGE_EXT.test(path) }));
-}
-
-function pathsOf(data: Record<string, unknown>): string[] {
-  const name = typeof data.name === "string" ? data.name : "";
-  const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : undefined;
-  const keys = FILE_TOOLS[name];
-  if (keys !== undefined) {
-    for (const key of keys) {
-      const value = input?.[key];
-      if (typeof value === "string" && value.trim() !== "") return [value.trim()];
-    }
-    return [];
-  }
-  if (name === PATCH_TOOL) {
-    // `codex_tail` wraps the raw body as `{ input: "<patch>" }`; a JSON function call names it `patch`.
-    const body = typeof input?.input === "string" ? input.input : typeof input?.patch === "string" ? input.patch : undefined;
-    return body === undefined ? [] : patchPaths(body);
-  }
-  return [];
-}
-
-/** The files a Codex patch leaves behind: added and updated ones, under their new name if moved. */
-export function patchPaths(patch: string): string[] {
-  const out: string[] = [];
-  let last: number | undefined;
-  for (const line of patch.split(/\r?\n/u)) {
-    const header = PATCH_HEADER.exec(line);
-    if (header) {
-      last = out.length;
-      out.push(header[2]!.trim());
-      continue;
-    }
-    const move = PATCH_MOVE.exec(line);
-    // A `Move to:` belongs to the `Update File:` immediately above it.
-    if (move && last !== undefined) out[last] = move[1]!.trim();
-    else if (line.startsWith("*** ")) last = undefined;
-  }
-  return [...new Set(out.filter((path) => path !== ""))];
+  return out;
 }
 
 function basename(path: string): string {
   const parts = path.split(/[/\\]/u).filter((part) => part !== "");
   return parts.at(-1) ?? path;
-}
-
-function dataOf(event: SessionEventMsg): Record<string, unknown> {
-  const data = event.event.data;
-  return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
-}
-
-function idOf(data: Record<string, unknown>): string | undefined {
-  const raw = data.toolCallId ?? data.id;
-  return typeof raw === "string" && raw !== "" ? raw : undefined;
 }

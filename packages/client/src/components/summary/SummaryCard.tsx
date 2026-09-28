@@ -43,6 +43,8 @@ import { truncateForTooltip } from "../../lib/tooltip.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
 import { openShell, openSubagent } from "../openSubagent.js";
+import { openReview } from "../openReview.js";
+import { DiffCounts } from "../diff/DiffCounts.js";
 import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
@@ -143,6 +145,13 @@ export interface SummaryCardProps {
   readonly onOpenMcp: () => void;
   readonly onOpenSubagent?: (sessionId: string) => void | Promise<void>;
   readonly onOpenShell?: (sessionId: string, taskId: string) => void | Promise<void>;
+  /** Open one file's diff in the session's Review tab (#1041). */
+  readonly onOpenDiff?: (sessionId: string, path: string) => void | Promise<void>;
+}
+
+/** The whole session's edits, scrolled to the file: the card lists files across every turn. */
+function openFileDiff(sessionId: string, path: string): Promise<void> {
+  return openReview(sessionId, { kind: "session" }, path);
 }
 
 /**
@@ -228,6 +237,7 @@ function SummaryBody({
   onOpenMcp,
   onOpenSubagent = openSubagent,
   onOpenShell = openShell,
+  onOpenDiff = openFileDiff,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -255,7 +265,9 @@ function SummaryBody({
   if (board.shells.length > 0) {
     sections.push(<ShellsSection key="shells" sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} />);
   }
-  if (outputs.length > 0) sections.push(<OutputsSection key="outputs" outputs={outputs} />);
+  if (outputs.length > 0) {
+    sections.push(<OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} />);
+  }
   if (servers.length > 0) sections.push(<SourcesSection key="sources" servers={servers} onOpen={onOpenMcp} />);
 
   return (
@@ -577,7 +589,15 @@ function ShellsSection({
   );
 }
 
-function OutputsSection({ outputs }: { outputs: readonly SummaryOutput[] }) {
+function OutputsSection({
+  sessionId,
+  outputs,
+  onOpenDiff,
+}: {
+  sessionId: string;
+  outputs: readonly SummaryOutput[];
+  onOpenDiff: (sessionId: string, path: string) => void | Promise<void>;
+}) {
   const t = useT();
   const host = useFileLinkHost();
   return (
@@ -585,24 +605,30 @@ function OutputsSection({ outputs }: { outputs: readonly SummaryOutput[] }) {
       <Overflow
         items={outputs}
         render={(output) => {
-          // No host is an archive read in the page: there is no machine to open the file on.
+          // An image opens as itself; anything else opens at its diff in the session's Review tab,
+          // which reads the same edit model this list came from. No host is an archive read in the
+          // page, where there is no machine to open a file on — but its diff is still in the events.
           const absolute = host === undefined ? undefined : resolveFilePath({ path: output.path }, host.scope);
+          const open = output.image
+            ? host === undefined || absolute === undefined
+              ? undefined
+              : () => void host.open(host.machineId, absolute).catch(() => undefined)
+            : () => void onOpenDiff(sessionId, output.path);
           const Icon = output.image ? ImageIcon : FileText;
           return (
             <Row
               key={output.path}
               testId="summary-output"
-              data={{ path: absolute ?? output.path, kind: output.image ? "image" : "file" }}
-              title={`${t("summary.outputs.open", { name: output.name })}\n${absolute ?? output.path}`}
-              onOpen={
-                host === undefined || absolute === undefined
-                  ? undefined
-                  : () => void host.open(host.machineId, absolute).catch(() => undefined)
-              }
+              data={{ path: output.path, kind: output.image ? "image" : "file", change: output.change }}
+              title={`${t(output.image ? "summary.outputs.open" : "summary.outputs.openDiff", { name: output.name })}\n${absolute ?? output.path}`}
+              onOpen={open}
             >
               <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">{output.name}</span>
               {output.image ? <span className="sr-only">{t("summary.outputs.image")}</span> : null}
+              {output.image || output.rewritten ? null : (
+                <DiffCounts added={output.added} removed={output.removed} className="shrink-0 text-2xs" />
+              )}
             </Row>
           );
         }}
