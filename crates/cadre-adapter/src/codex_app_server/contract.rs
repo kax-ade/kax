@@ -36,7 +36,8 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.153.4`, re-recorded for MCP tool events and turn interruption (#646).
+//!    `codex-cli 0.153.4`, re-recorded for MCP tool events and turn interruption (#646), and again
+//!    at the same build for `thread/fork` (#1027).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -399,6 +400,24 @@ pub const CONTRACT: &[MethodSpec] = &[
         note: "Take-over and reconnect land here. A `thread.id` that stopped resolving would leave \
                `vendor_session_id()` empty and silently break resume. `config` rides a resume as \
                it rides a start, so a resumed thread gets the servers it was started with.",
+    },
+    MethodSpec {
+        method: "thread/fork",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "lastTurnId", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
+        ],
+        note: "\"Branch in new chat\" (#1027). `lastTurnId` is the cut: \"turns after `last_turn_id` \
+               are omitted from the fork. The referenced turn cannot be in progress.\" The new \
+               thread's id is `thread.id`, exactly as a start's; it must never fall back to the \
+               source's, which is the one id this session is not.",
     },
     // ------------------------------------------------------------------ MCP
     MethodSpec {

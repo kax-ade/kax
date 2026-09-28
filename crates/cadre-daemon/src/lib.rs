@@ -158,6 +158,7 @@ pub mod adapter;
 pub mod archive;
 pub mod automation;
 mod automation_ops;
+pub mod branch;
 pub mod contact_channel;
 pub mod durability;
 pub mod liveness;

@@ -48,6 +48,26 @@
         "data"
       ]
     },
+    "ClientRequest|thread/fork|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/fork|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "cwd",
+        "model",
+        "modelProvider",
+        "sandbox",
+        "thread"
+      ]
+    },
     "ClientRequest|thread/resume|params": {
       "alternatives": 1,
       "present": true,
@@ -390,6 +410,65 @@
       "stringValues": [],
       "types": [
         "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "null",
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|config": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
+      ]
+    },
+    "ClientRequest|thread/fork|params|cwd": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|lastTurnId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|model": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|thread.id": {
+      "present": true,
+      "stringValues": [],
+      "types": [
         "string"
       ]
     },

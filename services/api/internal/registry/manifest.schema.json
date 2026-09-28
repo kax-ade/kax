@@ -979,6 +979,87 @@
       ],
       "additionalProperties": true
     },
+    "BranchMethod": {
+      "type": "string",
+      "enum": [
+        "fork",
+        "seeded"
+      ]
+    },
+    "BranchPoint": {
+      "type": "object",
+      "properties": {
+        "space": {
+          "$ref": "#/$defs/BranchSeqSpace"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "side": {
+          "$ref": "#/$defs/BranchSide"
+        }
+      },
+      "required": [
+        "space",
+        "seq",
+        "side"
+      ],
+      "additionalProperties": true
+    },
+    "BranchSeed": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 2097152
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedTurns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "sourceTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sourceVendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "sourceModel": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "text",
+        "turns",
+        "omittedTurns",
+        "truncated",
+        "sourceVendor"
+      ],
+      "additionalProperties": true
+    },
+    "BranchSeqSpace": {
+      "type": "string",
+      "enum": [
+        "live",
+        "history"
+      ]
+    },
+    "BranchSide": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
+      ]
+    },
     "CheckoutCreateRequest": {
       "type": "object",
       "properties": {
@@ -1151,6 +1232,12 @@
         },
         {
           "$ref": "#/$defs/SessionSpawn"
+        },
+        {
+          "$ref": "#/$defs/SessionBranch"
+        },
+        {
+          "$ref": "#/$defs/SessionBranchExport"
         },
         {
           "$ref": "#/$defs/SessionSetModel"
@@ -1677,6 +1764,9 @@
         },
         {
           "$ref": "#/$defs/SessionHistoryResult"
+        },
+        {
+          "$ref": "#/$defs/SessionBranchExportResult"
         },
         {
           "$ref": "#/$defs/SessionTaskOutputResult"
@@ -3186,7 +3276,8 @@
         "interrupted",
         "agents_instructions",
         "human_side_conversation",
-        "queued_attribution"
+        "queued_attribution",
+        "branch_context"
       ]
     },
     "InviteCreateRequest": {
@@ -8904,6 +8995,164 @@
       ],
       "additionalProperties": true
     },
+    "SessionBranch": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.branch"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sourceSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceMachineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "at": {
+          "$ref": "#/$defs/BranchPoint"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "followUp": {
+          "type": "string"
+        },
+        "seed": {
+          "$ref": "#/$defs/BranchSeed"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "sourceSessionId",
+        "vendor"
+      ],
+      "additionalProperties": true
+    },
+    "SessionBranchExport": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.branchExport"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "at": {
+          "$ref": "#/$defs/BranchPoint"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "sessionId",
+        "vendor"
+      ],
+      "additionalProperties": true
+    },
+    "SessionBranchExportResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.branchExport.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "seed": {
+          "$ref": "#/$defs/BranchSeed"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionBranchOrigin": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "method": {
+          "$ref": "#/$defs/BranchMethod"
+        },
+        "at": {
+          "$ref": "#/$defs/BranchPoint"
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "machineId",
+        "vendor",
+        "method"
+      ],
+      "additionalProperties": true
+    },
     "SessionCommands": {
       "type": "object",
       "properties": {
@@ -10083,6 +10332,9 @@
         },
         "automated": {
           "type": "boolean"
+        },
+        "branchedFrom": {
+          "$ref": "#/$defs/SessionBranchOrigin"
         }
       },
       "required": [

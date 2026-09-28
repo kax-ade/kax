@@ -899,6 +899,61 @@ pub struct BindingSpec {
     pub vendor: Vendor,
 }
 
+/// `#/$defs/BranchMethod`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BranchMethod {
+    #[serde(rename = "fork")]
+    Fork,
+    #[serde(rename = "seeded")]
+    Seeded,
+}
+
+/// `#/$defs/BranchPoint`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BranchPoint {
+    pub seq: i64,
+    pub side: BranchSide,
+    pub space: BranchSeqSpace,
+}
+
+/// `#/$defs/BranchSeed`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BranchSeed {
+    #[serde(rename = "omittedTurns")]
+    pub omitted_turns: i64,
+    #[serde(rename = "sourceModel", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_model: Option<String>,
+    #[serde(rename = "sourceTitle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_title: Option<String>,
+    #[serde(rename = "sourceVendor")]
+    pub source_vendor: Vendor,
+    pub text: String,
+    pub truncated: bool,
+    pub turns: i64,
+}
+
+/// `#/$defs/BranchSeqSpace`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BranchSeqSpace {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "history")]
+    History,
+}
+
+/// `#/$defs/BranchSide`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BranchSide {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+}
+
 /// `#/$defs/CheckoutCreateRequest`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -1007,6 +1062,10 @@ pub enum ClientCommand {
     MachineProvidersProbeCmd(MachineProvidersProbeCmd),
     /// `type`: `session.spawn`
     SessionSpawn(SessionSpawn),
+    /// `type`: `session.branch`
+    SessionBranch(SessionBranch),
+    /// `type`: `session.branchExport`
+    SessionBranchExport(SessionBranchExport),
     /// `type`: `session.setModel`
     SessionSetModel(SessionSetModel),
     /// `type`: `session.setPermissionMode`
@@ -1214,6 +1273,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.spawn") => serde_json::from_value(value)
                 .map(Self::SessionSpawn)
+                .map_err(D::Error::custom),
+            Some("session.branch") => serde_json::from_value(value)
+                .map(Self::SessionBranch)
+                .map_err(D::Error::custom),
+            Some("session.branchExport") => serde_json::from_value(value)
+                .map(Self::SessionBranchExport)
                 .map_err(D::Error::custom),
             Some("session.setModel") => serde_json::from_value(value)
                 .map(Self::SessionSetModel)
@@ -1643,6 +1708,8 @@ pub enum DaemonEvent {
     SessionSearchResult(SessionSearchResult),
     /// `type`: `session.history.result`
     SessionHistoryResult(SessionHistoryResult),
+    /// `type`: `session.branchExport.result`
+    SessionBranchExportResult(SessionBranchExportResult),
     /// `type`: `session.taskOutput.result`
     SessionTaskOutputResult(SessionTaskOutputResult),
     /// `type`: `daemon.protocol.mismatch`
@@ -1803,6 +1870,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.history.result") => serde_json::from_value(value)
                 .map(Self::SessionHistoryResult)
+                .map_err(D::Error::custom),
+            Some("session.branchExport.result") => serde_json::from_value(value)
+                .map(Self::SessionBranchExportResult)
                 .map_err(D::Error::custom),
             Some("session.taskOutput.result") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputResult)
@@ -3079,6 +3149,8 @@ pub enum InjectedSpanKind {
     HumanSideConversation,
     /// `queued_attribution`
     QueuedAttribution,
+    /// `branch_context`
+    BranchContext,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3091,7 +3163,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3105,6 +3177,7 @@ impl InjectedSpanKind {
             Self::AgentsInstructions => "agents_instructions",
             Self::HumanSideConversation => "human_side_conversation",
             Self::QueuedAttribution => "queued_attribution",
+            Self::BranchContext => "branch_context",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3127,6 +3200,7 @@ impl From<String> for InjectedSpanKind {
             "agents_instructions" => Self::AgentsInstructions,
             "human_side_conversation" => Self::HumanSideConversation,
             "queued_attribution" => Self::QueuedAttribution,
+            "branch_context" => Self::BranchContext,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -8500,6 +8574,108 @@ impl SessionAttach {
     pub const TYPE: &'static str = "session.attach";
 }
 
+/// `#/$defs/SessionBranch`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionBranch {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub at: Option<BranchPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cwd: Option<String>,
+    #[serde(rename = "followUp", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub follow_up: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub seed: Option<BranchSeed>,
+    #[serde(rename = "sourceMachineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_machine_id: Option<MachineId>,
+    #[serde(rename = "sourceSessionId")]
+    pub source_session_id: SessionId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl SessionBranch {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.branch";
+}
+
+/// `#/$defs/SessionBranchExport`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionBranchExport {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub at: Option<BranchPoint>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl SessionBranchExport {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.branchExport";
+}
+
+/// `#/$defs/SessionBranchExportResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionBranchExportResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub seed: Option<BranchSeed>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionBranchExportResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.branchExport.result";
+}
+
+/// `#/$defs/SessionBranchOrigin`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionBranchOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub at: Option<BranchPoint>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub method: BranchMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model: Option<String>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub turns: Option<i64>,
+    pub vendor: Vendor,
+}
+
 /// `#/$defs/SessionCommands`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -9349,6 +9525,8 @@ pub enum SessionStatus {
 pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub automated: Option<bool>,
+    #[serde(rename = "branchedFrom", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub branched_from: Option<SessionBranchOrigin>,
     #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub conversation_id: Option<ConversationId>,
     pub cwd: String,

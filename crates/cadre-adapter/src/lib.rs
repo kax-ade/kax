@@ -68,6 +68,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod availability;
+pub mod branch;
 pub mod claude;
 pub mod claude_tail;
 pub mod codex;

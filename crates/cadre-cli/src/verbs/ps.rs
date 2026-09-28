@@ -366,6 +366,7 @@ mod tests {
             vendor: Vendor::Claude,
             worktree_id: None,
             automated: None,
+            branched_from: None,
             spawn_source: None,
             spawn_source_detail: None,
         }

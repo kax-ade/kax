@@ -569,6 +569,7 @@ async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
             done: true,
             updated_at: common::T.to_string(),
             kept: false,
+            branched_from: None,
         }])
         .await
         .expect("save");
@@ -1035,6 +1036,7 @@ fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
         done: false,
         updated_at: "2026-08-22T00:00:00.000Z".to_string(),
         kept: false,
+        branched_from: None,
     }
 }
 
