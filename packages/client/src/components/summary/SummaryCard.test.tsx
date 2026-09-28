@@ -6,6 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
 import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
+import type { GalleryImage } from "../chatImages/source.js";
 import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle, useSummaryContent } from "./SummaryCard.js";
 import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
 
@@ -58,12 +59,14 @@ function Panel({
   onOpenSubagent,
   onOpenShell,
   onOpenDiff = () => {},
+  onOpenImage = () => {},
 }: {
   events: readonly SessionEventMsg[];
   onOpenMcp?: () => void;
   onOpenSubagent?: (id: string) => void;
   onOpenShell?: (id: string, task: string) => void;
   onOpenDiff?: (id: string, path: string) => void;
+  onOpenImage?: (image: GalleryImage) => void;
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const content = useSummaryContent("s", events);
@@ -85,6 +88,7 @@ function Panel({
             toggle={toggle}
             onOpenMcp={onOpenMcp}
             onOpenDiff={onOpenDiff}
+            onOpenImage={onOpenImage}
             {...(onOpenSubagent ? { onOpenSubagent } : {})}
             {...(onOpenShell ? { onOpenShell } : {})}
           />
@@ -304,7 +308,8 @@ describe("opening what the Summary card lists", () => {
     const onOpenShell = vi.fn();
     const onOpenMcp = vi.fn();
     const onOpenDiff = vi.fn();
-    mount({ onOpenSubagent, onOpenShell, onOpenMcp, onOpenDiff });
+    const onOpenImage = vi.fn();
+    mount({ onOpenSubagent, onOpenShell, onOpenMcp, onOpenDiff, onOpenImage });
 
     // Only the delegation whose child the roster holds is a button.
     const agents = screen.getAllByTestId("summary-subagent");
@@ -319,10 +324,11 @@ describe("opening what the Summary card lists", () => {
     // A file opens at its diff in the Review tab; an image opens as itself.
     fireEvent.click(file!);
     expect(onOpenDiff).toHaveBeenCalledWith("s", "src/card.tsx");
-    await act(async () => {
-      fireEvent.click(image!);
-    });
-    expect(host.open).toHaveBeenCalledWith("m-1", "/repo/out/chart.png");
+    fireEvent.click(image!);
+    expect(onOpenImage).toHaveBeenCalledWith(expect.objectContaining({
+      name: "chart.png",
+      source: { kind: "file", machineId: "m-1", path: "/repo/out/chart.png", mime: "image/png" },
+    }));
 
     fireEvent.click(screen.getByTestId("summary-source"));
     expect(onOpenMcp).toHaveBeenCalled();

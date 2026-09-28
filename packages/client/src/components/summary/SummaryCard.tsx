@@ -45,6 +45,9 @@ import { subagentsOf } from "../../store/subagents.js";
 import { openShell, openSubagent } from "../openSubagent.js";
 import { openReview } from "../openReview.js";
 import { DiffCounts } from "../diff/DiffCounts.js";
+import { openImageInPanel } from "../chatImages/openImageInPanel.js";
+import type { GalleryImage } from "../chatImages/source.js";
+import { imageMimeType } from "../markdown/images.js";
 import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
@@ -148,6 +151,8 @@ export interface SummaryCardProps {
   readonly onOpenShell?: (sessionId: string, taskId: string) => void | Promise<void>;
   /** Open one file's diff in the session's Review tab (#1041). */
   readonly onOpenDiff?: (sessionId: string, path: string) => void | Promise<void>;
+  /** Open an image in a right-panel tab (#1045). */
+  readonly onOpenImage?: (image: GalleryImage) => void | Promise<void>;
 }
 
 /** The whole session's edits, scrolled to the file: the card lists files across every turn. */
@@ -277,6 +282,7 @@ function SummaryBody({
   onOpenSubagent = openSubagent,
   onOpenShell = openShell,
   onOpenDiff = openFileDiff,
+  onOpenImage = openImageInPanel,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -291,7 +297,7 @@ function SummaryBody({
     sections.push(<ShellsSection key="shells" sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} />);
   }
   if (outputs.length > 0) {
-    sections.push(<OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} />);
+    sections.push(<OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />);
   }
   if (servers.length > 0) sections.push(<SourcesSection key="sources" servers={servers} onOpen={onOpenMcp} />);
 
@@ -618,10 +624,12 @@ function OutputsSection({
   sessionId,
   outputs,
   onOpenDiff,
+  onOpenImage,
 }: {
   sessionId: string;
   outputs: readonly SummaryOutput[];
   onOpenDiff: (sessionId: string, path: string) => void | Promise<void>;
+  onOpenImage: (image: GalleryImage) => void | Promise<void>;
 }) {
   const t = useT();
   const host = useFileLinkHost();
@@ -634,10 +642,17 @@ function OutputsSection({
           // which reads the same edit model this list came from. No host is an archive read in the
           // page, where there is no machine to open a file on — but its diff is still in the events.
           const absolute = host === undefined ? undefined : resolveFilePath({ path: output.path }, host.scope);
+          const mime = absolute === undefined ? undefined : imageMimeType(absolute);
           const open = output.image
-            ? host === undefined || absolute === undefined
+            ? host === undefined || absolute === undefined || mime === undefined
               ? undefined
-              : () => void host.open(host.machineId, absolute).catch(() => undefined)
+              : () =>
+                  void onOpenImage({
+                    key: absolute,
+                    name: output.name,
+                    machineName: host.machineName,
+                    source: { kind: "file", machineId: host.machineId, path: absolute, mime },
+                  })
             : () => void onOpenDiff(sessionId, output.path);
           const Icon = output.image ? ImageIcon : FileText;
           return (

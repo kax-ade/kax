@@ -16,6 +16,7 @@
 
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
+import { imagesOfToolCall } from "../transcript/turnImages.js";
 import { attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
 
 /**
@@ -186,13 +187,19 @@ const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif|ico)$/iu;
  * edits count (that model drops failed and pending ones), and a deleted file is not an output:
  * there is nothing left to open.
  *
- * Generated images that are not files the agent wrote (Codex's `image_generation`) are the chat
- * images work's to recognise, and are not listed here yet.
+ * Images the agent *generated* rather than wrote (Codex's `image_generation`, which saves a file and
+ * reports its path) come from the chat images work's reader (`transcript/turnImages.ts`, #1045),
+ * newest first, ahead of the edited files: a picture is usually the thing that was asked for.
  */
 export function sessionOutputs(events: readonly SessionEventMsg[]): SummaryOutput[] {
   const { turns } = sessionEdits(events);
   const out: SummaryOutput[] = [];
   const seen = new Set<string>();
+  for (const path of generatedImagePaths(events).reverse()) {
+    if (seen.has(path)) continue;
+    seen.add(path);
+    out.push({ path, name: basename(path), image: true, change: "added", added: 0, removed: 0, rewritten: true });
+  }
   for (const turn of [...turns].reverse()) {
     for (const file of [...turn.files].reverse()) {
       if (file.change === "deleted" || seen.has(file.path)) continue;
@@ -206,6 +213,32 @@ export function sessionOutputs(events: readonly SessionEventMsg[]): SummaryOutpu
         removed: file.removed,
         rewritten: file.rewritten,
       });
+    }
+  }
+  return out;
+}
+
+/**
+ * The image files the session's tool calls produced, in order, read through `imagesOfToolCall` — the
+ * one table of vendor shapes that decides what counts as an image. Inline image blocks carry no file
+ * to list, so only `file` images are kept; a call still running or failed produced nothing.
+ */
+function generatedImagePaths(events: readonly SessionEventMsg[]): string[] {
+  const calls = new Map<string, { name: string; input: unknown }>();
+  const out: string[] = [];
+  for (const event of events) {
+    const data = typeof event.event.data === "object" && event.event.data !== null ? (event.event.data as Record<string, unknown>) : {};
+    const id = typeof data.toolCallId === "string" ? data.toolCallId : undefined;
+    if (id === undefined) continue;
+    if (event.event.kind === "tool_call" && typeof data.name === "string") {
+      calls.set(id, { name: data.name, input: data.input });
+    } else if (event.event.kind === "tool_result") {
+      const call = calls.get(id);
+      if (call === undefined || data.isError === true) continue;
+      const output = typeof data.output === "string" ? data.output : JSON.stringify(data.output ?? "");
+      for (const image of imagesOfToolCall({ toolCallId: id, toolName: call.name, input: call.input, output, running: false, failed: false })) {
+        if (image.kind === "file" && !out.includes(image.path)) out.push(image.path);
+      }
     }
   }
   return out;

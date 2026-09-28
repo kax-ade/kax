@@ -88,6 +88,22 @@ describe("sessionOutputs", () => {
     expect(outputs.map((output) => [output.name, output.image])).toEqual([["chart.PNG", true]]);
   });
 
+  it("lists a generated image ahead of the edited files, once", () => {
+    const outputs = sessionOutputs([
+      evt(1, "user_message", { text: "draw" }),
+      call(2, "e", "Edit", { file_path: "/repo/a.ts", old_string: "a", new_string: "b" }),
+      result(3, "e"),
+      call(4, "g", "image_generation", { prompt: "a chart" }),
+      result(5, "g", { output: "/repo/out/chart.png" }),
+      call(6, "g2", "image_generation", { prompt: "failed" }),
+      result(7, "g2", { output: "/repo/out/never.png", isError: true }),
+    ]);
+    expect(outputs.map((output) => [output.path, output.image])).toEqual([
+      ["/repo/out/chart.png", true],
+      ["/repo/a.ts", false],
+    ]);
+  });
+
   it("reads a Codex patch's added and updated files, and leaves out a deleted one", () => {
     const patch = [
       "*** Begin Patch",
