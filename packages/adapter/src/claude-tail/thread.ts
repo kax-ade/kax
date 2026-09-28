@@ -120,6 +120,15 @@ export class ClaudeThread {
   private readonly maxNodes: number;
   /** Lane of the last record emitted, so a subagent run is bracketed once. */
   private lane = MAIN_LANE;
+  /**
+   * The lane this transcript *is*: {@link MAIN_LANE} for a conversation, the agent's own lane for a
+   * subagent's file (`<session>/subagents/agent-*.jsonl`), whose every record is flagged and whose
+   * first record is a sidechain root. Decided by the first record linked, as the Rust twin does
+   * (`crates/cadre-adapter/src/claude_tail/thread.rs`): a file that is nothing but one subagent reads
+   * as that subagent's conversation, with no bracketing markers, while an inline sidechain in a main
+   * transcript is still bracketed against the main lane it interrupts (#1035).
+   */
+  private home = MAIN_LANE;
 
   constructor(opts: ClaudeThreadOptions = {}) {
     this.maxNodes = Math.max(1, opts.maxNodes ?? DEFAULT_MAX_NODES);
@@ -196,8 +205,8 @@ export class ClaudeThread {
   private laneChange(lane: string): ThreadItem[] {
     if (lane === this.lane) return [];
     const out: ThreadItem[] = [];
-    if (this.lane !== MAIN_LANE) out.push({ kind: "marker", phase: "subagent_end", detail: this.lane });
-    if (lane !== MAIN_LANE) out.push({ kind: "marker", phase: "subagent_start", detail: lane });
+    if (this.lane !== this.home) out.push({ kind: "marker", phase: "subagent_end", detail: this.lane });
+    if (lane !== this.home) out.push({ kind: "marker", phase: "subagent_start", detail: lane });
     this.lane = lane;
     return out;
   }
@@ -209,6 +218,15 @@ export class ClaudeThread {
     // would prune the node both copies share and lose the record entirely.
     if (this.nodes.has(uuid)) return;
     const parentUuid = typeof record.parentUuid === "string" ? record.parentUuid : undefined;
+    // The first record decides what this transcript is (see `home`): a sidechain *root* opening the
+    // file is a subagent's own transcript.
+    if (this.nodes.size === 0 && parentUuid === undefined) {
+      const lane = laneOf(record);
+      if (lane !== MAIN_LANE) {
+        this.home = lane;
+        this.lane = lane;
+      }
+    }
     // Looked up before the node is inserted, so a record claiming itself as its
     // own parent becomes an orphan rather than a cycle.
     const parent = parentUuid === undefined ? undefined : this.nodes.get(parentUuid);
