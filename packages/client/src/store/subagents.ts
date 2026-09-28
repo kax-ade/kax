@@ -8,7 +8,30 @@
  * they cannot disagree about which rows are children.
  */
 
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+
+/**
+ * The `data` key an adapter tags a **subagent's** events with — its id (a Codex child thread, a
+ * Claude agent). Mirrors `SUBAGENT_ID_KEY` in `crates/cadre-protocol/src/lifecycle.rs`.
+ *
+ * A live session's subagents stream on the parent's connection, so their commands and messages
+ * arrive in the parent's event log. Tagged, they are the subagent's: the parent's transcript, its
+ * agent board and its activity strip skip them, and a subagent panel reads exactly them.
+ */
+export const SUBAGENT_ID_KEY = "subagentId";
+
+/** The subagent id this event belongs to, or `undefined` for the session's own events. */
+export function subagentIdOf(event: SessionEventMsg): string | undefined {
+  const data = event.event.data;
+  if (typeof data !== "object" || data === null) return undefined;
+  const id = (data as Record<string, unknown>)[SUBAGENT_ID_KEY];
+  return typeof id === "string" ? id : undefined;
+}
+
+/** Whether this event is a subagent's rather than the session's own. */
+export function isSubagentEvent(event: SessionEventMsg): boolean {
+  return subagentIdOf(event) !== undefined;
+}
 
 /** Whether this session was started from another one. */
 export function isSubagent(session: SessionSummary): boolean {

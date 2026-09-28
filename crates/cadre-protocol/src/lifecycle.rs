@@ -405,6 +405,23 @@ const SETTLED_PHASES: &[&str] = &["result", "turn/completed"];
 /// The `status` phase that means the agent process is gone. `pty/adapter.rs`'s exit watcher.
 const EXITED_PHASE: &str = "exited";
 
+/// The `data` key that marks an event as a **subagent's**, not the session's own: its value is the
+/// subagent's id (a Codex child `threadId`, a Claude `agentId`).
+///
+/// An adapter tags every event a subagent produced — its messages, its tool calls, its own turn
+/// boundaries — so that nothing it does renders as the parent's, and so that none of it moves the
+/// parent's lifecycle: a child's `turn/completed` is not the parent's turn ending, and a background
+/// child's tool call after the parent went idle is not the parent working. Approval prompts are
+/// never tagged, because whoever raised one, the session is blocked on a person until it is
+/// answered.
+pub const SUBAGENT_ID_KEY: &str = "subagentId";
+
+/// Whether `data` carries [`SUBAGENT_ID_KEY`].
+#[must_use]
+pub fn is_subagent_event(data: &Value) -> bool {
+    data.get(SUBAGENT_ID_KEY).and_then(Value::as_str).is_some()
+}
+
 /// The `status` phase that means a turn began. Codex only; Claude announces no such thing, which
 /// is why a `send` operation is an input in its own right.
 const STARTED_PHASE: &str = "turn/started";
@@ -544,6 +561,21 @@ impl Lifecycle {
     // not a start and a `transcript_line` is not a second copy of one.
     #[allow(clippy::match_same_arms)]
     fn classify_event(&mut self, kind: EventKind, data: &Value) -> (Trigger, Option<StopReason>) {
+        // A subagent's work is not the session's turn. See [`SUBAGENT_ID_KEY`]; the approval kinds
+        // are excluded defensively, because a tagged prompt ignored here would be a question the
+        // session is blocked on that its lifecycle cannot see.
+        if is_subagent_event(data)
+            && !matches!(
+                kind,
+                EventKind::PermissionRequest
+                    | EventKind::ApprovalResolved
+                    | EventKind::PermissionWithdrawn
+                    | EventKind::AgentQuestion
+                    | EventKind::QuestionAnswered
+            )
+        {
+            return (Trigger::Ignore, None);
+        }
         match kind {
             // **A turn addressed to a colleague is not work.** It carries `mentions`, which means
             // the daemon logged it and deliberately did not hand it to any agent, so nothing is
@@ -1301,6 +1333,40 @@ mod tests {
             ))
             .expect("post-idle output resumes rather than being ignored");
         assert_eq!(resumed.state, SessionActivityState::Running);
+    }
+
+    /// #1033: a subagent's work is not the session's turn. Its turn ending settles nothing, its
+    /// output after the parent went idle resumes nothing — but a prompt it raised still blocks.
+    #[test]
+    fn a_subagents_events_move_nothing_but_its_prompts_still_block() {
+        let mut machine = at(&SessionActivityState::Running);
+        for (kind, data) in [
+            (
+                EventKind::Status,
+                json!({ "phase": "turn/completed", "subagentId": "c-1" }),
+            ),
+            (
+                EventKind::Error,
+                json!({ "message": "boom", "subagentId": "c-1" }),
+            ),
+        ] {
+            assert_eq!(machine.apply(observed(kind, &data)), None, "{data}");
+        }
+        let mut machine = at(&SessionActivityState::Idle);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::ToolCall,
+                &json!({ "toolCallId": "x", "name": "Bash", "subagentId": "a-1" }),
+            )),
+            None
+        );
+        assert!(machine
+            .apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-1", "tool": "Bash", "subagentId": "a-1" }),
+            ))
+            .is_some());
+        assert_eq!(machine.pending(), 1);
     }
 
     /// **Concurrent sends.** Two in flight, one settle signal: the session settles, and the stated

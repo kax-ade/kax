@@ -1,6 +1,7 @@
 //! `codex-app-server/normalize.ts` — one app-server `ServerNotification` to normalized events. Pure.
 
 use cadre_protocol::generated::EventKind;
+use cadre_protocol::lifecycle::SUBAGENT_ID_KEY;
 use serde_json::{json, Value};
 
 use crate::plan::{camel_case_status, plan_entries};
@@ -86,10 +87,182 @@ fn turn_plan_updated(params: &Value) -> Vec<NormalizedEvent> {
     )]
 }
 
+/// The thread a notification is about: `params.threadId` on every thread-scoped notification, and
+/// `params.thread.id` on `thread/started`, whose payload is the whole `Thread` and has no
+/// `threadId` of its own. `None` for connection-wide notifications (account, config, MCP OAuth).
+#[must_use]
+pub fn notification_thread<'a>(method: &str, params: &'a Value) -> Option<&'a str> {
+    if method == "thread/started" {
+        return params.pointer("/thread/id").and_then(Value::as_str);
+    }
+    params.get("threadId").and_then(Value::as_str)
+}
+
+/// A **child** thread's notification: what a sub-agent did, tagged with its thread id.
+///
+/// The app-server attaches a listener for every thread it loads, sub-agents included, to every
+/// connection — so a parent's connection carries each child's `turn/*` and `item/*` too, and
+/// before this they were normalized as the parent's own: the child's commands and messages
+/// appeared in the parent's transcript as if the parent had run them (#1033). Every event from a
+/// child now carries [`SUBAGENT_ID_KEY`], which keeps it out of the parent's transcript and out of
+/// the parent's lifecycle (`cadre_protocol::lifecycle`), and names the child for a panel that
+/// shows it.
+///
+/// The child's `thread/started` becomes `status { phase: "subagent_started" }` with what the
+/// thread says about itself: the parent it was spawned from, its nickname and role, its depth.
+#[must_use]
+pub fn normalize_child_notification(
+    method: &str,
+    params: &Value,
+    child: &str,
+) -> Vec<NormalizedEvent> {
+    let events = if method == "thread/started" {
+        vec![NormalizedEvent::new(
+            EventKind::Status,
+            child_thread_started(params.get("thread").unwrap_or(&Value::Null)),
+        )]
+    } else {
+        normalize_app_server_notification(method, params)
+    };
+    events
+        .into_iter()
+        .map(|mut event| {
+            if let Some(data) = event.data.as_object_mut() {
+                data.insert(SUBAGENT_ID_KEY.into(), json!(child));
+            }
+            event
+        })
+        .collect()
+}
+
+/// `status { phase: "subagent_started" }` from a child's `Thread`. `parentThreadId` is read from
+/// the thread first and from `source.subAgent.thread_spawn` second: the schema documents both and
+/// promises neither on every build.
+fn child_thread_started(thread: &Value) -> Value {
+    let spawn = thread.pointer("/source/subAgent/thread_spawn");
+    let from_spawn = |key: &str| spawn.and_then(|s| s.get(key)).filter(|v| !v.is_null());
+    let pick = |own: &str, spawned: &str| {
+        thread
+            .get(own)
+            .filter(|v| !v.is_null())
+            .or_else(|| from_spawn(spawned))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let mut data = serde_json::Map::new();
+    data.insert("phase".into(), json!(SUBAGENT_STARTED_PHASE));
+    for (key, value) in [
+        ("parentThreadId", pick("parentThreadId", "parent_thread_id")),
+        ("nickname", pick("agentNickname", "agent_nickname")),
+        ("role", pick("agentRole", "agent_role")),
+        ("depth", from_spawn("depth").cloned().unwrap_or(Value::Null)),
+        (
+            "agentPath",
+            from_spawn("agent_path").cloned().unwrap_or(Value::Null),
+        ),
+    ] {
+        if !value.is_null() {
+            data.insert(key.into(), value);
+        }
+    }
+    Value::Object(data)
+}
+
+/// The `status.phase` a child thread's start is announced under.
+pub const SUBAGENT_STARTED_PHASE: &str = "subagent_started";
+
+/// The `status.phase` of a parent's `subAgentActivity` item (multi-agent v2's replacement for
+/// `collabAgentToolCall`), tagged with the child it is about.
+pub const SUBAGENT_ACTIVITY_PHASE: &str = "subagent_activity";
+
+/// The vendor's `CollabAgentTool` in the snake_case the rollout mirror already records
+/// (`spawn_agent`, `close_agent`), so a live row and a mirrored one name the same tool the same way
+/// and the client's spawn detection (`SPAWN_TOOLS`) reads both.
+fn collab_tool_name(tool: &str) -> String {
+    match tool {
+        "wait" => "wait_agent".to_string(),
+        other => {
+            let mut out = String::with_capacity(other.len() + 4);
+            for ch in other.chars() {
+                if ch.is_ascii_uppercase() {
+                    out.push('_');
+                    out.push(ch.to_ascii_lowercase());
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        }
+    }
+}
+
+/// A parent's `collabAgentToolCall` as a `tool_call`: the parent *did* call a tool, and a spawn
+/// is the row the parent's transcript should show. The child's own work is not here — it arrives
+/// on the child's thread, tagged.
+fn collab_tool_call(item: &Value) -> NormalizedEvent {
+    let tool = item["tool"].as_str().unwrap_or("agent");
+    let mut input = serde_json::Map::new();
+    for key in ["prompt", "model", "reasoningEffort", "receiverThreadIds"] {
+        if let Some(value) = item.get(key).filter(|v| !v.is_null()) {
+            input.insert(key.into(), value.clone());
+        }
+    }
+    NormalizedEvent::new(
+        EventKind::ToolCall,
+        json!({
+            "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+            "name": collab_tool_name(tool),
+            "input": input,
+        }),
+    )
+}
+
+fn collab_tool_result(item: &Value) -> NormalizedEvent {
+    let receivers = item.get("receiverThreadIds").cloned().unwrap_or(json!([]));
+    let mut output = json!({
+        "receiverThreadIds": receivers,
+        "agentsStates": item.get("agentsStates").cloned().unwrap_or(json!({})),
+    });
+    // The board joins a spawn to its agent through `agentId`, the same key a Claude hand-back
+    // carries. A spawn names exactly one receiver.
+    if let Some(first) = receivers.as_array().and_then(|r| r.first()) {
+        output["agentId"] = first.clone();
+    }
+    NormalizedEvent::new(
+        EventKind::ToolResult,
+        json!({
+            "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+            "output": output,
+            "isError": matches!(item["status"].as_str(), Some("failed")),
+        }),
+    )
+}
+
+/// A parent's `subAgentActivity` item, tagged with the child it describes.
+fn sub_agent_activity(item: &Value) -> Vec<NormalizedEvent> {
+    let Some(child) = item.get("agentThreadId").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    vec![NormalizedEvent::new(
+        EventKind::Status,
+        json!({
+            "phase": SUBAGENT_ACTIVITY_PHASE,
+            "kind": item.get("kind").cloned().unwrap_or(Value::Null),
+            "agentPath": item.get("agentPath").cloned().unwrap_or(Value::Null),
+            SUBAGENT_ID_KEY: child,
+        }),
+    )]
+}
+
 fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
     let Some(item) = item.filter(|i| i.is_object()) else {
         return Vec::new();
     };
+    match item.get("type").and_then(Value::as_str) {
+        Some("collabAgentToolCall") => return vec![collab_tool_call(item)],
+        Some("subAgentActivity") => return sub_agent_activity(item),
+        _ => {}
+    }
     if item.get("type") == Some(&json!("mcpToolCall")) {
         let (Some(server), Some(tool)) = (item["server"].as_str(), item["tool"].as_str()) else {
             return Vec::new();
@@ -134,6 +307,10 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
         return Vec::new();
     };
     match item.get("type").and_then(Value::as_str) {
+        Some("collabAgentToolCall") => vec![collab_tool_result(item)],
+        // `started` already said the child exists; `completed`/`interrupted` arrive as their own
+        // items, so each one is news and none is a repeat.
+        Some("subAgentActivity") => sub_agent_activity(item),
         Some("agentMessage") => vec![NormalizedEvent::new(
             EventKind::AssistantText,
             json!({ "text": item.get("text").and_then(Value::as_str).unwrap_or("") }),

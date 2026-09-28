@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use super::client::{ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
 use super::contract;
 use super::mcp;
-use super::normalize::normalize_app_server_notification;
+use super::normalize::{
+    normalize_app_server_notification, normalize_child_notification, notification_thread,
+};
 use super::protocol::is_approval_method;
 use crate::availability::AdapterAvailability;
 use crate::codex::executable::{
@@ -239,21 +241,30 @@ impl AgentAdapter for CodexAppServerAdapter {
                     );
                     return;
                 }
+                // **Every notification is routed by thread, not only the turn boundaries** (#1033).
+                // The app-server streams each sub-agent's own `turn/*` and `item/*` on this same
+                // connection, keyed by the child's `threadId`; checking only `turn/started` and
+                // `turn/completed` kept a child's turn from settling ours but let its commands and
+                // messages through as if this session had run them. A notification for another
+                // thread is that thread's, tagged, and never reaches the turn tracking below.
+                //
+                // Before our own id is known nothing can be foreign: a child is spawned by a turn,
+                // and no turn starts before `thread/start` has answered.
+                if let Some(thread) = notification_thread(method, params) {
+                    let own = thread_for_roster
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if own.as_deref().is_some_and(|own| own != thread) {
+                        for event in normalize_child_notification(method, params, thread) {
+                            notification_sink.push(event);
+                        }
+                        return;
+                    }
+                }
                 let turn = params["threadId"]
                     .as_str()
                     .zip(params["turn"]["id"].as_str());
-                if matches!(method, "turn/started" | "turn/completed") {
-                    if let Some((thread, _)) = turn {
-                        if thread_for_roster
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .as_deref()
-                            .is_some_and(|own| own != thread)
-                        {
-                            return;
-                        }
-                    }
-                }
                 if matches!(method, "turn/started" | "turn/completed") {
                     if let Some((thread, id)) = turn {
                         let target = (thread.to_string(), id.to_string());
@@ -2780,6 +2791,120 @@ mod tests {
         let event = events.recv().await.unwrap();
         assert_eq!(event.kind, EventKind::AssistantText);
         assert_eq!(event.data["text"], json!("hi"));
+    }
+
+    /// #1033: a parent with one child. The child's commands and messages stream on the parent's
+    /// connection, and none of them may read as the parent's; each is the child's, by thread id.
+    #[tokio::test]
+    async fn a_child_threads_events_are_the_childs_and_never_the_parents() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let spawn = json!({ "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
+            "status": "inProgress", "senderThreadId": "t-1", "receiverThreadIds": ["c-1"],
+            "prompt": "count the files", "model": null, "reasoningEffort": null,
+            "agentsStates": {} });
+        let frames = [
+            json!({ "method": "item/started", "params": { "threadId": "t-1", "turnId": "p1",
+                "item": spawn } }),
+            json!({ "method": "thread/started", "params": { "thread": { "id": "c-1",
+                "parentThreadId": "t-1", "agentNickname": "Ada", "agentRole": "explorer",
+                "source": { "subAgent": { "thread_spawn": { "parent_thread_id": "t-1",
+                    "depth": 1, "agent_path": "/root/ada", "agent_nickname": "Ada",
+                    "agent_role": "explorer" } } } } } }),
+            json!({ "method": "turn/started", "params": { "threadId": "c-1",
+                "turn": { "id": "k1", "status": "inProgress" } } }),
+            json!({ "method": "item/started", "params": { "threadId": "c-1", "turnId": "k1",
+                "item": { "type": "commandExecution", "id": "cmd-1", "command": "ls | wc -l" } } }),
+            json!({ "method": "item/completed", "params": { "threadId": "c-1", "turnId": "k1",
+                "item": { "type": "commandExecution", "id": "cmd-1", "aggregatedOutput": "7",
+                          "exitCode": 0 } } }),
+            json!({ "method": "item/completed", "params": { "threadId": "c-1", "turnId": "k1",
+                "item": { "type": "agentMessage", "id": "m-c", "text": "seven files" } } }),
+            json!({ "method": "turn/completed", "params": { "threadId": "c-1",
+                "turn": { "id": "k1", "status": "completed" } } }),
+            json!({ "method": "item/completed", "params": { "threadId": "t-1", "turnId": "p1",
+                "item": { "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
+                    "status": "completed", "senderThreadId": "t-1", "receiverThreadIds": ["c-1"],
+                    "agentsStates": { "c-1": { "status": "completed", "message": "seven files" } } } } }),
+            json!({ "method": "item/completed", "params": { "threadId": "t-1", "turnId": "p1",
+                "item": { "type": "agentMessage", "id": "m-p", "text": "there are seven" } } }),
+        ];
+        for frame in frames {
+            transport.feed(frame);
+        }
+        let mut seen = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("an event")
+                .expect("the stream stays open");
+            let last = event.data["text"] == json!("there are seven");
+            seen.push(event);
+            if last {
+                break;
+            }
+        }
+        let (child, parent): (Vec<_>, Vec<_>) = seen
+            .into_iter()
+            .partition(|e| cadre_protocol::lifecycle::is_subagent_event(&e.data));
+
+        // The parent transcript: the spawn it made, its result, its own reply — no child command.
+        let parent: Vec<(EventKind, Value)> = parent
+            .into_iter()
+            .filter(|e| e.kind != EventKind::Status)
+            .map(|e| (e.kind, e.data))
+            .collect();
+        assert_eq!(parent.len(), 3, "{parent:?}");
+        assert_eq!(parent[0].0, EventKind::ToolCall);
+        assert_eq!(parent[0].1["name"], "spawn_agent");
+        assert_eq!(parent[0].1["input"]["prompt"], "count the files");
+        assert_eq!(parent[1].0, EventKind::ToolResult);
+        assert_eq!(parent[1].1["output"]["agentId"], "c-1");
+        assert_eq!(parent[2].1["text"], "there are seven");
+
+        // The child's: all of it, every event naming the child.
+        assert!(
+            child.iter().all(|e| e.data["subagentId"] == "c-1"),
+            "{child:?}"
+        );
+        let started = &child[0];
+        assert_eq!(started.data["phase"], "subagent_started");
+        assert_eq!(started.data["parentThreadId"], "t-1");
+        assert_eq!(started.data["nickname"], "Ada");
+        assert_eq!(started.data["role"], "explorer");
+        assert_eq!(started.data["depth"], 1);
+        let kinds: Vec<EventKind> = child.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                EventKind::Status,
+                EventKind::Status,
+                EventKind::ToolCall,
+                EventKind::ToolResult,
+                EventKind::AssistantText,
+                EventKind::Status,
+            ]
+        );
+        assert_eq!(child[2].data["input"]["command"], "ls | wc -l");
+        assert_eq!(child[4].data["text"], "seven files");
+    }
+
+    /// A child's turn ending is not ours: while our own turn runs, the child's `turn/completed`
+    /// must not reach the turn tracking (which would settle a Stop against the wrong turn).
+    #[tokio::test]
+    async fn a_child_turn_completing_does_not_complete_ours() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(
+            json!({ "method": "turn/started", "params": { "threadId": "c-1",
+            "turn": { "id": "k1", "status": "inProgress" } } }),
+        );
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "c-1",
+            "turn": { "id": "k1", "status": "completed" } } }),
+        );
+        for _ in 0..2 {
+            let event = events.recv().await.unwrap();
+            assert_eq!(event.data["subagentId"], "c-1", "{event:?}");
+        }
     }
 
     /// A `thread/start` the server refuses must not leave the server running (#1001 review).
