@@ -2809,7 +2809,7 @@ async fn initialize_declares_the_per_task_stop_affordance() {
     let frame = cli.next_frame().await;
     assert_eq!(
         frame["request"],
-        json!({ "subtype": "initialize", "perTaskStopAffordance": true })
+        json!({ "subtype": "initialize", "perTaskStopAffordance": true, "forwardSubagentText": true })
     );
     let id = frame["request_id"].as_str().unwrap().to_string();
     cli.send(&json!({ "type": "control_response",

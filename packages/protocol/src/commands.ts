@@ -189,6 +189,36 @@ export const SessionInterrupt = z.object({
 export type SessionInterruptMsg = z.infer<typeof SessionInterrupt>;
 
 /**
+ * Stop one subagent, leaving the session and every other agent running.
+ *
+ * The same right as {@link SessionInterrupt}: anyone who may stop the session may stop one of its
+ * agents, and an observer may do neither. `subagentId` is the `subagentId` of a `subagent` event.
+ * A refusal comes back to the sender only; success is the agent's next `subagent` event saying
+ * `cancelled`. Claude answers with `stop_task`; a session that cannot stop one agent on its own
+ * refuses, and its `subagent` events say so beforehand with `canStop: false`.
+ */
+export const SessionSubagentStop = z.object({
+  type: z.literal("session.subagent.stop"),
+  sessionId: SessionId,
+  userId: UserId,
+  subagentId: z.string().min(1),
+});
+export type SessionSubagentStopMsg = z.infer<typeof SessionSubagentStop>;
+
+/**
+ * Move a foreground subagent to the background, so the turn that spawned it carries on without
+ * waiting — the terminal's Ctrl+B. Gated as {@link SessionSubagentStop} is. `toolCallId` is the
+ * spawning tool call (`subagent.toolCallId`), which is what the vendor addresses.
+ */
+export const SessionSubagentBackground = z.object({
+  type: z.literal("session.subagent.background"),
+  sessionId: SessionId,
+  userId: UserId,
+  toolCallId: z.string().min(1),
+});
+export type SessionSubagentBackgroundMsg = z.infer<typeof SessionSubagentBackground>;
+
+/**
  * Ask the vendor for this session's MCP roster again.
  *
  * A **re-query, not a reconnect**, and the distinction is the whole reason this message is small.
@@ -1067,6 +1097,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // `state_update` back learns the turn was not stopped here.
   SessionInterrupt,
+  SessionSubagentStop,
+  SessionSubagentBackground,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.

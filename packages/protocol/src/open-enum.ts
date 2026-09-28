@@ -145,6 +145,7 @@ export const OPEN_ENUM_EXPORTS = [
   // this list grows, and the answer is worth *showing* even when this build cannot name it.
   "SessionSpawnSource",
   "SlashCommandRefusal",
+  "SubagentStatus",
   "StopReason",
   "ToolCallStatus",
   "ToolKind",

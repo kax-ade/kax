@@ -156,6 +156,17 @@ Branching needs read access to the source chat and permission to start chats on 
 machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
 you can start chats, but not onto that machine itself.
 
+### Subagents
+
+When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned
+agents), the chat shows the call that started it, not the subagent's own commands and replies:
+those belong to the subagent, and CADRE keeps them apart so they never read as the main agent's.
+CADRE tracks each subagent's status, token count, tool calls and running time as it works.
+
+**Stop** stops the whole session, subagents included, background ones too. CADRE can also stop
+one subagent on its own, or move a foreground Claude subagent to the background, for anyone who
+may stop the session. Observers can do neither.
+
 ### Two kinds of session
 
 | | |

@@ -1307,6 +1307,9 @@ pub fn author_of(kind: EventKind) -> SearchAuthor {
         | EventKind::Goal
         | EventKind::Loop
         | EventKind::McpStatus
+        // A status report about an agent, re-sent on every step it takes. What a person would
+        // search for — the brief and its description — is on the spawning `tool_call`.
+        | EventKind::Subagent
         | EventKind::StateUpdate => SearchAuthor::System,
     }
 }
@@ -1449,6 +1452,9 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
         | EventKind::PermissionWithdrawn
         | EventKind::BindingChanged
         | EventKind::UsageUpdate
+        // Indexed nowhere: every progress snapshot repeats the description, and the spawning
+        // `tool_call` already carries it with the brief, so indexing this would only multiply hits.
+        | EventKind::Subagent
         | EventKind::StateUpdate => String::new(),
     };
     (text, complete)

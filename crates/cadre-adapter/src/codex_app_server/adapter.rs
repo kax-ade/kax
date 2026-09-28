@@ -227,6 +227,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let roster_thread: Arc<Mutex<Option<String>>> = Arc::default();
         let thread_for_roster = Arc::clone(&roster_thread);
         let thread_for_requests = Arc::clone(&roster_thread);
+        let subagents: Arc<Mutex<super::subagents::CodexSubagents>> = Arc::default();
+        let notified_subagents = Arc::clone(&subagents);
         let (turns, _) = tokio::sync::watch::channel(TurnState::default());
         let notified_turns = turns.clone();
         client.start(ClientHandlers {
@@ -247,8 +249,15 @@ impl AgentAdapter for CodexAppServerAdapter {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clone();
-                    if own.as_deref().is_some_and(|own| own != thread) {
+                    if let Some(own) = own.as_deref().filter(|own| *own != thread) {
                         for event in normalize_child_notification(method, params, thread) {
+                            notification_sink.push(event);
+                        }
+                        let snapshots = notified_subagents
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .on_child(method, params, thread, own);
+                        for event in snapshots {
                             notification_sink.push(event);
                         }
                         return;
@@ -304,6 +313,20 @@ impl AgentAdapter for CodexAppServerAdapter {
                 }
                 for event in normalize_app_server_notification(method, params) {
                     notification_sink.push(event);
+                }
+                // Our own `collabAgentToolCall`: the brief, the spawning call and our view of each
+                // child's status, joined onto the child's snapshot. After the tool row, so a reader
+                // meets the call before the agent it started.
+                if matches!(method, "item/started" | "item/completed") {
+                    if let Some(item) = params.get("item") {
+                        let snapshots = notified_subagents
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .on_parent_item(item);
+                        for event in snapshots {
+                            notification_sink.push(event);
+                        }
+                    }
                 }
             }),
             on_server_request: Box::new(move |id, method, params| {
@@ -367,6 +390,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             turns,
             turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
+            subagents,
             mcp_config,
             roster: session_roster,
             session_mcp,
@@ -625,6 +649,9 @@ pub struct CodexAppServerSession {
     /// *this* thread — without `threadId` the list answers from the global config alone, and the
     /// servers `thread/start` added for this session are not in it.
     thread_id: Arc<Mutex<Option<String>>>,
+    /// Every child thread, shared with the notification handler that folds them. See
+    /// [`super::subagents`]; the session reads it for a per-agent Stop.
+    subagents: Arc<Mutex<super::subagents::CodexSubagents>>,
     /// The `config` override `thread/start` carries — see [`mcp::thread_config`]. `None` sends the
     /// byte-identical request that shipped before.
     mcp_config: Option<Value>,
@@ -643,6 +670,9 @@ pub struct CodexAppServerSession {
 
 /// The notification codex sends as each MCP server moves through startup.
 const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
+
+/// How long a per-agent or session-level subagent Stop waits for the app-server's answer.
+const SUBAGENT_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long one `mcpServerStatus/list` may take. Detached and bounded, as the model harvest is: a
 /// slow answer costs nothing and an answer that never comes must not pin the client.
@@ -1013,6 +1043,75 @@ impl AgentSession for CodexAppServerSession {
         };
         self.client.respond(&id, reply);
         Ok(())
+    }
+
+    /// Interrupt one child's turn. `turn/interrupt` on a child thread is always accepted — the
+    /// direct-input check v2 applies to `turn/start` is skipped for an interrupt — so this works
+    /// under both multi-agent versions. A child with no turn in flight has nothing to stop, and
+    /// says so rather than pretending: its snapshot already reads `canStop: false`.
+    async fn stop_subagent(&self, agent_id: &str) -> Result<(), AdapterError> {
+        let turn = self
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_turn(agent_id);
+        let Some(turn) = turn else {
+            return Err(AdapterError::Other(format!(
+                "subagent {agent_id} has no turn in flight to stop"
+            )));
+        };
+        tokio::time::timeout(
+            SUBAGENT_STOP_BOUND,
+            self.client.request(
+                "turn/interrupt",
+                json!({ "threadId": agent_id, "turnId": turn }),
+            ),
+        )
+        .await
+        .map_err(|_| AdapterError::Other(format!("subagent {agent_id} did not answer the stop")))?
+        .map_err(AdapterError::Other)?;
+        Ok(())
+    }
+
+    /// The session-level Stop, for the children: every child with a turn in flight is interrupted,
+    /// together and under one bound, so a Codex session's Stop ends its agents as explicitly as a
+    /// Claude one's does.
+    async fn stop_all_subagents(&self) -> Result<usize, AdapterError> {
+        let targets = self
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_turns();
+        let mut failed = Vec::new();
+        let requests = targets.iter().map(|(child, turn)| {
+            self.client.request(
+                "turn/interrupt",
+                json!({ "threadId": child, "turnId": turn }),
+            )
+        });
+        let answers =
+            tokio::time::timeout(SUBAGENT_STOP_BOUND, futures::future::join_all(requests))
+                .await
+                .map_err(|_| {
+                    AdapterError::Other(format!(
+                        "{} subagent(s) may still be running: no answer to the stop",
+                        targets.len()
+                    ))
+                })?;
+        for ((child, _), answer) in targets.iter().zip(answers) {
+            if let Err(why) = answer {
+                failed.push(format!("{child} ({why})"));
+            }
+        }
+        if failed.is_empty() {
+            Ok(targets.len())
+        } else {
+            Err(AdapterError::Other(format!(
+                "{} subagent(s) may still be running: {}",
+                failed.len(),
+                failed.join(", ")
+            )))
+        }
     }
 
     async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
@@ -2894,6 +2993,30 @@ mod tests {
             child.iter().all(|e| e.data["subagentId"] == "c-1"),
             "{child:?}"
         );
+        // The typed snapshots, #1034: split out, and the newest is the agent as it ended.
+        let (snapshots, child): (Vec<_>, Vec<_>) = child
+            .into_iter()
+            .partition(|e| e.kind == EventKind::Subagent);
+        let last: cadre_protocol::generated::SubagentData =
+            serde_json::from_value(snapshots.last().expect("snapshots").data.clone()).unwrap();
+        assert_eq!(last.subagent_id, "c-1");
+        assert_eq!(last.tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(last.prompt.as_deref(), Some("count the files"));
+        assert_eq!(last.name.as_deref(), Some("Ada"));
+        assert_eq!(last.agent_type.as_deref(), Some("explorer"));
+        assert_eq!(last.depth, Some(1));
+        assert_eq!(last.tool_uses, Some(1));
+        assert_eq!(last.last_tool_name.as_deref(), Some("commandExecution"));
+        assert_eq!(last.summary.as_deref(), Some("seven files"));
+        assert_eq!(
+            last.status,
+            cadre_protocol::generated::SubagentStatus::Completed
+        );
+        assert_eq!(
+            last.parent_subagent_id, None,
+            "spawned by the session itself"
+        );
+        assert_eq!(last.can_stop, Some(false), "no turn in flight any more");
         let started = &child[0];
         assert_eq!(started.data["phase"], "subagent_started");
         assert_eq!(started.data["parentThreadId"], "t-1");
@@ -2914,6 +3037,92 @@ mod tests {
         );
         assert_eq!(child[2].data["input"]["command"], "ls | wc -l");
         assert_eq!(child[4].data["text"], "seven files");
+    }
+
+    /// #1034: one child's Stop interrupts that child's turn and nothing else; a child with no
+    /// turn in flight refuses; the session-level sweep interrupts every child that has one.
+    #[tokio::test]
+    async fn stopping_one_child_interrupts_its_turn_only() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        for (child, turn) in [("c-1", "k1"), ("c-2", "k2")] {
+            transport.feed(
+                json!({ "method": "turn/started", "params": { "threadId": child,
+                "turn": { "id": turn, "status": "inProgress" } } }),
+            );
+        }
+        // Two tagged statuses and two snapshots per child: the tracker has seen both turns.
+        for _ in 0..4 {
+            events.recv().await.unwrap();
+        }
+        let stopping = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            async move {
+                let request = spin_for(|| {
+                    transport
+                        .sent()
+                        .into_iter()
+                        .find(|v| v["method"] == "turn/interrupt")
+                })
+                .await
+                .expect("a stop reaches Codex");
+                transport.feed(json!({ "id": request["id"], "result": {} }));
+                request
+            }
+        });
+        session.stop_subagent("c-1").await.expect("stopped");
+        let request = stopping.await.unwrap();
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "c-1", "turnId": "k1" })
+        );
+        let interrupts = transport
+            .sent()
+            .into_iter()
+            .filter(|v| v["method"] == "turn/interrupt")
+            .count();
+        assert_eq!(interrupts, 1, "only the named child");
+
+        assert!(
+            session.stop_subagent("c-9").await.is_err(),
+            "no turn, nothing to stop"
+        );
+
+        // Codex confirms the stop the way it ends any turn; c-1 then has nothing left to stop.
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "c-1",
+            "turn": { "id": "k1", "status": "interrupted" } } }),
+        );
+        let mut cancelled = None;
+        while cancelled.is_none() {
+            let event = events.recv().await.unwrap();
+            if event.kind == EventKind::Subagent {
+                cancelled = Some(event.data);
+            }
+        }
+        assert_eq!(cancelled.unwrap()["status"], "cancelled");
+
+        let answering = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            async move {
+                let request = spin_for(|| {
+                    transport
+                        .sent()
+                        .into_iter()
+                        .filter(|v| v["method"] == "turn/interrupt")
+                        .nth(1)
+                })
+                .await
+                .expect("the sweep reaches Codex");
+                transport.feed(json!({ "id": request["id"], "result": {} }));
+                request
+            }
+        });
+        assert_eq!(session.stop_all_subagents().await.expect("swept"), 1);
+        let request = answering.await.unwrap();
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "c-2", "turnId": "k2" })
+        );
     }
 
     /// A child's approval is still raised here, because a person must answer it — and it names

@@ -154,5 +154,16 @@ export const EventKind = z.enum([
    * reaches the log, so a reader never has to reconcile.
    */
   "mcp_status",
+  /**
+   * One subagent's lifecycle and progress — see {@link SubagentData}.
+   *
+   * Claude reports these on `system/task_started|task_progress|task_updated|task_notification`
+   * and Codex as a child thread's own `thread/started` and `turn/*`; both were collapsed to a bare
+   * `status` (Claude) or leaked into the parent's transcript (Codex, #1033). Each event is a
+   * **complete snapshot of one agent**, never a patch: a reader keeps the newest per
+   * `subagentId`, which is also why the event carries that id under the same key every other
+   * subagent-tagged event does.
+   */
+  "subagent",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

@@ -416,6 +416,20 @@ const EXITED_PHASE: &str = "exited";
 /// answered.
 pub const SUBAGENT_ID_KEY: &str = "subagentId";
 
+/// The most characters of a subagent's brief a `subagent` event carries — `SUBAGENT_PROMPT_LIMIT`
+/// in `packages/protocol/src/events.ts`, which is the source; the full brief is the spawning
+/// `tool_call`'s `input.prompt`.
+pub const SUBAGENT_PROMPT_LIMIT: usize = 2000;
+
+/// `prompt` cut to [`SUBAGENT_PROMPT_LIMIT`] characters (not bytes), and whether it was cut.
+#[must_use]
+pub fn truncate_subagent_prompt(prompt: &str) -> (String, bool) {
+    match prompt.char_indices().nth(SUBAGENT_PROMPT_LIMIT) {
+        Some((at, _)) => (prompt[..at].to_string(), true),
+        None => (prompt.to_string(), false),
+    }
+}
+
 /// Whether `data` carries [`SUBAGENT_ID_KEY`].
 #[must_use]
 pub fn is_subagent_event(data: &Value) -> bool {
@@ -781,6 +795,9 @@ impl Lifecycle {
             // agent doing anything. A `Start` here would show a session `running` on a server
             // handshake, with nothing due that could settle it.
             EventKind::McpStatus => (Trigger::Ignore, None),
+            // About an agent, not the session's work — and tagged with `subagentId` anyway, so the
+            // arm above has already returned. Kept so the rule does not rest on the tag alone.
+            EventKind::Subagent => (Trigger::Ignore, None),
         }
     }
 
