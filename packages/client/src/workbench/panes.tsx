@@ -62,6 +62,7 @@ import { registerMcpPane } from "./mcpPane.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { registerPluginEditor } from "./pluginPane.js";
 import { refreshSubagentLabels, registerSubagentPane, setSubagentLabelSource } from "./subagentPane.js";
+import { registerReviewPane } from "./reviewPane.js";
 import { refreshShellLabels, registerShellPane } from "./shellPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
@@ -634,10 +635,12 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // exist before the editor part restores a persisted plugin tab, or that tab is silently
     // dropped rather than validated against the enabled-plugin registry and reopened.
     const pluginPaneReady = registerPluginEditor();
+    // The Review tab (per-session file edits), for the subagent pane's reason once more.
+    const reviewReady = registerReviewPane();
     /*
       Settled rather than awaited, and settled *here* so that nothing below has to remember to.
 
-      All six of those calls register something before they resolve, so from this line on there
+      All seven of those calls register something before they resolve, so from this line on there
       are registry entries this attempt is responsible for even though it cannot name them yet. Every
       failure path below therefore goes through `adoptSiblings()` first - the dynamic imports
       included, and the synchronous registry writes especially, since a write that throws is
@@ -653,6 +656,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       shellReady,
       mcpReady,
       pluginPaneReady,
+      reviewReady,
     ]);
 
     /**
@@ -1229,7 +1233,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       things this attempt owns, and either the returned `dispose()` releases it or a catch does.
     */
     const [editorService, groupsService] = await (async () => {
-      const [markdown, preview, subagent, shell, mcp, plugin] = await adoptSiblings();
+      const [markdown, preview, subagent, shell, mcp, plugin, review] = await adoptSiblings();
       try {
         if (markdown.status === "rejected") throw markdown.reason;
         if (preview.status === "rejected") throw preview.reason;
@@ -1237,6 +1241,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         if (shell.status === "rejected") throw shell.reason;
         if (mcp.status === "rejected") throw mcp.reason;
         if (plugin.status === "rejected") throw plugin.reason;
+        if (review.status === "rejected") throw review.reason;
         const editors = await getService(IEditorService);
         const groups = await getService(IEditorGroupsService);
         // The editor part restores its persisted layout during `initialize`; opening

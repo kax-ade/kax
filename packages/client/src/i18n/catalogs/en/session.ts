@@ -1460,6 +1460,36 @@ export const session = {
     usingTools_one: "Using {{count}} tool",
     usingTools_other: "Using {{count}} tools",
   },
+  /**
+   * The Review tab and the diffs in the chat: a turn's, a tool call's, or the session's file edits.
+   * "Turn" is the word the owner's request uses for one prompt and everything it caused.
+   */
+  review: {
+    tabTitle: "Review",
+    scopeAria: "Which edits to review",
+    lastTurn: "Last turn",
+    turn: "Turn {{number}}",
+    wholeSession: "Whole session",
+    toolCall: "One tool call",
+    fileCount_one: "{{count}} file",
+    fileCount_other: "{{count}} files",
+    countsAria: "{{added}} lines added, {{removed}} removed",
+    empty: "No file edits here yet. Files the agent edits appear here, turn by turn.",
+    added: "new file",
+    deleted: "deleted",
+    renamedFrom: "renamed from {{path}}",
+    binary: "Binary file, not shown.",
+    noLines: "No line changes.",
+    unmodified_one: "{{count}} unmodified line",
+    unmodified_other: "{{count}} unmodified lines",
+    showMore_one: "Show {{count}} more line",
+    showMore_other: "Show {{count}} more lines",
+    rewritten: "rewritten; earlier contents not reported",
+    toolFailed: "This call failed or was refused, so none of these edits were applied.",
+    toolPending: "This call has not finished, so these edits may not have been applied yet.",
+    addedLine: "Added:",
+    removedLine: "Removed:",
+  },
   round: {
     durationSeconds: "{{count}}s",
     durationMinutes: "{{minutes}}m {{seconds}}s",
