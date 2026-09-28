@@ -36,6 +36,8 @@ describe("summaryCardMode", () => {
     expect(summaryCardMode(1600, 2)).toBe("narrow");
     // Not yet measured.
     expect(summaryCardMode(0, 0)).toBe("narrow");
+    // Nothing to summarise: never pinned, however wide.
+    expect(summaryCardMode(1600, 1, false)).toBe("narrow");
   });
 });
 

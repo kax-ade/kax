@@ -26,6 +26,7 @@ import {
   SummaryPopoverRoot,
   SummaryToggle,
   summaryReserveStyle,
+  useSummaryContent,
 } from "./summary/SummaryCard.js";
 import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
@@ -1315,7 +1316,8 @@ export function SessionPanel({
     count as a chat panel on screen.
   */
   const [panelElement, setPanelElement] = useState<HTMLDivElement | null>(null);
-  const summary = useSummaryCard(kind === "chat" ? panelElement : null);
+  const summaryContent = useSummaryContent(sessionId, events);
+  const summary = useSummaryCard(kind === "chat" ? panelElement : null, !summaryContent.empty);
   const summaryToggle = useRef<HTMLButtonElement>(null);
   const summaryId = useId();
 
@@ -1814,7 +1816,7 @@ export function SessionPanel({
         <SummaryCard
           id={summaryId}
           sessionId={sessionId}
-          events={events}
+          content={summaryContent}
           state={summary}
           toggle={summaryToggle}
           onOpenMcp={() => void openMcpPane()}

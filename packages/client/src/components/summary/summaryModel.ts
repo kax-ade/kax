@@ -42,12 +42,16 @@ export const SUMMARY_CARD_RESERVE_REM = SUMMARY_CARD_WIDTH_REM + SUMMARY_CARD_IN
 export type SummaryCardMode = "wide" | "narrow";
 
 /**
- * Which mode a panel is in. Wide needs **both** the width and a panel to itself: in multi-panel
- * mode every pane is somebody's neighbour, and a card pinned open in each of them would put the
- * same chrome on screen once per pane. `visiblePanels` counts this one.
+ * Which mode a panel is in. Wide needs the width **and** a panel to itself: in multi-panel mode
+ * every pane is somebody's neighbour, and a card pinned open in each of them would put the same
+ * chrome on screen once per pane. `visiblePanels` counts this one.
+ *
+ * And it needs something to summarise. A chat with no plan, no agents, no outputs and no servers
+ * would otherwise give up a fifth of its column to a card saying so; until it has content its card
+ * stays behind the toggle, and it pins itself (by default) the moment the agent starts work.
  */
-export function summaryCardMode(width: number, visiblePanels: number): SummaryCardMode {
-  return width >= SUMMARY_CARD_BREAKPOINT_PX && visiblePanels <= 1 ? "wide" : "narrow";
+export function summaryCardMode(width: number, visiblePanels: number, hasContent = true): SummaryCardMode {
+  return hasContent && width >= SUMMARY_CARD_BREAKPOINT_PX && visiblePanels <= 1 ? "wide" : "narrow";
 }
 
 /** The persisted default for each mode. See `SessionState.summaryCard`. */

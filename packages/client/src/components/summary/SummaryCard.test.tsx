@@ -6,7 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
 import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
-import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle } from "./SummaryCard.js";
+import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle, useSummaryContent } from "./SummaryCard.js";
 import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
 
 const controller = {} as unknown as Controller;
@@ -66,7 +66,8 @@ function Panel({
   onOpenDiff?: (id: string, path: string) => void;
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
-  const state = useSummaryCard(element);
+  const content = useSummaryContent("s", events);
+  const state = useSummaryCard(element, !content.empty);
   const toggle = useRef<HTMLButtonElement>(null);
   return (
     <SummaryPopoverRoot state={state}>
@@ -79,7 +80,7 @@ function Panel({
           <SummaryCard
             id="card"
             sessionId="s"
-            events={events}
+            content={content}
             state={state}
             toggle={toggle}
             onOpenMcp={onOpenMcp}
@@ -275,6 +276,10 @@ describe("the Summary card's sections", () => {
     cleanup();
 
     mount({ events: [evt(1, "user_message", { text: "hi" })], sessions: [summary("s")] });
+    // Nothing to summarise: not pinned even in a wide panel, so the column keeps its full width.
+    expect(card()).toBeNull();
+    expect(toggle().getAttribute("data-mode")).toBe("narrow");
+    fireEvent.click(toggle());
     expect(card()!.querySelectorAll("[data-summary-section]")).toHaveLength(0);
     expect(screen.getByTestId("summary-empty")).toBeDefined();
   });

@@ -49,7 +49,7 @@ import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
-import { agentBoard, planProgress, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
+import { agentBoard, planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
 import { describeActivity } from "../transcript/ActivityLine.js";
 import { sessionActivity } from "../transcript/activity.js";
 import { elapsedMs, formatElapsed } from "../transcript/elapsed.js";
@@ -138,7 +138,8 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
 export interface SummaryCardProps {
   readonly id: string;
   readonly sessionId: string;
-  readonly events: readonly SessionEventMsg[];
+  /** From {@link useSummaryContent}. */
+  readonly content: SummaryContent;
   readonly state: SummaryCardState;
   /** Where focus goes back to when the card closes. */
   readonly toggle: React.RefObject<HTMLButtonElement | null>;
@@ -231,16 +232,22 @@ export function SummaryCard(props: SummaryCardProps) {
 const CARD_SURFACE =
   "surface-pop overflow-y-auto overscroll-contain rounded-md bg-popover text-popover-foreground shadow-md scrollbar-monaco";
 
-function SummaryBody({
-  sessionId,
-  events,
-  onOpenMcp,
-  onOpenSubagent = openSubagent,
-  onOpenShell = openShell,
-  onOpenDiff = openFileDiff,
-  onClose,
-}: SummaryCardProps & { onClose: () => void }) {
-  const t = useT();
+/** Everything the card lists, derived once per panel and shared by the mode rule and the card. */
+export interface SummaryContent {
+  readonly board: AgentBoardData;
+  readonly subagents: readonly SummarySubagent[];
+  readonly outputs: readonly SummaryOutput[];
+  readonly servers: readonly McpServerRow[];
+  /** No section has anything in it. */
+  readonly empty: boolean;
+}
+
+/**
+ * The card's contents for one session. Called by `SessionPanel` rather than inside the card, because
+ * whether there is anything to show is also an input to the card's *mode*: an empty summary is never
+ * pinned (see `summaryCardMode`), so a new chat keeps its whole column until the agent starts work.
+ */
+export function useSummaryContent(sessionId: string, events: readonly SessionEventMsg[]): SummaryContent {
   // Same memo bargain as the board had: `insertBySeq` returns the same array when nothing changed.
   const board = useMemo(() => agentBoard(events), [events]);
   const outputs = useMemo(() => sessionOutputs(events), [events]);
@@ -255,7 +262,25 @@ function SummaryBody({
       ),
     [board, roster, transcripts],
   );
-  const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);
+  return useMemo(() => {
+    const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);
+    const empty =
+      board.plan === undefined && subagents.length === 0 && board.shells.length === 0 && outputs.length === 0 && servers.length === 0;
+    return { board, subagents, outputs, servers, empty };
+  }, [board, subagents, outputs, mcp]);
+}
+
+function SummaryBody({
+  sessionId,
+  content,
+  onOpenMcp,
+  onOpenSubagent = openSubagent,
+  onOpenShell = openShell,
+  onOpenDiff = openFileDiff,
+  onClose,
+}: SummaryCardProps & { onClose: () => void }) {
+  const t = useT();
+  const { board, subagents, outputs, servers } = content;
 
   const sections: ReactNode[] = [];
   if (board.plan !== undefined) sections.push(<PlanSection key="plan" plan={board.plan} />);
