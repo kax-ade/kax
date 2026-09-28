@@ -194,21 +194,15 @@ function alphaModifiersInSource(): AlphaUse[] {
 /**
  * `.hover\:bg-accent\/60:hover` -> the class it is for, `hover:bg-accent/60`.
  *
- * Only the selector's **subject** - its last compound - counts. `.bg-primary .chip` styles `.chip`,
- * not `.bg-primary`, and crediting the ancestor would file an arbitrary variant's declarations
- * (`[.bg-primary_&]:bg-primary-foreground/15`, #1025) under a utility they never touch.
+ * Every class in the selector is credited - a `divide-*` utility's own class sits on the *ancestor*
+ * (`.divide-border\/50 > :not([hidden]) ~ :not([hidden])`) - except one that another class in the
+ * same selector spells out in its name. That is an arbitrary variant's ancestor: the rule for
+ * `[.bg-primary_&]:ring-primary-foreground/40` (#1025) is `.bg-primary .\[\.bg-primary_\&\]...`,
+ * and filing its declarations under `bg-primary` would blame a utility they never touch.
  */
 function classesOf(selector: string): string[] {
-  let depth = 0;
-  let subject = 0;
-  for (let i = 0; i < selector.length; i++) {
-    const c = selector[i]!;
-    if (c === "\\") i++;
-    else if (c === "(") depth++;
-    else if (c === ")") depth--;
-    else if (depth === 0 && (c === " " || c === ">" || c === "+" || c === "~")) subject = i + 1;
-  }
-  return [...selector.slice(subject).matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
+  const names = [...selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
+  return names.filter((name) => !names.some((other) => other !== name && other.includes(`.${name}`)));
 }
 
 /**

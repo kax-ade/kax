@@ -938,7 +938,7 @@ export function inlineCodeTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "status", data: { phase: "session started" } },
     {
       kind: "user_message",
-      data: { userId: "gui-scenario", name: "You", text: "Can you run `pnpm test` in `packages/client` and tell me what fails?" },
+      data: { userId: "gui-scenario", name: "You", text: "Can you run `pnpm test` in `packages/client` and tell me what fails?\n\n```\npnpm test\n```" },
     },
     {
       kind: "assistant_text",

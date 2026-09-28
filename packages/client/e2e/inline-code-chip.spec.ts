@@ -65,15 +65,22 @@ async function probeChips(page: Page): Promise<Probe[]> {
       const baselineDelta = inside.getBoundingClientRect().bottom - beside.getBoundingClientRect().bottom;
       inside.remove();
       beside.remove();
-      // A line box that contains a chip must be no taller than one that does not: measure the
-      // block with the chip, then with the chip's text swapped for plain text.
-      const block = code.closest("p, li, h3, h4, h5, h6, td, blockquote")!;
+      // A line box that contains a chip must be no taller than one that does not. Held to one line
+      // (so a narrower proportional stand-in cannot change the wrapping) and with *every* chip in
+      // the block swapped for plain text, so a second chip cannot keep the taller line alive.
+      const block = code.closest<HTMLElement>("p, li, h3, h4, h5, h6, td, blockquote")!;
+      const wrap = block.style.whiteSpace;
+      block.style.whiteSpace = "nowrap";
       const withChip = block.getBoundingClientRect().height;
-      const stand = document.createElement("span");
-      stand.textContent = code.textContent;
-      code.replaceWith(stand);
+      const swapped = [...block.querySelectorAll("code")].map((chip) => {
+        const stand = document.createElement("span");
+        stand.textContent = chip.textContent;
+        chip.replaceWith(stand);
+        return [chip, stand] as const;
+      });
       const without = block.getBoundingClientRect().height;
-      stand.replaceWith(code);
+      for (const [chip, stand] of swapped) stand.replaceWith(chip);
+      block.style.whiteSpace = wrap;
       return {
         where,
         background: style.backgroundColor,
@@ -149,11 +156,24 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
 
   test(`a fenced block keeps its own un-chipped code (${mode})`, async ({ page }) => {
     await gotoScenario(page, id);
-    const fence = await page.evaluate(() => {
-      const code = document.querySelector("[data-turn='assistant'] pre > code")!;
-      const style = getComputedStyle(code);
-      return { background: style.backgroundColor, paddingLeft: style.paddingLeft };
-    });
-    expect(fence).toEqual({ background: "rgba(0, 0, 0, 0)", paddingLeft: "0px" });
+    // The agent's fence (tokenized) and the reader's (no language, so never tokenized - its
+    // `<code>` keeps the inline recipe's classes and only the `pre` overrides and the bubble rule's
+    // `:not(pre)` keep the chip off it).
+    const fences = await page.evaluate(() =>
+      ["[data-turn='assistant'] pre > code", ".bg-primary pre > code"].map((selector) => {
+        const code = document.querySelector(selector);
+        if (!code) return { selector, missing: true };
+        const style = getComputedStyle(code);
+        return { selector, background: style.backgroundColor, paddingLeft: style.paddingLeft, ring: style.boxShadow };
+      }),
+    );
+    for (const fence of fences) {
+      expect(fence, fence.selector).toEqual({
+        selector: fence.selector,
+        background: "rgba(0, 0, 0, 0)",
+        paddingLeft: "0px",
+        ring: "none",
+      });
+    }
   });
 }
