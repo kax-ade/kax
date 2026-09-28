@@ -264,6 +264,8 @@ function roundWith(images: Round["images"]): Round {
     tailMessageId: "a1",
     closingMessageId: undefined,
     toolCalls: 1,
+    toolCallIds: [],
+    promptEventIndex: undefined,
     failed: false,
     outcome: "done",
     startedAt: undefined,

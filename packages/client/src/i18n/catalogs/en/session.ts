@@ -1489,6 +1489,18 @@ export const session = {
     toolPending: "This call has not finished, so these edits may not have been applied yet.",
     addedLine: "Added:",
     removedLine: "Removed:",
+    /** The card at the end of a turn that edited files. */
+    card: {
+      aria_one: "{{count}} file edited in this turn",
+      aria_other: "{{count}} files edited in this turn",
+      title_one: "Edited {{count}} file",
+      title_other: "Edited {{count}} files",
+      review: "Review",
+      collapse: "Collapse files",
+      expand_one: "Show {{count}} file",
+      expand_other: "Show {{count}} files",
+      binary: "binary",
+    },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
   images: {

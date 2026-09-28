@@ -94,6 +94,17 @@ export interface Round {
   /** How many tool calls the round made, for the summary row. */
   readonly toolCalls: number;
   /**
+   * The ids of those calls, in order - what joins a round to the edits `diff/fileEdits.ts` reads
+   * off the session's events, for the turn card and the Review tab.
+   */
+  readonly toolCallIds: readonly string[];
+  /**
+   * The prompt's position in the conversation's events (`CadreRoundSpan.promptIndex`), or
+   * `undefined` for a round with no prompt. The turn card's join to the session's edits: unlike the
+   * tool call ids it survives the transcript window, which can cut a long round's early calls off.
+   */
+  readonly promptEventIndex: number | undefined;
+  /**
    * An errored tool call, or an `error` part, anywhere in the round.
    *
    * **A statement about a step, not about the round** — which is why {@link outcome} exists beside
@@ -519,6 +530,8 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
       ? undefined
       : agents[closingIndex]?.id,
     toolCalls,
+    toolCallIds: agents.flatMap((message) => (message.content ?? []).flatMap(toolCallIdOf)),
+    promptEventIndex: promptIndexOf(prompt),
     failed,
     outcome: span?.outcome,
     startedAt: span?.startedAt,
@@ -536,6 +549,16 @@ type PartLike = { type?: unknown; text?: unknown; toolName?: unknown; isError?: 
 function partTypeOf(part: unknown): string | undefined {
   const type = (part as PartLike | undefined)?.type;
   return typeof type === "string" ? type : undefined;
+}
+
+function promptIndexOf(prompt: RoundMessageLike | undefined): number | undefined {
+  const index = (prompt?.metadata?.custom?.["round"] as { promptIndex?: unknown } | undefined)?.promptIndex;
+  return typeof index === "number" ? index : undefined;
+}
+
+function toolCallIdOf(part: unknown): string[] {
+  const id = (part as { toolCallId?: unknown } | undefined)?.toolCallId;
+  return isToolCall(part) && typeof id === "string" ? [id] : [];
 }
 
 function isToolCall(part: unknown): boolean {

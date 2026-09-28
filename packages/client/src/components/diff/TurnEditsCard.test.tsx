@@ -1,0 +1,166 @@
+import { fireEvent, render, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "@cadre/protocol";
+import { AppProvider } from "../../react/context.js";
+import type { Controller } from "../../store/controller.js";
+import { createSessionStore } from "../../store/store.js";
+import { seedSession, seedTranscript, type SeedTranscriptEvent } from "../../scenarios/seed.js";
+import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Transcript.js";
+import { sessionEdits } from "../../diff/fileEdits.js";
+import { turnOfRound } from "./TurnEditsCard.js";
+
+const openReview = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../openReview.js", () => ({ openReview }));
+
+const SESSION = "s-1";
+
+const edit = (id: string, file: string, oldString: string, newString: string): SeedTranscriptEvent[] => [
+  { kind: "tool_call", data: { toolCallId: id, name: "Edit", input: { file_path: file, old_string: oldString, new_string: newString } } },
+  { kind: "tool_result", data: { toolCallId: id, output: "ok", isError: false } },
+];
+const idle: SeedTranscriptEvent = { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } };
+
+function mount(events: SeedTranscriptEvent[], running = false) {
+  const store = createSessionStore();
+  seedSession(store, { sessionId: SESSION, machineId: "m-1", vendor: "claude-code", cwd: "/repo", name: "s", state: "alive", lastSeq: 0 } as unknown as SessionSummary);
+  seedTranscript(store, SESSION, events);
+  const seeded = store.getState().transcripts.get(SESSION) ?? [];
+  const controller = { attach: vi.fn(), detach: vi.fn() } as unknown as Controller;
+  return render(
+    <AppProvider value={{ store, controller }}>
+      <TranscriptRuntimeProvider events={seeded} sessionId={SESSION}>
+        <TranscriptThread running={running} />
+      </TranscriptRuntimeProvider>
+    </AppProvider>,
+  );
+}
+
+const cards = () => [...document.querySelectorAll<HTMLElement>("[data-turn-edits]")];
+
+beforeEach(() => openReview.mockClear());
+
+describe("the turn card", () => {
+  const twoTurns: SeedTranscriptEvent[] = [
+    { kind: "user_message", data: { text: "first" } },
+    ...edit("e1", "/repo/src/a.ts", "a", "b"),
+    { kind: "assistant_text", data: { text: "Done one." } },
+    idle,
+    { kind: "user_message", data: { text: "second" } },
+    ...edit("e2", "/repo/src/b.ts", "x\ny", "x\nY\nZ"),
+    ...edit("e3", "/repo/src/c.ts", "q", "r"),
+    { kind: "assistant_text", data: { text: "Done two." } },
+    idle,
+  ];
+
+  it("closes each turn that edited files with its file count, totals and per-file counts", () => {
+    mount(twoTurns);
+    expect(cards().map((c) => c.getAttribute("data-turn-edits"))).toEqual(["e1", "e2"]);
+    const second = cards()[1]!;
+    expect(second.textContent).toContain("Edited 2 files");
+    expect(second.querySelector("[data-diff-counts]")!.getAttribute("data-diff-counts")).toBe("+3 -2");
+    const rows = [...second.querySelectorAll("[data-turn-edits-file]")].map((row) => [
+      row.textContent?.includes("src/b.ts") || row.textContent?.includes("src/c.ts"),
+      row.querySelector("[data-diff-counts]")!.getAttribute("data-diff-counts"),
+    ]);
+    expect(rows).toEqual([
+      [true, "+2 -1"],
+      [true, "+1 -1"],
+    ]);
+  });
+
+  it("opens the Review at its own turn, and at the file a row names", () => {
+    mount(twoTurns);
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Review" }));
+    expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e1" });
+    fireEvent.click(cards()[1]!.querySelector('[data-turn-edits-file="/repo/src/c.ts"]')!);
+    expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e2" }, "/repo/src/c.ts");
+  });
+
+  it("draws nothing for a turn that edited nothing, or while the turn is still running", () => {
+    mount([{ kind: "user_message", data: { text: "hi" } }, { kind: "assistant_text", data: { text: "Hello." } }, idle]);
+    expect(document.querySelector("[data-turn-summary]")?.children.length ?? 0).toBe(0);
+    expect(cards()).toEqual([]);
+  });
+
+  it("waits for the round to end", () => {
+    mount([{ kind: "user_message", data: { text: "go" } }, ...edit("e1", "/repo/a.ts", "a", "b")], true);
+    expect(cards()).toEqual([]);
+  });
+
+  it("folds a long file list and opens it on request", () => {
+    const many = Array.from({ length: 8 }, (_, i) => edit(`m${i}`, `/repo/f${i}.ts`, "a", "b")).flat();
+    mount([{ kind: "user_message", data: { text: "go" } }, ...many, { kind: "assistant_text", data: { text: "ok" } }, idle]);
+    const card = cards()[0]!;
+    expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(0);
+    const toggle = card.querySelector<HTMLElement>("[data-turn-edits-toggle]")!;
+    expect(toggle.textContent).toContain("Show 8 files");
+    fireEvent.click(toggle);
+    expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(8);
+    expect(toggle.textContent).toContain("Collapse files");
+  });
+
+  it("leaves a refused edit out of the count", () => {
+    mount([
+      { kind: "user_message", data: { text: "go" } },
+      ...edit("e1", "/repo/a.ts", "a", "b"),
+      { kind: "tool_call", data: { toolCallId: "e2", name: "Edit", input: { file_path: "/repo/b.ts", old_string: "a", new_string: "b" } } },
+      { kind: "tool_result", data: { toolCallId: "e2", output: "denied", isError: true } },
+      { kind: "assistant_text", data: { text: "ok" } },
+      idle,
+    ]);
+    expect(cards()[0]!.textContent).toContain("Edited 1 file");
+  });
+
+  it("puts a reused tool call id's edit on its own round, not on the first call's", () => {
+    mount([
+      { kind: "user_message", data: { text: "look" } },
+      { kind: "tool_call", data: { toolCallId: "x", name: "Read", input: { file_path: "/repo/a.ts" } } },
+      { kind: "tool_result", data: { toolCallId: "x", output: "a" } },
+      { kind: "assistant_text", data: { text: "Read it." } },
+      idle,
+      { kind: "user_message", data: { text: "change" } },
+      { kind: "tool_call", data: { toolCallId: "x", name: "Edit", input: { file_path: "/repo/a.ts", old_string: "a", new_string: "b" } } },
+      { kind: "tool_result", data: { toolCallId: "x", output: "ok", isError: false } },
+      { kind: "assistant_text", data: { text: "Changed it." } },
+      idle,
+    ]);
+    const all = cards();
+    expect(all).toHaveLength(1);
+    // The transcript renames the repeat `x#<seq>`; the card and the Review use the same name.
+    expect(all[0]!.getAttribute("data-turn-edits")).toMatch(/^x#\d+$/);
+    expect(document.body.textContent?.indexOf("Changed it.")).toBeLessThan(document.body.textContent!.indexOf("Edited 1 file"));
+  });
+
+  it("draws no card for a turn whose edits cancel out", () => {
+    mount([
+      { kind: "user_message", data: { text: "scratch" } },
+      { kind: "tool_call", data: { toolCallId: "w", name: "Write", input: { file_path: "/repo/tmp.txt", content: "x" } } },
+      { kind: "tool_result", data: { toolCallId: "w", output: "File created successfully at: /repo/tmp.txt", isError: false } },
+      { kind: "tool_call", data: { toolCallId: "d", name: "apply_patch", input: { input: "*** Begin Patch\n*** Delete File: /repo/tmp.txt\n*** End Patch" } } },
+      { kind: "tool_result", data: { toolCallId: "d", output: "ok" } },
+      { kind: "assistant_text", data: { text: "Cleaned up." } },
+      idle,
+    ]);
+    expect(cards()).toEqual([]);
+  });
+});
+
+describe("turnOfRound", () => {
+  it("finds a round's turn by its prompt even when none of its tool calls is mounted", () => {
+    let seq = 0;
+    const ev = (kind: string, data: unknown) => ({ type: "session.event", sessionId: "s", seq: seq++, ts: "2026-09-28T00:00:00.000Z", event: { kind, data } }) as never;
+    const edits = sessionEdits([
+      ev("user_message", { text: "one" }),
+      ev("tool_call", { toolCallId: "e1", name: "Edit", input: { file_path: "/a", old_string: "a", new_string: "b" } }),
+      ev("tool_result", { toolCallId: "e1", output: "ok" }),
+      ev("user_message", { text: "two" }),
+      ev("tool_call", { toolCallId: "e2", name: "Edit", input: { file_path: "/b", old_string: "a", new_string: "b" } }),
+      ev("tool_result", { toolCallId: "e2", output: "ok" }),
+    ]);
+    expect(turnOfRound(edits, { promptEventIndex: 3, toolCallIds: [] })?.key).toBe("e2");
+    // A prompt that edited nothing has no turn, even if a stray id would match another one.
+    expect(turnOfRound(edits, { promptEventIndex: 2, toolCallIds: ["e1"] })).toBeUndefined();
+    // No prompt: the calls it has on screen decide.
+    expect(turnOfRound(edits, { promptEventIndex: undefined, toolCallIds: ["zz", "e1"] })?.key).toBe("e1");
+  });
+});
