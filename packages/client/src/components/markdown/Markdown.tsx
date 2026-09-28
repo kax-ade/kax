@@ -300,15 +300,15 @@ interface MarkdownDocument {
 /**
  * The inline `code` chip (#1025), one recipe for both variants.
  *
- * - **Fill: `muted`**, the token the design system names for chips. Not `codeSurface`: that picks
- *   `background` in a chat, which is the page itself - an agent turn no longer sits in a bubble, so
- *   the chip vanished there, and inside the reader's `bg-primary` bubble it became a solid white
- *   (or black) box. In that bubble the chip is instead an inset hairline of the bubble's own ink,
+ * - **Fill: `muted`**, the token the design system names for chips, and the fence's too (see
+ *   `CODE_SURFACE`). It used to be `background` in a chat, which is the page itself - an agent
+ *   turn no longer sits in a bubble, so the chip vanished there, and inside the reader's
+ *   `bg-primary` bubble it became a solid white (or black) box. In that bubble the chip is instead an inset hairline of the bubble's own ink,
  *   in the bubble's own text colour, over the bubble's fill. A *fill* cannot work there: the ink
  *   is light in every theme and `--primary` is only just AA against it (about 4.6:1 in the
  *   default theme), so any lightening wash drops the chip's text below 4.5:1 - a 15% wash measured
  *   3.5:1. The ring is a box-shadow, so it adds nothing to the line box either.
- *   `:not(pre) >` keeps that wash off a fence's `<code>` - see `pre` below.
+ *   `:not(pre) >` keeps that ring off a fence's `<code>` - see `pre` below.
  * - **Size relative, weight inherited.** `0.9em` of whatever it sits in - body, heading, table
  *   cell - and the context's weight rather than prose's `600`, so a chip is bold in a heading and
  *   regular in a sentence, like the words around it.
@@ -317,8 +317,11 @@ interface MarkdownDocument {
  *   and `leading-none` so a monospace face with taller metrics cannot make its line box taller than
  *   its neighbours'. The strut of the surrounding text still sets the line height.
  */
+/** The fill every piece of code sits on - the inline chip and a fenced block alike (#1025). */
+const CODE_SURFACE = "bg-muted";
+
 const INLINE_CODE = [
-  "rounded bg-muted px-[0.3em] py-0 align-baseline font-mono text-[0.9em] leading-none text-foreground",
+  `rounded ${CODE_SURFACE} px-[0.3em] py-0 align-baseline font-mono text-[0.9em] leading-none text-foreground`,
   "[font-weight:inherit]",
   "[.bg-primary_:not(pre)>&]:bg-transparent [.bg-primary_:not(pre)>&]:text-inherit",
   "[.bg-primary_:not(pre)>&]:ring-1 [.bg-primary_:not(pre)>&]:ring-inset [.bg-primary_:not(pre)>&]:ring-primary-foreground/40",
@@ -656,15 +659,6 @@ function componentsFor(variant: MarkdownVariant): Components {
       );
     };
   };
-  /**
-   * A **fence** has to sit on the *other* surface from whatever is behind it (inline code has its
-   * own recipe, `INLINE_CODE`), and the two variants have
-   * opposite backgrounds: a chat bubble is filled `muted` (or `primary`), a document page is
-   * `background`. The runtime themes collapse muted/accent/card/secondary onto one surface value,
-   * so these two are the only distinct fills there are - picking the wrong one makes a fenced
-   * block invisible except for its border.
-   */
-  const codeSurface = compact ? "bg-background" : "bg-muted";
   return {
     h1: heading(1, compact ? "text-base" : "text-xl", "font-bold"),
     h2: heading(2, compact ? "text-base" : "text-lg"),
@@ -748,9 +742,16 @@ function componentsFor(variant: MarkdownVariant): Components {
      * chip and `pre` cancels it for its own child with a descendant rule, which is more specific
      * than the utilities it overrides and therefore wins regardless of class order.
      *
-     * Wrapping rather than `overflow-x-auto`: a chat bubble is at most 75ch wide and a horizontal
-     * scrollbar inside a vertically scrolling transcript is a trap. Same choice the hand-written
-     * tool-output blocks in `transcript/parts.tsx` already make.
+     * **Fill:** `CODE_SURFACE`, the same `muted` as the inline chip, in both variants. A chat
+     * fence used to take `background` on the theory that an agent turn sat in a `muted` bubble; it
+     * no longer does, so the fence was the page's own colour and had no visible edge at all.
+     *
+     * **Overflow:** a chat fence scrolls sideways *inside itself* and never wraps. Code is laid out
+     * by line, and a wrapped line of source reads as two lines of source; it scrolls the way a shell
+     * block does. `min-w-0 max-w-full` holds it to the turn's
+     * measure, so it is the block that scrolls and never the transcript. The `.md` document tab
+     * keeps wrapping: it is a page being read, not a transcript being scanned. Tool-output blocks
+     * in `transcript/parts.tsx` are separate and unchanged.
      *
      * The `<pre>` is `Fence`'s rather than an inline element because a fence may be repainted with
      * tokenized markup after its grammar loads - see `Fence`.
@@ -758,8 +759,9 @@ function componentsFor(variant: MarkdownVariant): Components {
     pre: ({ children }) => (
       <Fence
         className={cn(
-          "mt-2 whitespace-pre-wrap break-words rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
-          codeSurface,
+          "mt-2 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
+          CODE_SURFACE,
+          compact ? "min-w-0 max-w-full overflow-x-auto whitespace-pre break-normal" : "whitespace-pre-wrap break-words",
           "[&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit",
         )}
       >

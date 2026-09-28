@@ -736,6 +736,17 @@ function installChatImageFileSystem(): void {
   setWorkbenchFileSystems(() => fs);
 }
 
+/**
+ * Starts the workbench-theme watcher `AppShell` runs in the app, for a scenario that renders a
+ * transcript alone. A fenced block's `.mtk*` token colours come from the workbench's active theme
+ * (see `MarkdownDocumentBoot`), so without this a dark chat shot paints the light theme's dark-grey
+ * tokens on a dark fence - a harness artefact that reads exactly like an unreadable product.
+ */
+function WorkbenchThemed({ children }: { children: ReactNode }) {
+  useEffect(() => watchWorkbenchTheme(), []);
+  return <>{children}</>;
+}
+
 /** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */
 function markdownFixturePng(): Uint8Array {
   return Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (character) => character.charCodeAt(0));
@@ -9370,7 +9381,9 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <PlatformProvider value={scenarioPlatform()}>
-          <SessionPanel sessionId={sessionId} />
+          <WorkbenchThemed>
+            <SessionPanel sessionId={sessionId} />
+          </WorkbenchThemed>
         </PlatformProvider>,
       );
     },
@@ -9395,7 +9408,9 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <PlatformProvider value={scenarioPlatform()}>
-          <SessionPanel sessionId={sessionId} />
+          <WorkbenchThemed>
+            <SessionPanel sessionId={sessionId} />
+          </WorkbenchThemed>
         </PlatformProvider>,
       );
     },

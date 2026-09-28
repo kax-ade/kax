@@ -154,26 +154,69 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
     }
   });
 
-  test(`a fenced block keeps its own un-chipped code (${mode})`, async ({ page }) => {
+  test(`a fenced block is a filled, legible block that scrolls inside itself (${mode})`, async ({ page }) => {
     await gotoScenario(page, id);
-    // The agent's fence (tokenized) and the reader's (no language, so never tokenized - its
-    // `<code>` keeps the inline recipe's classes and only the `pre` overrides and the bubble rule's
-    // `:not(pre)` keep the chip off it).
-    const fences = await page.evaluate(() =>
-      ["[data-turn='assistant'] pre > code", ".bg-primary pre > code"].map((selector) => {
-        const code = document.querySelector(selector);
-        if (!code) return { selector, missing: true };
-        const style = getComputedStyle(code);
-        return { selector, background: style.backgroundColor, paddingLeft: style.paddingLeft, ring: style.boxShadow };
-      }),
-    );
-    for (const fence of fences) {
-      expect(fence, fence.selector).toEqual({
-        selector: fence.selector,
-        background: "rgba(0, 0, 0, 0)",
-        paddingLeft: "0px",
-        ring: "none",
+    // Syntax highlighting survives: the `ts` fence is repainted with tokenized spans.
+    await expect(page.locator("[data-turn='assistant'] pre").first().locator("code span").first()).toBeAttached();
+    // Retried because the token colours arrive with the workbench theme, which applies after mount.
+    await expect(async () => {
+      const { fences, transcript } = await page.evaluate(() => {
+        const surfaceOf = (el: Element | null): string => {
+          for (let node = el; node; node = node.parentElement) {
+            const bg = getComputedStyle(node).backgroundColor;
+            if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg;
+          }
+          return getComputedStyle(document.body).backgroundColor;
+        };
+        const pres: Array<[string, HTMLElement | null]> = [
+          ["agent, tokenized", document.querySelector<HTMLElement>("[data-turn='assistant'] pre")],
+          ["agent, one long line", [...document.querySelectorAll<HTMLElement>("[data-turn='assistant'] pre")].at(-1) ?? null],
+          ["user bubble, untokenized long line", document.querySelector<HTMLElement>(".bg-primary pre")],
+        ];
+        const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
+        return {
+          transcript: { scroll: view.scrollWidth, client: view.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth },
+          fences: pres.map(([where, pre]) => {
+            if (!pre) throw new Error(`no fence for ${where}`);
+            const style = getComputedStyle(pre);
+            const code = getComputedStyle(pre.querySelector("code")!);
+            const holder = pre.parentElement!.getBoundingClientRect();
+            return {
+              where,
+              background: style.backgroundColor,
+              color: style.color,
+              surface: surfaceOf(pre.parentElement),
+              whiteSpace: style.whiteSpace,
+              overflowX: style.overflowX,
+              scrolls: pre.scrollWidth > pre.clientWidth,
+              fits: pre.getBoundingClientRect().right <= holder.right + 1,
+              code: { background: code.backgroundColor, paddingLeft: code.paddingLeft, ring: code.boxShadow },
+              tokens: [...pre.querySelectorAll("code span")].map((span) => getComputedStyle(span).color),
+            };
+          }),
+        };
       });
-    }
+      for (const fence of fences) {
+        const label = `${mode} / ${fence.where}`;
+        // A visible block: filled, and not with the colour of whatever it sits on.
+        expect(fence.background, label).not.toBe("rgba(0, 0, 0, 0)");
+        expect(fence.background, label).not.toBe(fence.surface);
+        expect(contrast(fence.color, fence.background, fence.surface), label).toBeGreaterThanOrEqual(4.5);
+        // Highlighted tokens have to be legible on the new fill too, not only the block's own ink.
+        for (const token of new Set(fence.tokens)) {
+          expect(contrast(token, fence.background, fence.surface), `${label} token ${token}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // The inline chip's recipe - fill, padding, the bubble's ring - stays off a fence's `<code>`.
+        expect(fence.code, label).toEqual({ background: "rgba(0, 0, 0, 0)", paddingLeft: "0px", ring: "none" });
+        // Lines are never wrapped; a long one scrolls inside the block, which stays in its turn.
+        expect(fence.whiteSpace, label).toBe("pre");
+        expect(fence.overflowX, label).toBe("auto");
+        expect(fence.fits, label).toBe(true);
+        if (fence.where !== "agent, tokenized") expect(fence.scrolls, label).toBe(true);
+      }
+      // ...and never the transcript or the page.
+      expect(transcript.scroll, "transcript scrolls sideways").toBeLessThanOrEqual(transcript.client + 1);
+      expect(transcript.page, "page scrolls sideways").toBeLessThanOrEqual(0);
+    }).toPass({ timeout: 10_000 });
   });
 }
