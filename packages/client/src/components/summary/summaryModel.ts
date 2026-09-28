@@ -18,6 +18,8 @@ import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { aggregateEdits, sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { imagesOfToolCall } from "../transcript/turnImages.js";
 import { agentBoard, attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
+import { liveActivity, type LiveSubagents } from "../../store/subagents.js";
+import type { SubagentData } from "@cadre/protocol";
 
 /**
  * The panel width at and above which the card is pinned beside the text column by default.
@@ -133,7 +135,11 @@ export interface SummaryChild {
  * it is short and says what the agent was asked to do, where a child's derived title is usually the
  * first line of its whole brief. A roster child with no delegation has only its title.
  */
-export function summarySubagents(board: AgentBoard, children: readonly SummaryChild[]): SummarySubagent[] {
+export function summarySubagents(
+  board: AgentBoard,
+  children: readonly SummaryChild[],
+  live?: LiveSubagents,
+): SummarySubagent[] {
   const rows = attachSubagentSessions(
     board.subagents,
     children.map((child) => ({ sessionId: child.session.sessionId, parentToolCallId: child.session.parentToolCallId })),
@@ -142,13 +148,17 @@ export function summarySubagents(board: AgentBoard, children: readonly SummaryCh
   const claimed = new Set<string>();
   for (const row of rows) {
     if (row.sessionId !== undefined) claimed.add(row.sessionId);
+    // The adapter's live report, when there is one (#1034): the activity and token columns, and a
+    // status that knows a background agent is still running after its spawn call returned.
+    const report = live?.byCall.get(row.toolCallId);
     out.push({
       key: row.toolCallId,
       name: row.label,
-      status: row.status,
+      status: report === undefined ? row.status : boardStatus(report),
       sessionId: row.sessionId,
       startedAt: row.startedAt,
       endedAt: row.endedAt,
+      ...(report === undefined ? {} : { activity: liveActivity(report), tokens: report.totalTokens }),
     });
   }
   for (const child of children) {
@@ -166,6 +176,13 @@ export function summarySubagents(board: AgentBoard, children: readonly SummaryCh
   return out.sort(
     (a, b) => Number(b.status === "running") - Number(a.status === "running") || compareStamps(a.startedAt, b.startedAt),
   );
+}
+
+/** A live status in the board's words: a stop is a failure there, as a killed task is. */
+function boardStatus(report: SubagentData): SubagentStatus {
+  if (report.status === "running") return "running";
+  if (report.status === "completed") return "done";
+  return "failed";
 }
 
 function compareStamps(a: string | undefined, b: string | undefined): number {

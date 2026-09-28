@@ -33,6 +33,9 @@ use serde_json::{json, Value};
 
 use crate::types::NormalizedEvent;
 
+/// The tools that spawn a subagent: `Agent`, and `Task` on builds that predate the rename.
+const SPAWN_TOOLS: &[&str] = &["Agent", "Task"];
+
 /// The live subagent map for one Claude session.
 #[derive(Debug, Default)]
 pub struct SubagentTracker {
@@ -58,9 +61,13 @@ impl SubagentTracker {
             .get(parent)
             .cloned()
             .unwrap_or_else(|| parent.to_string());
+        // Only a spawn can start a nested agent, so only a spawn is worth remembering: recording
+        // every call an agent makes would grow with its whole tool traffic for the session's life.
         for block in blocks {
-            if let ContentBlock::ToolUse { id, .. } = block {
-                self.called_by.insert(id.clone(), agent.clone());
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                if SPAWN_TOOLS.contains(&name.as_str()) {
+                    self.called_by.insert(id.clone(), agent.clone());
+                }
             }
         }
         for event in events {
@@ -209,9 +216,12 @@ impl SubagentTracker {
                     let Some(agent) = self.agents.get_mut(id) else {
                         continue;
                     };
-                    if agent.background != Some(true) {
+                    // `ambient` flips are why the vendor re-sends the level at all, both ways.
+                    let ambient = entry.get("ambient").and_then(Value::as_bool).filter(|a| *a);
+                    if agent.background != Some(true) || agent.ambient != ambient {
                         agent.background = Some(true);
                         agent.can_background = Some(false);
+                        agent.ambient = ambient;
                         out.push(self.snapshot(id));
                     }
                 }
@@ -500,5 +510,12 @@ mod tests {
         ));
         assert_eq!(moved.background, Some(true));
         assert_eq!(moved.can_background, Some(false));
+        let quiet = subagent(&feed(
+            &mut t,
+            json!({"type":"system","subtype":"background_tasks_changed",
+                "tasks":[{"task_id":AGENT,"task_type":"local_agent","description":"d","ambient":true}],
+                "session_id":"s"}),
+        ));
+        assert_eq!(quiet.ambient, Some(true), "an ambient flip is news");
     }
 }

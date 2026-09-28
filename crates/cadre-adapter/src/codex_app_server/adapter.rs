@@ -216,6 +216,7 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notification_sink = sink.clone();
         let request_sink = sink.clone();
         let pending = Arc::clone(&approvals);
+        let child_approvals = Arc::clone(&approvals);
         let roster: Arc<Mutex<mcp::McpRoster>> = Arc::default();
         // The session's own handle on the roster the notification handler is about to take: an
         // asked-for refresh folds into the same one rather than into a second copy.
@@ -253,12 +254,51 @@ impl AgentAdapter for CodexAppServerAdapter {
                         for event in normalize_child_notification(method, params, thread) {
                             notification_sink.push(event);
                         }
-                        let snapshots = notified_subagents
+                        let mut tracker = notified_subagents
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .on_child(method, params, thread, own);
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut snapshots = tracker.on_child(method, params, thread, own);
+                        // A child's own spawn — a grandchild — carries the grandchild's brief
+                        // and spawning call, exactly as ours carries our children's.
+                        if matches!(method, "item/started" | "item/completed") {
+                            if let Some(item) = params.get("item") {
+                                snapshots.extend(tracker.on_parent_item(item));
+                            }
+                        }
+                        drop(tracker);
                         for event in snapshots {
                             notification_sink.push(event);
+                        }
+                        // **A child whose turn ended can no longer be answered.** Its approvals
+                        // would otherwise stay on screen as cards nobody's answer can reach, and
+                        // keep the session blocked; they are withdrawn, tagged, which retires
+                        // each question without settling the parent's own turn.
+                        if matches!(method, "turn/completed" | "thread/closed") {
+                            let withdrawn: Vec<String> = {
+                                let mut open = child_approvals
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let ids: Vec<String> = open
+                                    .iter()
+                                    .filter(|(_, a)| a.params["threadId"].as_str() == Some(thread))
+                                    .map(|(id, _)| id.clone())
+                                    .collect();
+                                for id in &ids {
+                                    open.remove(id);
+                                }
+                                ids
+                            };
+                            for request_id in withdrawn {
+                                notification_sink.push(crate::types::NormalizedEvent::new(
+                                    EventKind::PermissionWithdrawn,
+                                    json!({
+                                        "requestId": request_id,
+                                        "cause": "cancelled",
+                                        "reason": "the subagent that asked is no longer working",
+                                        SUBAGENT_ID_KEY: thread,
+                                    }),
+                                ));
+                            }
                         }
                         return;
                     }
@@ -916,6 +956,42 @@ impl CodexAppServerSession {
     }
 }
 
+impl CodexAppServerSession {
+    /// Wait for each `(child, turn)` to end — the acknowledgement of `turn/interrupt` is not the
+    /// turn ending, and a child whose tool will not unwind is still running. `Err` names the ones
+    /// that had not ended by `deadline`.
+    async fn await_turn_end(
+        &self,
+        targets: &[(String, String)],
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AdapterError> {
+        loop {
+            let still: Vec<String> = {
+                let tracker = self
+                    .subagents
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                targets
+                    .iter()
+                    .filter(|(child, turn)| tracker.active_turn(child).as_ref() == Some(turn))
+                    .map(|(child, _)| child.clone())
+                    .collect()
+            };
+            if still.is_empty() {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AdapterError::Other(format!(
+                    "{} subagent(s) may still be running: {}",
+                    still.len(),
+                    still.join(", ")
+                )));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+}
+
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
@@ -1060,8 +1136,9 @@ impl AgentSession for CodexAppServerSession {
                 "subagent {agent_id} has no turn in flight to stop"
             )));
         };
-        tokio::time::timeout(
-            SUBAGENT_STOP_BOUND,
+        let deadline = tokio::time::Instant::now() + SUBAGENT_STOP_BOUND;
+        tokio::time::timeout_at(
+            deadline,
             self.client.request(
                 "turn/interrupt",
                 json!({ "threadId": agent_id, "turnId": turn }),
@@ -1070,7 +1147,8 @@ impl AgentSession for CodexAppServerSession {
         .await
         .map_err(|_| AdapterError::Other(format!("subagent {agent_id} did not answer the stop")))?
         .map_err(AdapterError::Other)?;
-        Ok(())
+        self.await_turn_end(&[(agent_id.to_string(), turn)], deadline)
+            .await
     }
 
     /// The session-level Stop, for the children: every child with a turn in flight is interrupted,
@@ -1089,21 +1167,22 @@ impl AgentSession for CodexAppServerSession {
                 json!({ "threadId": child, "turnId": turn }),
             )
         });
-        let answers =
-            tokio::time::timeout(SUBAGENT_STOP_BOUND, futures::future::join_all(requests))
-                .await
-                .map_err(|_| {
-                    AdapterError::Other(format!(
-                        "{} subagent(s) may still be running: no answer to the stop",
-                        targets.len()
-                    ))
-                })?;
+        let deadline = tokio::time::Instant::now() + SUBAGENT_STOP_BOUND;
+        let answers = tokio::time::timeout_at(deadline, futures::future::join_all(requests))
+            .await
+            .map_err(|_| {
+                AdapterError::Other(format!(
+                    "{} subagent(s) may still be running: no answer to the stop",
+                    targets.len()
+                ))
+            })?;
         for ((child, _), answer) in targets.iter().zip(answers) {
             if let Err(why) = answer {
                 failed.push(format!("{child} ({why})"));
             }
         }
         if failed.is_empty() {
+            self.await_turn_end(&targets, deadline).await?;
             Ok(targets.len())
         } else {
             Err(AdapterError::Other(format!(
@@ -3050,11 +3129,69 @@ mod tests {
                 "turn": { "id": turn, "status": "inProgress" } } }),
             );
         }
-        // Two tagged statuses and two snapshots per child: the tracker has seen both turns.
+        // A tagged status and a snapshot per child: the tracker has seen both turns.
         for _ in 0..4 {
             events.recv().await.unwrap();
         }
-        let stopping = tokio::spawn({
+        // Codex answers the interrupt, then ends the turn — the second is what a stop waits for.
+        let codex = |nth: usize| {
+            let transport = Arc::clone(&transport);
+            tokio::spawn(async move {
+                let request = spin_for(|| {
+                    transport
+                        .sent()
+                        .into_iter()
+                        .filter(|v| v["method"] == "turn/interrupt")
+                        .nth(nth)
+                })
+                .await
+                .expect("a stop reaches Codex");
+                transport.feed(json!({ "id": request["id"], "result": {} }));
+                transport.feed(json!({ "method": "turn/completed", "params": {
+                    "threadId": request["params"]["threadId"],
+                    "turn": { "id": request["params"]["turnId"], "status": "interrupted" } } }));
+                request
+            })
+        };
+        let first = codex(0);
+        session.stop_subagent("c-1").await.expect("stopped");
+        let request = first.await.unwrap();
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "c-1", "turnId": "k1" })
+        );
+        let interrupts = transport
+            .sent()
+            .into_iter()
+            .filter(|v| v["method"] == "turn/interrupt")
+            .count();
+        assert_eq!(interrupts, 1, "only the named child");
+        assert!(
+            session.stop_subagent("c-9").await.is_err(),
+            "no turn, nothing to stop"
+        );
+
+        let second = codex(1);
+        assert_eq!(session.stop_all_subagents().await.expect("swept"), 1);
+        let request = second.await.unwrap();
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "c-2", "turnId": "k2" })
+        );
+    }
+
+    /// An acknowledged interrupt is not a stopped agent: a child whose turn does not end is
+    /// reported as possibly still running (review finding on #1034).
+    #[tokio::test(start_paused = true)]
+    async fn an_acknowledged_stop_whose_turn_never_ends_is_reported() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(
+            json!({ "method": "turn/started", "params": { "threadId": "c-1",
+            "turn": { "id": "k1", "status": "inProgress" } } }),
+        );
+        events.recv().await.unwrap();
+        events.recv().await.unwrap();
+        let ack = tokio::spawn({
             let transport = Arc::clone(&transport);
             async move {
                 let request = spin_for(|| {
@@ -3066,63 +3203,68 @@ mod tests {
                 .await
                 .expect("a stop reaches Codex");
                 transport.feed(json!({ "id": request["id"], "result": {} }));
-                request
             }
         });
-        session.stop_subagent("c-1").await.expect("stopped");
-        let request = stopping.await.unwrap();
-        assert_eq!(
-            request["params"],
-            json!({ "threadId": "c-1", "turnId": "k1" })
-        );
-        let interrupts = transport
-            .sent()
-            .into_iter()
-            .filter(|v| v["method"] == "turn/interrupt")
-            .count();
-        assert_eq!(interrupts, 1, "only the named child");
+        let err = session.stop_subagent("c-1").await.unwrap_err();
+        assert!(err.to_string().contains("may still be running"), "{err}");
+        ack.await.unwrap();
+    }
 
-        assert!(
-            session.stop_subagent("c-9").await.is_err(),
-            "no turn, nothing to stop"
-        );
-
-        // Codex confirms the stop the way it ends any turn; c-1 then has nothing left to stop.
+    /// A child whose turn ended can no longer be answered: its approval is withdrawn, tagged, and
+    /// ours stays open (review finding on #1034).
+    #[tokio::test]
+    async fn a_childs_approval_is_withdrawn_when_its_turn_ends() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        for (id, thread) in [("a1", "c-1"), ("a2", "t-1")] {
+            transport.feed(json!({
+                "jsonrpc": "2.0", "id": id, "method": "item/commandExecution/requestApproval",
+                "params": { "threadId": thread, "turnId": "k1", "itemId": "i", "command": "ls" },
+            }));
+        }
+        events.recv().await.unwrap();
+        events.recv().await.unwrap();
         transport.feed(
             json!({ "method": "turn/completed", "params": { "threadId": "c-1",
             "turn": { "id": "k1", "status": "interrupted" } } }),
         );
-        let mut cancelled = None;
-        while cancelled.is_none() {
-            let event = events.recv().await.unwrap();
-            if event.kind == EventKind::Subagent {
-                cancelled = Some(event.data);
+        let mut withdrawn = Vec::new();
+        for _ in 0..3 {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("the withdrawal arrives")
+                .unwrap();
+            if event.kind == EventKind::PermissionWithdrawn {
+                withdrawn.push(event.data);
             }
         }
-        assert_eq!(cancelled.unwrap()["status"], "cancelled");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["requestId"], "a1");
+        assert_eq!(withdrawn[0]["subagentId"], "c-1");
+    }
 
-        let answering = tokio::spawn({
-            let transport = Arc::clone(&transport);
-            async move {
-                let request = spin_for(|| {
-                    transport
-                        .sent()
-                        .into_iter()
-                        .filter(|v| v["method"] == "turn/interrupt")
-                        .nth(1)
-                })
-                .await
-                .expect("the sweep reaches Codex");
-                transport.feed(json!({ "id": request["id"], "result": {} }));
-                request
-            }
-        });
-        assert_eq!(session.stop_all_subagents().await.expect("swept"), 1);
-        let request = answering.await.unwrap();
-        assert_eq!(
-            request["params"],
-            json!({ "threadId": "c-2", "turnId": "k2" })
+    /// A child's own spawn names its grandchild's brief and call, as ours names our children's.
+    #[tokio::test]
+    async fn a_childs_spawn_joins_onto_the_grandchild() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(
+            json!({ "method": "item/completed", "params": { "threadId": "c-1",
+            "item": { "type": "collabAgentToolCall", "id": "call-g", "tool": "spawnAgent",
+                "status": "completed", "receiverThreadIds": ["g-1"], "prompt": "dig deeper",
+                "agentsStates": {} } } }),
         );
+        let mut grandchild = None;
+        while grandchild.is_none() {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("the grandchild's snapshot arrives")
+                .unwrap();
+            if event.kind == EventKind::Subagent && event.data["subagentId"] == "g-1" {
+                grandchild = Some(event.data);
+            }
+        }
+        let g = grandchild.unwrap();
+        assert_eq!(g["toolCallId"], "call-g");
+        assert_eq!(g["prompt"], "dig deeper");
     }
 
     /// A child's approval is still raised here, because a person must answer it — and it names

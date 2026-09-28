@@ -18,7 +18,7 @@
 import { useCallback, useMemo } from "react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useOptionalSessionState } from "../react/context.js";
-import { subagentsOf } from "../store/subagents.js";
+import { liveActivity, liveSubagents, subagentsOf, type LiveSubagents } from "../store/subagents.js";
 import { openSubagent } from "../components/openSubagent.js";
 import { toolHeadline } from "../components/transcript/tool-line.js";
 import {
@@ -77,7 +77,14 @@ export function joinSessionSubagents(
   sessions: Iterable<SessionSummary>,
   transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>,
 ): SessionSubagent[] {
-  return joinRuns(parentSessionId, sessionSubagents(events), sessions, transcripts);
+  return joinRuns(parentSessionId, sessionSubagents(events), sessions, transcripts, liveSubagents(events));
+}
+
+const RUN_STATUSES: ReadonlySet<string> = new Set(["running", "completed", "failed", "cancelled"]);
+
+/** A live status this build can draw; an unknown one (the enum is open) leaves the parsed status. */
+function isRunStatus(status: string): status is SubagentRun["status"] {
+  return RUN_STATUSES.has(status);
 }
 
 function joinRuns(
@@ -85,18 +92,28 @@ function joinRuns(
   runs: readonly SubagentRun[],
   sessions: Iterable<SessionSummary>,
   transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>,
+  live: LiveSubagents,
 ): SessionSubagent[] {
   if (runs.length === 0) return [];
   const children = subagentsOf(sessions, parentSessionId);
   const vendorOf = new Map(children.map((child) => [child.sessionId, child.vendor]));
   return withSubagentSessions(runs, children).map((run) => {
-    const activity = run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId));
+    // The adapter's live report first (#1034): it is current where a child transcript lags, and it
+    // is the only source of a token count. The child's own transcript fills in when there is none.
+    const report = live.byCall.get(run.toolCallId);
+    const activity =
+      (report === undefined ? undefined : liveActivity(report)) ??
+      (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
     const vendor = run.sessionId === undefined ? undefined : vendorOf.get(run.sessionId);
+    const tokens = report?.totalTokens;
     return {
       ...run,
+      ...(report !== undefined && isRunStatus(report.status) ? { status: report.status } : {}),
+      ...(report !== undefined && run.agentId === undefined ? { agentId: report.subagentId } : {}),
       name: subagentName(run),
       ...(vendor === undefined ? {} : { vendor }),
       ...(activity === undefined ? {} : { activity }),
+      ...(tokens === undefined ? {} : { tokens }),
     };
   });
 }
@@ -110,13 +127,21 @@ function joinRuns(
 */
 const runsCache = new WeakMap<readonly SessionEventMsg[], SubagentRun[]>();
 
+/** The events each cached run list was parsed from, so the join can fold the live reports too. */
+const eventsOfRuns = new WeakMap<readonly SubagentRun[], readonly SessionEventMsg[]>();
+
 function runsOf(events: readonly SessionEventMsg[]): SubagentRun[] {
   let runs = runsCache.get(events);
   if (runs === undefined) {
     runs = sessionSubagents(events);
     runsCache.set(events, runs);
+    eventsOfRuns.set(runs, events);
   }
   return runs;
+}
+
+function liveOf(runs: readonly SubagentRun[]): LiveSubagents {
+  return liveSubagents(eventsOfRuns.get(runs) ?? []);
 }
 
 type JoinInputs = {
@@ -137,7 +162,7 @@ function sharedJoin(
 ): SessionSubagent[] {
   const hit = joinCache.get(parentSessionId);
   if (hit && hit.runs === runs && hit.sessions === sessions && hit.transcripts === transcripts) return hit.value;
-  const value = joinRuns(parentSessionId, runs, sessions.values(), transcripts);
+  const value = joinRuns(parentSessionId, runs, sessions.values(), transcripts, liveOf(runs));
   joinCache.delete(parentSessionId);
   if (joinCache.size >= JOIN_CACHE_LIMIT) joinCache.delete(joinCache.keys().next().value!);
   joinCache.set(parentSessionId, { runs, sessions, transcripts, value });

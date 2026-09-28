@@ -16,7 +16,7 @@
 //! returns without waiting for the child.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cadre_protocol::generated::{EventKind, SubagentData, SubagentStatus};
 use cadre_protocol::lifecycle::truncate_subagent_prompt;
@@ -27,8 +27,26 @@ use crate::types::NormalizedEvent;
 #[derive(Debug)]
 struct Child {
     data: SubagentData,
-    started: Instant,
     active_turn: Option<String>,
+    /// Running time already finished, and when the current stretch began. A duration is the time
+    /// the child *worked*: frozen once it ends, resumed by a later turn, never the idle gap.
+    worked: Duration,
+    running_since: Option<Instant>,
+    /// The child's own stream has reported a turn. From then on it is the authority on its status,
+    /// and the parent's `agentsStates` — the parent's *last known* view — no longer overrides it.
+    reported: bool,
+}
+
+impl Child {
+    fn run(&mut self) {
+        self.running_since.get_or_insert_with(Instant::now);
+    }
+
+    fn rest(&mut self) {
+        if let Some(since) = self.running_since.take() {
+            self.worked += since.elapsed();
+        }
+    }
 }
 
 /// Every child thread this session has seen.
@@ -71,6 +89,7 @@ impl CodexSubagents {
                 entry.data.parent_subagent_id =
                     pick("parentThreadId", "parent_thread_id").filter(|parent| parent != own);
                 entry.data.status = SubagentStatus::Running;
+                entry.run();
             }
             "turn/started" => {
                 let entry = self.entry(child);
@@ -79,10 +98,16 @@ impl CodexSubagents {
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 entry.data.status = SubagentStatus::Running;
+                // A new run: the last one's failure is not this one's.
+                entry.data.error = None;
+                entry.reported = true;
+                entry.run();
             }
             "turn/completed" => {
                 let entry = self.entry(child);
                 entry.active_turn = None;
+                entry.reported = true;
+                entry.rest();
                 entry.data.status = match params.pointer("/turn/status").and_then(Value::as_str) {
                     Some("interrupted") => SubagentStatus::Cancelled,
                     Some("failed") => SubagentStatus::Failed,
@@ -130,6 +155,8 @@ impl CodexSubagents {
             "thread/closed" => {
                 let entry = self.entry(child);
                 entry.active_turn = None;
+                entry.reported = true;
+                entry.rest();
                 if entry.data.status == SubagentStatus::Running {
                     entry.data.status = SubagentStatus::Completed;
                 }
@@ -173,7 +200,13 @@ impl CodexSubagents {
                 }
                 entry.data.background = Some(true);
             }
-            if let Some(state) = item.pointer(&format!("/agentsStates/{child}")) {
+            // The parent's last-known view, used only until the child speaks for itself: a spawn
+            // result saying `running` that arrives after the child's own `turn/completed` must not
+            // bring a finished agent back.
+            let state = item
+                .pointer(&format!("/agentsStates/{child}"))
+                .filter(|_| !entry.reported);
+            if let Some(state) = state {
                 let message = state["message"].as_str().map(str::to_string);
                 match state["status"].as_str() {
                     Some("completed" | "shutdown") => {
@@ -237,8 +270,10 @@ impl CodexSubagents {
                     can_stop: None,
                     can_background: None,
                 },
-                started: Instant::now(),
                 active_turn: None,
+                worked: Duration::ZERO,
+                running_since: None,
+                reported: false,
             })
     }
 
@@ -247,8 +282,9 @@ impl CodexSubagents {
             return NormalizedEvent::new(EventKind::Subagent, Value::Null);
         };
         let mut data = entry.data.clone();
-        // Elapsed by this adapter's clock: the app-server reports no duration for a thread.
-        data.duration_ms = i64::try_from(entry.started.elapsed().as_millis()).ok();
+        // Worked time by this adapter's clock: the app-server reports no duration for a thread.
+        let worked = entry.worked + entry.running_since.map_or(Duration::ZERO, |s| s.elapsed());
+        data.duration_ms = i64::try_from(worked.as_millis()).ok();
         data.can_stop = Some(entry.active_turn.is_some());
         data.can_background = Some(false);
         NormalizedEvent::new(
@@ -283,4 +319,105 @@ fn first_line(text: &str) -> String {
         .chars()
         .take(200)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn last(events: &[NormalizedEvent]) -> SubagentData {
+        serde_json::from_value(events.last().expect("a snapshot").data.clone()).unwrap()
+    }
+
+    fn spawn(status: &str) -> Value {
+        json!({ "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
+                "receiverThreadIds": ["c-1"], "prompt": "go",
+                "agentsStates": { "c-1": { "status": status, "message": null } } })
+    }
+
+    #[test]
+    fn the_parents_stale_view_does_not_bring_a_finished_child_back() {
+        let mut t = CodexSubagents::default();
+        t.on_child(
+            "turn/started",
+            &json!({ "turn": { "id": "k1" } }),
+            "c-1",
+            "t-1",
+        );
+        t.on_child(
+            "turn/completed",
+            &json!({ "turn": { "id": "k1", "status": "completed" } }),
+            "c-1",
+            "t-1",
+        );
+        let after = last(&t.on_parent_item(&spawn("running")));
+        assert_eq!(
+            after.status,
+            SubagentStatus::Completed,
+            "the child's own word stands"
+        );
+        assert_eq!(
+            after.tool_call_id.as_deref(),
+            Some("call-1"),
+            "the join still lands"
+        );
+    }
+
+    #[test]
+    fn before_the_child_speaks_the_parents_view_is_used() {
+        let mut t = CodexSubagents::default();
+        let first = last(&t.on_parent_item(&spawn("errored")));
+        assert_eq!(first.status, SubagentStatus::Failed);
+    }
+
+    #[test]
+    fn a_new_turn_clears_the_last_ones_failure() {
+        let mut t = CodexSubagents::default();
+        t.on_child(
+            "turn/started",
+            &json!({ "turn": { "id": "k1" } }),
+            "c-1",
+            "t-1",
+        );
+        let failed = last(&t.on_child(
+            "turn/completed",
+            &json!({ "turn": { "id": "k1",
+            "status": "failed", "error": { "message": "boom" } } }),
+            "c-1",
+            "t-1",
+        ));
+        assert_eq!(failed.error.as_deref(), Some("boom"));
+        let again = last(&t.on_child(
+            "turn/started",
+            &json!({ "turn": { "id": "k2" } }),
+            "c-1",
+            "t-1",
+        ));
+        assert_eq!(again.error, None);
+        assert_eq!(again.status, SubagentStatus::Running);
+    }
+
+    #[test]
+    fn a_finished_childs_duration_stops_growing() {
+        let mut t = CodexSubagents::default();
+        t.on_child(
+            "turn/started",
+            &json!({ "turn": { "id": "k1" } }),
+            "c-1",
+            "t-1",
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        let done = last(&t.on_child(
+            "turn/completed",
+            &json!({ "turn": { "id": "k1",
+            "status": "completed" } }),
+            "c-1",
+            "t-1",
+        ));
+        std::thread::sleep(Duration::from_millis(40));
+        let later = last(&t.on_parent_item(&spawn("completed")));
+        assert_eq!(later.duration_ms, done.duration_ms, "frozen at the end");
+        assert!(done.duration_ms.unwrap() >= 20);
+    }
 }

@@ -701,6 +701,11 @@ impl Lifecycle {
                 if retired == Trigger::Ignore {
                     return (Trigger::Ignore, None);
                 }
+                // A subagent's question withdrawn because *the subagent* stopped: the question goes,
+                // and the session's own turn — which did not stop — goes on (#1034).
+                if is_subagent_event(data) {
+                    return (retired, None);
+                }
                 match parse_at::<PermissionWithdrawalCause>(data, "cause") {
                     // The agent is gone or has been replaced: the question retires *and* the work
                     // stops. Both spellings are load-bearing — a `pty` gate withdraws with
@@ -1510,6 +1515,25 @@ mod tests {
             ))
             .expect("an edge");
         assert_eq!(update.state, SessionActivityState::Idle);
+    }
+
+    /// A subagent's question withdrawn because the subagent stopped retires the question and
+    /// leaves the session's own turn running, whatever the cause says.
+    #[test]
+    fn a_withdrawn_subagent_question_does_not_settle_the_sessions_turn() {
+        let mut machine = at(&SessionActivityState::Running);
+        machine.apply(observed(
+            EventKind::PermissionRequest,
+            &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+        ));
+        let update = machine
+            .apply(observed(
+                EventKind::PermissionWithdrawn,
+                &json!({ "requestId": "r-1", "cause": "cancelled", "subagentId": "a-1" }),
+            ))
+            .expect("an edge");
+        assert_eq!(update.state, SessionActivityState::Running);
+        assert_eq!(machine.pending(), 0);
     }
 
     /// The session's own work starting while a subagent's question is open means the answer

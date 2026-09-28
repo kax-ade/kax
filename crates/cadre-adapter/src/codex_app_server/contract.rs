@@ -625,6 +625,21 @@ pub const CONTRACT: &[MethodSpec] = &[
         note: "Normalized to a bare `status` carrying the method name; no field is read.",
     },
     MethodSpec {
+        method: "thread/closed",
+        role: Role::ServerNotification,
+        // From the schema the installed binary generates (`ThreadClosedNotification`), not from a
+        // recording: no sub-agent has been run against the app-server on the recording machine.
+        provenance: Provenance::Inferred,
+        claims: &[Claim::reads(
+            At::Params,
+            "threadId",
+            Shape::Text,
+            "adapter.rs::start",
+        )],
+        note: "A sub-agent thread ending: routed to the child by `threadId`, it settles the child's \
+               `subagent` snapshot and withdraws the child's open approvals (#1034).",
+    },
+    MethodSpec {
         method: "turn/started",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
