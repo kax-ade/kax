@@ -16,8 +16,8 @@ use cadre_protocol::generated::{
     PermissionDecisionScope, PermissionWithdrawalCause, RebindTarget, RebindTier, Role,
     SessionActivityState, SessionInput, SessionInterrupt, SessionLifecycleChange,
     SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueFlush, SessionQueueRemove,
-    SessionSetPermissionMode, SessionSpawn, SessionState, SessionStatus, SessionSummary,
-    SessionTakeover, SpawnArgs, Vendor, Viewer,
+    SessionSetPermissionMode, SessionSpawn, SessionState, SessionStatus, SessionSubagentBackground,
+    SessionSubagentStop, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -2179,6 +2179,117 @@ impl SessionManager {
         let Some(agent) = agent else { return };
         self.interrupt_agent_with(&session_id, agent, ctx, StopScope::Everything)
             .await;
+    }
+
+    /// `session.subagent.stop` — stop one subagent, leaving the session and its other agents
+    /// running (#1034).
+    ///
+    /// **The same right as [`Self::interrupt`], through the same gate**: unknown, then state, then
+    /// role, and an observer is refused. Stopping one agent is a strictly smaller act than stopping
+    /// the session, so anyone who may do the larger may do this, and nobody who may not.
+    ///
+    /// Nothing is written until the vendor answers. Success is the agent's next `subagent` event
+    /// saying `cancelled`, which reaches everyone watching; a refusal — the vendor has no such
+    /// agent, or cannot stop one on its own — goes to the sender only, as `interrupt`'s do.
+    pub(crate) async fn subagent_stop(&self, command: SessionSubagentStop, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let Some(agent) = self.stoppable_agent(&session_id, &command.user_id, ctx) else {
+            return;
+        };
+        if let Err(err) = agent.stop_subagent(&command.subagent_id).await {
+            self.reply_about_agent(
+                &session_id,
+                &agent,
+                ctx,
+                &format!("could not stop subagent {}: {err}", command.subagent_id),
+            );
+        }
+    }
+
+    /// `session.subagent.background` — move a foreground subagent to the background, so the turn
+    /// that spawned it carries on (#1034). Gated as [`Self::subagent_stop`] is, for the same reason.
+    pub(crate) async fn subagent_background(
+        &self,
+        command: SessionSubagentBackground,
+        ctx: &ReplyContext,
+    ) {
+        let session_id = command.session_id.clone();
+        let Some(agent) = self.stoppable_agent(&session_id, &command.user_id, ctx) else {
+            return;
+        };
+        if let Err(err) = agent.background_subagent(&command.tool_call_id).await {
+            self.reply_about_agent(
+                &session_id,
+                &agent,
+                ctx,
+                &format!("could not move that subagent to the background: {err}"),
+            );
+        }
+    }
+
+    /// The live agent a stop-class command may act on, or `None` after replying to the sender with
+    /// why not. [`Self::interrupt`]'s gate, in its order: unknown, then state, then role.
+    fn stoppable_agent(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        ctx: &ReplyContext,
+    ) -> Option<Arc<dyn crate::adapter::AgentSession>> {
+        self.inner.with_state(|state| {
+            if !state.summaries.contains_key(session_id) {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
+                return None;
+            }
+            match state.state_of(session_id) {
+                SessionState::Occupied => {
+                    let message = state.occupied_refusal(session_id);
+                    state.reply_error(ctx, session_id, &message, None);
+                    return None;
+                }
+                SessionState::Dead => {
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        "the session is not running, so it has no subagents to stop",
+                        None,
+                    );
+                    return None;
+                }
+                SessionState::Alive => {}
+            }
+            let agent = Arc::clone(&state.sessions.get(session_id)?.agent);
+            let who = identity_of(ctx, Some(user_id));
+            if state.effective_role(session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, session_id, "observer role is read-only", None);
+                return None;
+            }
+            Some(agent)
+        })
+    }
+
+    /// A vendor's refusal, to the sender — unless the binding was replaced while it was asked, in
+    /// which case the refusal is about an agent that no longer runs this conversation.
+    fn reply_about_agent(
+        &self,
+        session_id: &str,
+        agent: &Arc<dyn crate::adapter::AgentSession>,
+        ctx: &ReplyContext,
+        message: &str,
+    ) {
+        self.inner.with_state(|state| {
+            if state
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| Arc::ptr_eq(&s.agent, agent))
+            {
+                state.reply_error(ctx, session_id, message, None);
+            }
+        });
     }
 
     /// `session.mcp.refresh` — ask the vendor for the session's MCP roster again.

@@ -41,7 +41,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";
 import { useSessionState } from "../../react/context.js";
-import { subagentsOf } from "../../store/subagents.js";
+import { liveSubagents, subagentsOf } from "../../store/subagents.js";
 import { openShell, openSubagent } from "../openSubagent.js";
 import { openReview } from "../openReview.js";
 import { DiffCounts } from "../diff/DiffCounts.js";
@@ -276,8 +276,9 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
       summarySubagents(
         board,
         roster.map((session) => ({ session, title: sessionTitle(session, transcripts) })),
+        liveSubagents(events),
       ),
-    [board, roster, transcripts],
+    [board, roster, transcripts, events],
   );
   return useMemo(() => {
     const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);

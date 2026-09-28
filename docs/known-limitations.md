@@ -38,6 +38,12 @@ Related:
 - a Gemini session cannot be restarted once it has stopped;
 - it gets less testing than the other two.
 
+## Subagents can be watched and stopped, not messaged
+
+You cannot type to a subagent. Claude offers no way for a client to message one; only the main
+agent can, so ask it to. Codex could accept a message in a subagent's own thread, and CADRE does
+not offer that yet. A Codex subagent can only be stopped while it is working on a turn.
+
 ## Not in the alpha
 
 These are either absent or switched off in this release:

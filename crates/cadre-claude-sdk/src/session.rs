@@ -2206,8 +2206,19 @@ mod child_env_tests {
 /// per-task stop exists and [`Session::stop_all_tasks`] can still end everything: a declaration
 /// with nothing behind it would leave a runaway background agent unstoppable. The vendor reads it
 /// from the first `initialize` only, so a repeated handshake cannot withdraw it.
+///
+/// **`forwardSubagentText: true`** streams a subagent's own text and thinking on stdout, tagged
+/// with the spawning tool use (`parent_tool_use_id`), rather than only its tool calls — "so
+/// consumers can render a nested transcript", in the vendor's words. The adapter tags every such
+/// frame with the agent's id, so none of it reaches the parent's transcript. An `initialize`
+/// field rather than the `--forward-subagent-text` flag because a CLI that predates a field
+/// ignores it, and one that predates a flag exits before its first line.
 pub(crate) fn initialize_request() -> Value {
-    json!({"subtype": "initialize", "perTaskStopAffordance": true})
+    json!({
+        "subtype": "initialize",
+        "perTaskStopAffordance": true,
+        "forwardSubagentText": true,
+    })
 }
 
 /// How many times [`Session::stop_all_tasks`] looks again for tasks started while it was stopping.

@@ -8,7 +8,7 @@
  * they cannot disagree about which rows are children.
  */
 
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { SubagentData, type SessionEventMsg, type SessionSummary } from "@cadre/protocol";
 
 /**
  * The `data` key an adapter tags a **subagent's** events with — its id (a Codex child thread, a
@@ -83,4 +83,43 @@ export function subagentsOf(sessions: Iterable<SessionSummary>, parentSessionId:
 export function topLevelSessions(sessions: readonly SessionSummary[]): SessionSummary[] {
   const ids = new Set(sessions.map((session) => session.sessionId));
   return sessions.filter((session) => session.parentSessionId === undefined || !ids.has(session.parentSessionId));
+}
+
+/**
+ * The session's subagents as the adapter reports them live: the newest `subagent` snapshot per
+ * agent (#1034), indexed by the agent's id and by the parent's spawning call. Each snapshot is
+ * complete, so the newest is all a reader needs; one that does not parse is skipped rather than
+ * trusted.
+ *
+ * Cached on the events array, which the store replaces only when the transcript changes, so every
+ * surface reading one parent shares one fold.
+ */
+export interface LiveSubagents {
+  readonly byId: ReadonlyMap<string, SubagentData>;
+  readonly byCall: ReadonlyMap<string, SubagentData>;
+}
+
+const liveCache = new WeakMap<readonly SessionEventMsg[], LiveSubagents>();
+
+export function liveSubagents(events: readonly SessionEventMsg[]): LiveSubagents {
+  const hit = liveCache.get(events);
+  if (hit !== undefined) return hit;
+  const byId = new Map<string, SubagentData>();
+  for (const event of events) {
+    if (event.event.kind !== "subagent") continue;
+    const parsed = SubagentData.safeParse(event.event.data);
+    if (parsed.success) byId.set(parsed.data.subagentId, parsed.data);
+  }
+  const byCall = new Map<string, SubagentData>();
+  for (const live of byId.values()) {
+    if (live.toolCallId !== undefined) byCall.set(live.toolCallId, live);
+  }
+  const value = { byId, byCall };
+  liveCache.set(events, value);
+  return value;
+}
+
+/** What a live subagent is doing now: its model-written summary, else the tool it last called. */
+export function liveActivity(live: SubagentData): string | undefined {
+  return live.summary ?? live.lastToolName;
 }

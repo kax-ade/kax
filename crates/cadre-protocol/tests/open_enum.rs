@@ -235,5 +235,8 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     //
     // 28 with `PromptEnhanceErrorCode` (#1001): a newer daemon's reason for a failed enhancement
     // must reach an older composer as a word it can show, not fail the whole result frame.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 28);
+    //
+    // 29 with `SubagentStatus` (#1034): a newer daemon's state for a subagent must degrade to a
+    // word the agent list can show, not fail the snapshot that carries its tokens and activity.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 29);
 }
