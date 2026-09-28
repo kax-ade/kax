@@ -543,6 +543,27 @@ function hostOf(url: string): string {
   }
 }
 
+/** Whether the element behind `ref` is wider than its box, kept current as either changes size. */
+function useOverflowing(enabled: boolean) {
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  const [value, setValue] = useState(false);
+  useEffect(() => {
+    if (!enabled || !node || typeof ResizeObserver === "undefined") return;
+    const measure = () => setValue(node.scrollWidth > node.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    // The content can grow without the box changing size - the tokenized repaint, for one.
+    const mutations = new MutationObserver(measure);
+    mutations.observe(node, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [enabled, node]);
+  return { ref: setNode, value: enabled && value };
+}
+
 /**
  * A fenced block, coloured by VS Code's tokenizer when one is available.
  *
@@ -560,7 +581,7 @@ function hostOf(url: string): string {
  * `dangerouslySetInnerHTML` is used, and is the reason `tokenize.ts` validates the tokenizer's
  * output against a shape before returning it. Read that file's header before changing this.
  */
-function Fence({ children, className }: { children?: ReactNode; className: string }) {
+function Fence({ children, className, scrolls = false }: { children?: ReactNode; className: string; scrolls?: boolean }) {
   const source = fenceSource(children);
   const code = source?.code ?? "";
   const language = source?.language ?? "";
@@ -571,6 +592,7 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
    * that only shows up after the first repaint.
    */
   const stamp = source?.stamp ?? {};
+  const overflowing = useOverflowing(scrolls);
   const [tokens, setTokens] = useState<{ code: string; language: string; html: string } | null>(null);
 
   useEffect(() => {
@@ -589,7 +611,12 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
   return (
     <pre
+      ref={overflowing.ref}
       className={className}
+      // A block that scrolls sideways has to be reachable without a pointer: Tab to it, then the
+      // arrow keys scroll it. Only while it actually overflows, so a short fence adds no tab stop.
+      // WKWebView (the macOS shell) does not make scrollers focusable on its own.
+      tabIndex={overflowing.value ? 0 : undefined}
       data-markdown-fence={html ? "tokenized" : "plain"}
       data-markdown-fence-language={language || undefined}
     >
@@ -758,10 +785,11 @@ function componentsFor(variant: MarkdownVariant): Components {
      */
     pre: ({ children }) => (
       <Fence
+        scrolls={compact}
         className={cn(
           "mt-2 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
           CODE_SURFACE,
-          compact ? "min-w-0 max-w-full overflow-x-auto whitespace-pre break-normal" : "whitespace-pre-wrap break-words",
+          compact ? cn("min-w-0 max-w-full overflow-x-auto whitespace-pre break-normal", FOCUS_RING) : "whitespace-pre-wrap break-words",
           "[&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit",
         )}
       >

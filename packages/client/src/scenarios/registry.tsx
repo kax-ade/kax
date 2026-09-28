@@ -743,8 +743,24 @@ function installChatImageFileSystem(): void {
  * tokens on a dark fence - a harness artefact that reads exactly like an unreadable product.
  */
 function WorkbenchThemed({ children }: { children: ReactNode }) {
-  useEffect(() => watchWorkbenchTheme(), []);
-  return <>{children}</>;
+  // Starts `false`, so the marker exists from the first commit (see `scenarios/main.tsx`).
+  const [applied, setApplied] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const stop = watchWorkbenchTheme();
+    const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+    void applyWorkbenchTheme(mode).finally(() => alive && setApplied(true));
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+  return (
+    <>
+      {applied ? null : <span data-scenario-loading="workbench theme" />}
+      {children}
+    </>
+  );
 }
 
 /** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */
