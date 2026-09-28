@@ -736,6 +736,66 @@ function installChatImageFileSystem(): void {
   setWorkbenchFileSystems(() => fs);
 }
 
+/**
+ * Starts the workbench-theme watcher `AppShell` runs in the app, for a scenario that renders a
+ * transcript alone, and holds the scenario's loading marker until the theme has applied **and**
+ * every language-tagged fence under it has tokenized.
+ *
+ * A fenced block's `.mtk*` token colours come from the workbench's active theme (see
+ * `MarkdownDocumentBoot`), so without the watcher a dark chat shot paints the light theme's
+ * dark-grey tokens on a dark fence - a harness artefact that reads exactly like an unreadable
+ * product. And tokenizing waits on a grammar load, which on a loaded machine outlasts any fixed
+ * wait a spec could pick; making it part of readiness is what `MarkdownDocumentBoot` does too.
+ */
+function WorkbenchThemed({ children }: { children: ReactNode }) {
+  const host = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLSpanElement>(null);
+  // Starts `false`, so the marker exists from the first commit (see `scenarios/main.tsx`).
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let themed = false;
+    const stop = watchWorkbenchTheme();
+    const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+    const outstanding = () => {
+      const missing: string[] = [];
+      if (!themed) missing.push("the workbench theme");
+      const plain = host.current?.querySelectorAll('pre[data-markdown-fence-language]:not([data-markdown-fence="tokenized"])');
+      if (plain?.length) missing.push(`${plain.length} fence(s) to tokenize`);
+      return missing;
+    };
+    const tick = () => {
+      if (!alive) return;
+      const missing = outstanding();
+      if (missing.length === 0) {
+        setSettled(true);
+        return;
+      }
+      marker.current?.setAttribute("data-scenario-loading", missing.join(", "));
+      requestAnimationFrame(tick);
+    };
+    // Only a theme that applied settles the scenario. A failure keeps the marker, named, so the
+    // wait fails with the reason instead of a screenshot of the default theme passing as ours.
+    applyWorkbenchTheme(mode).then(
+      () => {
+        themed = true;
+        tick();
+      },
+      (error: unknown) => marker.current?.setAttribute("data-scenario-loading", `the workbench theme failed: ${String(error)}`),
+    );
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+  return (
+    <div ref={host} className="contents">
+      {settled ? null : <span ref={marker} data-scenario-loading="the workbench theme" />}
+      {children}
+    </div>
+  );
+}
+
 /** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */
 function markdownFixturePng(): Uint8Array {
   return Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (character) => character.charCodeAt(0));
@@ -9370,7 +9430,9 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <PlatformProvider value={scenarioPlatform()}>
-          <SessionPanel sessionId={sessionId} />
+          <WorkbenchThemed>
+            <SessionPanel sessionId={sessionId} />
+          </WorkbenchThemed>
         </PlatformProvider>,
       );
     },
@@ -9395,7 +9457,9 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <PlatformProvider value={scenarioPlatform()}>
-          <SessionPanel sessionId={sessionId} />
+          <WorkbenchThemed>
+            <SessionPanel sessionId={sessionId} />
+          </WorkbenchThemed>
         </PlatformProvider>,
       );
     },
