@@ -715,6 +715,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(crate::transcripts::VendorTranscripts),
         Arc::clone(&mirror_index),
     );
+    // `session.branch` reads its source through the same lookup (#1027).
+    manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
     // and by every relay binding, so its in-flight cap and its cancel table see every enhancement

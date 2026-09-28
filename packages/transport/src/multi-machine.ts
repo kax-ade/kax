@@ -311,6 +311,11 @@ export class MultiMachineTransport implements SessionTransport {
   send(command: ClientCommandMsg): boolean {
     switch (command.type) {
       case "session.spawn":
+      // "Branch in new chat" (#1027): the branch goes to the machine the new session runs on, the
+      // export to the machine the source is on — both named, neither the session's own machine in
+      // general, which is why neither may fall to the session-scoped default below.
+      case "session.branch":
+      case "session.branchExport":
         return route(this.clients.get(command.machineId), command);
       case "client.hello":
       case "session.list":

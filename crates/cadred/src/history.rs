@@ -263,6 +263,97 @@ impl HistoryService {
     }
 }
 
+/* ------------------------------------------------------------------ *
+ * Branching (#1027)
+ * ------------------------------------------------------------------ */
+
+/// `session.branch`'s transcript read: the same lookup `session.history` makes, then the whole file
+/// through the same normalizers, cut at the branch point and rendered for the target. The gates are
+/// the manager's (`cadre_daemon::branch`); this answers only "what does the transcript say".
+#[async_trait::async_trait]
+impl cadre_daemon::branch::BranchSource for HistoryService {
+    async fn read(
+        &self,
+        request: cadre_daemon::branch::BranchReadRequest,
+    ) -> Result<cadre_daemon::branch::BranchRead, String> {
+        use cadre_adapter::branch as cut;
+        use cadre_daemon::branch::{Anchor, BranchRead, RenderedSeed, Side};
+        let Some((path, vendor)) = self.target(&request.session_id).await else {
+            return Err("this session has no transcript on this machine yet".to_string());
+        };
+        let side = |side: Side| match side {
+            Side::User => cut::Side::User,
+            Side::Assistant => cut::Side::Assistant,
+        };
+        let anchor = match request.anchor {
+            Anchor::Latest => cut::Anchor::Latest,
+            Anchor::Seq { seq, side: s } => cut::Anchor::Seq { seq, side: side(s) },
+            Anchor::Prompt {
+                text,
+                later_matches,
+                turns_after,
+                side: s,
+            } => cut::Anchor::Prompt {
+                text,
+                later_matches,
+                turns_after,
+                side: side(s),
+            },
+            Anchor::TurnsFromEnd {
+                later_turns,
+                side: s,
+            } => cut::Anchor::TurnsFromEnd {
+                later_turns,
+                side: side(s),
+            },
+        };
+        let options = cut::SeedOptions {
+            source_title: request.source_title,
+            source_vendor: Some(vendor),
+            source_model: request.source_model,
+            budget_chars: cut::seed_budget_chars(
+                request.target_vendor,
+                request.target_model.as_deref(),
+            ),
+        };
+        let outcome = tokio::task::spawn_blocking(move || {
+            let full =
+                cadre_adapter::history::read_full(&path, vendor).map_err(|err| err.to_string())?;
+            let at = cut::cut(&full.entries, &anchor)?;
+            let seed = cut::render_seed(&full.entries[..at.keep], &options);
+            let native_id = match vendor {
+                Vendor::Claude => path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned),
+                _ => full.thread_id.clone(),
+            };
+            Ok(BranchRead {
+                vendor,
+                native_id,
+                turns: at.turns,
+                at_end: at.at_end(&full.entries),
+                claude_entry: at.claude_entry,
+                codex_turn: at.codex_turn,
+                seed: RenderedSeed {
+                    text: seed.text,
+                    turns: seed.turns,
+                    omitted_turns: seed.omitted_turns,
+                    truncated: seed.truncated,
+                },
+            })
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(err) => {
+                eprintln!("[cadre] the branch read panicked: {err}");
+                Err(HistoryError::Unreadable.to_string())
+            }
+        }
+    }
+}
+
 /// A bound the client may lower but not raise, defaulting when it names none.
 fn clamp_u64(value: Option<i64>, max: u64, fallback: u64) -> u64 {
     value
@@ -637,6 +728,58 @@ mod tests {
             (0..12).map(|i| format!("message {i}")).collect::<Vec<_>>(),
             "every message, once, oldest first"
         );
+    }
+
+    /// `session.branch`'s read (#1027), end to end over a real file: the cut lands after the chosen
+    /// turn, the Claude chain entry and the transcript's stem are what a native fork names, and the
+    /// seed carries nothing after the point.
+    #[tokio::test]
+    async fn a_branch_read_cuts_the_real_transcript_at_the_chosen_turn() {
+        use cadre_daemon::branch::{Anchor, BranchReadRequest, BranchSource as _, Side};
+        let dir = tempdir("branch");
+        let manager = manager();
+        let service = service(&manager, claude_transcript(&dir, 5));
+        let read = service
+            .read(BranchReadRequest {
+                session_id: "s-mirrored".into(),
+                anchor: Anchor::Prompt {
+                    text: "message 2".into(),
+                    later_matches: 0,
+                    turns_after: Some(2),
+                    side: Side::Assistant,
+                },
+                source_title: Some("Five".into()),
+                source_model: None,
+                target_vendor: Vendor::Codex,
+                target_model: None,
+            })
+            .await
+            .expect("a read");
+        assert_eq!(read.vendor, Vendor::Claude);
+        assert_eq!(read.native_id.as_deref(), Some("session"));
+        assert_eq!(read.turns, 3);
+        assert!(!read.at_end);
+        assert_eq!(read.claude_entry.as_deref(), Some("u-2"));
+        assert!(read.seed.text.contains("message 2"));
+        assert!(!read.seed.text.contains("message 3"), "{}", read.seed.text);
+        assert!(read.seed.text.contains("\"Five\""));
+
+        let missing = service
+            .read(BranchReadRequest {
+                session_id: "s-mirrored".into(),
+                anchor: Anchor::Prompt {
+                    text: "never said".into(),
+                    later_matches: 0,
+                    turns_after: None,
+                    side: Side::Assistant,
+                },
+                source_title: None,
+                source_model: None,
+                target_vendor: Vendor::Claude,
+                target_model: None,
+            })
+            .await;
+        assert!(missing.is_err());
     }
 
     /// A session the machine has no transcript for is a reply with a reason, not a silence.

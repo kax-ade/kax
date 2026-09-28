@@ -17,6 +17,7 @@ import {
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
+import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
@@ -491,6 +492,12 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * classify is shown rather than hidden. Omitted rather than sent as `false`.
    */
   automated: z.boolean().optional(),
+  /**
+   * **This session was branched from another** ("Branch in new chat", #1027) — which one, from
+   * where, and how. Absent means it was not. Deliberately not {@link parentSessionId}, which means
+   * *subagent* and would file the branch under its source as a child.
+   */
+  branchedFrom: SessionBranchOrigin.optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -598,6 +605,14 @@ export const InjectedSpanKind = openEnum([
    * those events stay byte-identical to an unqueued send's.
    */
   "queued_attribution",
+  /**
+   * The conversation a **branched** session was started from (#1027), carried into its first turn
+   * as a delimited transcript because the target could not fork it natively — another vendor,
+   * another machine, or a cut the vendor cannot make. The third member CADRE produces: `text` is
+   * the follow-up the person typed (possibly empty), `fullText` is the carried conversation and
+   * then that.
+   */
+  "branch_context",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
@@ -2110,6 +2125,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive for the same reason, and with the same asymmetry: a client that predates it drops
   // the reply, and a daemon whose reply is dropped has already read the file.
   SessionHistoryResult,
+  // Additive (#1027): only a client that asked for an export receives one.
+  SessionBranchExportResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
   DaemonProtocolMismatch,

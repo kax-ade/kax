@@ -110,6 +110,9 @@ pub fn is_relay_connection(connection_id: &str) -> bool {
 pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
     match command {
         ClientCommand::SessionSpawn(_)
+        // It starts an agent. Refused at the door with the others below only when `handle` says
+        // so; like a spawn it answers its own refusals, carrying the `requestId`.
+        | ClientCommand::SessionBranch(_)
         | ClientCommand::SessionSetModel(_)
         | ClientCommand::SessionSetPermissionMode(_)
         | ClientCommand::SessionRebind(_)
@@ -131,7 +134,8 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::PtyInput(_)
         | ClientCommand::PtyResize(_) => true,
         // Reads, and the bookkeeping of the caller's own connection.
-        ClientCommand::SessionList(_)
+        ClientCommand::SessionBranchExport(_)
+        | ClientCommand::SessionList(_)
         | ClientCommand::CommandsList(_)
         | ClientCommand::SessionAttach(_)
         | ClientCommand::SessionDetach(_)
@@ -513,6 +517,9 @@ pub(crate) struct Inner {
     /// for the reason [`Self::pty_bridges`] is: the read walks directories and must never happen
     /// under the state lock.
     pub(crate) disk_commands: crate::disk_commands::DiskCommandCache,
+    /// Reads a branch's source transcript (#1027). Late-bound: see
+    /// [`crate::branch::BranchSource`].
+    pub(crate) branch_source: RwLock<Option<Arc<dyn crate::branch::BranchSource>>>,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -909,6 +916,7 @@ impl SessionManager {
             connection_channels: Mutex::new(HashMap::new()),
             archiver_starts: Mutex::new(HashMap::new()),
             disk_commands: crate::disk_commands::DiskCommandCache::new(deps.vendor_home.clone()),
+            branch_source: RwLock::new(None),
             deps,
         });
         Self { inner }
@@ -967,7 +975,10 @@ impl SessionManager {
           which is how a client knows which of its spawns was answered.
         */
         if is_session_write(&command)
-            && !matches!(command, ClientCommand::SessionSpawn(_))
+            && !matches!(
+                command,
+                ClientCommand::SessionSpawn(_) | ClientCommand::SessionBranch(_)
+            )
             && matches!(self.relay_machine_role(ctx), Some(None))
         {
             let session_id = command_session_id(&command).unwrap_or_default();
@@ -983,6 +994,9 @@ impl SessionManager {
         }
         match command {
             ClientCommand::SessionSpawn(cmd) => self.spawn(cmd, ctx).await,
+            // "Branch in new chat" (#1027). See `crate::branch` for both gates.
+            ClientCommand::SessionBranch(cmd) => self.branch(cmd, ctx).await,
+            ClientCommand::SessionBranchExport(cmd) => self.branch_export(cmd, ctx).await,
             // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
             // restart". An adapter that cannot change model in place therefore produces a *reported*
             // T1 rather than a silent process restart (§4.2).

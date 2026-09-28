@@ -1086,6 +1086,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         vendor: Vendor::Claude,
         worktree_id: None,
         automated: None,
+        branched_from: None,
         spawn_source: None,
         spawn_source_detail: None,
     }

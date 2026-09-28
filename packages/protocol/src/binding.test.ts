@@ -3,6 +3,7 @@ import {
   BindingChangedData, MODEL_HARVEST_OUTCOMES, MODE_REFUSAL_REASONS, MachineCapability,
   MachineModel, MachineModelHarvest, MachineProvider, McpServerConfig, ModelHarvestOutcome,
   PROVIDER_AUTH_MODES, ProviderAuthMode, ProviderProfile, ProviderProfileInput, ProviderReference,
+  BRANCH_ARG_KEYS, reservedBranchArg, reservedBranchArgRefusal,
   ModeRefusalReason, PERMISSION_MODES, PermissionMode, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
   builtinModels, permissionModeGrantsAll, permissionModeRefusal, permissionModeSupported,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
@@ -795,5 +796,17 @@ describe("provider auth", () => {
       harvest: [{ vendor: "gemini", outcome: "unsupported" }],
     });
     expect(result.type).toBe("machine.providers.result");
+  });
+});
+
+describe("the branch cut keys (#1027)", () => {
+  it("refuses each whatever its value, and names the door that exists", () => {
+    expect(BRANCH_ARG_KEYS).toEqual(["resumeSessionAt", "forkThreadId", "forkLastTurnId"]);
+    for (const key of BRANCH_ARG_KEYS) {
+      for (const value of ["x", null, false]) expect(reservedBranchArg({ [key]: value })).toBe(key);
+    }
+    expect(reservedBranchArg({ resume: "s" })).toBeUndefined();
+    expect(reservedBranchArg(Object.create({ forkThreadId: "inherited" }) as Record<string, unknown>)).toBeUndefined();
+    expect(reservedBranchArgRefusal("forkThreadId")).toContain("session.branch");
   });
 });

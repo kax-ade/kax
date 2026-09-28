@@ -1771,6 +1771,27 @@ export const RESERVED_ARG_KEYS: Record<Vendor, readonly string[]> = {
 };
 
 /**
+ * The spawn `args` keys only `session.branch` sets (#1027): where a native fork cuts. Refused on
+ * `session.spawn` whatever the value and the vendor. The twin of `BRANCH_ARG_KEYS` in
+ * `crates/cadre-protocol/src/binding.rs`, which says why.
+ */
+export const BRANCH_ARG_KEYS: readonly string[] = ["resumeSessionAt", "forkThreadId", "forkLastTurnId"];
+
+/** The first {@link BRANCH_ARG_KEYS} key `args` carries as its own, or undefined. */
+export function reservedBranchArg(args: Record<string, unknown> | undefined): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  return BRANCH_ARG_KEYS.find((key) => Object.prototype.hasOwnProperty.call(args, key));
+}
+
+/** Why the key was refused. The twin of `reserved_branch_arg_refusal`. */
+export function reservedBranchArgRefusal(key: string): string {
+  return (
+    `args.${key} is reserved by the daemon: it says where a branched conversation is cut, and `
+    + "only session.branch may set it. Branch the conversation instead."
+  );
+}
+
+/**
  * The first reserved `args` key whose value is refused, or undefined when there is none.
  *
  * Own-property lookup on a plain record: `args` arrives from the wire, so a key inherited from

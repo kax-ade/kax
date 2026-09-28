@@ -378,6 +378,18 @@ impl SeqCursor {
 /// the documented residual — a rewind whose winning sibling lies above the window yields the loser
 /// — and that is what [`HistoryWindow::has_more`] exists to declare.
 fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryEvent> {
+    resolve_claude_tagged(lines, modified_ms)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect()
+}
+
+/// [`resolve_claude`], each event paired with the `uuid` of the record it came from — the chain
+/// entry `--resume-session-at` names (#1027). `None` for a marker, and for a record with no uuid.
+fn resolve_claude_tagged(
+    lines: &[WindowLine],
+    modified_ms: i64,
+) -> Vec<(SessionHistoryEvent, Option<String>)> {
     let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
     let mut thread = ClaudeThread::default();
     for line in lines {
@@ -434,10 +446,13 @@ fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryE
                 // A marker is the reconstruction's own commentary, not a record, so it has no
                 // timestamp of its own: it takes the file's mtime, exactly as an undated record
                 // does. `SubagentStart`/`End` bracket a lane and `Rewound` explains a prune.
-                out.push(wire_event(
-                    seq.synthetic(),
-                    &NormalizedEvent::new(cadre_protocol::generated::EventKind::Status, data),
-                    modified_ms,
+                out.push((
+                    wire_event(
+                        seq.synthetic(),
+                        &NormalizedEvent::new(cadre_protocol::generated::EventKind::Status, data),
+                        modified_ms,
+                    ),
+                    None,
                 ));
             }
             ThreadItem::Record { line, record } => {
@@ -448,8 +463,13 @@ fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryE
                     None => normalize_claude_transcript_line(&line, &opts),
                     Some(record) => normalize_claude_transcript_record(record, &line, &opts),
                 };
+                let uuid = record
+                    .as_ref()
+                    .and_then(|r| r.get("uuid"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 for event in &events {
-                    out.push(wire_event(seq.at(offset), event, modified_ms));
+                    out.push((wire_event(seq.at(offset), event, modified_ms), uuid.clone()));
                 }
             }
         }
@@ -459,15 +479,158 @@ fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryE
 
 /// Codex: line by line, because a rollout's records are independent by construction.
 fn resolve_codex(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryEvent> {
+    resolve_codex_tagged(lines, modified_ms)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect()
+}
+
+/// [`resolve_codex`], each event paired with the id of the turn it belongs to — what
+/// `thread/fork.lastTurnId` names (#1027). A rollout opens every turn with an `event_msg`
+/// `task_started` and a `turn_context`, both carrying `turn_id`; everything after belongs to it.
+fn resolve_codex_tagged(
+    lines: &[WindowLine],
+    modified_ms: i64,
+) -> Vec<(SessionHistoryEvent, Option<String>)> {
     let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
     let mut seq = SeqCursor::default();
     let mut out = Vec::new();
+    let mut turn: Option<String> = None;
     for line in lines {
+        if let Some(opened) = codex_turn_opened(&line.text) {
+            turn = Some(opened);
+        }
         for event in &normalize_codex_rollout(&line.text, &opts) {
-            out.push(wire_event(seq.at(line.offset), event, modified_ms));
+            out.push((
+                wire_event(seq.at(line.offset), event, modified_ms),
+                turn.clone(),
+            ));
         }
     }
     out
+}
+
+/// The `turn_id` a rollout line opens, if it is a `task_started` or a `turn_context`.
+fn codex_turn_opened(line: &str) -> Option<String> {
+    // Cheap pre-check: most lines are neither, and parsing every one twice is not free.
+    if !line.contains("turn_id") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(line.trim()).ok()?;
+    let payload = record.get("payload")?;
+    let opens = match record.get("type").and_then(Value::as_str) {
+        Some("turn_context") => true,
+        Some("event_msg") => payload.get("type").and_then(Value::as_str) == Some("task_started"),
+        _ => false,
+    };
+    if !opens {
+        return None;
+    }
+    payload
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/* ------------------------------------------------------------------ *
+ * Whole-transcript reads (#1027)
+ * ------------------------------------------------------------------ */
+
+/// Ceiling on a whole-transcript read. Far above any conversation a branch could carry, and there
+/// so a pathological file costs a refusal instead of the daemon's memory.
+pub const FULL_READ_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// One normalized event of a whole transcript, with the vendor ids a branch cut needs.
+#[derive(Clone, Debug)]
+pub struct TranscriptEntry {
+    /// The event, with the same `seq` a `session.history` window gives it.
+    pub event: SessionHistoryEvent,
+    /// Claude: the `uuid` of the record this event came from.
+    pub record_id: Option<String>,
+    /// Codex: the id of the turn this event belongs to.
+    pub turn_id: Option<String>,
+}
+
+/// A whole transcript, resolved.
+#[derive(Clone, Debug, Default)]
+pub struct FullTranscript {
+    pub entries: Vec<TranscriptEntry>,
+    /// Codex: the thread id from `session_meta` — what `thread/fork` names. Claude: `None`.
+    pub thread_id: Option<String>,
+}
+
+/// Read and resolve the **whole** transcript, oldest first.
+///
+/// The same normalizers and the same `seq` rule as [`read_window`], so an event a client received
+/// from a history page carries the same `seq` here — which is what lets a branch point named in
+/// that space be found. A record the vendor is still appending is dropped, as there.
+///
+/// # Errors
+///
+/// [`HistoryError`] as [`read_window`], and [`HistoryError::Unreadable`] past
+/// [`FULL_READ_MAX_BYTES`].
+pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryError> {
+    if vendor == Vendor::Gemini {
+        return Err(HistoryError::UnsupportedVendor(vendor));
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
+    let size = file.metadata().map_err(|_| HistoryError::Unreadable)?.len();
+    if size > FULL_READ_MAX_BYTES {
+        return Err(HistoryError::Unreadable);
+    }
+    let modified_ms = file
+        .metadata()
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+    let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| HistoryError::Unreadable)?;
+    file.read_to_end(&mut buf)
+        .map_err(|_| HistoryError::Unreadable)?;
+    let mut lines = split_lines(&buf, 0);
+    if buf.last() != Some(&b'\n') && !lines.is_empty() {
+        lines.pop();
+    }
+    let mut thread_id = None;
+    if vendor == Vendor::Codex {
+        let meta = lines
+            .first()
+            .and_then(|line| serde_json::from_str::<Value>(line.text.trim()).ok())
+            .filter(|r| r.get("type").and_then(Value::as_str) == Some("session_meta"))
+            .ok_or(HistoryError::NotARollout)?;
+        thread_id = meta
+            .get("payload")
+            .and_then(|p| p.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        // `read_window` never resolves line 0 (its floor), so neither does this.
+        lines.remove(0);
+    }
+    let entries = match vendor {
+        Vendor::Claude => resolve_claude_tagged(&lines, modified_ms)
+            .into_iter()
+            .map(|(event, record_id)| TranscriptEntry {
+                event,
+                record_id,
+                turn_id: None,
+            })
+            .collect(),
+        Vendor::Codex => resolve_codex_tagged(&lines, modified_ms)
+            .into_iter()
+            .map(|(event, turn_id)| TranscriptEntry {
+                event,
+                record_id: None,
+                turn_id,
+            })
+            .collect(),
+        Vendor::Gemini => Vec::new(),
+    };
+    Ok(FullTranscript { entries, thread_id })
 }
 
 /// A normalized event as it goes on the wire.
@@ -1136,5 +1299,68 @@ mod tests {
                 session: String::new()
             })
         );
+    }
+
+    /* -------------------------------------------------------------- *
+     * Whole-transcript reads (#1027)
+     * -------------------------------------------------------------- */
+
+    /// A whole read numbers every event exactly as a window does — the branch point a client names
+    /// from a history page is found by that number — and tags each with the record's uuid.
+    #[test]
+    fn a_full_read_matches_the_window_seqs_and_carries_claude_uuids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lines: Vec<String> = (0..6).map(|i| claude_user(i, &format!("m{i}"))).collect();
+        let path = write(dir.path(), "s.jsonl", &lines);
+        let window = read_window(&path, Vendor::Claude, &req(1 << 20)).expect("window");
+        let full = read_full(&path, Vendor::Claude).expect("full");
+        let window_seqs: Vec<i64> = window.events.iter().map(|e| e.seq).collect();
+        let full_seqs: Vec<i64> = full.entries.iter().map(|e| e.event.seq).collect();
+        assert_eq!(window_seqs, full_seqs);
+        let ids: Vec<Option<&str>> = full
+            .entries
+            .iter()
+            .map(|e| e.record_id.as_deref())
+            .collect();
+        assert_eq!(ids.last().copied().flatten(), Some("u-5"));
+        assert!(full.thread_id.is_none());
+    }
+
+    /// Codex: every event carries the turn a `task_started` / `turn_context` opened, and the thread
+    /// id comes from `session_meta` — the two things `thread/fork` names.
+    #[test]
+    fn a_full_codex_read_tags_turns_and_names_the_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let opens = |turn: &str| {
+            serde_json::json!({
+                "timestamp": iso(T), "type": "event_msg",
+                "payload": { "type": "task_started", "turn_id": turn },
+            })
+            .to_string()
+        };
+        let path = rollout(
+            dir.path(),
+            &[
+                opens("turn-a"),
+                codex_user(1, "first"),
+                opens("turn-b"),
+                codex_user(2, "second"),
+            ],
+        );
+        let full = read_full(&path, Vendor::Codex).expect("full");
+        assert_eq!(full.thread_id.as_deref(), Some("c-1"));
+        let users: Vec<(Option<&str>, i64)> = full
+            .entries
+            .iter()
+            .filter(|e| e.event.event.kind == EventKind::UserMessage)
+            .map(|e| (e.turn_id.as_deref(), e.event.seq))
+            .collect();
+        assert_eq!(users.len(), 2, "{users:?}");
+        assert_eq!(users[0].0, Some("turn-a"));
+        assert_eq!(users[1].0, Some("turn-b"));
+        let window = read_window(&path, Vendor::Codex, &req(1 << 20)).expect("window");
+        let window_seqs: Vec<i64> = window.events.iter().map(|e| e.seq).collect();
+        let full_seqs: Vec<i64> = full.entries.iter().map(|e| e.event.seq).collect();
+        assert_eq!(window_seqs, full_seqs);
     }
 }

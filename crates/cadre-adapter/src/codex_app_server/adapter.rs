@@ -813,12 +813,24 @@ impl CodexAppServerSession {
         }
 
         let resume = opts.arg_str("resumeThreadId").map(str::to_string);
-        let method = match &resume {
-            Some(thread_id) => {
+        // "Branch in new chat" (#1027): `thread/fork` copies the source thread into a new one,
+        // through `lastTurnId` inclusive when it is named. Daemon-owned like `resumeThreadId`, and
+        // the new thread's id comes back on `result.thread.id` exactly as a start's does — so the
+        // fallback below is the resume's alone, never the source's id.
+        let fork = opts.arg_str("forkThreadId").map(str::to_string);
+        let method = match (&fork, &resume) {
+            (Some(source), _) => {
+                params.insert("threadId".into(), json!(source));
+                if let Some(turn) = opts.arg_str("forkLastTurnId") {
+                    params.insert("lastTurnId".into(), json!(turn));
+                }
+                "thread/fork"
+            }
+            (None, Some(thread_id)) => {
                 params.insert("threadId".into(), json!(thread_id));
                 "thread/resume"
             }
-            None => "thread/start",
+            (None, None) => "thread/start",
         };
         let answer = self
             .client
@@ -830,7 +842,7 @@ impl CodexAppServerSession {
             .and_then(|t| t.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or(resume);
+            .or(if fork.is_some() { None } else { resume });
         *self
             .thread_id
             .lock()
@@ -2310,6 +2322,32 @@ mod tests {
             .expect("thread/resume");
         assert_eq!(resume["params"]["threadId"], json!("t-old"));
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-old"));
+    }
+
+    #[tokio::test]
+    async fn a_branch_forks_the_source_thread_through_the_named_turn() {
+        // #1027: `thread/fork` through `lastTurnId`, and the new thread is the session's id.
+        let mut opts = SpawnOptions::new("/repo");
+        opts.args.insert("forkThreadId".into(), json!("t-src"));
+        opts.args.insert("forkLastTurnId".into(), json!("turn-2"));
+        opts.model = Some("gpt-5.2-codex".into());
+        let (transport, session, _events) = started(opts, "t-new").await;
+        let sent = transport.sent();
+        let fork = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("thread/fork")))
+            .expect("thread/fork");
+        assert_eq!(fork["params"]["threadId"], json!("t-src"));
+        assert_eq!(fork["params"]["lastTurnId"], json!("turn-2"));
+        assert_eq!(fork["params"]["model"], json!("gpt-5.2-codex"));
+        assert!(
+            !sent
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("thread/start"))
+                    || m.get("method") == Some(&json!("thread/resume"))),
+            "a fork must not also start or resume: {sent:?}"
+        );
+        assert_eq!(session.vendor_session_id().as_deref(), Some("t-new"));
     }
 
     #[tokio::test]

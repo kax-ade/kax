@@ -9,6 +9,7 @@ import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
+import { SessionBranch, SessionBranchExport } from "./branch.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
@@ -1053,6 +1054,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // every vendor on every older daemon, with no control anywhere able to fix it.
   MachineProvidersProbeCmd,
   SessionSpawn,
+  // Additive (#1027): a daemon that predates branching drops both, and the client's deadline says
+  // this machine cannot branch — the source session is untouched either way.
+  SessionBranch,
+  SessionBranchExport,
   SessionSetModel,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
   // the mode move in `binding_changed` learns the gate here is not switchable — which is the safe

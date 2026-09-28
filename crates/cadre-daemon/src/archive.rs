@@ -753,6 +753,8 @@ impl SessionManager {
                 owner_user_id: Some(requester),
                 parent_session_id: Some(event.parent_session_id.clone()),
                 attribution: crate::ops::SpawnAttribution::Fresh,
+                branched_from: None,
+                launch_args: std::collections::BTreeMap::new(),
             },
         )
         .await;
