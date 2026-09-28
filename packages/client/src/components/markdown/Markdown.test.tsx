@@ -497,12 +497,13 @@ describe("markdown class composition", () => {
     const fence = ["```", "x", "```"].join("\n");
     const { container } = mount(fence);
     const pre = container.querySelector("pre")!;
-    for (const rule of ["p-2", "[&>code]:p-0", "[&>code]:bg-transparent", "[&>code]:border-0", "bg-background"]) {
+    for (const rule of ["p-2", "[&>code]:p-0", "[&>code]:bg-transparent", "[&>code]:border-0", "bg-muted", "overflow-x-auto", "whitespace-pre"]) {
       expect(pre.className, `pre lost ${rule}`).toContain(rule);
     }
-    // The document variant sits on `background`, so its code has to be on the other surface.
+    // Both variants share the code surface; only the chat one scrolls instead of wrapping.
     const doc = mount(fence, { variant: "document" });
     expect(doc.container.querySelector("pre")!.className).toContain("bg-muted");
+    expect(doc.container.querySelector("pre")!.className).toContain("whitespace-pre-wrap");
   });
 });
 
