@@ -139,6 +139,19 @@ export function useSummaryCard(panel: HTMLElement | null, hasContent = true): Su
     rather than carrying a popover's state onto a pinned card.
   */
   const [local, setLocal] = useState<{ mode: SummaryCardMode; open: boolean } | undefined>(undefined);
+  const focusRequest = useRef(false);
+  /*
+    Entering a mode starts from that mode's default, every time: a choice made the last time this
+    pane was in it is superseded by whatever the reader has chosen since, here or in another pane.
+    Reset during render (React's derived-state pattern) so no frame shows the stale choice. A focus
+    request left over from the other mode goes too - it was for a card that is not the one opening.
+  */
+  const [modeSeen, setModeSeen] = useState(mode);
+  if (modeSeen !== mode) {
+    setModeSeen(mode);
+    setLocal(undefined);
+    focusRequest.current = false;
+  }
   /*
     The default a pane takes when it enters a mode, snapshotted then: a choice made in *another*
     pane rewrites the stored default, and a pane that followed it live would open or close under a
@@ -147,10 +160,10 @@ export function useSummaryCard(panel: HTMLElement | null, hasContent = true): Su
   const entered = useMemo(() => store.getState().summaryCard[mode], [mode, store]);
   const open = local !== undefined && local.mode === mode ? local.open : entered;
 
-  const focusRequest = useRef(false);
   const setOpen = useCallback(
     (next: boolean) => {
-      focusRequest.current = next;
+      // Only a popover takes focus when opened; a pinned card opens in place and leaves it be.
+      focusRequest.current = next && mode === "narrow";
       setLocal({ mode, open: next });
       store.getState().setSummaryCardDefault(mode, next);
     },

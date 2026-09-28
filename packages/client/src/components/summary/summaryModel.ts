@@ -15,9 +15,9 @@
  */
 
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
-import { sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
+import { aggregateEdits, sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { imagesOfToolCall } from "../transcript/turnImages.js";
-import { attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
+import { agentBoard, attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
 
 /**
  * The panel width at and above which the card is pinned beside the text column by default.
@@ -78,6 +78,19 @@ export function loadSummaryCardPrefs(raw: unknown): SummaryCardPrefs {
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * The agent board over the **whole session** rather than the current turn.
+ *
+ * `agentBoard` forgets finished delegations and shells at every prompt, which is right for a strip
+ * about the turn in front of the reader and wrong for a summary of the conversation: a child that
+ * failed two prompts ago would come back from the roster as merely "done". The board's only turn
+ * boundary is the `user_message`, so reading it without them keeps every row with its real status
+ * and times; the plan is the newest either way.
+ */
+export function sessionBoard(events: readonly SessionEventMsg[]): AgentBoard {
+  return agentBoard(events.filter((event) => event.event.kind !== "user_message"));
+}
+
+/**
  * One row of the Subagents section.
  *
  * The interface the card renders against, deliberately wider than what the transcript supplies
@@ -108,12 +121,13 @@ export interface SummaryChild {
 }
 
 /**
- * The session's subagents, oldest first: the board's delegations (which know their status and
- * times), then any child in the roster no delegation accounts for.
+ * The session's subagents, running ones first: the board's delegations (which know their status and
+ * times), then any child in the roster no delegation accounts for. Pass a **session-wide** board
+ * (`sessionBoard`) so a delegation that failed three turns ago still says it failed.
  *
  * A roster child with no row is **done**, by `joinSubagents`' reasoning: nothing reports a
- * subagent's liveness except the parent's spawn call, and one no row of the current turn names was
- * spawned in an earlier turn and is history.
+ * subagent's liveness except the parent's spawn call, and a child no delegation in the loaded
+ * transcript names was spawned before it (paged-out history) and has long since finished.
  *
  * The name is the delegation's own one-line description ("Write the migration") where there is one:
  * it is short and says what the agent was asked to do, where a child's derived title is usually the
@@ -147,7 +161,11 @@ export function summarySubagents(board: AgentBoard, children: readonly SummaryCh
       startedAt: child.session.startedAt,
     });
   }
-  return out.sort((a, b) => compareStamps(a.startedAt, b.startedAt));
+  // Running work first, then history, each oldest first: a long list folds behind `↓ N more`, and
+  // what is happening now must never be the part that folds away.
+  return out.sort(
+    (a, b) => Number(b.status === "running") - Number(a.status === "running") || compareStamps(a.startedAt, b.startedAt),
+  );
 }
 
 function compareStamps(a: string | undefined, b: string | undefined): number {
@@ -192,28 +210,36 @@ const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif|ico)$/iu;
  * newest first, ahead of the edited files: a picture is usually the thing that was asked for.
  */
 export function sessionOutputs(events: readonly SessionEventMsg[]): SummaryOutput[] {
-  const { turns } = sessionEdits(events);
+  /*
+    The whole session aggregated at once, the way the Review tab's session scope does it, so a file
+    deleted or renamed in a later turn is listed as what it ended as (or not at all), and its counts
+    are the session's rather than one turn's. Newest first by each file's last edit.
+  */
+  const edits = sessionEdits(events).turns.flatMap((turn) => turn.edits);
+  const position = new Map(edits.map((edit, index) => [edit, index]));
+  const files = aggregateEdits(edits).sort(
+    (a, b) => (position.get(b.edits.at(-1)!) ?? 0) - (position.get(a.edits.at(-1)!) ?? 0),
+  );
+  const deleted = new Set(files.filter((file) => file.change === "deleted").map((file) => file.path));
   const out: SummaryOutput[] = [];
   const seen = new Set<string>();
   for (const path of generatedImagePaths(events).reverse()) {
-    if (seen.has(path)) continue;
+    if (seen.has(path) || deleted.has(path)) continue;
     seen.add(path);
     out.push({ path, name: basename(path), image: true, change: "added", added: 0, removed: 0, rewritten: true });
   }
-  for (const turn of [...turns].reverse()) {
-    for (const file of [...turn.files].reverse()) {
-      if (file.change === "deleted" || seen.has(file.path)) continue;
-      seen.add(file.path);
-      out.push({
-        path: file.path,
-        name: basename(file.path),
-        image: IMAGE_EXT.test(file.path),
-        change: file.change,
-        added: file.added,
-        removed: file.removed,
-        rewritten: file.rewritten,
-      });
-    }
+  for (const file of files) {
+    if (file.change === "deleted" || seen.has(file.path)) continue;
+    seen.add(file.path);
+    out.push({
+      path: file.path,
+      name: basename(file.path),
+      image: IMAGE_EXT.test(file.path),
+      change: file.change,
+      added: file.added,
+      removed: file.removed,
+      rewritten: file.rewritten,
+    });
   }
   return out;
 }

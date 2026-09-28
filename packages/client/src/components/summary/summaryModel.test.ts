@@ -6,6 +6,7 @@ import {
   loadSummaryCardPrefs,
   sessionOutputs,
   summaryCardMode,
+  sessionBoard,
   summarySubagents,
 } from "./summaryModel.js";
 
@@ -104,6 +105,22 @@ describe("sessionOutputs", () => {
     ]);
   });
 
+  it("leaves out a file a later turn deleted, and counts a file across the whole session", () => {
+    const outputs = sessionOutputs([
+      evt(1, "user_message", { text: "one" }),
+      call(2, "a", "Write", { file_path: "/repo/tmp.ts", content: "x\n" }),
+      result(3, "a"),
+      call(4, "b", "Edit", { file_path: "/repo/kept.ts", old_string: "a", new_string: "b" }),
+      result(5, "b"),
+      evt(6, "user_message", { text: "two" }),
+      call(7, "p", "apply_patch", { input: "*** Begin Patch\n*** Delete File: /repo/tmp.ts\n*** End Patch" }),
+      result(8, "p"),
+      call(9, "c", "Edit", { file_path: "/repo/kept.ts", old_string: "c", new_string: "d" }),
+      result(10, "c"),
+    ]);
+    expect(outputs.map((output) => [output.path, output.added, output.removed])).toEqual([["/repo/kept.ts", 2, 2]]);
+  });
+
   it("reads a Codex patch's added and updated files, and leaves out a deleted one", () => {
     const patch = [
       "*** Begin Patch",
@@ -129,6 +146,31 @@ describe("sessionOutputs", () => {
 });
 
 describe("summarySubagents", () => {
+  it("keeps a failure across the next prompt when read off the session-wide board", () => {
+    const later = [
+      evt(1, "user_message", { text: "go" }),
+      call(2, "toolu_f", "Agent", { description: "Try the thing" }),
+      result(3, "toolu_f", { isError: true, agentId: "fff" }),
+      evt(4, "user_message", { text: "and now?" }),
+    ];
+    const rows = summarySubagents(sessionBoard(later), [{ session: child("agent-fff"), title: "the brief" }]);
+    expect(rows.map((row) => [row.name, row.status, row.sessionId])).toEqual([["Try the thing", "failed", "agent-fff"]]);
+    expect(rows[0]!.endedAt).toBe("2026-09-28T10:00:03Z");
+  });
+
+  it("lists running work first, so it never folds away behind the overflow", () => {
+    const events = [
+      ...Array.from({ length: 5 }, (_, index) => [
+        call(index * 2 + 1, `d${index}`, "Agent", { description: `done ${index}` }),
+        result(index * 2 + 2, `d${index}`),
+      ]).flat(),
+      call(20, "r", "Agent", { description: "still going" }),
+    ];
+    const rows = summarySubagents(sessionBoard(events), []);
+    expect(rows[0]!.name).toBe("still going");
+    expect(rows.slice(1).map((row) => row.name)).toEqual(["done 0", "done 1", "done 2", "done 3", "done 4"]);
+  });
+
   const events = [
     evt(1, "user_message", { text: "fan out" }),
     call(2, "toolu_a", "Agent", { description: "Refactor the tests" }),
@@ -153,12 +195,12 @@ describe("summarySubagents", () => {
       { session: child("agent-bbb"), title: "Write the migration" },
       { session: child("agent-old", { startedAt: "2026-09-28T08:00:00Z" }), title: "An older child" },
     ]);
-    // The running delegation carries over the turn boundary; the finished one leaves the board and
-    // comes back from the roster, and the oldest child sorts first.
+    // The running delegation carries over the turn boundary; the finished one leaves the turn's board
+    // and comes back from the roster. Running first, then the rest oldest first.
     expect(rows.map((row) => [row.name, row.status])).toEqual([
+      ["Refactor the tests", "running"],
       ["An older child", "done"],
       ["Write the migration", "done"],
-      ["Refactor the tests", "running"],
     ]);
   });
 });

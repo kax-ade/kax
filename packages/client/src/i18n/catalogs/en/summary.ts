@@ -28,8 +28,6 @@ export const summary = {
     title: "Plan",
     /** `3/7` beside the title: completed over total. */
     progress: "{{done}}/{{total}}",
-    /** The agent sent an empty plan, which means the plan is now empty. */
-    cleared: "The plan was cleared.",
     /** Said to a screen reader after the task the agent is working on now. */
     current: "(current)",
   },

@@ -13,7 +13,6 @@ export const summary = {
   plan: {
     title: "计划",
     progress: "{{done}}/{{total}}",
-    cleared: "计划已清空。",
     current: "（当前）",
   },
   subagents: {

@@ -22,7 +22,7 @@
  * did, running and finished, with each row still opening the child or the command beside the chat.
  */
 
-import { forwardRef, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Circle,
@@ -52,7 +52,7 @@ import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
-import { agentBoard, planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
+import { planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
 import { describeActivity } from "../transcript/ActivityLine.js";
 import { sessionActivity } from "../transcript/activity.js";
 import { elapsedMs, formatElapsed } from "../transcript/elapsed.js";
@@ -62,6 +62,7 @@ import { resolveFilePath } from "../transcript/pathScope.js";
 import { shellStatusLabel } from "../transcript/shellStatus.js";
 import {
   SUMMARY_CARD_RESERVE_REM,
+  sessionBoard,
   sessionOutputs,
   summarySubagents,
   type SummaryOutput,
@@ -168,6 +169,7 @@ function openFileDiff(sessionId: string, path: string): Promise<void> {
 export function SummaryCard(props: SummaryCardProps) {
   const t = useT();
   const { state, toggle, id } = props;
+  const dismissedOutside = useRef(false);
 
   if (state.mode === "wide") {
     if (!state.open) return null;
@@ -213,13 +215,19 @@ export function SummaryCard(props: SummaryCardProps) {
         if (state.takeFocusRequest()) (event.currentTarget as HTMLElement | null)?.focus();
       }}
       onCloseAutoFocus={(event) => {
-        // The anchor is not a Radix trigger, so the primitive has nowhere to return focus: say where.
+        /*
+          The anchor is not a Radix trigger, so the primitive has nowhere to return focus: say where.
+          Back to the toggle after Esc, the ✕ or the toggle itself - but not after a press or a Tab
+          outside, which already put focus where the reader was going (the composer, most often).
+        */
         event.preventDefault();
-        toggle.current?.focus();
+        if (dismissedOutside.current) dismissedOutside.current = false;
+        else toggle.current?.focus();
       }}
       onInteractOutside={(event) => {
         // A press on the toggle is the toggle's to handle; dismissing here first would reopen it.
         if (toggle.current?.contains(event.target as Node)) event.preventDefault();
+        else dismissedOutside.current = true;
       }}
       tabIndex={-1}
       className={cn(CARD_SURFACE, "w-72 p-0 max-h-[min(var(--radix-popover-content-available-height),40rem)]")}
@@ -236,6 +244,10 @@ export function SummaryCard(props: SummaryCardProps) {
  */
 const CARD_SURFACE =
   "surface-pop overflow-y-auto overscroll-contain rounded-md bg-popover text-popover-foreground shadow-md scrollbar-monaco";
+
+function hasPlan(board: AgentBoardData): boolean {
+  return board.plan !== undefined && board.plan.length > 0;
+}
 
 /** Everything the card lists, derived once per panel and shared by the mode rule and the card. */
 export interface SummaryContent {
@@ -254,7 +266,7 @@ export interface SummaryContent {
  */
 export function useSummaryContent(sessionId: string, events: readonly SessionEventMsg[]): SummaryContent {
   // Same memo bargain as the board had: `insertBySeq` returns the same array when nothing changed.
-  const board = useMemo(() => agentBoard(events), [events]);
+  const board = useMemo(() => sessionBoard(events), [events]);
   const outputs = useMemo(() => sessionOutputs(events), [events]);
   const mcp = useMemo(() => mcpStatusOf(events), [events]);
   const roster = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
@@ -269,8 +281,9 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
   );
   return useMemo(() => {
     const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);
+    // A cleared plan (`entries: []`) is not something to show: the scrollback already says so.
     const empty =
-      board.plan === undefined && subagents.length === 0 && board.shells.length === 0 && outputs.length === 0 && servers.length === 0;
+      !hasPlan(board) && subagents.length === 0 && board.shells.length === 0 && outputs.length === 0 && servers.length === 0;
     return { board, subagents, outputs, servers, empty };
   }, [board, subagents, outputs, mcp]);
 }
@@ -289,7 +302,7 @@ function SummaryBody({
   const { board, subagents, outputs, servers } = content;
 
   const sections: ReactNode[] = [];
-  if (board.plan !== undefined) sections.push(<PlanSection key="plan" plan={board.plan} />);
+  if (hasPlan(board)) sections.push(<PlanSection key="plan" plan={board.plan!} />);
   if (subagents.length > 0) {
     sections.push(<SubagentsSection key="subagents" rows={subagents} onOpen={onOpenSubagent} />);
   }
@@ -433,43 +446,39 @@ function PlanSection({ plan }: { plan: readonly BoardPlanEntry[] }) {
     <Section
       id="plan"
       title={t("summary.plan.title")}
-      aside={total > 0 ? <span className="tabular-nums text-2xs">{t("summary.plan.progress", { done, total })}</span> : undefined}
+      aside={<span className="tabular-nums text-2xs">{t("summary.plan.progress", { done, total })}</span>}
     >
-      {total === 0 ? (
-        <p className="px-1 py-1 text-xs text-muted-foreground">{t("summary.plan.cleared")}</p>
-      ) : (
-        <ol role="list" data-testid="summary-plan">
-          {plan.map((entry, index) => {
-            const isCurrent = index === current;
-            const Mark = entry.status === "completed" ? CircleCheck : isCurrent || entry.status === "in_progress" ? CircleDot : Circle;
-            return (
-              // Index-keyed: a plan is a replacement with no entry identity (protocol `PlanData`).
-              <li
-                key={index}
-                data-testid="summary-plan-item"
-                data-status={entry.status}
-                {...(isCurrent ? { "aria-current": "step" as const } : {})}
+      <ol role="list" data-testid="summary-plan">
+        {plan.map((entry, index) => {
+          const isCurrent = index === current;
+          const Mark = entry.status === "completed" ? CircleCheck : isCurrent || entry.status === "in_progress" ? CircleDot : Circle;
+          return (
+            // Index-keyed: a plan is a replacement with no entry identity (protocol `PlanData`).
+            <li
+              key={index}
+              data-testid="summary-plan-item"
+              data-status={entry.status}
+              {...(isCurrent ? { "aria-current": "step" as const } : {})}
+              className={cn(
+                "flex items-start gap-2 rounded-sm px-1 py-0.5",
+                isCurrent && "bg-accent font-medium text-foreground",
+                entry.status === "completed" && "text-muted-foreground line-through",
+              )}
+            >
+              <Mark
+                aria-hidden
                 className={cn(
-                  "flex items-start gap-2 rounded-sm px-1 py-0.5",
-                  isCurrent && "bg-accent font-medium text-foreground",
-                  entry.status === "completed" && "text-muted-foreground line-through",
+                  "mt-0.5 size-3.5 shrink-0",
+                  isCurrent ? "text-primary" : "text-muted-foreground",
                 )}
-              >
-                <Mark
-                  aria-hidden
-                  className={cn(
-                    "mt-0.5 size-3.5 shrink-0",
-                    isCurrent ? "text-primary" : "text-muted-foreground",
-                  )}
-                />
-                <span className="sr-only">{planStatusWord(entry.status, t)}</span>
-                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{entry.content}</span>
-                {isCurrent ? <span className="sr-only">{t("summary.plan.current")}</span> : null}
-              </li>
-            );
-          })}
-        </ol>
-      )}
+              />
+              <span className="sr-only">{planStatusWord(entry.status, t)}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{entry.content}</span>
+              {isCurrent ? <span className="sr-only">{t("summary.plan.current")}</span> : null}
+            </li>
+          );
+        })}
+      </ol>
     </Section>
   );
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
@@ -80,6 +80,7 @@ function Panel({
         </header>
         <div data-testid="transcript-area" style={summaryReserveStyle(state)}>
           <p data-testid="outside">the conversation</p>
+          <input data-testid="outside-field" aria-label="composer" />
           <SummaryCard
             id="card"
             sessionId="s"
@@ -193,13 +194,17 @@ describe("the Summary card's modes", () => {
     expect(document.activeElement).toBe(toggle());
   });
 
-  it("closes the popover on a press outside it", async () => {
+  it("closes the popover on a press outside it, leaving focus where the reader went", async () => {
     width = 900;
     mount();
     fireEvent.click(toggle());
     await tick();
-    fireEvent.pointerDown(screen.getByTestId("outside"));
+    const outside = screen.getByTestId("outside-field");
+    fireEvent.pointerDown(outside);
+    outside.focus();
+    await tick();
     expect(card()).toBeNull();
+    expect(document.activeElement).toBe(outside);
   });
 
   it("hides the card by default in every pane of a multi-panel layout, however wide", () => {
@@ -214,6 +219,34 @@ describe("the Summary card's modes", () => {
 });
 
 describe("what the Summary card remembers", () => {
+  /**
+   * Driven through `hasContent`, the one mode input a jsdom test can move (it lays nothing out, so
+   * the width is whatever the first measurement said): an empty summary is narrow, a full one wide.
+   */
+  it("starts a mode over from its default each time the pane enters it, with no stale focus request", () => {
+    const store = createSessionStore();
+    const element = document.createElement("div");
+    const { result, rerender } = renderHook(({ content }) => useSummaryCard(element, content), {
+      initialProps: { content: true },
+      wrapper: ({ children }) => <AppProvider value={{ store, controller }}>{children}</AppProvider>,
+    });
+    expect([result.current.mode, result.current.open]).toEqual(["wide", true]);
+
+    act(() => result.current.setOpen(false));
+    expect(result.current.open).toBe(false);
+    act(() => result.current.setOpen(true));
+
+    rerender({ content: false });
+    expect(result.current.mode).toBe("narrow");
+    // A pinned card opening asked for no focus; nothing carries over into the popover.
+    expect(result.current.takeFocusRequest()).toBe(false);
+
+    // While this pane is narrow, the wide default changes elsewhere; re-entering wide honours it.
+    act(() => store.getState().setSummaryCardDefault("wide", false));
+    rerender({ content: true });
+    expect([result.current.mode, result.current.open]).toEqual(["wide", false]);
+  });
+
   it("remembers closing it in wide mode, for the next chat", () => {
     const { store, unmount } = mount();
     fireEvent.click(within(card()!).getByTestId("summary-close"));
@@ -271,6 +304,13 @@ describe("the Summary card's sections", () => {
     const item = screen.getByTestId("summary-plan-item");
     expect(item.textContent).toContain("status unknown:");
     expect(item.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("does not count a cleared plan as something to show", () => {
+    mount({ events: [evt(1, "plan", { entries: [] })], sessions: [summary("s")] });
+    expect(card()).toBeNull();
+    fireEvent.click(toggle());
+    expect(screen.getByTestId("summary-empty")).toBeDefined();
   });
 
   it("draws only the sections that have something in them, and says so when none do", () => {
