@@ -37,7 +37,8 @@
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
 //!    `codex-cli 0.153.4`, re-recorded for MCP tool events and turn interruption (#646), and again
-//!    at the same build for `thread/fork` (#1027).
+//!    at the same build for `thread/fork` (#1027) and for reasoning summaries and command
+//!    durations (#1029).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -755,13 +756,15 @@ pub const CONTRACT: &[MethodSpec] = &[
                 "normalize.rs::item_completed",
             ),
             Claim::reads(At::Params, "item.exitCode", Shape::Integer, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.durationMs", Shape::Integer, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.summary", Shape::Array, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.status", Shape::Text, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.result", Shape::Opaque, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.error", Shape::Opaque, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.changes", Shape::Opaque, "normalize.rs::item_completed"),
         ],
-        note: "The assistant's words, command results and MCP results reach a transcript here. `exitCode` is the one that decides `isError`, so a retype from integer \
-               would mark every command successful.",
+        note: "The assistant's words, command results, MCP results and reasoning summaries reach a transcript here. `exitCode` is the one that decides `isError`, so a retype from integer \
+               would mark every command successful. `durationMs` is forwarded for the tool row's footer; `summary` (never `content`) becomes a thinking status.",
     },
 ];
 

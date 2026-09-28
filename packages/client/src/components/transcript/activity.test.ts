@@ -133,6 +133,16 @@ describe("sessionActivity", () => {
     expect(activity).toMatchObject({ kind: "running", verb: "thinking" });
   });
 
+  it("names a Codex shell call by its program, not its tool name (#1029)", () => {
+    for (const [name, input] of [
+      ["exec_command", { cmd: "cargo build -p cadre-cli" }],
+      ["shell_command", { command: "cargo build", workdir: "/x" }],
+      ["commandExecution", { command: "cargo build" }],
+    ] as const) {
+      expect(sessionActivity([running(1), call(2, "t-1", name, input)])).toMatchObject({ verb: "running", target: "cargo" });
+    }
+  });
+
   it("keeps the older call when a newer one has already returned", () => {
     // Two calls, the newer settled: the strip must describe the one still outstanding rather than
     // the most recent `tool_call` event in the array.

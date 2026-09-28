@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SessionEventMsg } from "@cadre/protocol";
 
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
@@ -217,5 +217,80 @@ describe("the tool row's extension slots", () => {
     // No extension registered: the input is drawn as JSON, as it was before the slots existed.
     expect(container.querySelector('[data-tool-card] [aria-label="Input"]')?.textContent).toContain('"old_string": "x"');
     expect(container.querySelector("[data-tool-header-actions]")).toBeNull();
+  });
+});
+
+describe("thinking in the group header (#1029)", () => {
+  const label = (container: HTMLElement) => container.querySelector("[data-tool-run-label]")?.textContent;
+
+  it("shows Codex's latest reasoning summary in place of 'Ran N commands'", () => {
+    // How both mirror normalizers and the app-server driver carry a reasoning summary.
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "**Locating the bundled runtime**" }),
+      bash(1, "t1", "where python"),
+      result(2, "t1", "not found"),
+      evt(3, "status", { phase: "thinking", detail: "**Installing openai into it**\n\nThe runtime lacks the package." }),
+      bash(4, "t2", "pip install openai"),
+      result(5, "t2", "ok"),
+      evt(6, "assistant_text", { text: "Installed." }),
+    ]);
+    // One group, not two runs of one split by the reasoning between them.
+    expect(container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
+    expect(label(container)).toBe("Installing openai into it");
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    // The count is still there, beside it, and the whole thought is on hover.
+    expect(group.textContent).toContain("Ran 2 commands");
+    expect(group.title).toContain("The runtime lacks the package.");
+  });
+
+  it("shows Claude's thinking the same way", () => {
+    const { container } = mount([
+      evt(0, "agent_thought_chunk", { text: "The ack lands before the flush, so I should read forward.ts first." }),
+      evt(1, "tool_call", { toolCallId: "r1", name: "Read", input: { file_path: "forward.ts" } }),
+      result(2, "r1", "markDelivered(seq)"),
+    ]);
+    // A lone call gets a header when there is a thought to put in it.
+    expect(label(container)).toBe("The ack lands before the flush, so I should read forward.ts first.");
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
+    // Opened, the thought is drawn among the calls, in document order before the call it led to.
+    const body = container.querySelector("[data-tool-run]")!.textContent ?? "";
+    expect(body).toContain("so I should read forward.ts first.");
+    expect(body.indexOf("so I should read forward.ts first.")).toBeLessThan(body.indexOf("Read"));
+  });
+
+  it("falls back to the count when there is no readable thinking", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "   " }),
+      bash(1, "t1", "ls"),
+      result(2, "t1", "a"),
+      bash(3, "t2", "pwd"),
+      result(4, "t2", "/"),
+    ]);
+    expect(label(container)).toBe("Ran 2 commands");
+    expect(container.querySelector("[data-tool-run-label]")?.className).not.toContain("italic");
+  });
+});
+
+describe("an opened thought as a turn streams in", () => {
+  it("stays open when a tool call arrives after it and it moves into the call's run", async () => {
+    const thought = evt(0, "agent_thought_chunk", { text: "Weighing where the ack should move." });
+    const view = render(
+      <TranscriptRuntimeProvider events={[thought]} sessionId="s-1" logLevel="trace">
+        <TranscriptThread />
+      </TranscriptRuntimeProvider>,
+    );
+    const toggle = () => screen.getByRole("button", { name: /Thinking/ });
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    view.rerender(
+      <TranscriptRuntimeProvider events={[thought, bash(1, "t1", "ls")]} sessionId="s-1" logLevel="trace">
+        <TranscriptThread />
+      </TranscriptRuntimeProvider>,
+    );
+    // It is inside the run now, and still open.
+    await waitFor(() => expect(document.querySelector('[data-tool-call="Bash"]')).not.toBeNull());
+    expect(toggle().closest("[data-tool-run]")).not.toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 });

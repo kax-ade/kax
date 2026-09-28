@@ -95,6 +95,8 @@ and a failed one says so in red, with its exit code when the tool reported one. 
 press Enter on it) to see the full command, its output and how long it took. Long output wraps to
 the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
+When the agent explained its thinking between those calls, that line shows its latest thought
+instead, for both Claude and Codex.
 
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
 in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
