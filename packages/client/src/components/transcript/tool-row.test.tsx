@@ -212,6 +212,9 @@ describe("the tool row's extension slots", () => {
   it("leaves a call it does not match, and today's edit rendering, untouched", () => {
     const { container } = mount(
       [evt(0, "tool_call", { toolCallId: "e1", name: "Edit", input: { file_path: "a.ts", old_string: "x" } }), result(1, "e1", "ok")],
+      // Explicitly none: the app now ships a diff extension for edits (`diff/toolRowDiff.tsx`), and
+      // this case is about the row's own rendering when nothing is registered.
+      [],
     );
     fireEvent.click(header(container, "Edit"));
     // No extension registered: the input is drawn as JSON, as it was before the slots existed.

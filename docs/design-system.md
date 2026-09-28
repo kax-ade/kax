@@ -138,6 +138,10 @@ The one registered today is chat images (`chatImages/toolRowImages.tsx`), which 
 images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
 `Body` of its open card.
 
+The diff work registers one: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
+call's compact inline diff as its `Body` (with `replacesInput`), and its `+a −b` and an "Open diff"
+button as `HeaderActions`, which opens the Review tab scoped to that call.
+
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
 

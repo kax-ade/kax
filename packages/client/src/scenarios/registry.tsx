@@ -2371,6 +2371,7 @@ function WorkbenchBoot({
   openSubagent,
   openShell,
   openReview,
+  openToolDiff,
   openPlugin = false,
 }: {
   machineId: string;
@@ -2390,6 +2391,11 @@ function WorkbenchBoot({
   openShell?: { sessionId: string; taskId: string };
   /** Open this session's Review tab once the session is on screen, for `openSubagent`'s reason. */
   openReview?: { sessionId: string; path?: string; openScopeMenu?: boolean };
+  /**
+   * Open the last round's work, then the edit call whose header title contains `title`, and wait for
+   * its inline diff to colour. With `openDiff`, press the row's "Open diff" button too.
+   */
+  openToolDiff?: { title: string; openDiff?: boolean };
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -2609,6 +2615,46 @@ function WorkbenchBoot({
         if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its read-only note");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+      }
+      if (openToolDiff !== undefined) {
+        // The real controls, in the order a reader uses them: the finished round has folded its
+        // work away, the edits are grouped under one line, and the call itself opens its card.
+        const until = async (what: string, test: () => boolean): Promise<void> => {
+          for (let attempts = 0; attempts < 200 && !test(); attempts += 1) await sleep(25);
+          if (!test()) throw new Error(`openToolDiff: ${what}`);
+        };
+        const rounds = [...document.querySelectorAll<HTMLElement>("[data-round-header] button[aria-expanded]")];
+        const round = rounds[rounds.length - 1];
+        if (round?.getAttribute("aria-expanded") === "false") round.click();
+        const row = (): HTMLButtonElement | undefined =>
+          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")].find((b) => b.title.includes(openToolDiff.title));
+        await until("the round's work never showed", () => document.querySelector("[data-tool-run], [data-tool-call]") !== null);
+        if (!row()) {
+          for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[aria-expanded='false']")) group.click();
+        }
+        await until(`no tool row titled "${openToolDiff.title}"`, () => row() !== undefined);
+        if (row()!.getAttribute("aria-expanded") === "false") row()!.click();
+        const call = () => row()!.closest("[data-tool-call]");
+        await until("the inline diff never coloured", () => call()?.querySelector('[data-tool-diff] [data-diff-line] span[class^="mtk"]') != null);
+        if (openToolDiff.openDiff) {
+          call()!.querySelector<HTMLElement>("[data-tool-open-diff]")!.click();
+          await until("the Review never opened on the call", () => document.querySelector("[data-cadre-review-pane] [data-review-file]") !== null);
+          await until("the Review's rows were never tokenized", () => document.querySelector('[data-cadre-review-pane] [data-diff-line] span[class^="mtk"]') !== null);
+        }
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        // The transcript's own scroller, not `scrollIntoView`, which also scrolls the workbench.
+        let scroller = call()!.parentElement;
+        while (scroller && getComputedStyle(scroller).overflowY !== "auto" && getComputedStyle(scroller).overflowY !== "scroll") {
+          scroller = scroller.parentElement;
+        }
+        if (scroller) {
+          const top = call()!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+          scroller.scrollTop += top - 8;
+        }
         await nextFrame();
         await nextFrame();
       }
@@ -3320,6 +3366,8 @@ function workbenchScenario(
     edits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
     openReview?: boolean | { path?: string; openScopeMenu?: boolean };
+    /** With `edits`, open one edit call's row (by header title) and optionally its "Open diff". */
+    openToolDiff?: { title: string; openDiff?: boolean };
     /**
      * Seed two background shells of the primary session - one still running, one finished with
      * exit code 0 - so the board and the strip have shell rows, and answer `session.taskOutput`
@@ -3724,6 +3772,7 @@ function workbenchScenario(
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
             {...(options.openSubagent ? { openSubagent: "agent-a1d1f8561a527f516" } : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
+            {...(options.openToolDiff ? { openToolDiff: options.openToolDiff } : {})}
             {...(options.openReview
               ? { openReview: { sessionId: "session-editor", ...(options.openReview === true ? {} : options.openReview) } }
               : {})}
@@ -13024,6 +13073,27 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true });
     },
   })),
+  ...(["dark", "light"] as const).map((mode) => ({
+    id: `buddy-tool-inline-diff-${mode}`,
+    title: `Buddy - an edit call's inline diff (${mode})`,
+    description:
+      "The last turn's work opened and the first edit call's row expanded: its card draws the edit as a "
+      + "compact diff in place of the raw Edit JSON, and the header carries the call's counts and an "
+      + "Open diff button.",
+    render() {
+      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true, openToolDiff: { title: "backoff.rs" } });
+    },
+  })),
+  {
+    id: "buddy-tool-open-diff",
+    title: "Buddy - an edit call's diff opened in the right panel",
+    description:
+      "The same edit call's Open diff pressed: the Review tab opens beside the chat scoped to that one "
+      + "call, labelled One tool call.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", edits: true, openToolDiff: { title: "backoff.rs", openDiff: true } });
+    },
+  },
   {
     id: "buddy-review-at-file",
     title: "Buddy - the Review tab opened at one file",
