@@ -158,14 +158,21 @@ check "even CADRE_MINIO=false is refused (the setting is gone either way)" refus
 check "by the same message" err_has "Migrating from MinIO to Garage"
 
 # --- 4. Switch on, secrets missing --------------------------------------------------------
-render no-rpc-secret "$base" S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
+render no-rpc-secret "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
   GARAGE_ADMIN_TOKEN=an-admin-token-that-is-at-least-32-chars
 check "CADRE_S3=true without GARAGE_RPC_SECRET is refused" refused
 check "naming GARAGE_RPC_SECRET and how to make one" err_has "GARAGE_RPC_SECRET is required: openssl rand -hex 32"
-render no-admin-token "$base" S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
+render no-admin-token "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
   GARAGE_RPC_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 check "CADRE_S3=true without GARAGE_ADMIN_TOKEN is refused" refused
 check "naming GARAGE_ADMIN_TOKEN" err_has "GARAGE_ADMIN_TOKEN is required"
+# CADRE_S3=false is "the bundled store is off", said out loud. It must not demand Garage's secrets
+# (compose cannot compare values, so the guard is keyed on an S3 key being set as well).
+render explicitly-off "$base" CADRE_S3=false
+check "CADRE_S3=false alone renders, asking for no Garage secret" ok
+check "and brings up no garage" no_garage
 
 # --- 5. Switch on, profile off ----------------------------------------------------------
 render switch-no-profile "$base" S3_BUCKET=cadre-archives CADRE_S3=true "${secrets[@]}"

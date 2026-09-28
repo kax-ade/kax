@@ -91,27 +91,34 @@ api() {
   : > "$tmp/body"; : > "$tmp/err"
   if command -v curl >/dev/null 2>&1; then
     if [ "$method" = POST ]; then
-      STATUS="$(curl -sS -o "$tmp/body" -w '%{http_code}' -X POST \
+      STATUS="$(curl -sS --noproxy '*' -o "$tmp/body" -w '%{http_code}' -X POST \
         -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         --data-binary "$body" "$ADMIN_URL$endpoint" 2>"$tmp/err")" || STATUS=000
     else
-      STATUS="$(curl -sS -o "$tmp/body" -w '%{http_code}' \
+      STATUS="$(curl -sS --noproxy '*' -o "$tmp/body" -w '%{http_code}' \
         -H "Authorization: Bearer $TOKEN" "$ADMIN_URL$endpoint" 2>"$tmp/err")" || STATUS=000
     fi
   else
     # busybox wget exits non-zero on any 4xx/5xx and says so on stderr as `HTTP/1.1 404 ...`;
     # with -S it also prints the status line of a success there. The last one wins.
+    #
+    # `--proxy=off`: busybox wget honours an injected http_proxy (Docker Desktop sets one when
+    # the host has a system proxy) and ignores NO_PROXY, so without it the admin requests - and
+    # the bearer token on them - would go to that proxy. The repo's own healthchecks do the same.
     if [ "$method" = POST ]; then
-      wget -q -S -O "$tmp/body" --header "Authorization: Bearer $TOKEN" \
+      wget -q -S --proxy=off -O "$tmp/body" --header "Authorization: Bearer $TOKEN" \
         --header 'Content-Type: application/json' --post-data "$body" \
         "$ADMIN_URL$endpoint" 2>"$tmp/err" || true
     else
-      wget -q -S -O "$tmp/body" --header "Authorization: Bearer $TOKEN" \
+      wget -q -S --proxy=off -O "$tmp/body" --header "Authorization: Bearer $TOKEN" \
         "$ADMIN_URL$endpoint" 2>"$tmp/err" || true
     fi
     STATUS="$(grep -o 'HTTP/[0-9.]* [0-9][0-9][0-9]' "$tmp/err" | tail -n 1 | sed 's/.* //')"
     [ -n "$STATUS" ] || STATUS=000
   fi
+  # A transfer that did not complete leaves no body behind: a partial GetKeyInfo response can
+  # hold the secret, and `expect` quotes the body of whatever failed.
+  if [ "$STATUS" = 000 ]; then : > "$tmp/body"; fi
   # Garage pretty-prints its JSON (`"id": "..."`). Every value matched below - hex ids,
   # versions, `null`, and the S3 secret, which is refused above if it holds whitespace - has
   # none of its own, so a whitespace-free copy is safe to match against with fixed patterns.
@@ -122,6 +129,10 @@ api() {
 # admin API error bodies name the failure, not the request).
 expect() {
   for ok in "$@"; do [ "$STATUS" = "$ok" ] && return 0; done
+  # Never the body of a request that asked for a secret, whatever it answered.
+  case "$endpoint" in
+    *showSecretKey*) die "$method ${endpoint%%\?*} answered HTTP $STATUS" ;;
+  esac
   die "$method $endpoint answered HTTP $STATUS: $(head -c 300 "$tmp/body" 2>/dev/null) $(head -c 200 "$tmp/err" 2>/dev/null)"
 }
 
