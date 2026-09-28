@@ -7,15 +7,15 @@ Nine services and one one-shot: `caddy` (TLS termination and the path split),
 archive downloads), `web` (the browser sign-in pages), `postgres`, `redis`, `coturn`
 (active in Phase 4), and `garage` (the object store, Garage: archives, and optionally the
 registry's bucket), with its one-shot `garage-init` (layout, key, buckets). **`garage` is
-opt-in and off by default**, behind the `s3` profile; it replaced MinIO in #997, whose image
-could no longer be pulled (#782). See [Archive storage](#archive-storage).
+opt-in and off by default**, behind the `s3` profile (#782, #997). See
+[Archive storage](#archive-storage).
 **`cadre-registry` is opt-in too**, behind the `registry` profile, because it does not
 start without an object store: either that Garage or an external S3-compatible store named
 by `CADRE_REGISTRY_S3_*` (`.env.example`, "Plugin registry").
 
 `garage-init` is the one one-shot, and it exists because Garage cannot provision itself: its
 image has no shell, and a layout, a key and buckets are admin-API calls made after it starts.
-The two one-shots this stack used to have, `jwks-init` and `minio-bucket-init`, were deployment
+The two one-shots this stack used to have, `jwks-init` and a bucket-init, were deployment
 glue standing in for something a service should do itself, and are gone (see "The JWKS
 hand-off" below).
 
@@ -387,8 +387,8 @@ host over a fresh database built from the goose baseline:
 
 - **`docker compose up` for the whole stack.** The images build and each service was
   booted and driven individually; the composed stack has not been brought up on this
-  machine, because its Docker daemon cannot reach the registry the postgres/redis/minio
-  images came from. (Recorded before #997 replaced MinIO; the statement is about that run.)
+  machine, because its Docker daemon cannot reach the registry the postgres/redis and
+  object-store images came from.
 - **ACME issuance end to end.** There is no public domain and no reachable `:80`/`:443`
   on this machine, so no certificate has been obtained from a real CA by this
   configuration. The internal-CA path exercises the same Caddy TLS machinery and the
@@ -714,9 +714,8 @@ services run a supported "no object store" deployment. The relay answers 409
 changes, and both `/ready` endpoints pass.
 
 The object store is the bundled **Garage** (`garage`, `dxflrs/garage:v2.4.1`), and it sits
-behind the `s3` profile so the default stack neither pulls nor starts it. It replaced MinIO in
-#997: MinIO stopped publishing community images, its pinned tag could no longer be pulled, and
-a fresh host could not bring archive storage up at all (#782). Garage's image is multi-arch.
+behind the `s3` profile so the default stack neither pulls nor starts it (#782, #997).
+Garage's image is multi-arch.
 
 **Turning it on** takes all of these in `.env`:
 
@@ -766,85 +765,11 @@ every archive upload is the failure this is built to prevent:
 | any `S3_*` set, `CADRE_S3` unset | **every** `docker compose` command fails: `... S3_BUCKET is set, so archive storage is on, but CADRE_S3 is not. ...` |
 | `CADRE_S3=true`, a `GARAGE_*` secret missing | every command fails, naming the secret and how to generate it |
 | `CADRE_S3=true`, `COMPOSE_PROFILES` without `s3` | `service "cadre-relay" depends on undefined service "garage-init"` |
-| `CADRE_MINIO` set to anything | every command fails with the rename and a pointer to the migration below |
 | `CADRE_S3=false` with `S3_*` set | not caught by compose, since that is also what an external store looks like; `backup.sh` refuses it (below) |
 
 `deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
 `services-image.yml` starts Garage from the pinned image, runs `garage-init.sh` twice (the
 second run must change nothing) and boots the registry against it.
-
-### Migrating from MinIO to Garage
-
-For a deployment that ran the bundled MinIO (`CADRE_MINIO=true`, a `miniodata` volume). After
-the upgrade its `.env` is refused on purpose: treating it as the new store would start an empty
-Garage in front of the relay while every object still sits in `miniodata`. The objects are
-copied across with `rclone` over the S3 API, both buckets, and checked before anything of MinIO
-is removed. **MinIO's volume is left untouched throughout**, so a failed migration is undone by
-putting the old `deploy/` and `.env` back.
-
-The commands assume the project name `cadre` (so the network is `cadre_default` and the volume
-`cadre_miniodata`; check with `docker network ls` and `docker volume ls`) and that the host
-still has `minio/minio:RELEASE.2025-09-07T16-13-09Z` cached (`docker image inspect` it). Run
-them from `deploy/`.
-
-1. **Back up first, with the old files still in place**, so the backup is a MinIO-era one that
-   `restore.sh` of that version can put back: `./backup.sh`.
-2. **Stop the writers and MinIO itself** (the old compose file still knows all three):
-   `docker compose stop cadre-relay cadre-registry minio`. MinIO has to be down before step 5
-   mounts its volume in a second container: two servers on one data directory corrupt it.
-3. **Update `deploy/`** to this version, then edit `.env`: delete `CADRE_MINIO`, add
-   `CADRE_S3=true`, change `minio` to `s3` in `COMPOSE_PROFILES`, and add `GARAGE_RPC_SECRET`
-   (`openssl rand -hex 32`) and `GARAGE_ADMIN_TOKEN` (`openssl rand -base64 32`). Keep
-   `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` as they are - they were MinIO's root user and
-   become the key garage-init imports - unless they break Garage's rules (8+ characters of
-   `A-Za-z0-9._-` for the id, 16+ printable ASCII for the secret), in which case pick new ones.
-   Keep the *old* pair at hand for step 5 either way.
-4. **Start and provision Garage only**: `docker compose up -d garage garage-init`, then
-   `docker compose logs garage-init` should end in `garage-init: done`.
-5. **Run the old MinIO beside it, on its old volume, and copy both buckets**:
-
-   ```sh
-   OLD_KEY=...          # MinIO's root user: the old S3_ACCESS_KEY_ID
-   OLD_SECRET=...       # and the old S3_SECRET_ACCESS_KEY
-   NEW_KEY=$(sed -n 's/^S3_ACCESS_KEY_ID=//p' .env)
-   NEW_SECRET=$(sed -n 's/^S3_SECRET_ACCESS_KEY=//p' .env)
-
-   docker run -d --name cadre-minio-old --network cadre_default \
-     -v cadre_miniodata:/data -e MINIO_ROOT_USER="$OLD_KEY" -e MINIO_ROOT_PASSWORD="$OLD_SECRET" \
-     minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
-
-   for bucket in cadre-archives cadre-plugins; do   # S3_BUCKET and S3_REGISTRY_BUCKET
-     for verb in copy check; do
-       docker run --rm --network cadre_default \
-         -e RCLONE_CONFIG_OLD_TYPE=s3 -e RCLONE_CONFIG_OLD_PROVIDER=Minio \
-         -e RCLONE_CONFIG_OLD_ENDPOINT=http://cadre-minio-old:9000 \
-         -e RCLONE_CONFIG_OLD_ACCESS_KEY_ID="$OLD_KEY" -e RCLONE_CONFIG_OLD_SECRET_ACCESS_KEY="$OLD_SECRET" \
-         -e RCLONE_CONFIG_NEW_TYPE=s3 -e RCLONE_CONFIG_NEW_PROVIDER=Other \
-         -e RCLONE_CONFIG_NEW_ENDPOINT=http://garage:3900 -e RCLONE_CONFIG_NEW_REGION=us-east-1 \
-         -e RCLONE_CONFIG_NEW_FORCE_PATH_STYLE=true \
-         -e RCLONE_CONFIG_NEW_ACCESS_KEY_ID="$NEW_KEY" -e RCLONE_CONFIG_NEW_SECRET_ACCESS_KEY="$NEW_SECRET" \
-         rclone/rclone:1.75.1 "$verb" --checksum $( [ "$verb" = check ] && echo --one-way ) \
-         "old:$bucket" "new:$bucket" || { echo "$verb of $bucket FAILED"; break 2; }
-     done
-   done
-   ```
-
-   `check --one-way` compares every object's size and hash in the old bucket against the new one
-   and fails on any difference, so a clean pass is the verification. The `rclone size` of each
-   side (same `docker run`, verb `size`) gives the object counts to compare by eye.
-6. **Start everything**: `docker compose up -d`. Check an archived transcript opens and, with
-   the registry, that a plugin downloads (`curl -sL -o /dev/null -w '%{http_code}'` on a
-   `/registry/v1/plugins/<id>/versions/<version>/download` URL answers 200).
-7. **Only then clean up**: `docker rm -f cadre-minio-old`, remove the old compose container the
-   new file no longer knows (`docker rm cadre-minio-1`, or `docker compose up -d --remove-orphans`),
-   take a new backup (`./backup.sh`,
-   now Garage's two volumes), and after you are satisfied - a week of normal use, say - remove
-   the old volume with `docker volume rm cadre_miniodata`. `restore.sh` refuses the MinIO-era
-   backups from step 1 on a Garage stack; keep them until the new ones have aged in.
-
-(Verified before release: the Garage half - rclone's `new:` remote as written, `copy` and
-`check --one-way` into Garage v2.4.1, and a changed byte failing the check. The MinIO half is
-rclone's standard `Minio` provider against the image this stack ran.)
 
 ### The browser UI
 
@@ -1380,9 +1305,9 @@ dump's table of contents with `pg_restore --list`, walks both Garage tarballs wi
 and resolves the Garage container and the two volumes it is going to replace. A backup that
 holds objects restored into a project with the `s3` profile off is refused at that stage,
 before the prompt, and so is a backup carrying only one of the two Garage tarballs. **A
-MinIO-era backup (`minio-data.tar.gz`) is refused first**, before anything is stopped: Garage
-cannot read MinIO's volume, so it has to go back onto a MinIO stack and be migrated
-([Migrating from MinIO to Garage](#migrating-from-minio-to-garage)). A restore that
+backup carrying a data file this script does not restore** - another object store's volume, a
+different version's layout - **is refused first**, before anything is stopped, naming the file:
+restoring the rest would replace the database under objects that are not there. A restore that
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
 
@@ -1414,29 +1339,19 @@ Two things it cannot check for you:
 > seconds, Docker 29.1.3, Compose v5.5.1), and run [36053610948] on `fuji-runner-01` (2m27s),
 > the second with the plugin-version and second-restore assertions added after the first. It covers the writer shutdown, the dump, the restore, the point-in-time
 > assertion and the checksum refusal. It did **not** cover the object store, because the
-> MinIO image the compose file then pinned could no longer be pulled - see
-> [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). The most recent drill that
-> covered MinIO was **2026-08-14**, against the TypeScript relay image this stack no longer
-> builds. **Garage (#997) has not been through the drill yet**: its backup and restore paths are
+> object-store image the compose file then pinned could no longer be pulled - see
+> [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). No drill has covered an
+> object store since **2026-08-14**, which ran the TypeScript relay image this stack no longer
+> builds and the store #997 replaced. **Garage (#997) has not been through the drill yet**: its backup and restore paths are
 > covered by `backup.test.sh` and `restore.test.sh` (stubbed Docker), and `services-image.yml`
 > boots and provisions it for real, but no drill run has tarred and restored its volumes.
 
-*The next two records predate #997 and describe the MinIO-era stack as it was run.*
-
-**MinIO out of the default stack, 2026-09-25 (#782).** Run [36098017074] on `fuji-runner-03`
-ran the base file's own default: no minio, and no `depends_on` override in the drill file. It
-passed `archive-guard.test.sh` (33 cases), brought seven services up `(healthy)`, and both
-`/ready` endpoints answered 200. `backup.sh` logged
-`no minio service in this project and no S3_* set - skipping object store (archives are off)`,
-and the backup and restore legs passed as before.
-
 [36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
-[36098017074]: https://github.com/AlayaGear/gear-cadre/actions/runs/36098017074
 [36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
 
 **The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
 `desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
-service but minio, each reporting `(healthy)` - caddy, web and coturn for the first time - then
+service but the object store, each reporting `(healthy)` - caddy, web and coturn for the first time - then
 signed up and in through caddy's TLS gateway and had the relay accept the token and mint a TURN
 credential. `backup-offsite.sh` shipped an encrypted `<stamp>.tar.enc` (81,952 bytes) to the
 drill's S3 endpoint, `backup-fetch.sh` brought it back, and both restores - of the fetched copy -
@@ -1476,66 +1391,12 @@ What the two 2026-09-24 runs proved, from their logs:
   36053610948 on; the first run checked only the exit status and health).
 - **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
   which is what makes the drill safe on the shared fleet.
-- Logged, not asserted: `backup.sh` reported
-  `no minio service in this project - skipping object store (archives are off)` (since #782:
-  `... and no S3_* set - ...`).
 
 Two things to know about how this drill differs from a production restore. It ran with **no
 object store** (archive storage off, all three `S3_*` unset, which is the default since #782) and therefore did not restore
-`miniodata` or read an archive back out; and it used `docker-compose.drill.yml`, which strips
+an object-store volume or read an archive back out; and it used `docker-compose.drill.yml`, which strips
 every published host port. Neither changes what the Postgres half proves, and both are
 properties of the drill, not of `restore.sh`.
-
-The 2026-08-14 run, on Docker 29.5.2 against a throwaway `cadre-drill` compose project using
-the production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
-recovery key, a workspace with archiving enabled, an enrolled machine, and a session
-archive with one real secretbox-sealed chunk uploaded through a presigned URL and
-confirmed. Then `docker compose down -v` - both volumes deleted, `docker volume ls`
-confirming neither remained - then `restore.sh`, then read the archive back through
-`GET /archives/:sessionId/contents` and decrypted it with the USK held outside the
-backup:
-
-```
-restore: verified postgres.dump
-restore: verified minio-data.tar.gz
-restore: reading the dump's table of contents
-restore: walking the object-store tarball
-restore: stopping relay and caddy
-restore: starting postgres
-restore: resolving the minio volume
-restore: recreating the database
-restore: restoring postgres dump
-restore: stopping minio and replacing cadre-drill_miniodata
-restore: starting the stack
-restore: done
-
-login              : ok, userId=cmsscbccg0000mk015jrr7l1b (expected cmsscbccg0000mk015jrr7l1b)
-userId matches     : true
-workspaces         : Drill Workspace (cmsscbck90003mk015yxwha24)
-machines           : drill-machine (cmsscbcld0007mk01tqa4wasu)
-archive            : cmsscbclp0009mk0110d5nfax status=complete chunks=1 bytes=233
-unwrap material    : owner@keyId=0
-session key K_s    : unwrapped from ArchiveKeyWrap(owner, keyId=0)
-decrypted transcript (233 bytes):
-  | {"type":"user","message":{"role":"user","content":[{"type":"text","text":"does the backup restore?"}]}}
-  | {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CANARY-9f3c1a: restored transcript line"}]}}
-CANARY present     : yes
-```
-
-Also exercised, each with the running stack left healthy and untouched afterwards:
-
-- restoring the same backup twice (idempotent), and retention pruning to
-  `CADRE_BACKUP_KEEP`;
-- the `.env`-mismatch warning, and the confirmation prompt's abort path;
-- refusal on a corrupted artifact - one byte appended to `postgres.dump` gave
-  `restore: postgres.dump checksum mismatch (manifest 42209538..., file 93fa250b...)`;
-- refusal on an artifact that is *intact but not restorable* - a garbage file with a
-  manifest checksum rewritten to match gave `pg_restore: error: input file does not
-  appear to be a valid archive (too short?)` before anything was stopped or dropped;
-- refusal to write a backup with no object store - with the MinIO container removed but
-  the service still in the compose file, `backup.sh` stopped at `minio is a service in
-  this project but its /data volume could not be resolved`, leaving a `.partial`
-  directory that can never be mistaken for a backup.
 
 ### Re-running the drill
 
@@ -1611,7 +1472,7 @@ and the post-backup row is still there afterwards; the pre-#744 script restored 
 - [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone. Recorded above.
 - [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14
-      included it: the MinIO image became unpullable (#782), so the drill ran archive storage
+      included it: the pinned object-store image became unpullable (#782), so the drill ran archive storage
       off. That also means the "decrypt a transcript back out of the restored object store" leg
       is unexercised against the Go images. **Not done.** Garage (#997) unblocks it: the image is
       pullable, backup.sh and restore.sh handle its volumes, and turning `CADRE_S3` on in the
@@ -1631,7 +1492,7 @@ outside this deployment. Three consequences, in descending order of how badly th
    regenerates it, and a reader only ever holds `K_s` in memory for as long as it is
    reading. A backup that covers the object store and skips the database therefore
    preserves nothing but noise. Measured on the drill stack: with the object intact in
-   the object store (MinIO, at the time) and the chunk row still confirmed, deleting the one `ArchiveKeyWrap` row left
+   the object store and the chunk row still confirmed, deleting the one `ArchiveKeyWrap` row left
    `GET /archives/:id/contents` returning `unwrap material : NONE`, and the transcript is
    unreadable for good. **For archives, back up both or neither is worth taking** - a
    Postgres-only backup still restores every non-archive thing (users, devices,

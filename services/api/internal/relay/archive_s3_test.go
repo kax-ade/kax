@@ -545,7 +545,7 @@ func TestARefusedListingIsAnError(t *testing.T) {
 // The store's own error document is quoted into the error, and it is **not** trusted with a
 // credential.
 //
-// A gateway in front of S3 -- nginx, a corporate proxy, MinIO behind a load balancer -- routinely
+// A gateway in front of S3 -- nginx, a corporate proxy, an object store behind a load balancer -- routinely
 // echoes the request URI it refused. That URI is the *presigned* one, so its query carries
 // `X-Amz-Credential` (the access key id) and `X-Amz-Signature`. `main` prints this error straight
 // to the log, so an unredacted excerpt writes both into a file that outlives the request. Found by

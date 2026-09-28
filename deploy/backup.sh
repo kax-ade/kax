@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Backs up the stateful volumes of the CADRE stack: the Postgres database and the Garage
-# object store's two volumes (issue #6; Garage replaced MinIO in #997). Caddy's certificate
+# object store's two volumes (issue #6). Caddy's certificate
 # volume is included when it exists, because losing it is a rate-limit problem rather than a
 # data-loss one - see below.
 #
@@ -290,8 +290,8 @@ pg_version="$(compose exec -T postgres postgres --version | tr -d '\r')"
   printf '{\n'
   printf '  "createdAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '  "postgresVersion": "%s",\n' "$pg_version"
-  # `objectStore` names what the tarballs are, so restore.sh can refuse a MinIO-era backup
-  # (minio-data.tar.gz, no objectStore field) rather than pour it into the wrong volume.
+  # `objectStore` names what the tarballs are. restore.sh refuses any data file it does not
+  # restore, so a backup of some other store is refused rather than poured into the wrong volume.
   printf '  "objectStore": "%s",\n' "$( [ -n "${garage_meta_volume:-}" ] && echo garage )"
   printf '  "garageMetaVolume": "%s",\n' "${garage_meta_volume:-}"
   printf '  "garageDataVolume": "%s",\n' "${garage_data_volume:-}"

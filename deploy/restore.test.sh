@@ -396,21 +396,46 @@ add_to_manifest() {
 cp "$work/backup/manifest.json" "$work/manifest.saved"
 no_garage="$(printf '%s\n' $services_list | grep -vx garage | grep -vx garage-init | tr '\n' ' ')"
 
-# A MinIO-era backup: refused first - before the prompt, before any stop - because its tarball
-# is a format Garage cannot read. Pouring it into garage-data after the drop would leave a
-# restored database and an object store that does not start.
-printf 'not really a tarball' > "$work/backup/minio-data.tar.gz"
-add_to_manifest minio-data.tar.gz
-RESTORE_FLAGS="" run_restore minio-era "caddy cadre-api cadre-relay postgres redis garage garage-init"
-check "refuses a MinIO-era backup" test "$(cat "$work/status")" -ne 0
-check "says the store changed and points at the migration" out_has "is a MinIO-era backup (it carries minio-data.tar.gz), and this stack's object store is Garage since #997"
+# A data file this restore.sh does not know - another object store's volume, another version's
+# layout - refused first: before the prompt, before any stop. Restoring the rest would replace
+# the database under objects that are not there.
+printf 'not really a tarball' > "$work/backup/other-store-data.tar.gz"
+add_to_manifest other-store-data.tar.gz
+RESTORE_FLAGS="" run_restore unknown-store "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a backup carrying a data file it does not restore" test "$(cat "$work/status")" -ne 0
+check "names the file and says nothing was touched" out_has "carries 'other-store-data.tar.gz', which this restore.sh does not restore"
 check "refuses before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
-check "stops nothing when it refuses a MinIO-era backup" bash -c "! grep -Eq ' stop ' '$work/log'"
-# The manifest entry alone is enough: a backup whose minio tarball got lost is still MinIO-era.
-rm -f "$work/backup/minio-data.tar.gz"
-run_restore minio-era-manifest-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
-check "refuses on the manifest entry even with the tarball missing" out_has "is a MinIO-era backup"
+check "stops nothing when it refuses an unknown data file" bash -c "! grep -Eq ' stop ' '$work/log'"
+# The manifest entry alone is enough: a tarball lost in transit is still a store this cannot restore.
+rm -f "$work/backup/other-store-data.tar.gz"
+run_restore unknown-store-manifest-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses on the manifest entry even with the tarball missing" out_has "carries 'other-store-data.tar.gz'"
+# However the manifest is indented: a tab-indented entry must not hide the file.
+sed -i.bak 's/^    "other-store-data.tar.gz":/\t"other-store-data.tar.gz":/' "$work/backup/manifest.json" && rm -f "$work/backup/manifest.json.bak"
+run_restore unknown-store-tab-indented "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a tab-indented manifest entry too" out_has "carries 'other-store-data.tar.gz'"
 cp "$work/manifest.saved" "$work/backup/manifest.json"
+# And the file alone: a tarball on disk that the manifest does not list.
+printf 'not really a tarball' > "$work/backup/other-store-data.tar.gz"
+run_restore unknown-store-file-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses on the file even without a manifest entry" out_has "carries 'other-store-data.tar.gz'"
+rm -f "$work/backup/other-store-data.tar.gz"
+# A symlinked tarball counts as a file.
+printf 'not really a tarball' > "$work/elsewhere.tar.gz"
+ln -s "$work/elsewhere.tar.gz" "$work/backup/other-store-data.tar.gz"
+run_restore unknown-store-symlink "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a symlinked tarball too" out_has "carries 'other-store-data.tar.gz'"
+rm -f "$work/backup/other-store-data.tar.gz" "$work/elsewhere.tar.gz"
+# A name with a space cannot pass as two known names.
+printf 'x' > "$work/backup/postgres.dump caddy-data.tar.gz"
+run_restore unknown-store-spaced "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a file whose name only contains known names" out_has "carries 'postgres.dump caddy-data.tar.gz'"
+rm -f "$work/backup/postgres.dump caddy-data.tar.gz"
+# A stray file that is not data (a note beside the backup) is not something to refuse.
+printf 'restored from offsite on a Tuesday\n' > "$work/backup/NOTES.txt"
+run_restore stray-note "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "does not refuse a non-data file" bash -c "! grep -q 'does not restore' '$work/out'"
+rm -f "$work/backup/NOTES.txt"
 
 # Garage's two tarballs, no garage service in the project: refused by name, before the prompt,
 # not on compose's bare "no such service" from `create garage` after the database is gone.

@@ -4,8 +4,8 @@
 //
 // `deploy/.env.example` ships a value for every secret, so that `cp .env.example .env` yields
 // a file with nothing missing. Until this package, those values were accepted without a word:
-// a stack brought up from an unedited copy ran with `POSTGRES_PASSWORD=change-me`, a MinIO
-// root secret that says "please change" in its own text, and a TURN secret anyone reading this
+// a stack brought up from an unedited copy ran with `POSTGRES_PASSWORD=change-me`, an
+// object-store secret that says "please change" in its own text, and a TURN secret anyone reading this
 // repository could use to mint credentials against it. Nothing failed, so nothing told the
 // operator. The signing key already refused to start (internal/config's loadSigningKey), and
 // this gives every other secret the same treatment.
@@ -78,7 +78,7 @@ var knownPlaceholders = []string{
 	"base64-32-bytes-from-openssl-rand",
 	"password",
 	"secret",
-	"minioadmin",
+	"minioadmin", // the most widely published default S3 credential: a weak value, not a store we run
 	"redis",
 	"postgres",
 	"cadre",

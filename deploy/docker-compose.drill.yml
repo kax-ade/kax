@@ -28,15 +28,12 @@
 #
 # ## The object store is off, as it is by default
 #
-# The bundled store (Garage since #997, MinIO before) is behind the `s3` profile in
+# The bundled store (Garage) is behind the `s3` profile in
 # docker-compose.yml, and cadre-relay's edge to it is required only when CADRE_S3=true. So the
 # drill runs the base file's own default, with archive storage off and all three S3_* unset, and
 # proves the default stack starts without an object store, not a drill-only variant of it.
 # `deploy/archive-guard.test.sh` (run by the drill before `up`) pins the switch's refusals, and
 # services-image.yml boots Garage, provisions it and serves the registry from it.
-#
-# (The drill's first real run, 36047057951, died on `pull access denied for minio/minio`: the
-# MinIO image had been deleted from Docker Hub. That is what #782 made opt-in and #997 replaced.)
 #
 # That drills the Postgres half end to end (the writer guard against real containers, dump ->
 # post-backup write -> restore) and deliberately does **not** drill the object-store half.
