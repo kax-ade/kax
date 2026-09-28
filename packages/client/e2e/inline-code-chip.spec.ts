@@ -235,11 +235,32 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
     await gotoScenario(page, id);
     const fence = page.locator("[data-turn='assistant'] > [data-markdown] > pre").last();
     await expect(fence).toHaveAttribute("tabindex", "0");
-    await fence.focus();
+    // Reached by Tab from the text before it - the quote is not focusable, the `ts` fence fits and
+    // is no tab stop - and drawn with a visible focus ring when it gets there.
+    await page.locator("[data-turn='assistant'] blockquote").click();
+    await page.keyboard.press("Tab");
+    await expect(fence).toBeFocused();
+    // The app's own ring (`FOCUS_RING`: 2px, offset 2px), not the browser's default `auto` outline,
+    // which would pass a "not none" check with the class removed.
+    expect(await fence.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset };
+    })).toEqual({ style: "solid", width: "2px", offset: "2px" });
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("End");
     await expect.poll(() => fence.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
     const view = page.locator("[data-transcript-viewport]");
     expect(await view.evaluate((el) => el.scrollLeft)).toBe(0);
+  });
+
+  test(`a fence gains and loses its tab stop as it starts and stops overflowing (${mode})`, async ({ page }) => {
+    await gotoScenario(page, id);
+    const fence = page.locator("[data-turn='assistant'] pre[data-markdown-fence-language='ts']");
+    await expect(fence).not.toHaveAttribute("tabindex", /.*/);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: size.height });
+    await expect(fence).toHaveAttribute("tabindex", "0");
+    await page.setViewportSize(size);
+    await expect(fence).not.toHaveAttribute("tabindex", /.*/);
   });
 }

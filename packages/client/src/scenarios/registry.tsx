@@ -774,10 +774,15 @@ function WorkbenchThemed({ children }: { children: ReactNode }) {
       marker.current?.setAttribute("data-scenario-loading", missing.join(", "));
       requestAnimationFrame(tick);
     };
-    void applyWorkbenchTheme(mode).finally(() => {
-      themed = true;
-      tick();
-    });
+    // Only a theme that applied settles the scenario. A failure keeps the marker, named, so the
+    // wait fails with the reason instead of a screenshot of the default theme passing as ours.
+    applyWorkbenchTheme(mode).then(
+      () => {
+        themed = true;
+        tick();
+      },
+      (error: unknown) => marker.current?.setAttribute("data-scenario-loading", `the workbench theme failed: ${String(error)}`),
+    );
     return () => {
       alive = false;
       stop();

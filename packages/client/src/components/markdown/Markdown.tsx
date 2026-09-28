@@ -556,9 +556,13 @@ function useOverflowing(enabled: boolean) {
     // The content can grow without the box changing size - the tokenized repaint, for one.
     const mutations = new MutationObserver(measure);
     mutations.observe(node, { childList: true, subtree: true, characterData: true });
+    // ...or without either changing: a webfont landing re-measures every glyph in a fixed box.
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer.disconnect();
       mutations.disconnect();
+      fonts?.removeEventListener("loadingdone", measure);
     };
   }, [enabled, node]);
   return { ref: setNode, value: enabled && value };
