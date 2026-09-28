@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { classifyImage, fetchRemoteImage, imageMimeType, toDataUrl, MAX_IMAGE_BYTES } from "./images.js";
+import { chatImagePath, classifyImage, fetchRemoteImage, imageMimeType, keepsImageSrc, toDataUrl, MAX_IMAGE_BYTES } from "./images.js";
 
 /**
  * The classifier is where an image's fate is decided, so most of this file is about the third
@@ -279,5 +279,37 @@ describe("remote fetch, on click", () => {
   it("reports a failed request rather than painting an empty box", async () => {
     stubFetch({ ok: false, status: 404, statusText: "Not Found" });
     await expect(fetchRemoteImage("https://example.test/a.png")).rejects.toThrow("404 Not Found");
+  });
+});
+
+/**
+ * What a chat image `src` may name. The daemon decides *whether* the viewer may read it; this decides
+ * whether it is a machine path to ask about at all, and the refusals are the interesting half.
+ */
+describe("chat image paths", () => {
+  it.each([
+    ["/tmp/out.png", "/tmp/out.png"],
+    ["out/chart.svg", "out/chart.svg"],
+    ["./my%20chart.png", "./my chart.png"],
+    ["C:\\work\\shot.jpg", "C:\\work\\shot.jpg"],
+    ["C:/work/shot.jpg", "C:/work/shot.jpg"],
+    ["file:///tmp/a.png", "/tmp/a.png"],
+    ["file:///C:/work/a.png", "C:/work/a.png"],
+  ])("reads %s as the path %s", (src, path) => {
+    expect(chatImagePath(src)).toBe(path);
+    expect(keepsImageSrc(src)).toBe(true);
+  });
+
+  it.each([
+    ["a file with no image extension", "/home/me/.ssh/id_ed25519"],
+    ["a home-relative path", "~/Pictures/a.png"],
+    ["a network-path reference", "//other-machine/c:/a.png"],
+    ["a file URL naming another host", "file://other-host/tmp/a.png"],
+    ["a remote URL", "https://example.com/a.png"],
+    ["a data URL", "data:image/png;base64,AAAA"],
+    ["a cadre URI", "cadre://m/c:/a.png"],
+    ["nothing", ""],
+  ])("refuses %s", (_label, src) => {
+    expect(chatImagePath(src)).toBeUndefined();
   });
 });

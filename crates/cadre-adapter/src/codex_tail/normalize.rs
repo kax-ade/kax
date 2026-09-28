@@ -165,6 +165,7 @@ fn event_msg(
                 json!({ "message": message_of(payload) }),
             )]
         }
+        Some("image_generation_end") => image_generation_end(payload),
         // Recurs every turn; would spam the mirror transcript — drop it, matching the app-server
         // normalizer's convention for token-usage notifications.
         Some("token_count") => Vec::new(),
@@ -179,6 +180,40 @@ fn event_msg(
         // failed to read.
         None => unclassified_record(SCOPE, line, "event_msg/<no-type>", opts, Some(parsed)),
     }
+}
+
+/// The end of an image generation, as the result of the `image_generation_call` it finishes.
+///
+/// Codex writes the picture twice: as base64 in `result` (on this record *and* on the
+/// `image_generation_call` twin), and as a PNG on disk at `saved_path`. Only the **path** is
+/// forwarded — the same rule the call arm follows for `result`: a multi-megabyte base64 string in a
+/// transcript event is bytes every subscriber pays for and nobody can read. The desktop draws the
+/// image by reading `saved_path` through the daemon's `fs.readFile`, which applies the viewer's own
+/// role and roots, so forwarding a path grants nothing a file link would not.
+///
+/// `call_id` is the call's `id` (Codex's own thread reconstruction pairs them the same way), so this
+/// folds onto the tool row the call arm drew. A generation with no `saved_path` — a failure, or a
+/// Codex build that stopped saving (openai/codex#28881) — still ends the call, with an empty output,
+/// so the row stops spinning.
+fn image_generation_end(payload: &Value) -> Vec<NormalizedEvent> {
+    let Some(call_id) = payload.get("call_id").and_then(Value::as_str) else {
+        return vec![NormalizedEvent::new(
+            EventKind::Status,
+            json!({ "phase": "image_generation_end" }),
+        )];
+    };
+    let saved = payload
+        .get("saved_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let failed = payload.get("status").and_then(Value::as_str) == Some("failed")
+        || payload
+            .get("failure")
+            .is_some_and(|failure| !failure.is_null());
+    vec![NormalizedEvent::new(
+        EventKind::ToolResult,
+        json!({ "toolCallId": call_id, "output": saved, "isError": failed }),
+    )]
 }
 
 fn response_item(
@@ -432,6 +467,51 @@ mod tests {
 
     fn normalize(value: serde_json::Value) -> Vec<NormalizedEvent> {
         normalize_codex_rollout(&value.to_string(), &TranscriptNormalizeOptions::default())
+    }
+
+    #[test]
+    fn an_image_generation_end_is_the_calls_result_carrying_the_saved_path_not_the_bytes() {
+        let events = normalize(json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "image_generation_end",
+                "call_id": "ig_0d2f5883",
+                "status": "completed",
+                "revised_prompt": "a sprite",
+                "result": "iVBORw0KGgoAAAANSUhEUgAA…",
+                "saved_path": "/home/me/.codex/generated_images/s1/ig_0d2f5883.png",
+            },
+        }));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::ToolResult);
+        assert_eq!(
+            events[0].data,
+            json!({
+                "toolCallId": "ig_0d2f5883",
+                "output": "/home/me/.codex/generated_images/s1/ig_0d2f5883.png",
+                "isError": false,
+            })
+        );
+        assert!(!events[0].data.to_string().contains("iVBOR"));
+    }
+
+    #[test]
+    fn a_failed_image_generation_still_ends_its_call_as_an_error_with_no_path() {
+        let events = normalize(json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "image_generation_end",
+                "call_id": "ig_1",
+                "status": "failed",
+                "result": "",
+                "failure": { "message": "blocked" },
+            },
+        }));
+        assert_eq!(events[0].kind, EventKind::ToolResult);
+        assert_eq!(
+            events[0].data,
+            json!({ "toolCallId": "ig_1", "output": "", "isError": true })
+        );
     }
 
     #[test]

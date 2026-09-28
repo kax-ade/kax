@@ -31,7 +31,22 @@ for (const id of SCENARIO_IDS) {
     await settlePluginIcons(page);
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
+    // Chat images read asynchronously; photograph the images, not their loading tiles.
+    await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
+    if (id === "chat-images" || id === "chat-images-dark") {
+      await page.locator("[data-turn-summary-section=images] [data-chat-image=ready] button:not([data-chat-image-panel])").nth(1).click();
+      await page.locator("[data-lightbox-image]").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
+    }
+    if (id === "buddy-chat-images") {
+      const tile = page.locator("[data-turn-summary-section=images] [data-chat-image=ready]").nth(1);
+      await tile.hover();
+      await page.screenshot({ path: `screenshots/${id}-hover.png`, fullPage: false });
+      await tile.locator("[data-chat-image-panel]").click();
+      await page.locator("[data-image-pane-img]").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-panel.png`, fullPage: false });
+    }
     if (id === "plugin-sidebar-standalone") {
       await openPluginEditor(page, "2D Asset Studio");
       await page.locator('iframe[title="2D Asset Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();

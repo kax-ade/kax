@@ -29,6 +29,7 @@ import { pluginLevelOf, type PluginAnchors } from "@cadre/protocol";
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { SESSION_EDITOR_TYPE_ID, sessionRefFromResource } from "./panes.js";
+import { IMAGE_PANE_TYPE_ID } from "./imageColumn.js";
 import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
@@ -185,6 +186,9 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // the active session by itself (`mcpPane.tsx`). Not flagged as a placeholder because a real
     // file arriving must not close it: it is content, not an empty state waiting for some.
     if (editor.typeId === MCP_PANE_TYPE_ID) return { key, ...dirty };
+    // An image opened from a chat: resource-less for the same reason. `cadre-image:` names no file
+    // (`imageColumn.ts`), and the reader kept it on purpose, so a session switch must not close it.
+    if (editor.typeId === IMAGE_PANE_TYPE_ID) return { key, ...dirty };
     // A project-level plugin tab keeps its checkout and survives chat switches, like the MCP column;
     // a session-level one carries its directory too now, but belongs to its chat and goes with it.
     if (editor.resource?.scheme === "cadre-plugin" && pluginLevelOf(editor as unknown as PluginAnchors) === "project") return { key, ...dirty };
