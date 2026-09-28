@@ -217,7 +217,7 @@ jobs:
           done
 
       # docker-compose.yml's archive switch (#782, #997): Garage is opt-in, and S3_* set without
-      # CADRE_S3, CADRE_S3=true without the profile or Garage's secrets, or any CADRE_MINIO, must
+      # CADRE_S3, or CADRE_S3=true without the profile or Garage's secrets, must
       # refuse to start. Config-only,
       # so it pulls nothing. Here rather than in `pnpm test:deploy` because this job is the one
       # with a compose CLI.

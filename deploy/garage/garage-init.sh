@@ -60,7 +60,7 @@ if [ -n "$KEY_ID" ] || [ -n "$KEY_SECRET" ]; then
   fi
 fi
 
-# S3's bucket-naming rule, as the MinIO entrypoint enforced it: lowercase alphanumeric, dots
+# S3's bucket-naming rule: lowercase alphanumeric, dots
 # and hyphens, not starting or ending with a dot or hyphen, 3-63 characters.
 check_bucket() {
   case "$2" in

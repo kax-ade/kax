@@ -33,10 +33,10 @@
 # - **The matching `.env`.** The manifest records its sha256 and a mismatch is reported
 #   below, because a rotated S3 credential or Postgres password produces a stack that
 #   comes up and then cannot reach its own data - which reads as "the restore failed".
-# - **A backup from this store.** Garage replaced MinIO in #997 and cannot read MinIO's
-#   volume, so a backup carrying `minio-data.tar.gz` is refused before anything is touched,
-#   with the way out: restore it onto a stack still on MinIO, then migrate (deploy/README.md,
-#   "Migrating from MinIO to Garage"), or drop the tarball to restore the database alone.
+# - **A backup this version knows.** Every data file a backup carries has to be one this
+#   script restores; a tarball it does not know (another object store's volume, a newer or
+#   older stack's layout) is refused before anything is touched, because restoring the rest
+#   would replace the database under objects that are not there.
 # - **A service image no older than the dump.** `cadre-api` owns the schema and applies
 #   its embedded goose migrations on boot, so restoring an older database under a newer
 #   image migrates forward on its own. The reverse does not work: a dump from a schema the
@@ -89,13 +89,28 @@ recorded_sha() {
 # ---------------------------------------------------------------------------
 # 0. Verify, before touching anything.
 # ---------------------------------------------------------------------------
-# A MinIO-era backup (#997), refused first: its object tarball is MinIO's on-disk format, which
-# Garage cannot read, and pouring it into garage-data would leave Garage unable to start while
-# the database had already been replaced. The manifest entry is checked as well as the file, so
-# a backup whose tarball was lost in transit is refused for the right reason rather than for a
-# missing file.
-if [ -n "$(recorded_sha minio-data.tar.gz)" ] || [ -f "$src/minio-data.tar.gz" ]; then
-  die "$src is a MinIO-era backup (it carries minio-data.tar.gz), and this stack's object store is Garage since #997, which cannot read MinIO's volume. Either restore it onto a stack still running MinIO and then migrate the objects (deploy/README.md, \"Migrating from MinIO to Garage\"), or delete minio-data.tar.gz and its manifest entry to restore the database alone - archived transcripts would then point at objects that do not exist."
+# Every data file, known or refused, first: a backup whose object tarball this script does not
+# restore would otherwise have its database restored and its objects silently left behind, so
+# archived transcripts and plugin downloads would point at nothing. Both sides are checked -
+# the manifest's entries and the files on disk - so a tarball lost in transit is refused for
+# what it is rather than as a missing file. Only data files count (`*.tar.gz`, `*.dump`): a
+# note or a stray file beside the backup is not something anything would try to restore.
+# Exact names, not a space-separated list, so a file called `postgres.dump caddy-data.tar.gz`
+# cannot pass as known; whitespace in the manifest is tolerated, so a hand-edited or reindented
+# manifest cannot hide an entry; symlinks count as files, as the per-file checks below read them.
+unknown=""
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    postgres.dump | garage-meta.tar.gz | garage-data.tar.gz | caddy-data.tar.gz) ;;
+    *) case "$unknown" in *"'$f'"*) ;; *) unknown="$unknown '$f'" ;; esac ;;
+  esac
+done < <(
+  sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*:[[:space:]]*{[[:space:]]*"bytes".*/\1/p' "$manifest"
+  find "$src" -maxdepth 1 \( -type f -o -type l \) \( -name '*.tar.gz' -o -name '*.dump' \) -exec basename {} \;
+)
+if [ -n "$unknown" ]; then
+  die "$src carries$unknown, which this restore.sh does not restore: it is a backup from a different object store or a different version of this stack. Nothing has been touched. Restore it with the version of deploy/ that wrote it, or remove those files and their manifest entries to restore the rest - anything they held is then gone."
 fi
 
 have_garage_meta=0

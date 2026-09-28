@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
 # Test for docker-compose.yml's archive-storage switch (#782, #997): the bundled object store
-# (Garage) is opt-in, a half-enabled configuration refuses to start, and an .env from the MinIO
-# era is refused with the rename. It runs `docker compose config`, which needs the compose CLI
+# (Garage) is opt-in, and a half-enabled configuration refuses to start. It runs `docker compose config`, which needs the compose CLI
 # but **no daemon**: it pulls nothing and starts nothing.
 #
 #   deploy/archive-guard.test.sh
@@ -22,7 +21,7 @@
 #   set    true      set       no `s3`           refused: cadre-relay needs the disabled garage-init
 #   set    true      set       s3                starts with garage + garage-init, relay waits
 #
-# plus: CADRE_MINIO in any .env is refused with the rename; the unedited .env.example passes; the
+# plus: an older .env (S3_* set, a stale profile, no CADRE_S3) is refused; the unedited .env.example passes; the
 # dev and drill overrides still leave garage out by default.
 
 set -uo pipefail
@@ -149,13 +148,14 @@ check "S3_BUCKET in the env file, without CADRE_S3, is refused" refused
 check "naming the variable from the file" err_has "S3_BUCKET is set"
 printf 'REDIS_PASSWORD=0123456789abcdef0123456789abcdef\n' > "$work/base.env"
 
-# --- 3. The MinIO era: CADRE_MINIO in any form is refused with the rename --------------------
-render minio-era "$base" S3_BUCKET=cadre-archives CADRE_MINIO=true COMPOSE_PROFILES=minio
-check "an .env with CADRE_MINIO=true is refused" refused
-check "naming the replacement and the migration" err_has "CADRE_MINIO is set, but MinIO was replaced by Garage (#997)"
-render minio-era-false "$base" CADRE_MINIO=false
-check "even CADRE_MINIO=false is refused (the setting is gone either way)" refused
-check "by the same message" err_has "Migrating from MinIO to Garage"
+# --- 3. An .env from an older layout: S3_* set, a stale profile, no CADRE_S3 -------------------
+# The shape an upgraded deployment's .env has when it predates CADRE_S3: its archive settings are
+# there, the flag is not. It must refuse like any other half-enabled configuration, never start
+# the relay pointed at a store that is not running.
+render stale-layout "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=cadre-archives COMPOSE_PROFILES=objects
+check "an .env with S3_* and an unknown profile but no CADRE_S3 is refused" refused
+check "by the archive guard, naming what to add" err_has "but CADRE_S3 is not"
 
 # --- 4. Switch on, secrets missing --------------------------------------------------------
 render no-rpc-secret "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
@@ -196,7 +196,6 @@ check "and includes garage and garage-init" has_garage
 check "and cadre-relay's edge to garage-init is required" edge_required cadre-relay true
 check "and cadre-relay waits for garage-init to finish, not just start" condition_is cadre-relay service_completed_successfully
 check "and points cadre-relay at garage:3900" grep -qF 'S3_ENDPOINT: http://garage:3900' "$work/out"
-check "and no rendered service is minio" bash -c "! awk '/^services:/{s=1;next} /^[^ ]/{s=0} s' '$work/out' | grep -qi minio"
 check "and garage publishes no port" bash -c "! awk '/^  garage:\$/{g=1;next} /^  [a-z]/{g=0} g' '$work/out' | grep -q '^    ports:'"
 render enabled-registry "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
   S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3,registry "${secrets[@]}"
