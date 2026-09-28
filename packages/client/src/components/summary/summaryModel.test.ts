@@ -209,7 +209,7 @@ describe("summarySubagents", () => {
     ]);
   });
 
-  it("says cancelled, and carries a running child's activity from its own transcript", () => {
+  it("says cancelled, and leaves a running child's activity to the card's own live readout", () => {
     const fanned = [
       evt(1, "user_message", { text: "go" }),
       call(2, "toolu_c", "Agent", { description: "Profile it" }),
@@ -221,6 +221,6 @@ describe("summarySubagents", () => {
     const runs = joinSessionSubagents("s", fanned, roster, new Map([["agent-rrr", childEvents]]));
     const rows = summarySubagents(runs, roster.map((session) => ({ session, title: "t" })));
     expect(rows.map((row) => [row.name, row.status])).toEqual([["Read the parser", "running"], ["Profile it", "cancelled"]]);
-    expect(rows[0]!.activity).toMatch(/^Read .*parser\.ts$/u);
+    expect(rows[0]!.activity).toBeUndefined();
   });
 });

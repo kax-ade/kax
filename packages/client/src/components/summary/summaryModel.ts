@@ -147,7 +147,8 @@ export function summarySubagents(runs: readonly SessionSubagent[], children: rea
       sessionId: run.sessionId,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
-      activity: run.status === "running" ? run.activity : undefined,
+      // No `activity` from the hook: the card's own live readout of the child's transcript
+      // (`sessionActivity`, which knows thinking and a returned call) is the better one.
       tokens: run.tokens,
     });
   }
