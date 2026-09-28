@@ -109,6 +109,11 @@ they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
 - **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
+  header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
+  count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
+  With no readable thought, the header falls back to "Ran N commands". Opening the group shows each
+  thought in full, in order among the calls.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
   `[overflow-wrap:anywhere]`. Long output is capped at `max-h-64` with its own vertical scroll, plus
   a "Show full output" control. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.

@@ -165,6 +165,7 @@ import {
   agentActivityTranscript,
   agentThinkingTranscript,
   toolRowsTranscript,
+  toolThinkingTranscript,
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
@@ -9919,6 +9920,32 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ScenarioToolRows sessionId={sessionId} openTargets={["$outDir", "pip install openai"]} width={560} />,
       );
+    },
+  },
+  {
+    /**
+     * Codex's "thinking in place of Ran commands" (#1029): the group header shows the latest
+     * reasoning summary for its calls, live on the running group and kept on the finished ones; the
+     * group with no reasoning falls back to "Ran 2 commands".
+     */
+    id: "tool-rows-thinking-codex",
+    title: "Tool rows - thinking in the header (Codex)",
+    description: "Each tool group's header shows Codex's latest reasoning summary, falling back to the count.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /** The same behaviour for Claude, whose thinking arrives as `agent_thought_chunk`. */
+    id: "tool-rows-thinking-claude",
+    title: "Tool rows - thinking in the header (Claude)",
+    description: "Each tool group's header shows Claude's latest thinking line, falling back to the count.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("claude"));
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
   {

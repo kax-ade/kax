@@ -408,3 +408,30 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
   }
   return { count: parts.length, allShell, inFlight, failed };
 }
+
+/**
+ * The line a run's group header shows for its latest thinking, and the whole of that thought for the
+ * header's hover, or `undefined` when there is nothing to show — which is what makes the header fall
+ * back to "Ran N commands" (#1029).
+ *
+ * From the **last** segment of the thought, because the header says what the agent is thinking now.
+ * Codex's reasoning summaries lead with a bold title (`**Locating the bundled runtime**`), and that
+ * title is the line; otherwise it is the first non-empty line. Markdown emphasis is dropped, since the
+ * header draws plain text. An empty or whitespace-only thought yields nothing: a redacted or
+ * signature-only Claude block never reaches the client as text, and one that did would say nothing.
+ */
+export function thinkingHeadline(data: unknown): { line: string; full: string } | undefined {
+  const segments = (data as { segments?: unknown } | undefined)?.segments;
+  if (!Array.isArray(segments)) return undefined;
+  for (let at = segments.length - 1; at >= 0; at -= 1) {
+    const segment = segments[at];
+    if (typeof segment !== "string") continue;
+    const full = segment.trim();
+    if (full.length === 0) continue;
+    const title = /^\*\*(.+?)\*\*/u.exec(full);
+    const first = title ? title[1]! : full.split(/\r?\n/u).find((line) => line.trim().length > 0)!;
+    const line = first.replace(/[*_`#>]+/gu, "").replace(/\s+/gu, " ").trim();
+    if (line.length > 0) return { line, full };
+  }
+  return undefined;
+}

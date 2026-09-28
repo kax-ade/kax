@@ -219,3 +219,53 @@ describe("the tool row's extension slots", () => {
     expect(container.querySelector("[data-tool-header-actions]")).toBeNull();
   });
 });
+
+describe("thinking in the group header (#1029)", () => {
+  const label = (container: HTMLElement) => container.querySelector("[data-tool-run-label]")?.textContent;
+
+  it("shows Codex's latest reasoning summary in place of 'Ran N commands'", () => {
+    // How both mirror normalizers and the app-server driver carry a reasoning summary.
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "**Locating the bundled runtime**" }),
+      bash(1, "t1", "where python"),
+      result(2, "t1", "not found"),
+      evt(3, "status", { phase: "thinking", detail: "**Installing openai into it**\n\nThe runtime lacks the package." }),
+      bash(4, "t2", "pip install openai"),
+      result(5, "t2", "ok"),
+      evt(6, "assistant_text", { text: "Installed." }),
+    ]);
+    // One group, not two runs of one split by the reasoning between them.
+    expect(container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
+    expect(label(container)).toBe("Installing openai into it");
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    // The count is still there, beside it, and the whole thought is on hover.
+    expect(group.textContent).toContain("Ran 2 commands");
+    expect(group.title).toContain("The runtime lacks the package.");
+  });
+
+  it("shows Claude's thinking the same way", () => {
+    const { container } = mount([
+      evt(0, "agent_thought_chunk", { text: "The ack lands before the flush, so I should read forward.ts first." }),
+      evt(1, "tool_call", { toolCallId: "r1", name: "Read", input: { file_path: "forward.ts" } }),
+      result(2, "r1", "markDelivered(seq)"),
+    ]);
+    // A lone call gets a header when there is a thought to put in it.
+    expect(label(container)).toBe("The ack lands before the flush, so I should read forward.ts first.");
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
+    // Opened, the thought is drawn in full among the calls.
+    expect(container.querySelector("[data-tool-run]")?.textContent).toContain("Thinking");
+  });
+
+  it("falls back to the count when there is no readable thinking", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "   " }),
+      bash(1, "t1", "ls"),
+      result(2, "t1", "a"),
+      bash(3, "t2", "pwd"),
+      result(4, "t2", "/"),
+    ]);
+    expect(label(container)).toBe("Ran 2 commands");
+    expect(container.querySelector("[data-tool-run-label]")?.className).not.toContain("italic");
+  });
+});

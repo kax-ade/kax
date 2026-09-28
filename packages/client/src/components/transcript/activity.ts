@@ -86,6 +86,11 @@ const TOOLS: Record<string, { verb: ActivityVerb; target?: (input: Record<string
   Write: { verb: "writing", target: (i) => basename(i.file_path) },
   Bash: { verb: "running", target: (i) => firstWord(i.command) },
   PowerShell: { verb: "running", target: (i) => firstWord(i.command) },
+  // Codex's shell calls: the rollout's `exec_command` (`cmd`) and `shell_command`, and the
+  // app-server's `commandExecution`. Without these the strip said "Running exec_command…" (#1029).
+  exec_command: { verb: "running", target: (i) => firstWord(i.cmd) },
+  shell_command: { verb: "running", target: (i) => firstWord(i.command) },
+  commandExecution: { verb: "running", target: (i) => firstWord(i.command) },
   Grep: { verb: "searching", target: (i) => i.pattern },
   Glob: { verb: "searching", target: (i) => i.pattern },
   WebSearch: { verb: "searching", target: (i) => i.query },
