@@ -193,6 +193,45 @@ function icoPngs(file: Buffer): Buffer[] {
   return frames;
 }
 
+/**
+ * Decode an `.icns` `ARGB` entry (ic04, 16 px; ic05, 32 px): the magic, then the A, R, G and B
+ * planes one after another, run-length packed as a whole. A control byte below 0x80 copies the
+ * next `n + 1` bytes; any other repeats the next byte `n - 0x80 + 3` times.
+ */
+function icnsArgb(data: Buffer, width: number): Rgba {
+  expect(data.toString("latin1", 0, 4)).toBe("ARGB");
+  const planes = new Uint8Array(width * width * 4);
+  let out = 0;
+  for (let at = 4; at < data.length && out < planes.length; ) {
+    const control = data[at++];
+    if (control < 0x80) {
+      planes.set(data.subarray(at, at + control + 1), out);
+      out += control + 1;
+      at += control + 1;
+    } else {
+      planes.fill(data[at++], out, out + control - 0x80 + 3);
+      out += control - 0x80 + 3;
+    }
+  }
+  expect(out, "ARGB entry is truncated").toBe(planes.length);
+  const n = width * width;
+  const rgba = new Uint8Array(n * 4);
+  const alpha = planes.slice(0, n);
+  for (let i = 0; i < n; i++) {
+    rgba.set([planes[n + i], planes[2 * n + i], planes[3 * n + i], planes[i]], i * 4);
+  }
+  return { width, height: width, rgba, alpha };
+}
+
+/** Every entry of an `.icns`, raw, by its four-character type. */
+function icnsEntries(file: Buffer): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  for (let at = 8; at + 8 <= file.length; at += file.readUInt32BE(at + 4)) {
+    out.set(file.toString("latin1", at, at + 4), file.subarray(at + 8, at + file.readUInt32BE(at + 4)));
+  }
+  return out;
+}
+
 /** A square region `[from, to)` on each axis, as a fraction of the image's side. */
 type Region = { from: number; to: number };
 const WHOLE: Region = { from: 0, to: 1 };
@@ -295,16 +334,21 @@ describe("app icon artwork (#1030)", () => {
   const macBody: Region = { from: 100 / 1024, to: 924 / 1024 };
   const macInner: Region = { from: 140 / 1024, to: 884 / 1024 };
   const ico = readFileSync(join(TAURI, "icons", "icon.ico"));
-  // Every frame of every icon that ships. The `.icns` 16 and 32 px non-retina entries (ic04, ic05)
-  // are packed ARGB rather than PNG and are not decoded; iconutil writes them in the same pass as
-  // the PNG entries checked here.
+  // Every frame of every icon that ships: the `.icns` PNG entries and its two packed-ARGB ones.
+  const icns = readFileSync(ICNS);
+  const argb = icnsEntries(icns);
   const assets: { name: string; image: Rgba; palette: Region; hash: Region }[] = [
-    ...[...icnsPngs(readFileSync(ICNS))].map(([type, png]) => ({
+    ...[...icnsPngs(icns)].map(([type, png]) => ({
       name: `icon.icns ${type}`,
       image: pngRgba(png),
       palette: macInner,
       hash: macBody,
     })),
+    ...([["ic04", 16], ["ic05", 32]] as const).map(([type, width]) => {
+      const data = argb.get(type);
+      if (data === undefined) throw new Error(`${type} missing from icon.icns`);
+      return { name: `icon.icns ${type}`, image: icnsArgb(data, width), palette: macInner, hash: macBody };
+    }),
     ...icoPngs(ico).map((png) => {
       const image = pngRgba(png);
       return { name: `icon.ico ${image.width}px`, image, palette: WHOLE, hash: WHOLE };
@@ -318,7 +362,7 @@ describe("app icon artwork (#1030)", () => {
   const paletteSized = assets.filter((a) => a.image.width >= 32);
 
   it("covers every .icns PNG entry and every .ico frame", () => {
-    expect(assets.filter((a) => a.name.startsWith("icon.icns")).length).toBe(8);
+    expect(assets.filter((a) => a.name.startsWith("icon.icns")).length).toBe(10);
     expect(assets.filter((a) => a.name.startsWith("icon.ico")).length).toBeGreaterThanOrEqual(6);
   });
 
