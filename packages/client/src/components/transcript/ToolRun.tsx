@@ -1,198 +1,151 @@
 import { useId, type ReactNode } from "react";
+import { ChevronDown, Layers, LoaderCircle, SquareTerminal } from "lucide-react";
 
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { toolRunSlot } from "../../store/roundMemory.js";
 import { useRoundState } from "./Round.js";
+import type { RunSummary } from "./tool-kind.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
- * How many tool names a run's header will print before it gives up and says "…".
+ * A run of consecutive tool calls: Codex's "Ran commands" group (#1029).
  *
- * Three, because the header shares its row with nothing and still has to survive a narrow pane. A run
- * of twenty calls across six kinds of tool is a real shape — a refactor sweep is exactly that — and
- * naming all six turns a one-line summary into a comma-separated inventory that wraps.
+ * `planAgentRun` decides what a run is; this draws it. The unit that matters to a reader is *the
+ * burst* — "it ran a few commands" — not the twelve calls, so a burst folds under one quiet line in
+ * the same voice as a call's own: an icon, "Ran 3 commands" (every call a command) or "Used 5 tools"
+ * (mixed), and a chevron.
  *
- * The cap lives here rather than in `rounds.ts` deliberately: how many fit is a layout question, and
- * a pure module that decided it would leave the renderer unable to tell a three-tool run from a
- * capped six-tool one.
- */
-const NAMED_TOOLS = 3;
-
-/**
- * A run of consecutive tool calls, folded into one row.
+ * # A run of one has no group header
  *
- * Requirement 6. The unit that matters to a reader is *the burst* — "it did a bunch of greps and
- * edits" — not the twelve individual calls, and twelve rows of machinery between two sentences is
- * what buried the conversation. `planAgentRun` decides what a run is; this draws it.
+ * It is already one line — the call's own header — and wrapping that in a second line that says
+ * "Ran 1 command" would be two rows saying one thing. So a lone call is drawn bare, and the wrapper
+ * `div` is still here: a call that becomes the first of two as the next one streams in keeps its DOM
+ * parent, and with it its open/closed state (`planAgentRun` explains why that matters). The header
+ * appears above it; nothing below it remounts.
+ *
+ * The call's own header and this one share a left edge — this wrapper's `ml-2` — and an icon column,
+ * so a lone call and a group line up down the transcript.
  *
  * # Its default follows the round
  *
  * Open while the round is running, because then the calls are what the reader is watching; closed
- * once it has finished, at which point the round's own fold has usually hidden the whole thing
- * anyway. The reader's own toggle overrides that and is remembered, through the same store slot a
- * round's choice uses — keyed on the run's **first call id**, which `toolRunSlot` explains is the one
- * stable name a run has.
+ * once it has finished. The reader's own toggle overrides that and is remembered, keyed on the run's
+ * **first call id** (see `toolRunSlot`). `openByDefault` is for the run that is a round's last act —
+ * see `Round.closingMessageId` — which is drawn even with the round folded and must not be drawn shut.
  *
- * # A run of one is a run, header and all
+ * # The label, and where the thinking goes
  *
- * `count === 1` used to render as a transparent wrapper — no header, no toggle, the call drawn bare —
- * on the argument that a disclosure round a single line adds a click and hides nothing.
- *
- * That produced two indents for one kind of row. A grouped run's header sat at this element's `ml-2`;
- * a lone call was the `TranscriptToolCall` itself, which adds its own `ml-2` inside — so its status
- * dot sat half a rem right of every other status dot in the transcript, for no reason a reader could
- * infer. The left edge of a column is a thing people read down, and a ragged one that encodes nothing
- * is worse than the click it saved.
- *
- * So every run draws its header and every call is nested under one. The wrapper was already
- * unconditional for a different reason that still holds: `planAgentRun` once emitted a lone call as a
- * plain part, so when a second call streamed in the first became a group member, changed **DOM
- * parent**, and was unmounted and remounted — a call the reader had opened snapped shut mid-stream.
+ * `label` replaces the "Ran N commands" wording when the caller has something better to say — the
+ * latest line of the reasoning attached to these calls, which is what Codex shows there. `undefined`
+ * falls back to the count.
  */
 export function ToolRun({
   toolCallId,
   sessionId,
-  tools,
-  count,
-  failed,
+  summary,
+  label,
+  labelTitle,
   openByDefault = false,
   children,
 }: {
   /** The run's first call's id — its identity for the remembered fold. */
   toolCallId: string;
   sessionId: string;
-  /** Every distinct tool name in the run, in first-use order. Capped here for the row. */
-  tools: readonly string[];
-  /** How many calls, which is not the same as how many names. */
-  count: number;
-  /** Any call in the run came back as a failure. */
-  failed: boolean;
-  /**
-   * Start open regardless of the round's own default.
-   *
-   * True for the run that is a round's **last act** — see `Round.closingMessageId`. Such a run is
-   * drawn even with the round folded, because it is the only thing a round that never answered has
-   * to show, and drawing it collapsed would replace one row that says nothing with another.
-   *
-   * A *default*, not a lock: the reader's own toggle still overrides it and is still remembered.
-   */
+  /** Counts and states of the calls under it. See `summarizeRun`. */
+  summary: RunSummary;
+  /** A one-line label to show instead of the count, e.g. the latest thinking line. */
+  label?: string;
+  /** The label's full text, for hover, when `label` was cut from something longer. */
+  labelTitle?: string;
+  /** Start open regardless of the round's own default. A default, not a lock. */
   openByDefault?: boolean;
-  /** The individual calls, drawn only while the run is open. */
+  /** The calls (and anything drawn between them), drawn only while the run is open. */
   children: ReactNode;
 }) {
   const tr = useT();
   const { running } = useRoundState();
-  /*
-    **A run of one opens by default, and that is what keeps the uniform header free.**
-
-    The header is here for the *margin* — every call at one indent, every status dot in one column —
-    and not to hide anything. A single call has nothing worth hiding, which was the whole of the old
-    argument for drawing no header at all; folding it as well would have answered the alignment
-    complaint by charging a click for the row it aligned.
-
-    So the structure is uniform and the *default* is what varies: a lone call is open, a burst is open
-    only while its round runs. The reader can still fold it — the control is real — it simply does not
-    start folded.
-  */
-  const { expanded, toggle } = useRoundExpansion(
-    toolRunSlot(sessionId, toolCallId),
-    running || count === 1 || openByDefault,
-  );
+  const { count, allShell, inFlight, failed } = summary;
+  const grouped = count > 1 || label !== undefined;
+  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running || openByDefault);
   const bodyId = useId();
-  // Twenty calls unfolding below this row used to shove it off the top of the pane. See
-  // {@link useAnchoredToggle}; the header is what holds still, so the first call appears where the
-  // header already was.
+  // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
+  // still instead. See {@link useAnchoredToggle}.
   const anchor = useAnchoredToggle<HTMLButtonElement>();
+  const open = !grouped || expanded;
 
-  const named = tools.slice(0, NAMED_TOOLS).join(", ");
-  const label = tools.length > NAMED_TOOLS ? `${named}, ${tr("session.round.toolRunMore")}` : named;
-  /*
-    **Every run draws a header, including a run of one**, and that is a change from the version this
-    file's opening note describes.
-
-    The old rule — no header below two calls — was argued as "a disclosure wrapped round a single
-    line adds a click and hides nothing", which is true in isolation and wrong in a column. It left
-    two kinds of row at two different indents: a grouped run's header sat at the run's own `ml-2`,
-    while a lone call was drawn bare and so sat at the *call's* `ml-2` inside it — half a rem further
-    in, with its status dot in a different column from every other status dot on screen. A reader
-    scanning the left edge for "what did it do next" was reading a ragged margin, and the raggedness
-    encoded nothing: a burst of one and a burst of three are the same kind of thing.
-
-    So the structure is now uniform — every tool call lives under a run header — and the alignment
-    falls out of that rather than being maintained as a second rule. What it costs is the click the
-    old argument was protecting, and that is the trade the uniform margin is worth.
-
-    The wrapper was already unconditional, for a separate reason worth keeping in view: a lone call
-    that became a group used to change **DOM parent**, so React unmounted and remounted it and a call
-    the reader had opened snapped shut mid-stream. Nothing about that changes here.
-  */
-  const open = expanded;
+  const fallback = allShell
+    ? tr(inFlight ? "session.tool.runningCommands" : "session.tool.ranCommands", { count })
+    : tr(inFlight ? "session.tool.usingTools" : "session.tool.usedTools", { count });
+  const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
     <div
       data-tool-run={toolCallId}
-      // Borrows the tool block's geometry so a run sits exactly where the calls inside it would have:
-      // `ml-2` under the agent's column, monospace, and the same measure. See `INDENTED_MEASURE`,
-      // which is also where the `w-full` comes from — without it these rows were as narrow as their
-      // own headline.
-      className="ml-2 w-full max-w-[calc(100%-0.5rem)] font-mono text-xs leading-relaxed"
+      data-tool-run-grouped={grouped ? "" : undefined}
+      // `ml-2` under the agent's column and the indent taken out of the measure, so a run ends flush
+      // with the speech it belongs to. `w-full` because the message column is `items-start` and would
+      // otherwise shrink this to its own headline. See `INDENTED_MEASURE` in parts.tsx.
+      className="ml-2 w-full min-w-0 max-w-[calc(100%-0.5rem)] text-xs leading-relaxed"
     >
-      <button
+      {grouped ? (
+        <button
           type="button"
           aria-expanded={expanded}
-          /*
-            **Only while the body exists.** It is unmounted when closed (see below), and
-            `aria-controls` naming an id that is not in the document is a dangling reference — some
-            screen readers announce a relationship the reader cannot follow, others drop the control's
-            semantics entirely. `aria-expanded` alone is complete and correct for a closed disclosure.
-            Introduced by the change that stopped rendering the body at all, and caught by a second
-            review pass rather than by a test.
-          */
+          // Only while the body exists: it is unmounted when closed, and `aria-controls` naming an
+          // absent id is a dangling reference.
           {...(open ? { "aria-controls": bodyId } : {})}
           ref={anchor.ref}
+          title={labelTitle ?? label ?? fallback}
           onClick={() => anchor.hold(toggle)}
-          className={`flex w-full items-start gap-1.5 rounded-sm text-left hover:bg-accent/60 ${FOCUS_RING_ROW}`}
+          className={cn(
+            "flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground",
+            "hover:bg-accent/60 hover:text-foreground",
+            FOCUS_RING_ROW,
+          )}
         >
-          {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
-              `aria-hidden` for the same reason: colour alone is the cue a reader who cannot see it
-              does not get. Which is why `failed` is also carried **in words** below — a collapsed run
-              that swallowed an error was otherwise indistinguishable from one that succeeded to
-              anybody not seeing the red. Raised by an independent review pass. */}
-          <span
+          <Icon
             aria-hidden
+            data-tool-spinner={inFlight ? "" : undefined}
             className={cn(
-              "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
-              failed ? "bg-destructive" : "bg-muted-foreground/60",
+              "h-3.5 w-3.5 shrink-0",
+              inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
+              failed && !inFlight && "text-destructive",
             )}
           />
-          {/* Only the tool names truncate. The failure words sit outside that span, so a narrow pane
-              cuts the names first and never leaves the red dot as the only sign of a failure. */}
-          <span className="min-w-0 truncate text-foreground">
-            {tr("session.round.toolRun", { tools: label })}
-            <span className={cn(failed ? "text-destructive" : "text-muted-foreground")}>
-              {` · ${tr("session.round.toolCalls", { count })}`}
-            </span>
+          {/* Only the label truncates. The count and the failure words sit outside it, so a narrow
+              pane cuts the thought first and never leaves the red as the only sign of a failure. */}
+          <span data-tool-run-label className={cn("min-w-0 truncate", label !== undefined && "italic")}>
+            {label ?? fallback}
           </span>
+          {label === undefined ? null : (
+            <span className="shrink-0 text-2xs opacity-70">{`· ${fallback}`}</span>
+          )}
           {failed ? (
             <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
-          <span aria-hidden className="shrink-0 opacity-60">
-            {expanded ? "▾" : "▸"}
-          </span>
-      </button>
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              "h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none",
+              expanded ? undefined : "-rotate-90",
+            )}
+          />
+          <span aria-hidden className="flex-1" />
+        </button>
+      ) : null}
       {/*
-        Unmounted rather than hidden when closed. A run can hold twenty calls, each with its own
-        output, and a `hidden` subtree is still twenty calls' worth of DOM — which is the cost
-        `WindowedMessages` exists to bound. It is also what keeps a closed run out of the
-        accessibility tree without an `aria-hidden` that would have to be kept in step.
-
-        The element itself is present in both states, so a call inside it keeps its ancestry — and its
-        open/closed state — as the run grows past one. See the note at the top of this file.
+        Unmounted rather than hidden when closed: a run can hold twenty calls, each with its own
+        output, and a `hidden` subtree is still all of that DOM. The wrapper itself is present in both
+        states, so a call keeps its ancestry as the run grows past one.
       */}
-      {open ? <div id={bodyId}>{children}</div> : null}
+      {open ? (
+        <div id={bodyId} className={cn("min-w-0", grouped && "flex flex-col")}>
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }

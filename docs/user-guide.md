@@ -87,6 +87,15 @@ Only the machine's **owner** can change these settings. On a shared machine, the
 **collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
 does); **observers** cannot, and do not see the button.
 
+### Reading what the agent did
+
+Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
+example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
+and a failed one says so in red, with its exit code when the tool reported one. Click a line (or
+press Enter on it) to see the full command, its output and how long it took. Long output wraps to
+the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
+A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
+
 ### Two kinds of session
 
 | | |

@@ -1401,6 +1401,65 @@ export const session = {
    * against the phrasing. `durationSeconds` takes `count` so a locale that inflects on it can;
    * the other two take named numbers, since neither has one number to pluralise on.
    */
+  /**
+   * A tool call's row and a run's group header (#1029). Codex's desktop wording: a past-tense verb
+   * and the thing acted on ("Ran cargo test"), present tense while the call is in flight.
+   *
+   * The verb is a whole key per tool kind rather than one "{{verb}}" slot, because zh-CN orders
+   * and inflects these differently. The target (a command, a path, a query) is untranslated model
+   * output and is drawn beside the verb, never interpolated into it.
+   */
+  tool: {
+    verb: {
+      ran: "Ran",
+      read: "Read",
+      viewed: "Viewed",
+      edited: "Edited",
+      wrote: "Wrote",
+      searched: "Searched",
+      searchedWeb: "Searched the web",
+      fetched: "Fetched",
+      called: "Called",
+      delegated: "Delegated",
+      used: "Used",
+    },
+    verbRunning: {
+      ran: "Running",
+      read: "Reading",
+      viewed: "Viewing",
+      edited: "Editing",
+      wrote: "Writing",
+      searched: "Searching",
+      searchedWeb: "Searching the web",
+      fetched: "Fetching",
+      called: "Calling",
+      delegated: "Delegating",
+      used: "Using",
+    },
+    /** The card's title for a shell call. Every other card is titled with the vendor's tool name. */
+    shell: "Shell",
+    exitCode: "Exit code {{code}}",
+    failed: "Failed",
+    running: "Running…",
+    noOutput: "No output",
+    /** Labels the scrollable output region for a screen reader. */
+    output: "Output",
+    input: "Input",
+    showFullOutput: "Show full output",
+    showLessOutput: "Show less",
+    /**
+     * The group header's fallback, when no reasoning is attached to the run. "commands" only when
+     * every call in it ran a command; a mixed run is "tools".
+     */
+    ranCommands_one: "Ran {{count}} command",
+    ranCommands_other: "Ran {{count}} commands",
+    runningCommands_one: "Running {{count}} command",
+    runningCommands_other: "Running {{count}} commands",
+    usedTools_one: "Used {{count}} tool",
+    usedTools_other: "Used {{count}} tools",
+    usingTools_one: "Using {{count}} tool",
+    usingTools_other: "Using {{count}} tools",
+  },
   round: {
     durationSeconds: "{{count}}s",
     durationMinutes: "{{minutes}}m {{seconds}}s",
@@ -1483,15 +1542,6 @@ export const session = {
     jumpTo: "Jump to: {{prompt}}",
     /** A prompt whose text is empty — an attachment-only turn, or a mirrored transcript's. */
     jumpToUntitled: "Jump to this prompt",
-    /**
-     * A run of consecutive tool calls, folded into one row.
-     *
-     * `tools` arrives already joined and already capped, because how many names fit on a row is a
-     * layout question and the separator is a locale one — see `ToolRun.tsx`.
-     */
-    toolRun: "Tool use: {{tools}}",
-    /** Appended to `tools` when the run used more kinds of tool than the row has room to name. */
-    toolRunMore: "…",
   },
   /**
    * The send queue above the composer.

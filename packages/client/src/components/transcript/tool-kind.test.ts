@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  describeTool,
+  formatDuration,
+  headerTarget,
+  isLongOutput,
+  parseShellOutput,
+  summarizeRun,
+  toolOutcome,
+} from "./tool-kind.js";
+
+describe("describeTool", () => {
+  it("reads a shell call the way each vendor spells it", () => {
+    // Claude, the Codex rollout (`exec_command` with `cmd`, `shell` with an argv), the app-server.
+    expect(describeTool("Bash", { command: "cargo test" })).toMatchObject({ kind: "shell", verb: "ran", command: "cargo test" });
+    expect(describeTool("exec_command", { cmd: "pwd", max_output_tokens: 1000 })).toMatchObject({ kind: "shell", command: "pwd" });
+    expect(describeTool("shell", { command: ["bash", "-lc", "ls -la"] })).toMatchObject({ kind: "shell", command: "ls -la" });
+    expect(describeTool("shell", { command: ["git", "status"] })).toMatchObject({ command: "git status" });
+    // An argv element with a space is quoted, or the line would name a different invocation.
+    expect(describeTool("shell", { command: ["printf", "%s", "a b", "it's"] })).toMatchObject({ command: "printf %s 'a b' 'it'\\''s'" });
+    expect(describeTool("shell_command", { command: "ls", workdir: "/x" })).toMatchObject({ kind: "shell", command: "ls" });
+    expect(describeTool("commandExecution", { command: "pnpm test" })).toMatchObject({ kind: "shell", command: "pnpm test" });
+  });
+
+  it("gives every kind in the brief its own icon and verb", () => {
+    expect(describeTool("Read", { file_path: "/a/b.ts" })).toMatchObject({ kind: "read", verb: "read", filePath: "/a/b.ts", keep: "tail" });
+    expect(describeTool("view_image", { path: "/a/shot.png" })).toMatchObject({ kind: "read", verb: "viewed", filePath: "/a/shot.png" });
+    expect(describeTool("Edit", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "edited" });
+    expect(describeTool("Write", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "wrote" });
+    expect(describeTool("Grep", { pattern: "TODO" })).toMatchObject({ kind: "search", target: "TODO" });
+    expect(describeTool("WebSearch", { query: "tauri" })).toMatchObject({ kind: "web", verb: "searchedWeb", target: "tauri" });
+    expect(describeTool("WebFetch", { url: "https://x.dev/a" })).toMatchObject({ kind: "web", verb: "fetched" });
+    expect(describeTool("mcp__github__search_code", {})).toMatchObject({ kind: "mcp", verb: "called", target: "github.search_code" });
+    expect(describeTool("Agent", { description: "Refactor the parser" })).toMatchObject({ kind: "agent", target: "Refactor the parser" });
+    expect(describeTool("spawn_agent", { message: "Write the migration" })).toMatchObject({ kind: "agent", target: "Write the migration" });
+    expect(describeTool("Summarize", { target: "x" })).toMatchObject({ kind: "other", verb: "used", target: "Summarize" });
+  });
+
+  it("names the files an apply_patch body touches", () => {
+    const patch = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** Add File: src/b.ts\n*** End Patch";
+    expect(describeTool("apply_patch", patch)).toMatchObject({ kind: "edit", target: "src/a.ts (+1)", filePath: "src/a.ts" });
+  });
+});
+
+describe("headerTarget", () => {
+  it("keeps a long path's filename and a long command's program", () => {
+    const path = `/${"deep/".repeat(40)}App.tsx`;
+    const cut = headerTarget(describeTool("Read", { file_path: path }))!;
+    expect(cut.startsWith("…")).toBe(true);
+    expect(cut.endsWith("App.tsx")).toBe(true);
+    const command = `cargo test ${"--flag ".repeat(40)}`;
+    // Whole: CSS cuts the end of a command, which is the end worth losing.
+    expect(headerTarget(describeTool("Bash", { command }))).toBe(command.trim().replace(/\s+/gu, " "));
+  });
+});
+
+describe("parseShellOutput", () => {
+  it("takes Claude's `Exit code N` line off a failed result", () => {
+    expect(parseShellOutput("Exit code 128\nfatal: not a git repository", true)).toEqual({
+      output: "fatal: not a git repository",
+      exitCode: 128,
+    });
+    // A successful command may print those words itself; they are output then.
+    expect(parseShellOutput("Exit code 3\n", false)).toEqual({ output: "Exit code 3\n" });
+  });
+
+  it("takes the Codex exec_command bookkeeping header off every result", () => {
+    const raw = "Chunk ID: 116888\nWall time: 1.2500 seconds\nProcess exited with code 2\nOriginal token count: 6\nOutput:\nboom\n";
+    expect(parseShellOutput(raw, false)).toEqual({ output: "boom\n", exitCode: 2, durationMs: 1250 });
+  });
+
+  it("leaves real output that merely contains the word alone", () => {
+    const raw = "building the thing\nOutput:\nnot a header";
+    expect(parseShellOutput(raw, false)).toEqual({ output: raw });
+    // Capitalised `Key: value` lines are not enough; only the fields Codex writes are bookkeeping.
+    const build = "Error: compilation failed\nOutput:\ndetails";
+    expect(parseShellOutput(build, false)).toEqual({ output: build });
+    expect(parseShellOutput("Exit code 123suffix\nx", true)).toEqual({ output: "Exit code 123suffix\nx" });
+  });
+
+  it("reads the older Codex shell header, `Exit code: N`, as well", () => {
+    expect(parseShellOutput("Exit code: 1\nWall time: 0.2 seconds\nOutput:\nboom", false)).toEqual({
+      output: "boom",
+      exitCode: 1,
+      durationMs: 200,
+    });
+  });
+});
+
+describe("toolOutcome", () => {
+  it("fails on a non-zero exit code even when the vendor did not flag the error", () => {
+    const outcome = toolOutcome("shell", "Wall time: 0 seconds\nProcess exited with code 1\nOutput:\nno\n", false, undefined);
+    expect(outcome).toMatchObject({ running: false, failed: true, exitCode: 1, output: "no\n" });
+  });
+
+  it("prefers the wire's exit code and duration over anything parsed", () => {
+    const outcome = toolOutcome("shell", "ok", false, { cadre: { exitCode: 0, durationMs: 42 } });
+    expect(outcome).toMatchObject({ failed: false, exitCode: 0, durationMs: 42 });
+  });
+
+  it("is running until a result arrives", () => {
+    expect(toolOutcome("shell", undefined, undefined, undefined)).toMatchObject({ running: true, failed: false });
+  });
+});
+
+describe("summarizeRun", () => {
+  const call = (toolName: string, extra: Record<string, unknown> = {}) => ({
+    type: "tool-call",
+    toolName,
+    argsText: JSON.stringify({ command: "ls" }),
+    result: "ok",
+    ...extra,
+  });
+
+  it("says commands only when every call ran one", () => {
+    expect(summarizeRun([call("Bash"), call("exec_command")])).toEqual({ count: 2, allShell: true, inFlight: false, failed: false });
+    expect(summarizeRun([call("Bash"), call("Read")]).allShell).toBe(false);
+  });
+
+  it("reports a call in flight and a failed one", () => {
+    const summary = summarizeRun([call("Bash", { result: undefined }), call("Bash", { isError: true })]);
+    expect(summary).toMatchObject({ inFlight: true, failed: true });
+  });
+});
+
+describe("formatDuration and isLongOutput", () => {
+  it("formats a duration at the scale it was measured in", () => {
+    expect(formatDuration(undefined)).toBeUndefined();
+    expect(formatDuration(0)).toBeUndefined();
+    expect(formatDuration(850)).toBe("850ms");
+    expect(formatDuration(4200)).toBe("4.2s");
+    expect(formatDuration(185_000)).toBe("3m 05s");
+  });
+
+  it("caps output by lines or by characters", () => {
+    expect(isLongOutput("a\n".repeat(5))).toBe(false);
+    expect(isLongOutput("a\n".repeat(20))).toBe(true);
+    expect(isLongOutput("x".repeat(2000))).toBe(true);
+  });
+});

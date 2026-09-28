@@ -97,6 +97,34 @@ behaviour, the `surface-pop` treatment of the Zero theme, disabled styling and `
 Every interactive element needs a visible keyboard focus state, and `FOCUS_RING` (or
 `FOCUS_RING_INSET` inside a menu) is the one to use.
 
+## Tool rows
+
+A tool call in the chat is one quiet line: an icon for the kind of tool, a past-tense verb, and the
+command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
+While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
+line, or pressing Enter or Space on it, opens a card with the command or input, the output and the
+status (the exit code, and the duration when it is known). A failure is shown in words as well as in
+`destructive`. Consecutive calls fold under a group line, "Ran N commands" (or "Used N tools" when
+they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
+`packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
+
+- **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
+  `[overflow-wrap:anywhere]`. Long output is capped at `max-h-64` with its own vertical scroll, plus
+  a "Show full output" control. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+
+Other features draw on a call through two slots, declared in `toolRowSlots.tsx`, rather than by
+editing the row. To add one, append a `ToolRowExtension` to `DEFAULT_TOOL_ROW_EXTENSIONS`; tests
+can override the list with `ToolRowExtensionsProvider`.
+
+| slot | where it renders | rules |
+|---|---|---|
+| `Body` | inside the open card, between the command/input and the output | rendered only while the row is open; set `replacesInput` to leave out the raw input it replaces (an inline diff replaces an `Edit`'s JSON) |
+| `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with an `aria-label`, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
+
+`matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
+(`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
+
 ## States
 
 Every surface that loads something has three states besides success, and each one says what

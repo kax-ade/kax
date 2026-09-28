@@ -155,6 +155,25 @@ describe("eventsToMessages - event kinds", () => {
     expect(messages[1]).toMatchObject({ isError: true });
   });
 
+  it("stamps how long a call took, and the wire's exit code, onto the call part (#1029)", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }, "2026-08-08T10:00:00Z"),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "", exitCode: 2, durationMs: 900 }, "2026-08-08T10:00:03Z"),
+      ],
+      SESSION,
+    );
+    expect(parts(messages[0]!)[0]!.providerMetadata).toEqual({ cadre: { exitCode: 2, durationMs: 900, elapsedMs: 3000 } });
+  });
+
+  it("stamps no elapsed time when the result is not later than its call", () => {
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }), evt(1, "tool_result", { toolCallId: "t-1", output: "" })],
+      SESSION,
+    );
+    expect(parts(messages[0]!)[0]!.providerMetadata).toBeUndefined();
+  });
+
   it("maps status to a log row at its level, with the payload behind the disclosure", () => {
     // `init` is vendor machinery, so `debug` - which means it is not drawn at the default level at
     // all. Asked for explicitly here; the suppression itself is covered further down.
