@@ -13,7 +13,7 @@ import (
 // The public endpoint: what a URL a *client* follows is signed for, as opposed to what this
 // process itself sends to.
 //
-// SigV4 signs the Host header and the path, so a URL minted for `http://minio:9000` cannot be
+// SigV4 signs the Host header and the path, so a URL minted for `http://garage:3900` cannot be
 // rewritten to another origin afterwards -- it has to be signed for the origin the client will
 // dial. The oracle for "signed for the public origin" is a second signer configured with that
 // origin as its *only* endpoint: the two must produce byte-identical URLs under one clock.
@@ -33,9 +33,9 @@ func storageWith(t *testing.T, endpoint, public string) *S3ArchiveStorage {
 }
 
 func TestAPublicEndpointSignsTheURLsAClientFollows(t *testing.T) {
-	split := storageWith(t, "http://minio:9000", "https://relay.example.com")
+	split := storageWith(t, "http://garage:3900", "https://relay.example.com")
 	publicOnly := storageWith(t, "https://relay.example.com", "")
-	internalOnly := storageWith(t, "http://minio:9000", "")
+	internalOnly := storageWith(t, "http://garage:3900", "")
 
 	const key = "plugins/cadre.zero-theme/0.1.0/any.tgz"
 	for _, method := range []struct {
@@ -72,7 +72,7 @@ func TestAPublicEndpointSignsTheURLsAClientFollows(t *testing.T) {
 }
 
 func TestWithNoPublicEndpointEveryURLIsSignedForTheInternalOne(t *testing.T) {
-	storage := storageWith(t, "http://minio:9000", "")
+	storage := storageWith(t, "http://garage:3900", "")
 	const key = "plugins/a/1.0.0/any.tgz"
 	put, _ := storage.PresignPut(key)
 	internal, _ := storage.PresignPutInternal(key)
@@ -80,7 +80,7 @@ func TestWithNoPublicEndpointEveryURLIsSignedForTheInternalOne(t *testing.T) {
 		t.Errorf("with no public endpoint PresignPut = %s and PresignPutInternal = %s; want them equal", put, internal)
 	}
 	get, _ := storage.PresignGet(key)
-	if !strings.HasPrefix(get, "http://minio:9000/cadre-plugins/") {
+	if !strings.HasPrefix(get, "http://garage:3900/cadre-plugins/") {
 		t.Errorf("PresignGet = %s, want the internal origin, which is the behaviour before the setting existed", get)
 	}
 }
@@ -131,7 +131,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 		"https://user:pw@relay.example.com", // credentials the signer would silently drop
 	} {
 		_, err := NewS3ArchiveStorage(ArchiveS3Config{
-			Endpoint: "http://minio:9000", PublicEndpoint: public, Region: "us-east-1",
+			Endpoint: "http://garage:3900", PublicEndpoint: public, Region: "us-east-1",
 			AccessKeyID: "a", SecretAccessKey: "s", Bucket: "cadre-plugins", URLTTLSeconds: 300,
 		})
 		if err == nil {
@@ -148,7 +148,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 		"https://relay.example.com:8443": "https://relay.example.com:8443/cadre-plugins/",
 		"https://[0:0:0:0:0:0:0:1]:8443": "https://[::1]:8443/cadre-plugins/",
 	} {
-		got, err := storageWith(t, "http://minio:9000", typed).PresignGet("k")
+		got, err := storageWith(t, "http://garage:3900", typed).PresignGet("k")
 		if err != nil {
 			t.Errorf("PublicEndpoint=%q: %v", typed, err)
 			continue
@@ -163,7 +163,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 	}
 	// A trailing slash is an origin, not a path.
 	if _, err := NewS3ArchiveStorage(ArchiveS3Config{
-		Endpoint: "http://minio:9000", PublicEndpoint: "https://relay.example.com/", Region: "us-east-1",
+		Endpoint: "http://garage:3900", PublicEndpoint: "https://relay.example.com/", Region: "us-east-1",
 		AccessKeyID: "a", SecretAccessKey: "s", Bucket: "cadre-plugins", URLTTLSeconds: 300,
 	}); err != nil {
 		t.Errorf("NewS3ArchiveStorage refused a public origin with a trailing slash: %v", err)

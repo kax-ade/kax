@@ -157,7 +157,7 @@ type objectStore interface {
 // §4.1: the registry *writes* objects -- unlike the relay, it has to read an archive to validate it
 // -- by presigning a PUT and sending the bytes itself. That is the same presign-and-send shape
 // relay.S3ArchiveStorage.DeleteObject already uses, and for the same reason: the write path then
-// exercises exactly the signer a live-MinIO test proves, rather than a second signing code path
+// exercises exactly the signer a live-object-store test proves, rather than a second signing code path
 // whose only oracle would be the first one.
 type S3ObjectStore struct {
 	storage *relay.S3ArchiveStorage

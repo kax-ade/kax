@@ -381,7 +381,7 @@ func TestARefusedObjectStoreEndpointIsNeverQuotedBack(t *testing.T) {
 		"ftp://minio:hunter2@host",
 		"minio:hunter2@host:9000",
 		"http://user:hunter2@minio:9000",
-		"http://minio:9000?token=hunter2",
+		"http://garage:3900?token=hunter2",
 	} {
 		values := minimal()
 		values[EnvS3Endpoint] = raw
@@ -402,12 +402,12 @@ func TestARefusedObjectStoreEndpointIsNeverQuotedBack(t *testing.T) {
 func TestAnAcceptedEndpointIsRebuiltFromItsParts(t *testing.T) {
 	t.Parallel()
 	values := minimal()
-	values[EnvS3Endpoint] = "http://minio:9000/"
+	values[EnvS3Endpoint] = "http://garage:3900/"
 	cfg, err := LoadConfig(envMap(values))
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.Storage.Endpoint != "http://minio:9000" {
+	if cfg.Storage.Endpoint != "http://garage:3900" {
 		t.Errorf("endpoint = %q, want the trailing slash gone", cfg.Storage.Endpoint)
 	}
 }

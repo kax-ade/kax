@@ -49,7 +49,7 @@ import (
 // output is 64 bits, which is weak for a key and adequate for a password that is only ever
 // checked by a server that rate-limits nothing: the point of the floor is to refuse the
 // dictionary words and short defaults, and the compose network is the other half of the
-// defence. MinIO itself refuses a root password under 8.
+// defence. Garage itself refuses an imported secret under 16.
 //
 // HMAC is for shared secrets that sign things an attacker can observe: coturn's
 // `static-auth-secret` signs every TURN credential `GET /ice-servers` hands out, so a short

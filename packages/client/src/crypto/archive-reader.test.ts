@@ -95,7 +95,7 @@ describe("ArchiveReader", () => {
     const provisioning = await buildProvisioning({ deviceId: "dev1", devicePublicKey: device.publicKey, deviceSecretKey: device.secretKey });
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(claudeJsonl);
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/chunk-0" });
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://objects.test/chunk-0" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), ownerRecoveryPublicKey: provisioning.recoveryPublicKey, totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
@@ -105,7 +105,7 @@ describe("ArchiveReader", () => {
 
     const result = await readArchive(contents, {
       uskB64: provisioning.usk,
-      fetchImpl: fakeFetch({ "https://minio.test/chunk-0": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/chunk-0": chunk.cipherBytes }),
     });
 
     expect(result.rawJsonl).toBe(claudeJsonl);
@@ -117,7 +117,7 @@ describe("ArchiveReader", () => {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(codexJsonl);
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/grant-0" });
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://objects.test/grant-0" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("codex"), totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
@@ -127,7 +127,7 @@ describe("ArchiveReader", () => {
 
     const result = await readArchive(contents, {
       deviceSecretKeyB64: device.secretKey,
-      fetchImpl: fakeFetch({ "https://minio.test/grant-0": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/grant-0": chunk.cipherBytes }),
     });
 
     expect(result.rawJsonl).toBe(codexJsonl);
@@ -149,8 +149,8 @@ describe("ArchiveReader", () => {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(claudeJsonl);
-    const first = sealChunk({ bytes: rawBytes.slice(0, 19), sessionKey, index: 0, getUrl: "https://minio.test/split-0" });
-    const second = sealChunk({ bytes: rawBytes.slice(19), sessionKey, index: 1, getUrl: "https://minio.test/split-1" });
+    const first = sealChunk({ bytes: rawBytes.slice(0, 19), sessionKey, index: 0, getUrl: "https://objects.test/split-0" });
+    const second = sealChunk({ bytes: rawBytes.slice(19), sessionKey, index: 1, getUrl: "https://objects.test/split-1" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), totalBytes: rawBytes.byteLength },
       chunks: [second.entry, first.entry],
@@ -161,8 +161,8 @@ describe("ArchiveReader", () => {
     const result = await readArchive(contents, {
       deviceSecretKeyB64: device.secretKey,
       fetchImpl: fakeFetch({
-        "https://minio.test/split-0": first.cipherBytes,
-        "https://minio.test/split-1": second.cipherBytes,
+        "https://objects.test/split-0": first.cipherBytes,
+        "https://objects.test/split-1": second.cipherBytes,
       }),
     });
 
@@ -176,8 +176,8 @@ describe("ArchiveReader", () => {
     const key1 = generateSymmetricKey();
     const firstBytes = new TextEncoder().encode("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"old\"}}\n");
     const secondBytes = new TextEncoder().encode("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"new\"}}\n");
-    const first = sealChunk({ bytes: firstBytes, sessionKey: key0, index: 0, keyId: 0, getUrl: "https://minio.test/e0" });
-    const second = sealChunk({ bytes: secondBytes, sessionKey: key1, index: 0, keyId: 1, getUrl: "https://minio.test/e1" });
+    const first = sealChunk({ bytes: firstBytes, sessionKey: key0, index: 0, keyId: 0, getUrl: "https://objects.test/e0" });
+    const second = sealChunk({ bytes: secondBytes, sessionKey: key1, index: 0, keyId: 1, getUrl: "https://objects.test/e1" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("codex"), currentKeyId: 1, chunkCount: 2, totalBytes: firstBytes.byteLength + secondBytes.byteLength },
       chunks: [second.entry, first.entry],
@@ -188,8 +188,8 @@ describe("ArchiveReader", () => {
     const result = await readArchive(contents, {
       deviceSecretKeyB64: device.secretKey,
       fetchImpl: fakeFetch({
-        "https://minio.test/e0": first.cipherBytes,
-        "https://minio.test/e1": second.cipherBytes,
+        "https://objects.test/e0": first.cipherBytes,
+        "https://objects.test/e1": second.cipherBytes,
       }),
     });
 
@@ -204,7 +204,7 @@ describe("ArchiveReader", () => {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(claudeJsonl);
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/tampered" });
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://objects.test/tampered" });
     const wrap = ownerWrap(sessionKey, device.publicKey);
     const contents: ArchiveContentsResponse = {
       archive: archiveBase("claude"),
@@ -215,7 +215,7 @@ describe("ArchiveReader", () => {
 
     await expect(readArchive(contents, {
       uskB64: device.secretKey,
-      fetchImpl: fakeFetch({ "https://minio.test/tampered": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/tampered": chunk.cipherBytes }),
     })).rejects.toMatchObject({ reason: "decrypt-failed" });
   });
 
@@ -248,7 +248,7 @@ describe("ArchiveReader", () => {
  */
 describe("the tail window", () => {
   const codexLine = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
-  const urlOf = (index: number): string => `https://minio.test/bound-${index}`;
+  const urlOf = (index: number): string => `https://objects.test/bound-${index}`;
   const textsOf = (events: { kind: string; data: unknown }[]): string[] =>
     events.filter((e) => e.kind === "assistant_text").map((e) => String((e.data as { text?: unknown }).text));
 
@@ -448,7 +448,7 @@ describe("the tail window", () => {
  */
 describe("a window that starts mid-file", () => {
   const line = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
-  const urlOf = (index: number): string => `https://minio.test/cut-${index}`;
+  const urlOf = (index: number): string => `https://objects.test/cut-${index}`;
 
   /** One archive holding `raw`, cut into chunks at the given byte offsets. */
   function cutArchive(raw: string, cuts: number[]) {
@@ -548,8 +548,8 @@ describe("key epochs a window does not need", () => {
     const newKey = generateSymmetricKey();
     const oldBytes = new TextEncoder().encode(line("before the rotation"));
     const newBytes = new TextEncoder().encode(line("after the rotation"));
-    const old = sealChunk({ bytes: oldBytes, sessionKey: oldKey, index: 0, keyId: 0, getUrl: "https://minio.test/ep0" });
-    const fresh = sealChunk({ bytes: newBytes, sessionKey: newKey, index: 0, keyId: 1, getUrl: "https://minio.test/ep1" });
+    const old = sealChunk({ bytes: oldBytes, sessionKey: oldKey, index: 0, keyId: 0, getUrl: "https://objects.test/ep0" });
+    const fresh = sealChunk({ bytes: newBytes, sessionKey: newKey, index: 0, keyId: 1, getUrl: "https://objects.test/ep1" });
     const contents: ArchiveContentsResponse = {
       archive: {
         ...archiveBase("codex"),
@@ -571,8 +571,8 @@ describe("key epochs a window does not need", () => {
       inputs: {
         deviceSecretKeyB64: device.secretKey,
         fetchImpl: fakeFetch({
-          "https://minio.test/ep0": old.cipherBytes,
-          "https://minio.test/ep1": fresh.cipherBytes,
+          "https://objects.test/ep0": old.cipherBytes,
+          "https://objects.test/ep1": fresh.cipherBytes,
         }),
       },
       newBytes: newBytes.byteLength,
@@ -616,7 +616,7 @@ describe("key epochs a window does not need", () => {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const bytes = new TextEncoder().encode(line("mine to read"));
-    const chunk = sealChunk({ bytes, sessionKey, index: 0, getUrl: "https://minio.test/org-and-grant" });
+    const chunk = sealChunk({ bytes, sessionKey, index: 0, getUrl: "https://objects.test/org-and-grant" });
     const sender = generateSigningKeyPair();
     const orgCurve = convertPublicKey(orgKey.publicKey);
     if (orgCurve === null) throw new Error("bad org public key");
@@ -633,7 +633,7 @@ describe("key epochs a window does not need", () => {
 
     const result = await readArchive(contents, {
       deviceSecretKeyB64: device.secretKey,
-      fetchImpl: fakeFetch({ "https://minio.test/org-and-grant": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/org-and-grant": chunk.cipherBytes }),
     });
 
     expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "mine to read" } }]);
@@ -667,13 +667,13 @@ describe("what counts as a blank line", () => {
   it("skips a whitespace-only line on the Codex path, as the Claude side does", async () => {
     // `"  ".length > 0`, so an untrimmed guard hands this to the normalizer and it reports a
     // diagnostic-only `<unparseable>`. Both vendor paths now agree on what a blank line is.
-    const blank = codexArchiveOf(`${codexJsonl}   \n\t\n`, "https://minio.test/blank-0");
+    const blank = codexArchiveOf(`${codexJsonl}   \n\t\n`, "https://objects.test/blank-0");
     // The control, and this test is worthless without it: the adapter reports an unrecognized record
     // type *once per process* (`warnOnce`, `packages/adapter/src/mirror/transcript.ts`). Any earlier
     // `<unparseable>` in this process would spend that memo, and then "no `<unparseable>` warning"
     // would be true no matter what the guard did. Reading a genuinely torn line proves the channel
     // is still live - a spent memo fails the test here instead of faking a pass above.
-    const torn = codexArchiveOf('{"type":"event_ms', "https://minio.test/torn-0");
+    const torn = codexArchiveOf('{"type":"event_ms', "https://objects.test/torn-0");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     try {
@@ -722,7 +722,7 @@ describe("a Claude archive is a transcript file, not an SDK message stream", () 
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(readFileSync(BRANCHED_FIXTURE, "utf8"));
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/branched-0" });
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://objects.test/branched-0" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
@@ -731,7 +731,7 @@ describe("a Claude archive is a transcript file, not an SDK message stream", () 
     };
     return readArchive(contents, {
       deviceSecretKeyB64: device.secretKey,
-      fetchImpl: fakeFetch({ "https://minio.test/branched-0": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/branched-0": chunk.cipherBytes }),
     });
   }
 
@@ -789,7 +789,7 @@ describe("a Claude archive is a transcript file, not an SDK message stream", () 
     const raw = readFileSync(BRANCHED_FIXTURE, "utf8");
     const lines = raw.split("\n").filter((l) => l.length > 0).map((l) => new TextEncoder().encode(`${l}\n`));
     const sealed = lines.map((bytes, index) =>
-      sealChunk({ bytes, sessionKey, index, getUrl: `https://minio.test/branched-line-${index}` }));
+      sealChunk({ bytes, sessionKey, index, getUrl: `https://objects.test/branched-line-${index}` }));
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), chunkCount: sealed.length, totalBytes: raw.length },
       chunks: sealed.map((chunk) => chunk.entry),
@@ -802,7 +802,7 @@ describe("a Claude archive is a transcript file, not an SDK message stream", () 
       deviceSecretKeyB64: device.secretKey,
       windowBytes: tailBytes,
       fetchImpl: fakeFetch(Object.fromEntries(sealed.map((chunk, index) => [
-        `https://minio.test/branched-line-${index}`,
+        `https://objects.test/branched-line-${index}`,
         chunk.cipherBytes,
       ]))),
     });
@@ -830,7 +830,7 @@ describe("org recovery unwraps (mechanism C)", () => {
     const orgKey = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const rawBytes = new TextEncoder().encode(claudeJsonl);
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/org-0" });
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://objects.test/org-0" });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), orgRecoveryPublicKey: orgKey.publicKey, totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
@@ -840,7 +840,7 @@ describe("org recovery unwraps (mechanism C)", () => {
 
     const result = await readArchive(contents, {
       orgSecretKeyB64: orgKey.secretKey,
-      fetchImpl: fakeFetch({ "https://minio.test/org-0": chunk.cipherBytes }),
+      fetchImpl: fakeFetch({ "https://objects.test/org-0": chunk.cipherBytes }),
     });
 
     expect(result.rawJsonl).toBe(claudeJsonl);
