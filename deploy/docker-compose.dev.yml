@@ -70,28 +70,15 @@ services:
   postgres:
     ports: ["127.0.0.1:15433:5432"]
 
-  # Only when minio is enabled: it is behind the `minio` profile in the base file (#782), and
-  # this block adds ports to it without putting it back in the default. See `x-archive-guard`
-  # in docker-compose.yml for the two .env lines that enable it.
-  minio:
+  # Only when the object store is enabled: `garage` is behind the `s3` profile in the base file
+  # (#782, #997), and this block adds a port to it without putting it back in the default. See
+  # `x-archive-guard` in docker-compose.yml for the .env lines that enable it.
+  #
+  # The S3 API only. Garage's admin API (3903) is not published even here: it holds the admin
+  # token's full power over keys and buckets, and garage-init reaches it on the compose network.
+  garage:
     ports:
-      - "127.0.0.1:9000:9000"   # S3 API
-      - "127.0.0.1:9001:9001"   # console
-
-  # MinIO's *image* is **not** overridden here any more: dev runs the same official `minio/minio`
-  # image the base file pins, so the object store a developer tests against is the object
-  # store a deployment runs.
-  #
-  # It used to be built locally from a binary fetched at build time, because this machine's
-  # Docker daemon could not reach registry-1.docker.io while builds could. That is fixed at
-  # the daemon rather than worked around here - `docker pull minio/minio:RELEASE...` now
-  # resolves and verifies its digest - so `minio.dev.Dockerfile` and this override are both
-  # gone. If the registry becomes unreachable again, fix the daemon's proxy rather than
-  # reintroducing a second image: the divergence is what let a dev stack pass against a
-  # MinIO no deployment runs.
-  #
-  # S3_BUCKET reaches the container from the base file, which needs it to provision the
-  # bucket in the minio entrypoint.
+      - "127.0.0.1:3900:3900"   # S3 API
 
   # coturn is Phase 4 signaling only and binds host networking + a wide UDP range;
   # not needed to exercise the API from the desktop app.
