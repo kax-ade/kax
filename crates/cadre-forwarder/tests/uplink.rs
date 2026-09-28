@@ -1914,6 +1914,45 @@ async fn a_refused_spawn_reaches_the_client_that_asked_even_though_no_session_ex
     );
 }
 
+/// A **branch** (#1027) is answered as a spawn is, so a refused one reaches its requester too — found
+/// by an independent review: `remember_spawn` used to read only `session.spawn`, and a branch's
+/// answer died at the ownership gate exactly as an unremembered spawn's did.
+#[tokio::test]
+async fn a_refused_branch_reaches_the_client_that_asked() {
+    let h = harness("m-branch", vec![], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(
+        &h,
+        "m-branch",
+        &key,
+        serde_json::json!({
+            "type": "session.branch", "machineId": "cli", "requestId": "branch-1",
+            "sourceSessionId": "s-src", "vendor": "codex",
+        }),
+        Some("u-owner"),
+    );
+    wait_for_commands(&h.host, 1).await;
+    h.host.broadcast(&refusal(
+        Some("branch-1"),
+        "there is no such session on this machine",
+    ));
+
+    let recorded = h
+        .relay
+        .wait_for("the refusal", |r| r.frames().len() > before)
+        .await;
+    let frame = recorded.frames().into_iter().last().expect("a frame");
+    assert_eq!(frame.target_user_id.as_deref(), Some("u-owner"));
+    let event = open_frame(&frame, &key);
+    assert_eq!(event["requestId"], "branch-1");
+}
+
 /// **Concurrent spawns.** Two clients, two requests, two lifecycles: each answer goes to the client
 /// whose request it names, and neither learns the other's session id.
 #[tokio::test]

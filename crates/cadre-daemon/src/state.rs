@@ -522,6 +522,15 @@ impl<V> OrderedMap<V> {
     }
 }
 
+/// A branch's carried conversation, waiting for its turn (#1027).
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSeed {
+    pub text: String,
+    /// The `clientMsgId` it is reserved for, while the branch's own first message is on its way.
+    /// `None` once that message was refused: the next one takes it.
+    pub for_msg: Option<String>,
+}
+
 pub(crate) struct State {
     pub deps: Arc<Deps>,
     /// For timer callbacks and spawned tasks. `Weak` so the timers a session owns cannot keep the
@@ -692,6 +701,9 @@ pub(crate) struct State {
     /// `SessionManager::acquire_rebind_gate` for why `Arc::strong_count` is not the answer.
     pub rebind_waiters: HashMap<String, usize>,
     pub spawn_requests: HashMap<String, String>,
+    /// A branch's carried conversation (#1027), waiting for the one turn it rides — the first send
+    /// the branch makes itself, immediately after the session starts. See `SessionManager::branch`.
+    pub pending_branch_seeds: HashMap<String, PendingSeed>,
     /// Awakenings in flight. Invariant I1 at the one entry that is triggered *implicitly*: two
     /// messages typed into a dead conversation in quick succession must not start two agents against
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
@@ -840,6 +852,7 @@ impl State {
             rebind_gates: HashMap::new(),
             rebind_waiters: HashMap::new(),
             spawn_requests: HashMap::new(),
+            pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
@@ -1250,6 +1263,13 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        // What it was branched from (#1027), when a restart rebuilt the row: the branch wrote it
+        // once, and a stored value that no longer parses is dropped rather than shown half-read.
+        if summary.branched_from.is_none() {
+            summary.branched_from = record
+                .and_then(|record| record.branched_from.as_deref())
+                .and_then(|json| serde_json::from_str(json).ok());
+        }
         // Somebody took it over (#977): theirs, whatever program began it, so never hidden as an
         // agent's run — on this boot or any later one.
         if record.is_some_and(|record| record.kept) {
@@ -3387,6 +3407,7 @@ pub(crate) fn discovered_summary(
         spawn_source: None,
         spawn_source_detail: None,
         automated: None,
+        branched_from: None,
     }
 }
 
@@ -3447,6 +3468,7 @@ pub(crate) fn spawned_summary(
         spawn_source: None,
         spawn_source_detail: None,
         automated: None,
+        branched_from: None,
     }
 }
 

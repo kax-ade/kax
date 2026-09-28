@@ -57,9 +57,20 @@ pub struct ClaudeOptions {
     /// does (§3.1) — letting the CLI pick its own id means tailing a file nobody writes, and means
     /// the id a later `--resume` names is one `claude` has never heard of.
     ///
-    /// Ignored when [`ClaudeOptions::resume`] is set: the conversation already exists, and naming an
-    /// existing one is what makes the CLI refuse rather than continue.
+    /// Ignored when [`ClaudeOptions::resume`] is set — the conversation already exists, and naming an
+    /// existing one is what makes the CLI refuse rather than continue — **except beside a fork to a
+    /// different id**, which is the one combination the CLI accepts (`--session-id can only be used
+    /// with --continue or --resume if --fork-session is also specified`): the fork is a new
+    /// conversation, and pinning its id is what lets the daemon know which file it writes.
     pub session_id: Option<String>,
+    /// `--resume-session-at <uuid>`: resume only the messages up to and including this chain entry.
+    ///
+    /// A hidden, print-mode flag of Claude Code (2.1.x: "When resuming, only messages up to and
+    /// including the chain entry with <message.id> — any chain-entry UUID, typically the kept turn's
+    /// last entry (use with --resume in print mode)"). Beside [`ClaudeOptions::fork_session`] it is
+    /// "branch in new chat" cut at a message (#1027); without a resume it means nothing and is
+    /// omitted.
+    pub resume_session_at: Option<String>,
     /// `--permission-mode`. Note the CLI *renames* what it receives: passing `manual` was
     /// observed coming back as `"permissionMode":"default"` on the `system/init` frame, so a
     /// caller must read the init frame rather than assume its own string survived.
@@ -189,6 +200,7 @@ impl ClaudeOptions {
             resume: None,
             fork_session: false,
             session_id: None,
+            resume_session_at: None,
             permission_mode: None,
             // Empty by default, not the scheduler pair. This crate is a plain SDK wrapper and the
             // policy belongs to whoever spawns a *CADRE* session — the daemon — so a caller that
@@ -260,6 +272,12 @@ impl ClaudeOptions {
     /// [`ClaudeOptions::resume`].
     pub fn fork_session(mut self, fork: bool) -> Self {
         self.fork_session = fork;
+        self
+    }
+
+    /// Cut a resume at a chain entry. See [`ClaudeOptions::resume_session_at`].
+    pub fn resume_session_at(mut self, uuid: impl Into<String>) -> Self {
+        self.resume_session_at = Some(uuid.into());
         self
     }
 
@@ -339,6 +357,17 @@ impl ClaudeOptions {
             args.push(resume.clone());
             if self.fork_session {
                 args.push("--fork-session".into());
+                // A fork to a *named* new id. Only when it differs from the resumed one: the archive
+                // fork restores a transcript under the new id and resumes *that*, and pinning the
+                // same id again would name a conversation that already exists.
+                if let Some(session_id) = self.session_id.as_ref().filter(|id| *id != resume) {
+                    args.push("--session-id".into());
+                    args.push(session_id.clone());
+                }
+            }
+            if let Some(at) = &self.resume_session_at {
+                args.push("--resume-session-at".into());
+                args.push(at.clone());
             }
         } else if let Some(session_id) = &self.session_id {
             args.push("--session-id".into());

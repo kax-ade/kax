@@ -1285,6 +1285,15 @@ fn claude_options(
         // §3.3: a rebind and an awakening must not fork, so the daemon never sets this for them.
         if opts.arg_true("forkSession") {
             options = options.fork_session(true);
+            // "Branch in new chat" (#1027): a fork pinned to the daemon's new id, and cut at a
+            // chain entry. Both daemon-owned; `build_args` drops the pin when it names the resumed
+            // conversation itself, which is the archive fork's shape.
+            if let Some(session_id) = opts.arg_str("sessionId") {
+                options = options.session_id(session_id);
+            }
+            if let Some(at) = opts.arg_str("resumeSessionAt") {
+                options = options.resume_session_at(at);
+            }
         }
     } else if let Some(session_id) = opts.arg_str("sessionId") {
         options = options.session_id(session_id);
@@ -1525,6 +1534,54 @@ mod tests {
         `resume` wins over `sessionId` for the reason `claude_pty_argv` gives: a rebind carries both,
         and `--session-id` for a conversation that already exists is refused by the CLI.
     */
+    #[test]
+    fn a_branch_forks_to_the_pinned_id_and_cuts_at_the_chain_entry() {
+        // #1027: resume the source, fork to the daemon's new id, keep only up to the entry.
+        let branched = options_of(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({
+                "resume": "src-1",
+                "forkSession": true,
+                "sessionId": "new-2",
+                "resumeSessionAt": "uuid-7",
+            })),
+        )
+        .build_args();
+        assert!(
+            branched.windows(2).any(|w| w == ["--resume", "src-1"]),
+            "{branched:?}"
+        );
+        assert!(
+            branched.iter().any(|a| a == "--fork-session"),
+            "{branched:?}"
+        );
+        assert!(
+            branched.windows(2).any(|w| w == ["--session-id", "new-2"]),
+            "the fork must write the transcript the daemon expects: {branched:?}"
+        );
+        assert!(
+            branched
+                .windows(2)
+                .any(|w| w == ["--resume-session-at", "uuid-7"]),
+            "the cut is what keeps later messages out of the branch: {branched:?}"
+        );
+
+        // A cut is a fork's alone: an awakening never truncates the conversation it continues.
+        let awakened = options_of(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({ "resume": "src-1", "resumeSessionAt": "uuid-7" })),
+        )
+        .build_args();
+        assert!(
+            !awakened.iter().any(|a| a == "--resume-session-at"),
+            "{awakened:?}"
+        );
+        assert!(
+            !awakened.iter().any(|a| a == "--session-id"),
+            "{awakened:?}"
+        );
+    }
+
     #[test]
     fn the_identity_args_the_daemon_owns_reach_the_command_line() {
         let resumed = options_of(

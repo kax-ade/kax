@@ -175,6 +175,13 @@ pub(crate) struct StartParams {
     pub parent_session_id: Option<String>,
     /// What the row says started this conversation (#977).
     pub attribution: SpawnAttribution,
+    /// Set only by a branch (#1027): what it was branched from, on the summary from the first
+    /// publication.
+    pub branched_from: Option<cadre_protocol::generated::SessionBranchOrigin>,
+    /// Args for **this launch only** (#1027), over the recorded ones: a branch's fork identity. Not
+    /// recorded as the conversation's args, so a later rebind or awakening resumes the branch
+    /// rather than forking its source again.
+    pub launch_args: BTreeMap<String, Value>,
 }
 
 /// Whose conversation a started session is, for `SessionSummary.spawnSource`.
@@ -382,6 +389,22 @@ impl SessionManager {
 
     /// `session.spawn`.
     pub(crate) async fn spawn(&self, command: SessionSpawn, ctx: &ReplyContext) {
+        self.spawn_inner(command, ctx, None).await;
+    }
+
+    /// `session.spawn`, and the spawn a `session.branch` runs through (#1027).
+    ///
+    /// A branch is a spawn in every respect the caller controls — the same role table, the same
+    /// reserved-flag and permission-mode refusals, the same cwd fence — plus what `branch` carries:
+    /// daemon-owned identity args merged in **after** those checks (they are the fork's, not the
+    /// caller's), provenance on the summary, and a first message sent on the caller's behalf.
+    /// Returns the new session's id when it started.
+    pub(crate) async fn spawn_inner(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        branch: Option<crate::branch::BranchLaunch>,
+    ) -> Option<String> {
         let adapter_id = command.args.adapter_id.clone();
         let mode = command.args.mode;
         // Minted before the first refusal, not after the last one. Every answer this method can give
@@ -404,7 +427,7 @@ impl SessionManager {
                 let answers = state.take_spawn_request(&session_id);
                 state.reply_error(ctx, &session_id, &message, answers.as_deref());
             });
-            return;
+            return None;
         }
         // The reserved vendor-flag namespace (§3.1), enforced here because *here* is where every
         // caller arrives. `cadre run` refuses these in its own passthrough, which binds only
@@ -429,7 +452,7 @@ impl SessionManager {
             let message = reserved_cli_flag_refusal(flag, command.vendor);
             self.inner
                 .with_state(|state| state.emit_error(&session_id, &message, None));
-            return;
+            return None;
         }
         // The other escape hatch, checked in the same breath and for the same reason. `cliArgs` is
         // raw argv; `args` itself is a passthrough record that every adapter spreads into the
@@ -437,11 +460,19 @@ impl SessionManager {
         // `persistSession: false` is the one that matters today: it switches off the transcript
         // durability layers 2 and 3 are built on, and unlike the PTY spelling of the same
         // capability it fails as silence.
+        // The branch cut keys (#1027): only `session.branch` sets them, through `branch` below, never
+        // through the caller's own args.
+        if let Some(key) = cadre_protocol::binding::reserved_branch_arg(&command.args.extra) {
+            let message = cadre_protocol::binding::reserved_branch_arg_refusal(key);
+            self.inner
+                .with_state(|state| state.emit_error(&session_id, &message, None));
+            return None;
+        }
         if let Some(key) = reserved_spawn_arg(command.vendor, &command.args.extra) {
             let message = reserved_spawn_arg_refusal(key, command.vendor);
             self.inner
                 .with_state(|state| state.emit_error(&session_id, &message, None));
-            return;
+            return None;
         }
         /*
           **A permission mode this vendor cannot be put in refuses the spawn**, rather than being
@@ -464,7 +495,7 @@ impl SessionManager {
             if let Some(refusal) = permission_mode_refusal(command.vendor, mode) {
                 self.inner
                     .with_state(|state| state.emit_error(&session_id, &refusal, None));
-                return;
+                return None;
             }
         }
         // Resolved by mode when the caller named one. Reading `mode` straight into the recorded
@@ -503,7 +534,7 @@ impl SessionManager {
             };
             self.inner
                 .with_state(|state| state.emit_error(&session_id, &message, None));
-            return;
+            return None;
         };
 
         // `target` resolution (project / worktree). Injected rather than reached for, because the
@@ -532,7 +563,7 @@ impl SessionManager {
                     // sentence into a generic one.
                     self.inner
                         .with_state(|state| state.emit_error(&session_id, &message, None));
-                    return;
+                    return None;
                 }
             }
         }
@@ -540,7 +571,7 @@ impl SessionManager {
             self.inner.with_state(|state| {
                 state.emit_error(&session_id, "spawn requires cwd or target", None)
             });
-            return;
+            return None;
         };
 
         /*
@@ -565,7 +596,7 @@ impl SessionManager {
                     None,
                 )
             });
-            return;
+            return None;
         };
 
         // Invariant I1 across a daemon restart. `conversation_of` enforces one live binding per
@@ -581,7 +612,7 @@ impl SessionManager {
                 );
                 self.inner
                     .with_state(|state| state.emit_error(&session_id, &message, None));
-                return;
+                return None;
             }
         }
 
@@ -608,7 +639,7 @@ impl SessionManager {
             false
         });
         if refused {
-            return;
+            return None;
         }
 
         let conversation_id = command
@@ -626,7 +657,7 @@ impl SessionManager {
             if let Err(err) = store.create_conversation(record).await {
                 self.inner
                     .with_state(|state| state.emit_error(&session_id, &err.to_string(), None));
-                return;
+                return None;
             }
         }
         // Pass our own id to the Claude SDK so the persisted transcript stem is a known id, which
@@ -635,6 +666,27 @@ impl SessionManager {
         if command.vendor == Vendor::Claude {
             args.extra
                 .insert("sessionId".to_string(), Value::String(session_id.clone()));
+        }
+        // A branch's carried conversation, installed before the session is published so no input
+        // can arrive ahead of it, and reserved for the branch's own first message.
+        // The reservation is an id nobody else can guess, minted here, so no other writer's message
+        // can claim the seed by naming it.
+        let first_message = if branch.is_some() {
+            format!("branch-{session_id}-{}", (self.inner.deps.new_id)())
+        } else {
+            String::new()
+        };
+        if let Some(seed) = branch.as_ref().and_then(|b| b.seed.clone()) {
+            let first_message = first_message.clone();
+            self.inner.with_state(|state| {
+                state.pending_branch_seeds.insert(
+                    session_id.clone(),
+                    crate::state::PendingSeed {
+                        text: seed,
+                        for_msg: Some(first_message),
+                    },
+                );
+            });
         }
         self.start_managed(
             &session_id,
@@ -654,9 +706,28 @@ impl SessionManager {
                 owner_local: ctx.local,
                 parent_session_id: None,
                 attribution: SpawnAttribution::Fresh,
+                branched_from: branch.as_ref().map(|b| b.origin.clone()),
+                // The fork identity (#1027): daemon-owned, merged after every check that judged the
+                // caller's args, and handed to this launch alone — never recorded as the
+                // conversation's args, which a rebind or an awakening relaunches from.
+                launch_args: branch.as_ref().map(|b| b.args.clone()).unwrap_or_default(),
             },
         )
         .await;
+        let started = self
+            .inner
+            .with_state(|state| state.sessions.contains_key(&session_id));
+        if !started {
+            self.inner.with_state(|state| {
+                state.pending_branch_seeds.remove(&session_id);
+            });
+            return None;
+        }
+        if let Some(branch) = branch {
+            self.follow_through_branch(&session_id, &first_message, branch, ctx)
+                .await;
+        }
+        Some(session_id)
     }
 
     pub(crate) async fn start_managed(
@@ -674,6 +745,9 @@ impl SessionManager {
         // is derivable because the daemon supplied `--session-id` itself, which is why the *session*
         // id is the native id here.
         let mut args = split.rest.clone();
+        for (key, value) in &p.launch_args {
+            args.insert(key.clone(), value.clone());
+        }
         self.with_transcript_path(&split.binding, &mut args, p.vendor, session_id, &p.cwd);
         let started = adapter
             .start(SpawnOptions {
@@ -769,6 +843,9 @@ impl SessionManager {
             // reuse one — and a stored name has to beat the one this spawn supplied, because it is
             // the more recent statement of intent.
             state.apply_session_meta(&mut summary);
+            if let Some(origin) = &p.branched_from {
+                summary.branched_from = Some(origin.clone());
+            }
             let conversation_id = p
                 .conversation_id
                 .clone()
@@ -1446,6 +1523,9 @@ impl SessionManager {
                     bool,
                     String,
                     Vec<QueuedMessage>,
+                    // A branch's carried conversation this send took (#1027), so a refusal puts
+                    // back exactly this one — owned by the delivery, not by the session.
+                    Option<String>,
                 ),
             }
             // Read before the lock, because the bridge map is a different lock and the two are never
@@ -1722,7 +1802,7 @@ impl SessionManager {
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
                     // session's stream to correct and must stay addressed to the sender — and the
                     // carried queue rides along so a refusal can put it back rather than lose it.
-                    return Next::Deliver(agent, false, to_send, queued);
+                    return Next::Deliver(agent, false, to_send, queued, None);
                 }
                 // **Read before the `user_message`, because the `user_message` is what changes
                 // it.** A refusal is only this session's news when *this* send is the turn the
@@ -1743,16 +1823,60 @@ impl SessionManager {
                     Some(carry) => format!("{carry}{}", command.text),
                     None => command.text.clone(),
                 };
+                let mut spans: Vec<Value> = Vec::new();
+                if to_send != command.text {
+                    spans.push(json!({
+                        "kind": InjectedSpanKind::HumanSideConversation.as_str(),
+                        // Scalar values, matching what the mirror reports for every other span.
+                        "chars": to_send.chars().count() - command.text.chars().count(),
+                    }));
+                }
+                // **A branch's carried conversation** (#1027), in front of everything: it is the
+                // history this turn continues, so it comes before anything said in it. Taken, not
+                // read — it rides exactly one turn, the first one the branch sends itself.
+                // Bound to the branch's own first message while it is on its way, so a message
+                // somebody else sends in the gap neither takes it nor goes without it by accident.
+                let claimable = state
+                    .pending_branch_seeds
+                    .get(&session_id)
+                    .is_some_and(|seed| {
+                        seed.for_msg
+                            .as_deref()
+                            .is_none_or(|id| id == command.client_msg_id)
+                    });
+                let taken = if claimable {
+                    state
+                        .pending_branch_seeds
+                        .remove(&session_id)
+                        .map(|seed| seed.text)
+                } else {
+                    None
+                };
+                let seed_taken = taken.clone();
+                let to_send = match taken {
+                    Some(seed) => {
+                        let block = if to_send.trim().is_empty() {
+                            format!("{seed}\n{}", crate::branch::NO_FOLLOW_UP)
+                        } else {
+                            format!("{seed}\n")
+                        };
+                        spans.insert(
+                            0,
+                            json!({
+                                "kind": InjectedSpanKind::BranchContext.as_str(),
+                                "chars": block.chars().count(),
+                            }),
+                        );
+                        format!("{block}{to_send}")
+                    }
+                    None => to_send,
+                };
                 let mut data = json!({
                     "userId": who.user_id, "name": who.name, "text": command.text,
                 });
                 if to_send != command.text {
                     data["fullText"] = json!(to_send);
-                    data["injected"] = json!([{
-                        "kind": InjectedSpanKind::HumanSideConversation.as_str(),
-                        // Scalar values, matching what the mirror reports for every other span.
-                        "chars": to_send.chars().count() - command.text.chars().count(),
-                    }]);
+                    data["injected"] = Value::Array(spans);
                 }
                 // **The queue's own turns are logged before this one and go in front of it.** Each
                 // keeps its author and its own text, so the transcript reads as the three sentences
@@ -1802,11 +1926,11 @@ impl SessionManager {
                 // No queue to restore on the `sdk` path: `emit_queued` above put every drained
                 // message in the numbered stream, so a refusal leaves them readable rather than
                 // lost, exactly as it leaves this message's own `user_message`.
-                Next::Deliver(agent, started_the_turn, to_send, Vec::new())
+                Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken)
             });
             match next {
                 Next::Done => {}
-                Next::Deliver(agent, started_the_turn, to_send, carried_queue) => {
+                Next::Deliver(agent, started_the_turn, to_send, carried_queue, seed_taken) => {
                     // **Issue #187 is the `let _` this replaces.** One `Result` stands between a
                     // keystroke and the agent, and discarding it made every refusal an adapter can
                     // raise into a message that simply evaporates: the session stays `running`, the
@@ -1892,6 +2016,18 @@ impl SessionManager {
                         // is the fence.
                         Err(err) => {
                             self.inner.with_state(|state| {
+                                // A refused send never delivered a branch's carried conversation
+                                // (#1027): it waits for the next message instead, from anyone the
+                                // session admits, rather than being lost with this one.
+                                if let Some(text) = seed_taken {
+                                    state.pending_branch_seeds.insert(
+                                        session_id.clone(),
+                                        crate::state::PendingSeed {
+                                            text,
+                                            for_msg: None,
+                                        },
+                                    );
+                                }
                                 // **Put back what this delivery drained and never logged.** Only
                                 // the `pty` path fills this; see `Next::Deliver`. Without it a
                                 // refused terminal write silently deletes messages that belong to
@@ -2774,6 +2910,8 @@ impl SessionManager {
                         detail: plan.summary.spawn_source_detail.clone(),
                     },
                 )),
+                branched_from: None,
+                launch_args: BTreeMap::new(),
             },
         )
         .await;
@@ -3025,7 +3163,7 @@ impl SessionManager {
     /// a set that a failed `load` left empty would delete every row the daemon could not read — a
     /// transient lock becoming permanent loss on the next rename. See
     /// [`crate::state::State::session_meta_writable`].
-    async fn persist_session_meta(&self, session_id: &str) {
+    pub(crate) async fn persist_session_meta(&self, session_id: &str) {
         let Some(store) = self.inner.deps.session_meta_store.clone() else {
             return;
         };

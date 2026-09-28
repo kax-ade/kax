@@ -151,6 +151,10 @@ pub struct SessionMetaRecord {
     /// `sdk-cli` transcript it began as, and would be hidden as an agent's again. Never cleared — a
     /// take-over is not something a later gesture undoes.
     pub kept: bool,
+    /// **This session was branched from another** (#1027): the `SessionBranchOrigin` it was
+    /// started with, as JSON. Stored as text rather than columns because it is display-only
+    /// provenance the daemon writes once and never queries, and the protocol type is its schema.
+    pub branched_from: Option<String>,
     pub updated_at: String,
 }
 
@@ -159,7 +163,7 @@ impl SessionMetaRecord {
     /// never renamed costs a row instead of leaving a `done = 0` tombstone to be read back for ever.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && !self.done && !self.kept
+        self.name.is_none() && !self.done && !self.kept && self.branched_from.is_none()
     }
 }
 
@@ -320,6 +324,18 @@ impl SessionMetaSet {
         })
     }
 
+    /// Record what this session was branched from (#1027). Written once, by the branch that
+    /// started it; a second write with the same value is not news.
+    pub fn set_branched_from(&mut self, session_id: &str, origin: &str, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.branched_from.as_deref() == Some(origin) {
+                return false;
+            }
+            record.branched_from = Some(origin.to_string());
+            true
+        })
+    }
+
     /// Apply a user-chosen `name`, and say whether anything actually changed.
     ///
     /// Same contract as [`Self::set_done`], and for the same reason: `session.rename` crosses a relay
@@ -410,6 +426,7 @@ impl SessionMetaSet {
                 name: None,
                 done: false,
                 kept: false,
+                branched_from: None,
                 updated_at: now.to_string(),
             },
         };
@@ -542,6 +559,7 @@ pub async fn fold_legacy_done_file(
             // order is what the store reads back (see `SessionMetaStore::load`).
             updated_at: now.to_string(),
             kept: false,
+            branched_from: None,
         });
     }
     if carried.is_empty() {
@@ -580,6 +598,7 @@ mod tests {
             done: true,
             updated_at: at.to_string(),
             kept: false,
+            branched_from: None,
         }
     }
 
@@ -839,6 +858,7 @@ mod tests {
                 done: false,
                 updated_at: T.to_string(),
                 kept: false,
+                branched_from: None,
             }])
             .await
             .unwrap();
@@ -891,6 +911,7 @@ mod tests {
                 done: false,
                 updated_at: T.to_string(),
                 kept: false,
+                branched_from: None,
             }])
             .await
             .unwrap();
