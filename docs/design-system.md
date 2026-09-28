@@ -122,6 +122,10 @@ can override the list with `ToolRowExtensionsProvider`.
 | `Body` | inside the open card, between the command/input and the output | rendered only while the row is open; set `replacesInput` to leave out the raw input it replaces (an inline diff replaces an `Edit`'s JSON) |
 | `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with an `aria-label`, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
 
+The one registered today is chat images (`chatImages/toolRowImages.tsx`), which draws a call's own
+images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
+`Body` of its open card.
+
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
 

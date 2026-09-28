@@ -236,3 +236,42 @@ function isStaged(line: string): boolean {
   if (!/^(?:\/|[A-Za-z]:[\\/])/.test(line)) return false;
   return /[\\/]\.cadre[\\/]attachments[\\/][^\\/]+$/.test(line);
 }
+
+/** What {@link imagesOfToolCall} reads of a tool row's view. Structural, so this stays row-agnostic. */
+export interface ToolCallImageSource {
+  readonly toolCallId?: string;
+  readonly toolName: string;
+  readonly input: unknown;
+  readonly output: string;
+  readonly running: boolean;
+  readonly failed: boolean;
+}
+
+const VIEW_IMAGES = new WeakMap<object, readonly TurnImage[]>();
+
+/**
+ * The images one tool call produced, for its own row — the same rules as the per-turn strip, read
+ * off the row's view. Remembered per view object, because a row extension's `matches` runs on every
+ * render and the view is memoised by the row for exactly as long as the call is unchanged.
+ */
+export function imagesOfToolCall(call: ToolCallImageSource): readonly TurnImage[] {
+  if (call.running || call.failed) return NONE;
+  const cached = VIEW_IMAGES.get(call);
+  if (cached !== undefined) return cached;
+  let argsText = "";
+  try {
+    argsText = JSON.stringify(call.input ?? {}) ?? "";
+  } catch {
+    argsText = "";
+  }
+  const found = computeImagesOfPart({
+    type: "tool-call",
+    ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
+    toolName: call.toolName,
+    argsText,
+    result: call.output,
+    isError: false,
+  });
+  VIEW_IMAGES.set(call, found);
+  return found;
+}

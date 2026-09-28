@@ -1502,6 +1502,7 @@ export const session = {
     open: "Open {{name}} larger",
     openInPanel: "Open in right panel",
     openInPanelFailed: "Could not open the image in the right panel",
+    toolImages: "Images from this tool call",
     stripLabel: "Images from this turn",
     stripHeading_one: "{{count}} image",
     stripHeading_other: "{{count}} images",

@@ -27,6 +27,7 @@
  */
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 
+import { TOOL_ROW_IMAGES } from "../chatImages/toolRowImages.js";
 import type { ToolKind } from "./tool-kind.js";
 
 /** Everything an extension may read about one call. Untrusted model output throughout: render as text. */
@@ -61,10 +62,10 @@ export interface ToolRowExtension {
 }
 
 /**
- * The extensions the app ships. Empty until a feature registers one: today's edit rendering (the
- * input as JSON, then the output) is the row's own default and keeps working until one replaces it.
+ * The extensions the app ships. Chat images (#1026) draws a call's own images in its open card; the
+ * edit rendering (the input as JSON, then the output) is still the row's own default.
  */
-export const DEFAULT_TOOL_ROW_EXTENSIONS: readonly ToolRowExtension[] = [];
+export const DEFAULT_TOOL_ROW_EXTENSIONS: readonly ToolRowExtension[] = [TOOL_ROW_IMAGES];
 
 const ToolRowExtensionsContext = createContext<readonly ToolRowExtension[]>(DEFAULT_TOOL_ROW_EXTENSIONS);
 

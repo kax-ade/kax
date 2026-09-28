@@ -96,6 +96,20 @@ press Enter on it) to see the full command, its output and how long it took. Lon
 the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
 
+### Images in the chat
+
+Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
+and the images a turn produced (a file it wrote, an image it generated, a screenshot a tool
+returned). The images a turn produced are also collected as thumbnails at the end of that turn.
+Click an image to see it larger over the app. Use the arrow keys to move between the turn's
+images, and Esc or a click outside to close. The panel button on an image, or in the larger view,
+opens it in a tab in the right panel instead.
+
+An image stored on the machine is read from that machine with your own access. If your role on a
+shared machine does not let you read that file, you see "No permission to read this image" in its
+place. An image hosted on a website is not fetched until you click to load it, so a web address in
+a chat never contacts that site on its own.
+
 ### Two kinds of session
 
 | | |
