@@ -191,9 +191,24 @@ function alphaModifiersInSource(): AlphaUse[] {
   return [...found.values()].sort((a, b) => a.className.localeCompare(b.className));
 }
 
-/** `.hover\:bg-accent\/60:hover` -> the class it is for, `hover:bg-accent/60`. */
+/**
+ * `.hover\:bg-accent\/60:hover` -> the class it is for, `hover:bg-accent/60`.
+ *
+ * Only the selector's **subject** - its last compound - counts. `.bg-primary .chip` styles `.chip`,
+ * not `.bg-primary`, and crediting the ancestor would file an arbitrary variant's declarations
+ * (`[.bg-primary_&]:bg-primary-foreground/15`, #1025) under a utility they never touch.
+ */
 function classesOf(selector: string): string[] {
-  return [...selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
+  let depth = 0;
+  let subject = 0;
+  for (let i = 0; i < selector.length; i++) {
+    const c = selector[i]!;
+    if (c === "\\") i++;
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (depth === 0 && (c === " " || c === ">" || c === "+" || c === "~")) subject = i + 1;
+  }
+  return [...selector.slice(subject).matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
 }
 
 /**
