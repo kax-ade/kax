@@ -419,8 +419,28 @@ type ToolCallPartDraft = {
   argsText: string;
   result?: unknown;
   isError?: boolean;
-  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean } };
+  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number } };
 };
+
+/**
+ * Stamp how a call ended onto its part, for the row's footer (`tool-kind.ts`'s `toolCallMeta`).
+ *
+ * `exitCode` and `durationMs` come off the wire when the adapter carried them (the Codex app-server's
+ * `commandExecution` has both); `elapsedMs` is the gap between the call's and the result's
+ * event stamps, which is real for a live session and a replayed log alike. A gap that comes out
+ * negative — a result inserted ahead of its call — is not a duration and is dropped.
+ */
+function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
+  const meta: Record<string, boolean | number> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
+  if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
+  const wire = d["durationMs"];
+  if (typeof wire === "number" && Number.isFinite(wire) && wire >= 0) meta["durationMs"] = wire;
+  // The stamp gap is kept apart from the vendor's own figure: it is an estimate (it includes delivery),
+  // so a wall time the vendor printed in the output outranks it. See `toolOutcome`.
+  const gap = callTs === undefined ? Number.NaN : Date.parse(resultTs) - Date.parse(callTs);
+  if (Number.isFinite(gap) && gap > 0) meta["elapsedMs"] = gap;
+  if (Object.keys(meta).length > 0) part.providerMetadata = { ...part.providerMetadata, cadre: meta };
+}
 
 type CallRecord = {
   /** Uniquified id actually emitted; equals the wire id unless that id was already taken. */
@@ -433,6 +453,8 @@ type CallRecord = {
   consumed: boolean;
   /** A result that arrived *before* its call, applied when the call is emitted. */
   pendingResult?: { result: unknown; isError: boolean };
+  /** The `tool_call` event's stamp, for the duration `stampOutcome` works out. */
+  callTs?: string;
   /** Paired and correlated as usual, but never rendered. See {@link HIDDEN_TOOLS}. */
   hidden?: boolean;
 };
@@ -1253,6 +1275,7 @@ export function eventsToMessages(
         }
         record.part = part;
         record.runId = runId;
+        record.callTs = event.ts;
         // Recorded but not drawn: the `plan` event beside this call renders the same todos as a
         // checklist. `record.part` is still set so a result that arrives later has somewhere to go.
         if (!record.hidden) out.push(assistantMessage(id(), [part]));
@@ -1295,6 +1318,9 @@ export function eventsToMessages(
           record.pendingResult = { result, isError };
           break;
         }
+
+        // The part is emitted by reference, so stamping it after the push still reaches the render.
+        stampOutcome(record.part, d, record.callTs, event.ts);
 
         if (record.runId === runId) {
           out.push({ role: "tool", toolCallId: record.toolCallId, result, isError });

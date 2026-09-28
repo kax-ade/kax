@@ -232,7 +232,8 @@ describe("a round header with no lifecycle edge behind it", () => {
   it("still says which step failed, on that step's own row", () => {
     const { container } = show(withFailedCall().slice(0, 3));
     expect(container.querySelector("[data-round-header]")?.textContent).not.toContain("something failed");
-    expect(container.querySelector("[data-tool-run] > button")?.textContent).toContain("something failed");
+    // A lone call has no group header (#1029), so the verdict is on the call's own line.
+    expect(container.querySelector("[data-tool-call] [data-tool-failed]")).not.toBeNull();
   });
 
   /*
@@ -270,7 +271,8 @@ describe("a round header with no lifecycle edge behind it", () => {
     // ...and its last act is still there, expanded rather than behind a second click.
     const run = round.querySelector("[data-tool-run]");
     expect(run).not.toBeNull();
-    expect(run!.querySelector(":scope > button")?.getAttribute("aria-expanded")).toBe("true");
+    // A lone call has no group header to fold behind (#1029): the call's own line is drawn outright.
+    expect(run!.querySelector(":scope > button")).toBeNull();
     expect(round.querySelector('[data-tool-call="Bash"]')).not.toBeNull();
   });
 

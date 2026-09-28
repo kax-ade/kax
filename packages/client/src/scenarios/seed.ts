@@ -360,6 +360,45 @@ export function agentActivityTranscript(secondsIn = 12): SeedTranscriptEvent[] {
 }
 
 /**
+ * Every state a tool row has, in one live round (#1029): a long command, long output with a
+ * 500-character line, a Codex call that failed, a group of commands, and a call still in flight.
+ *
+ * The long line is the point of the shot. Codex's own desktop app cuts it at the card's edge and
+ * hangs a horizontal scrollbar under it; here it has to wrap, and `e2e/tool-row-wrap.spec.ts`
+ * measures that it does.
+ */
+export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const longLine = `WARNING: The script httpx2.exe is installed in 'C:\\Users\\ADMIN\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\Scripts' which is not on PATH. ${"Consider adding this directory to PATH or, if you prefer to suppress this warning, use --no-warn-script-location. ".repeat(3)}`;
+  const longOutput = [
+    "Collecting openai",
+    "  Downloading openai-2.13.1-py3-none-any.whl (1.1 MB)",
+    longLine,
+    ...Array.from({ length: 24 }, (_, index) => `  Installing dependency ${index + 1}/24 ... done`),
+    "Successfully installed anyio-4.15.1 h11-0.16.0 httpcore2-2.13.1 httpx2-2.13.1 idna-3.20 jiter-0.11 openai-2.13.1",
+  ].join("\n");
+  const longCommand =
+    "$outDir = 'C:\\Users\\ADMIN\\.codex\\visualizations\\2026\\09\\12\\01a09580-043c-7d30-8b58-2d45f05ea302\\output\\imagegen'; " +
+    "New-Item -ItemType Directory -Force -Path $outDir | Out-Null; & python -m openai images generate --model gpt-image-2.5 --size 1024x1024 --quality medium --output $outDir";
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Generate the 1024x1024 test chart with gpt-image-2.5." }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    { kind: "assistant_text", data: { text: "Generating the test chart with the exact model, at medium quality." }, ts: ago(secondsIn - 1) },
+    { kind: "tool_call", data: { toolCallId: "tr-long-cmd", name: "PowerShell", input: { command: longCommand } }, ts: ago(secondsIn - 2) },
+    { kind: "tool_result", data: { toolCallId: "tr-long-cmd", output: "Exit code 1\nPython was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.", isError: true }, ts: ago(secondsIn - 4) },
+    { kind: "assistant_text", data: { text: "`python` is not on PATH here. Installing the dependency into the bundled runtime instead." }, ts: ago(secondsIn - 5) },
+    { kind: "tool_call", data: { toolCallId: "tr-long-out", name: "exec_command", input: { cmd: "& 'C:\\Users\\ADMIN\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\python.exe' -m pip install openai" } }, ts: ago(secondsIn - 6) },
+    { kind: "tool_result", data: { toolCallId: "tr-long-out", output: `Chunk ID: 4f2a\nWall time: 12.4000 seconds\nProcess exited with code 0\nOriginal token count: 812\nOutput:\n${longOutput}\n` }, ts: ago(secondsIn - 18) },
+    { kind: "assistant_text", data: { text: "Installed. Checking the key and the output folder before retrying." }, ts: ago(secondsIn - 19) },
+    { kind: "tool_call", data: { toolCallId: "tr-g1", name: "Bash", input: { command: "echo $OPENAI_API_KEY | cut -c1-7" } }, ts: ago(secondsIn - 20) },
+    { kind: "tool_result", data: { toolCallId: "tr-g1", output: "sk-proj" }, ts: ago(secondsIn - 21) },
+    { kind: "tool_call", data: { toolCallId: "tr-g2", name: "Read", input: { file_path: "C:/work/cadre/scripts/imagegen/config.json" } }, ts: ago(secondsIn - 22) },
+    { kind: "tool_result", data: { toolCallId: "tr-g2", output: "{\n  \"model\": \"gpt-image-2.5\",\n  \"quality\": \"medium\"\n}" }, ts: ago(secondsIn - 22) },
+    { kind: "tool_call", data: { toolCallId: "tr-running", name: "Bash", input: { command: "python scripts/imagegen/generate.py --size 1024x1024 --quality medium" } }, ts: ago(3) },
+  ];
+}
+
+/**
  * The same turn, mid-thought instead of mid-tool-call.
  *
  * `agentActivityTranscript` ends on an outstanding `Read`, so its strip reads `Reading convert.ts…`

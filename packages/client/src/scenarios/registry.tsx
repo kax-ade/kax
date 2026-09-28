@@ -160,6 +160,7 @@ import {
   transcriptSample,
   agentActivityTranscript,
   agentThinkingTranscript,
+  toolRowsTranscript,
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
@@ -1603,10 +1604,53 @@ function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?
 }
 
 /**
+ * A live round whose tool rows are opened by clicking them, as a reader would (#1029).
+ *
+ * A row's open state is its own `useState`, so there is no prop to seed it with: the shot drives
+ * the real toggles. `openTargets` picks which calls to open by a fragment of their header's `title`,
+ * so the shot can leave some rows as the quiet one-line state they are by default.
+ */
+function ScenarioToolRows({
+  sessionId,
+  openTargets,
+  width,
+}: {
+  sessionId: string;
+  openTargets: readonly string[];
+  width?: number;
+}) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")];
+      const wanted = rows.filter((row) => openTargets.some((fragment) => row.title.includes(fragment)));
+      if (wanted.length >= openTargets.length) {
+        for (const row of wanted) if (row.getAttribute("aria-expanded") === "false") row.click();
+        requestAnimationFrame(() => { if (!cancelled) setReady(true); });
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [ready, openTargets]);
+  const pane = <SessionPanel sessionId={sessionId} />;
+  return (
+    <>
+      {ready ? null : <span data-scenario-loading="the tool rows to open" hidden />}
+      {width === undefined ? pane : <div className="h-full border-x border-border" style={{ width }}>{pane}</div>}
+    </>
+  );
+}
+
+/**
  * A finished round with its work opened, and the transcript scrolled into the middle of it.
  *
  * Two things only this shot can show. **The grouping**: five tool calls become two rows —
- * `Tool use: Bash, Grep, Edit · 3 calls` and `Tool use: Bash · 2 calls` — split where the agent said
+ * `Used 3 tools` and `Ran 2 commands` — split where the agent said
  * something between the bursts. And **the sticky header**: the pane is scrolled past the round's
  * prompt, so the header saying how long the round took is still at the top of the pane rather than
  * gone with it.
@@ -9665,6 +9709,41 @@ export const SCENARIOS: Scenario[] = [
           onRecovered={() => undefined}
           onClose={() => undefined}
         />,
+      );
+    },
+  },
+  {
+    /**
+     * Codex's tool-use design with its flaw fixed (#1029): one quiet line per call, a Shell card with
+     * `$ command`, the output and the exit code — and the long line **wrapped**, where the reference
+     * cuts it and scrolls sideways. Opened: the long command, the long output (capped, with "Show full
+     * output"), and the in-flight call. Left closed: the grouped pair, which reads "Ran …" as one row.
+     */
+    id: "tool-rows",
+    title: "Tool rows",
+    description: "Tool calls as quiet lines: a long command, long wrapped output, an error, a group and a running call.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-tool-rows", toolRowsTranscript(), { vendor: "codex" });
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioToolRows sessionId={sessionId} openTargets={["$outDir", "pip install openai", "generate.py"]} />,
+      );
+    },
+  },
+  {
+    /** The same rows in a narrow pane, where wrapping is what keeps the output readable at all. */
+    id: "tool-rows-narrow",
+    title: "Tool rows (narrow pane)",
+    description: "The tool rows at 560px: long commands and output lines wrap, and nothing scrolls sideways.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-tool-rows", toolRowsTranscript(), { vendor: "codex" });
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioToolRows sessionId={sessionId} openTargets={["$outDir", "pip install openai"]} width={560} />,
       );
     },
   },

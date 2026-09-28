@@ -1,0 +1,359 @@
+/**
+ * What kind of tool a call is, what its one-line header says, and how it ended — for both vendors.
+ *
+ * Pure, so the arithmetic under `ToolCall.tsx` and `ToolRun.tsx` can be asserted directly.
+ *
+ * The header follows Codex's desktop design (#1029): a kind icon, a past-tense verb, and the thing the
+ * call acted on — `Ran cargo test --workspace`, `Read …/client/src/App.tsx`, `Called github.search`.
+ * The verb is what a reader scans for; the tool's vendor name (`Bash`, `exec_command`,
+ * `commandExecution`) is an implementation detail, and it stays on screen in the expanded card.
+ *
+ * **Keyed on the vendor's name verbatim**, as `tool-line.ts` is, and for its reason: CADRE mirrors
+ * Claude and Codex, and each spells a shell call differently — `Bash` (Claude), `exec_command` and
+ * `shell` (the Codex rollout), `commandExecution` (the Codex app-server). A name this table does not
+ * know is `other`, drawn as `Used <name>`, which is honest rather than a guess.
+ */
+import { resultText, toolFilePath, toolHeadline } from "./tool-line.js";
+
+/** Which icon a call draws. One per row of the brief: shell, file read, edit, search, web, MCP, subagent. */
+export type ToolKind = "shell" | "read" | "edit" | "search" | "web" | "mcp" | "agent" | "other";
+
+/**
+ * The verb in the header, as a catalogue key under `session.tool.verb` (done) and
+ * `session.tool.verbRunning` (in flight). A key rather than the word, so zh-CN can say it its own way.
+ */
+export type ToolVerb =
+  | "ran"
+  | "read"
+  | "viewed"
+  | "edited"
+  | "wrote"
+  | "searched"
+  | "searchedWeb"
+  | "fetched"
+  | "called"
+  | "delegated"
+  | "used";
+
+export interface ToolDescription {
+  kind: ToolKind;
+  verb: ToolVerb;
+  /**
+   * What the call acted on, whole: the command, the path, the query. `undefined` when there is
+   * nothing worth naming. The header truncates it in CSS while collapsed and shows it in full on
+   * hover (`title`) and inside the expanded card.
+   */
+  target?: string;
+  /**
+   * Which end to keep when the target does not fit. A path keeps its tail (the filename); a command
+   * keeps its head (the program and its first flags).
+   */
+  keep: "head" | "tail";
+  /** The full command line, for a shell call — drawn as `$ command` in the card. */
+  command?: string;
+  /** The file the call names, unclipped, for a call whose schema says the value is a path. */
+  filePath?: string;
+}
+
+/** Tools that run a command. Claude, the Codex rollout, and the Codex app-server, in that order. */
+const SHELL = new Set(["Bash", "PowerShell", "BashOutput", "exec_command", "shell", "local_shell", "commandExecution"]);
+const READ = new Set(["Read", "NotebookRead", "LS"]);
+const EDIT = new Set(["Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange"]);
+const WRITE = new Set(["Write"]);
+const SEARCH = new Set(["Grep", "Glob", "tool_search"]);
+const WEB_SEARCH = new Set(["WebSearch", "web_search"]);
+const WEB_FETCH = new Set(["WebFetch"]);
+/** Subagent launches. `Task` and `Agent` are Claude's; `spawn_agent` is Codex's. */
+const AGENT = new Set(["Task", "Agent", "spawn_agent"]);
+
+function record(input: unknown): Record<string, unknown> | undefined {
+  return typeof input === "object" && input !== null && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : undefined;
+}
+
+function text(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+  }
+  if (typeof value === "number") return String(value);
+  return undefined;
+}
+
+/**
+ * The command a shell call ran, as one string.
+ *
+ * `command` is a string for Claude and for `commandExecution`, but the Codex `shell` tool takes an
+ * **argv array** (`["bash", "-lc", "cargo test"]`); `exec_command` uses `cmd`. For a `bash -lc`
+ * wrapper the script is what the reader wants, so the wrapper is peeled off.
+ */
+function commandOf(input: unknown): string | undefined {
+  if (typeof input === "string") return text(input);
+  const fields = record(input);
+  if (!fields) return undefined;
+  const value = fields["command"] ?? fields["cmd"];
+  if (Array.isArray(value)) {
+    const argv = value.filter((part): part is string => typeof part === "string");
+    const shell = argv[0]?.split(/[\\/]/u).pop();
+    if (argv.length === 3 && (shell === "bash" || shell === "sh" || shell === "zsh") && /^-l?c$/u.test(argv[1] ?? "")) {
+      return text(argv[2]);
+    }
+    return text(argv.join(" "));
+  }
+  return text(value);
+}
+
+/** The first file an `apply_patch` body touches, plus how many more, e.g. `src/a.ts (+2)`. */
+function patchTarget(input: unknown): { target?: string; filePath?: string } {
+  const body = typeof input === "string" ? input : text(record(input)?.["input"] ?? record(input)?.["patch"]);
+  if (body === undefined) return {};
+  const files = [...body.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gmu)].map((match) => match[1]!.trim());
+  if (files.length === 0) return {};
+  const first = files[0]!;
+  return { target: files.length > 1 ? `${first} (+${files.length - 1})` : first, filePath: first };
+}
+
+/** `mcp__server__tool` → `server.tool`. The double underscore is the separator both vendors use. */
+function mcpTarget(name: string): string | undefined {
+  const rest = name.slice("mcp__".length);
+  const cut = rest.indexOf("__");
+  if (cut <= 0) return text(rest);
+  return `${rest.slice(0, cut)}.${rest.slice(cut + 2)}`;
+}
+
+/** Classify one call. `input` is the parsed `argsText` — an object, a string, or `undefined`. */
+export function describeTool(toolName: string, input: unknown): ToolDescription {
+  const fields = record(input);
+  if (SHELL.has(toolName)) {
+    const command = commandOf(input);
+    return { kind: "shell", verb: "ran", keep: "head", ...(command ? { target: command, command } : {}) };
+  }
+  if (toolName === "view_image") {
+    const path = text(fields?.["path"]);
+    return { kind: "read", verb: "viewed", keep: "tail", ...(path ? { target: path, filePath: path } : {}) };
+  }
+  if (toolName === "apply_patch") return { kind: "edit", verb: "edited", keep: "tail", ...patchTarget(input) };
+  if (toolName.startsWith("mcp__")) {
+    const target = mcpTarget(toolName);
+    return { kind: "mcp", verb: "called", keep: "head", ...(target ? { target } : {}) };
+  }
+  const filePath = toolFilePath(toolName, input);
+  const headline = toolHeadline(toolName, input);
+  const target = filePath ?? headline ?? text(fields?.["path"]);
+  const base = { ...(target ? { target } : {}), ...(filePath ? { filePath } : {}) };
+  if (READ.has(toolName)) return { kind: "read", verb: "read", keep: "tail", ...base };
+  if (WRITE.has(toolName)) return { kind: "edit", verb: "wrote", keep: "tail", ...base };
+  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base };
+  if (SEARCH.has(toolName)) return { kind: "search", verb: "searched", keep: "head", ...base };
+  if (WEB_SEARCH.has(toolName)) {
+    const query = target ?? text(fields?.["query"]);
+    return { kind: "web", verb: "searchedWeb", keep: "head", ...(query ? { target: query } : {}) };
+  }
+  if (WEB_FETCH.has(toolName)) return { kind: "web", verb: "fetched", keep: "tail", ...base };
+  if (AGENT.has(toolName)) {
+    const task = target ?? text(fields?.["description"]) ?? text(fields?.["message"]) ?? text(fields?.["agent_type"]);
+    return { kind: "agent", verb: "delegated", keep: "head", ...(task ? { target: task } : {}) };
+  }
+  // An unknown tool is named by its vendor name, so the header still says *which* tool ran.
+  return { kind: "other", verb: "used", keep: "head", target: toolName };
+}
+
+/** How a call ended, as far as the transcript can tell. */
+export interface ToolOutcome {
+  /** No result yet: the call is in flight (`result === undefined` is the library's spelling). */
+  running: boolean;
+  /** The vendor said it failed, or it reported a non-zero exit code. */
+  failed: boolean;
+  /** The process's exit code, when the wire or the output carried one. */
+  exitCode?: number;
+  /** Wall-clock time the call took, when known. */
+  durationMs?: number;
+  /**
+   * The output to draw, with any vendor bookkeeping header taken off. See {@link parseShellOutput}.
+   */
+  output: string;
+}
+
+/**
+ * Strip the bookkeeping a vendor puts in front of a shell result, and keep what it said.
+ *
+ * Two shapes, both read off real transcripts on 2026-09-28:
+ *
+ * - **Claude Code**, on a failing `Bash`: `Exit code 1\n<stderr>`. The result carries no structured
+ *   exit code, so this first line is the only place it appears.
+ * - **Codex `exec_command`**, on every call: a block of `Key: value` lines — `Chunk ID`, `Wall time:
+ *   0.0000 seconds`, `Process exited with code 0`, `Original token count` — then `Output:` and the
+ *   real output. Without this, the first five lines of every Codex result were the same machinery.
+ *
+ * Only a header that matches exactly is stripped; anything else passes through unchanged.
+ */
+export function parseShellOutput(
+  output: string,
+  isError: boolean,
+): { output: string; exitCode?: number; durationMs?: number } {
+  // Only on a result the vendor marked as failed: a successful command may print these words itself.
+  const claude = isError ? /^Exit code (-?\d+)\r?\n?/u.exec(output) : null;
+  if (claude) return { output: output.slice(claude[0].length), exitCode: Number(claude[1]) };
+  const marker = /(^|\n)Output:\r?\n/u.exec(output);
+  if (marker && marker.index < 400) {
+    const head = output.slice(0, marker.index);
+    const lines = head.split(/\r?\n/u).filter((line) => line.length > 0);
+    // Every line before `Output:` has to be bookkeeping, or this is somebody's real output that
+    // happens to contain the word.
+    if (lines.length > 0 && lines.every((line) => /^[A-Z][A-Za-z ]*(:| with code )/u.test(line))) {
+      const exit = /Process exited with code (-?\d+)/u.exec(head);
+      const wall = /Wall time: ([\d.]+) seconds/u.exec(head);
+      return {
+        output: output.slice(marker.index + marker[0].length),
+        ...(exit ? { exitCode: Number(exit[1]) } : {}),
+        ...(wall ? { durationMs: Math.round(Number(wall[1]) * 1000) } : {}),
+      };
+    }
+  }
+  return { output };
+}
+
+/** The CADRE-owned metadata the converter hangs on a call part. See `convert.ts`. */
+export interface ToolCallMeta {
+  exitCode?: number;
+  /** The vendor's own measure of the call, off the wire. */
+  durationMs?: number;
+  /** The gap between the call's and the result's event stamps: an estimate, used last. */
+  elapsedMs?: number;
+}
+
+/** Read {@link ToolCallMeta} off a part's `providerMetadata`, tolerating anything else there. */
+export function toolCallMeta(providerMetadata: unknown): ToolCallMeta {
+  const cadre = record(record(providerMetadata)?.["cadre"]);
+  if (!cadre) return {};
+  const exitCode = cadre["exitCode"];
+  const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const durationMs = cadre["durationMs"];
+  const elapsedMs = cadre["elapsedMs"];
+  return {
+    ...(typeof exitCode === "number" && Number.isInteger(exitCode) ? { exitCode } : {}),
+    ...(ms(durationMs) ? { durationMs } : {}),
+    ...(ms(elapsedMs) ? { elapsedMs } : {}),
+  };
+}
+
+/**
+ * The outcome of one call, from its part's fields. Shared by the row and by the run header, so the
+ * two cannot disagree about whether something failed.
+ */
+export function toolOutcome(
+  kind: ToolKind,
+  result: unknown,
+  isError: boolean | undefined,
+  providerMetadata: unknown,
+): ToolOutcome {
+  const running = result === undefined;
+  const raw = resultText(result);
+  const meta = toolCallMeta(providerMetadata);
+  const parsed = kind === "shell" ? parseShellOutput(raw, isError === true) : { output: raw };
+  const exitCode = meta.exitCode ?? parsed.exitCode;
+  const durationMs = meta.durationMs ?? parsed.durationMs ?? meta.elapsedMs;
+  return {
+    running,
+    failed: !running && (isError === true || (exitCode !== undefined && exitCode !== 0)),
+    output: parsed.output,
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+}
+
+/**
+ * A duration for the footer: `850ms`, `4.2s`, `3m 05s`. `undefined` below 1ms, where there is
+ * nothing to report (a replayed batch whose events share one timestamp).
+ */
+export function formatDuration(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 1) return undefined;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
+
+/**
+ * Whether output is long enough to be capped behind a "Show full output" control. Measured in
+ * lines and characters rather than pixels, because jsdom has no layout and the cap has to be
+ * testable; the CSS cap (`max-h`) is what bounds it on screen either way.
+ */
+export const OUTPUT_CAP_LINES = 12;
+export const OUTPUT_CAP_CHARS = 1_600;
+
+export function isLongOutput(output: string): boolean {
+  if (output.length > OUTPUT_CAP_CHARS) return true;
+  let lines = 1;
+  for (let index = 0; index < output.length; index += 1) {
+    if (output.charCodeAt(index) === 10) lines += 1;
+    if (lines > OUTPUT_CAP_LINES) return true;
+  }
+  return false;
+}
+
+/**
+ * The target as the collapsed header draws it.
+ *
+ * CSS `truncate` can only cut the **end** of a line, which is right for a command and wrong for a
+ * path: `packages/client/src/comp…` names nothing. So a `tail` target is clipped here from the head,
+ * to a length the pane rarely has to cut again, and the full value stays in the `title` and the card.
+ * Code points rather than UTF-16 units, so an emoji is never split into a lone surrogate.
+ */
+export const TAIL_LIMIT = 80;
+
+export function headerTarget(description: ToolDescription): string | undefined {
+  const { target, keep } = description;
+  if (target === undefined) return undefined;
+  const flat = target.replace(/\s+/gu, " ");
+  if (keep === "head" || flat.length <= TAIL_LIMIT) return flat;
+  const points = Array.from(flat);
+  return points.length <= TAIL_LIMIT ? flat : `…${points.slice(points.length - (TAIL_LIMIT - 1)).join("")}`;
+}
+
+/** A tool-call part as `summarizeRun` reads it: structurally, like the selectors in `rounds.ts`. */
+interface RawToolPart {
+  toolName?: unknown;
+  argsText?: unknown;
+  result?: unknown;
+  isError?: unknown;
+  providerMetadata?: unknown;
+}
+
+/** What a run's group header needs to know about the calls under it. */
+export interface RunSummary {
+  count: number;
+  /** Every call ran a command, so the header can say "commands" rather than "tools". */
+  allShell: boolean;
+  /** Some call has no result yet. */
+  inFlight: boolean;
+  /** Some call failed — by the vendor's flag or by a non-zero exit code. */
+  failed: boolean;
+}
+
+export function summarizeRun(parts: readonly unknown[]): RunSummary {
+  let allShell = parts.length > 0;
+  let inFlight = false;
+  let failed = false;
+  for (const part of parts) {
+    const raw = (part ?? {}) as RawToolPart;
+    const name = typeof raw.toolName === "string" ? raw.toolName : "";
+    const argsText = typeof raw.argsText === "string" ? raw.argsText : "";
+    let input: unknown = undefined;
+    if (argsText.length > 0) {
+      try {
+        input = JSON.parse(argsText) as unknown;
+      } catch {
+        input = argsText;
+      }
+    }
+    const { kind } = describeTool(name, input);
+    if (kind !== "shell") allShell = false;
+    const outcome = toolOutcome(kind, raw.result, raw.isError === true, raw.providerMetadata);
+    if (outcome.running) inFlight = true;
+    if (outcome.failed) failed = true;
+  }
+  return { count: parts.length, allShell, inFlight, failed };
+}

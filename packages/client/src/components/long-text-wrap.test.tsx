@@ -32,13 +32,13 @@ describe("long unbroken text", () => {
     expect(title.className).not.toContain("leading-none");
   });
 
-  // Only the tool names truncate: a narrow pane must not cut the failure words and leave the red
-  // dot as the only sign that something failed.
+  // Only the label truncates: a narrow pane must not cut the failure words and leave the red icon as
+  // the only sign that something failed.
   it("keeps a tool run's failure words outside the truncated names", () => {
     const store = createSessionStore();
     render(
       <AppProvider value={{ store, controller: {} as Controller }}>
-        <ToolRun toolCallId="t1" sessionId="s1" tools={["Bash", "Read"]} count={3} failed>
+        <ToolRun toolCallId="t1" sessionId="s1" summary={{ count: 3, allShell: false, inFlight: false, failed: true }}>
           <div />
         </ToolRun>
       </AppProvider>,

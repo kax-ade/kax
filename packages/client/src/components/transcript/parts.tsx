@@ -1,9 +1,8 @@
-import { useId, useMemo, useState, type ReactNode, type RefObject } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
-  ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import type { MentionRef } from "@cadre/protocol";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -11,10 +10,7 @@ import type { TFunction } from "i18next";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
-import { FileLink, LinkedPaths } from "./fileLinks.js";
-import { trustedFileRef } from "./filePaths.js";
-import { outputLines, resultText, toolFilePath, toolHeadline } from "./tool-line.js";
-import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { TranscriptToolCall } from "./ToolCall.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -190,34 +186,6 @@ const BUBBLE_PROSE = [
   "[--tw-prose-th-borders:currentColor]",
   "[--tw-prose-td-borders:currentColor]",
 ].join(" ");
-
-function isEmptyValue(value: unknown): boolean {
-  if (value == null) return true;
-  if (typeof value === "string") return value.length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value).length === 0;
-  return false;
-}
-
-function prettyJson(value: unknown): string | undefined {
-  if (isEmptyValue(value)) return undefined;
-  const json = JSON.stringify(value, null, 2);
-  return typeof json === "string" ? json : undefined;
-}
-
-/**
- * `argsText` rather than `args`: the converter writes the raw input verbatim, while `args` is a
- * *partial* parse the library derives from it and coerces to `{}` for a non-object input (a bare
- * string, an array), which would silently blank the call's payload.
- */
-function parseArgs(argsText: string): unknown {
-  if (argsText.length === 0) return undefined;
-  try {
-    return JSON.parse(argsText) as unknown;
-  } catch {
-    return argsText;
-  }
-}
 
 /**
  * A collapsible payload.
@@ -662,337 +630,12 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
   );
 };
 
-/**
- * `tool_call`, with its result folded in by the converter.
- *
- * Folding is relocation: `[call, text, result]` renders as `[call-with-result, text]`. That is the
- * price of assistant-ui's chunking (a `{role:"tool"}` message crossing a user turn is *discarded*
- * by `joinExternalMessages`), and it is why the result is drawn as its own sibling row rather than
- * nested inside the call's `<details>` - the two lines still read as two lines.
- *
- * The block is indented under the agent's bubble and recessed onto the page background rather than
- * filled like one: it belongs to the agent's turn without pretending to be part of what the agent
- * said.
- */
-export function TranscriptToolCall({
-  toolName,
-  argsText,
-  result,
-  isError,
-  providerMetadata,
-}: ToolCallMessagePartProps) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  // `aria-expanded` on a button that controls nothing nameable is half a statement — see
-  // `ThinkingPart`, which needs this for the same reason and gets the id the same way.
-  const bodyId = useId();
-  // A kilobyte of output unfolding below this row used to push it off the top of the pane; the
-  // header holds still instead, so the output's first line lands where the header was. See
-  // {@link useAnchoredToggle}.
-  const anchor = useAnchoredToggle<HTMLButtonElement>();
-  // A synthesized call carrying an orphaned result: there was no `tool_call` event, so drawing a
-  // header for it would invent one.
-  const orphan =
-    providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
-
-  const running = result === undefined;
-  const failed = isError === true;
-  const output = resultText(result);
-  const args = parseArgs(argsText);
-  const input = prettyJson(args);
-  // Expanding reveals the call's whole input as well as its output. The header names only the
-  // argument that identifies the call (`Bash(cargo test)`), which is the right line to read at a
-  // glance and the wrong one to audit an `Edit` from — so the payload is a click away rather than
-  // gone. This is what the old `<details>` block showed on every call, unasked.
-  const hasBody = output.length > 0 || input !== undefined;
-
-  /*
-    **One line closed, everything open — requirement 7.**
-
-    This used to show a three-line preview of the output on every call, with a `… +N lines` control
-    for the rest. The preview was the right idea at the wrong scale: it is three rows of machinery per
-    call, and a round that greps and edits its way through a refactor makes twenty calls. Sixty rows
-    of output between two sentences is what buried the conversation, and it is the same defect the
-    grouping in `ToolRun.tsx` attacks from the other side.
-
-    So a closed call is exactly its header, and the disclosure marker beside it is what says there is
-    more. `outputLines` is what `previewLines` became once nothing wanted a preview.
-
-    `orphan` opts out: it has no header to click, so it is drawn open. See the body below.
-  */
-  const lines = open || orphan ? outputLines(output) : [];
-  const headline = toolHeadline(toolName, args);
-  /*
-    The file this call names, if it names one. `toolFilePath` reads the vendor's own `file_path`
-    rather than inspecting the headline, so the link points at the whole path while the label stays
-    clipped to the row - see `tool-line.ts`.
-  */
-  const fileTarget = useMemo(() => {
-    const path = toolFilePath(toolName, args);
-    return path === undefined ? undefined : trustedFileRef(path);
-  }, [toolName, args]);
-  const status = running
-    ? t("session.transcript.toolRunning")
-    : failed
-      ? t("session.transcript.toolFailed")
-      : t("session.transcript.toolOk");
-
-  const header = (
-    <>
-      {/*
-        The disclosure, and **only as far as the tool's name**.
-
-        It used to wrap the whole row, which was the better click target and is why the change is
-        recorded here rather than left to be rediscovered: the argument beside the name is now a
-        link to the file (see the span below), and a control inside a control is not a shape HTML
-        has. A button containing a button is invalid, and a keyboard reaching the inner one has no
-        way to say which of the two it meant. So the row is a plain box and the two affordances sit
-        side by side in it — the name folds the call, the path opens the file.
-
-        The dot travels *inside* the button rather than beside it, so the target is a word and a
-        marker rather than a word alone. It is `aria-hidden` and followed by the same word in text,
-        because colour on its own is exactly the cue a reader who cannot see it does not get — which
-        is why the row it replaced said `[ok]` in words.
-      */}
-      <Toggle
-        enabled={hasBody}
-        open={open}
-        bodyId={bodyId}
-        buttonRef={anchor.ref}
-        onToggle={() => anchor.hold(() => setOpen((was) => !was))}
-      >
-        <span
-          aria-hidden
-          className={cn(
-            "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
-            running
-              ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
-              : failed
-                ? "bg-destructive"
-                : "bg-ok",
-          )}
-        />
-        <span className="sr-only">{status}</span>
-        <span className="text-foreground">{toolName}</span>
-      </Toggle>
-      {/* The header is one line by nature — a name and the argument that identifies the call — so it
-          is cut rather than wrapped while the block is closed. A long path is the ordinary case, and
-          wrapping it pushed the result two rows down for no gain. Opened, it wraps with everything
-          else, because then the reader wants the whole path. */}
-      <span
-        className={cn(
-          "min-w-0 flex-1 text-muted-foreground",
-          open ? "break-words" : "truncate",
-        )}
-      >
-        {headline === undefined ? null : fileTarget === undefined ? (
-          `(${headline})`
-        ) : (
-          // The argument *is* the file, so the argument is the link. `fileTarget` carries the whole
-          // path while `headline` is the clipped label — see `toolFilePath`.
-          <>
-            {"("}
-            <FileLink target={fileTarget}>{headline}</FileLink>
-            {")"}
-          </>
-        )}
-      </span>
-      {/*
-        A failure in words, outside the truncated argument, so it is never cut and never carried by
-        the dot's colour alone -- the run above says "something failed", and this says which call.
-        `aria-hidden`: the toggle's name already carries the status (the `sr-only` span), and this
-        would say it a second time.
-      */}
-      {failed && !running ? (
-        <span aria-hidden data-tool-failed className="shrink-0 text-xs text-destructive">
-          {status}
-        </span>
-      ) : null}
-      {/*
-        The marker is what carries "there is more here" now that a closed call shows no output at
-        all. Without it a call with a kilobyte of result and one with none look identical, and the
-        only way to find out is to click every row.
-
-        `aria-hidden`, because the button already announces `aria-expanded` — a glyph in the
-        accessibility tree would say the same thing a second time, in worse words.
-      */}
-      {hasBody ? (
-        <span aria-hidden className="shrink-0 opacity-60">
-          {open ? "▾" : "▸"}
-        </span>
-      ) : null}
-    </>
-  );
-
-  return (
-    <div
-      // The handle both the unit tests and the e2e specs find a tool block by. It replaces the
-      // `<details>` element they used to locate — that was never a deliberate contract, just the
-      // only stable thing in the markup, so removing the disclosure would otherwise have left them
-      // matching on the tool's *name* in free text and picking up the prose around it.
-      //
-      // Absent on an orphan, which is a result with no call: stamping it `unknown` would put a
-      // handle for "a tool call happened here" on the one case where the whole point is that none
-      // is known to have.
-      data-tool-call={orphan ? undefined : toolName}
-      className={cn(
-        // Indented, so the measure has the indent taken out of it - see `INDENTED_MEASURE`.
-        INDENTED_MEASURE,
-        // **Wrapping is decided per line, not here.** This used to carry
-        // `whitespace-pre-wrap break-words`, which every row inherited — so a clamped row could not
-        // be clamped: the `whitespace-pre` it sets lost to the inherited `pre-wrap` on the ancestor.
-        // `ToolLine` owns the choice now, because the choice differs by state: one row per line
-        // when collapsed, everything when open.
-        //
-        // **No fill, and that is the change.** This was a `bg-accent` card with the payload in a
-        // second `bg-muted` block inside it, so a transcript that is mostly tool calls read as a
-        // column of nested boxes with the conversation lost between them. Claude Code spends no
-        // chrome at all here: a dot, a name, and the output indented under a corner. The indent and
-        // the monospace are what say "machinery, not speech" — the border never was.
-        "ml-2 overflow-hidden font-mono text-xs leading-relaxed",
-      )}
-    >
-      {/*
-        One shape whether or not there is a body, because the disclosure moved inside `header` (see
-        there). What used to distinguish the two branches — a button around everything, or a div —
-        is now the `enabled` flag on {@link Toggle}, which is the same rule stated where it applies:
-        a button that toggles nothing announces an affordance that is not there.
-      */}
-      {orphan ? null : <div className="flex w-full items-start gap-1.5">{header}</div>}
-      {/*
-        Unmounted rather than emptied when closed, which is what makes the one-line rule pay for
-        itself: a closed call costs one row of DOM instead of a `<div>` holding nothing. It is also
-        why the `… +N lines` control is gone — there is no partial view left for it to complete.
-      */}
-      {/*
-        **An orphan is always open, and that is not an exception for its own sake.** It has no header
-        — there was no `tool_call` event, so drawing one would invent it — which means there is nothing
-        to click. Gating its body on `open` would render a result with no way to reach it: literally an
-        empty row where some stranded output used to be.
-      */}
-      {hasBody && (open || orphan) ? (
-        <div id={bodyId} className={cn("mt-0.5", failed ? "text-destructive" : "text-muted-foreground")}>
-          {input !== undefined ? <ToolLine corner>{input}</ToolLine> : null}
-          {lines.map((line, index) => (
-            <ToolLine
-              // Index: these are lines of one immutable string, so position *is* identity and
-              // nothing is reordered or inserted between them.
-              key={index}
-              corner={index === 0 && input === undefined}
-            >
-              {/* Grep hits, glob listings, an `ls` — a tool's output is where most of the paths in
-                  a transcript are, and `LinkedPaths` is the same grammar the prose uses. */}
-              <LinkedPaths text={line} />
-            </ToolLine>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * The tool row's disclosure: a button when there is something to open, and the same markup without
- * one when there is not.
- *
- * A component rather than two branches at the call site because the *contents* are identical and
- * the difference is one element — written twice, the dot and the status word would be two places to
- * keep in step, and the version inside the button is the one a diff would forget.
- */
-function Toggle({
-  enabled,
-  open,
-  bodyId,
-  buttonRef,
-  onToggle,
-  children,
-}: {
-  enabled: boolean;
-  open: boolean;
-  bodyId: string;
-  buttonRef: RefObject<HTMLButtonElement>;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  if (!enabled) {
-    return <span className="flex shrink-0 items-start gap-1.5">{children}</span>;
-  }
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      /*
-        **Only while the body exists**, for the reason `ToolRun` records: the body is unmounted when
-        closed, and `aria-controls` naming an absent id is a dangling reference. `aria-expanded`
-        alone is complete for a closed disclosure. This was correct until the change that stopped
-        rendering the body, which is exactly the kind of regression a diff hides — the attribute did
-        not move, its referent did.
-      */
-      {...(open ? { "aria-controls": bodyId } : {})}
-      ref={buttonRef}
-      className={`flex min-w-0 max-w-full items-start gap-1.5 rounded-sm text-left [overflow-wrap:anywhere] hover:bg-accent/60 ${FOCUS_RING_ROW}`}
-      onClick={onToggle}
-    >
-      {children}
-    </button>
-  );
-}
-
-/**
- * One line of a tool's output, indented under the header with Claude Code's corner on the first.
- *
- * The marker sits in its own fixed cell rather than being prepended to the text, so a line that
- * wraps aligns under itself instead of under the corner — which is the whole reason the corner is
- * legible as a bracket rather than as a character that happens to be there.
- *
- * `└` (U+2514) rather than Claude Code's `⎿` (U+23BF). The terminal it draws in has a font chosen
- * to cover box-drawing oddities; a browser has whatever the reader's system supplies, and U+23BF is
- * absent from common UI stacks — it rendered here as a fallback glyph sitting on the baseline
- * instead of a corner. U+2514 is in every monospace face and says the same thing.
- */
-const CORNER = "└";
-
-function ToolLine({
-  corner = false,
-  clamp = false,
-  children,
-}: {
-  corner?: boolean;
-  /**
-   * One line of the transcript is one line on screen: overflow is cut with an ellipsis rather than
-   * wrapped.
-   *
-   * **Collapsed only.** A preview is a shape — three lines, however long each one is — and wrapping
-   * broke it: a single long result line filled six rows, so the "three lines" the `… +N lines` count
-   * promises became most of the pane. Expanded, the opposite rule applies and nothing is cut,
-   * because the reader has asked to see the whole thing and an ellipsis would hide the part they
-   * opened it for.
-   *
-   * `whitespace-pre` rather than Tailwind's `truncate`, whose `whitespace-nowrap` **still collapses
-   * runs of spaces** — that flattened the indentation of every pretty-printed payload, and a JSON
-   * block came out flush left. `pre` keeps the spaces and still refuses to wrap. `min-w-0` is what
-   * lets either take effect inside a flex row: without it the span's min-content width wins and it
-   * overflows instead of ellipsing.
-   */
-  clamp?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex gap-1.5 pl-1">
-      <span aria-hidden className="w-3 shrink-0 select-none opacity-60">
-        {corner ? CORNER : ""}
-      </span>
-      <span
-        className={cn(
-          "min-w-0",
-          clamp ? "overflow-hidden text-ellipsis whitespace-pre" : "whitespace-pre-wrap break-words",
-        )}
-      >
-        {children}
-      </span>
-    </div>
-  );
-}
+/*
+  `tool_call`, with its result folded in by the converter, is drawn by `ToolCall.tsx` (#1029): a quiet
+  header line per call, a wrapped card when opened, and the two extension slots in `toolRowSlots.tsx`.
+  Re-exported so the transcript's imports did not have to move.
+*/
+export { TranscriptToolCall };
 
 /**
  * A quiet aside between turns: small, muted, and in a centred column, so it is legible but never
@@ -1508,6 +1151,7 @@ const DataFallback: DataMessagePartComponent = ({ name }) => (
 const TextPart = TranscriptText as unknown as (props: { text: string }) => ReactNode;
 const ToolCallPart = TranscriptToolCall as unknown as (props: {
   toolName: string;
+  toolCallId?: string;
   argsText: string;
   result?: unknown;
   isError?: boolean;
@@ -1521,6 +1165,7 @@ type RawPart = {
   text?: unknown;
   data?: unknown;
   toolName?: unknown;
+  toolCallId?: unknown;
   argsText?: unknown;
   result?: unknown;
   isError?: unknown;
@@ -1549,6 +1194,7 @@ export function AssistantPart({ part }: { part: unknown }): ReactNode {
     return (
       <ToolCallPart
         toolName={typeof raw.toolName === "string" ? raw.toolName : UNKNOWN_TOOL_NAME}
+        {...(typeof raw.toolCallId === "string" ? { toolCallId: raw.toolCallId } : {})}
         argsText={typeof raw.argsText === "string" ? raw.argsText : ""}
         result={raw.result}
         {...(typeof raw.isError === "boolean" ? { isError: raw.isError } : {})}

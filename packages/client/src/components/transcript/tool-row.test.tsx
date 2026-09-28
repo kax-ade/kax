@@ -1,0 +1,198 @@
+import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { SessionEventMsg } from "@cadre/protocol";
+
+import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
+import { ToolRowExtensionsProvider, type ToolRowExtension } from "./toolRowSlots.js";
+
+/**
+ * The tool row and its group (#1029): one quiet line per call, a wrapped card when opened, the
+ * "Ran N commands" group, and the two extension slots other features plug into.
+ */
+function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown, ts = "2026-06-08T10:00:00Z"): SessionEventMsg {
+  return { type: "session.event", sessionId: "s-1", seq, ts, event: { kind, data } };
+}
+
+function mount(events: SessionEventMsg[], extensions?: readonly ToolRowExtension[]) {
+  const thread = (
+    <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace">
+      <TranscriptThread />
+    </TranscriptRuntimeProvider>
+  );
+  return render(extensions ? <ToolRowExtensionsProvider extensions={extensions}>{thread}</ToolRowExtensionsProvider> : thread);
+}
+
+function bash(seq: number, id: string, command: string): SessionEventMsg {
+  return evt(seq, "tool_call", { toolCallId: id, name: "Bash", input: { command } });
+}
+
+function result(seq: number, id: string, output: string, extra: Record<string, unknown> = {}, ts?: string): SessionEventMsg {
+  return evt(seq, "tool_result", { toolCallId: id, output, ...extra }, ts);
+}
+
+function header(container: HTMLElement, id = "Bash"): HTMLButtonElement {
+  return container.querySelector<HTMLButtonElement>(`[data-tool-call="${id}"] button[aria-expanded]`)!;
+}
+
+describe("a tool row", () => {
+  it("is one line with a verb and the command, opening into a Shell card", () => {
+    const { container } = mount([bash(0, "t1", "cargo test --workspace"), result(1, "t1", "test result: ok")]);
+    const button = header(container);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.textContent).toContain("Ran");
+    expect(button.querySelector("[data-tool-target]")?.className).toContain("truncate");
+    // The whole command is on hover even though the line truncates.
+    expect(button.title).toBe("Ran cargo test --workspace");
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const card = container.querySelector("[data-tool-card]")!;
+    expect(button.getAttribute("aria-controls")).toBe(card.id);
+    expect(card.textContent).toContain("Shell");
+    expect(card.textContent).toContain("$ cargo test --workspace");
+    expect(card.textContent).toContain("test result: ok");
+
+    fireEvent.click(button);
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+  });
+
+  it("is a real button, so the keyboard reaches and toggles it", () => {
+    const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "a")]);
+    const button = header(container);
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.className).toContain("focus-visible:[outline");
+    button.focus();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("spins while the call is in flight and says so in present tense", () => {
+    const { container } = mount([bash(0, "t1", "sleep 5")]);
+    const row = container.querySelector('[data-tool-call="Bash"]')!;
+    expect(row.getAttribute("data-tool-state")).toBe("running");
+    expect(row.querySelector("[data-tool-spinner]")).not.toBeNull();
+    expect(row.textContent).toContain("Running");
+    fireEvent.click(header(container));
+    expect(container.querySelector("[data-tool-footer]")?.textContent).toContain("Running…");
+  });
+
+  it("shows a non-zero exit code as a failure, in words, on the line and in the card", () => {
+    const { container } = mount([
+      bash(0, "t1", "git status"),
+      result(1, "t1", "Exit code 128\nfatal: not a git repository", { isError: true }, "2026-06-08T10:00:02Z"),
+    ]);
+    const row = container.querySelector('[data-tool-call="Bash"]')!;
+    expect(row.getAttribute("data-tool-state")).toBe("failed");
+    expect(row.querySelector("[data-tool-failed]")?.textContent).toBe("Exit code 128");
+    fireEvent.click(header(container));
+    const card = container.querySelector("[data-tool-card]")!;
+    expect(card.className).toContain("border-destructive");
+    const exit = card.querySelector("[data-tool-exit]")!;
+    expect(exit.textContent).toBe("Exit code 128");
+    expect(exit.className).toContain("text-destructive");
+    // The bookkeeping line is the footer's now, not the output's first line.
+    expect(card.querySelector("[data-tool-output]")?.textContent).toBe("fatal: not a git repository");
+    // The two event stamps are two seconds apart, and that is the duration.
+    expect(card.querySelector("[data-tool-footer]")?.textContent).toContain("2.0s");
+  });
+
+  it("reads a Codex exec_command result's exit code out of its header block", () => {
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "c1", name: "exec_command", input: { cmd: "python gen.py" } }),
+      result(1, "c1", "Chunk ID: 1\nWall time: 0.3000 seconds\nProcess exited with code 1\nOriginal token count: 9\nOutput:\nPython was not found\n"),
+    ]);
+    const row = container.querySelector('[data-tool-call="exec_command"]')!;
+    expect(row.getAttribute("data-tool-kind")).toBe("shell");
+    expect(row.getAttribute("data-tool-state")).toBe("failed");
+    fireEvent.click(header(container, "exec_command"));
+    expect(container.querySelector("[data-tool-output]")?.textContent).toBe("Python was not found");
+    expect(container.querySelector("[data-tool-footer]")?.textContent).toContain("300ms");
+  });
+});
+
+describe("a run of tool calls", () => {
+  it("draws no group header for a lone call", () => {
+    const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "a")]);
+    const run = container.querySelector("[data-tool-run]")!;
+    expect(run.hasAttribute("data-tool-run-grouped")).toBe(false);
+    expect(run.querySelector(":scope > button")).toBeNull();
+  });
+
+  it("groups consecutive commands under 'Ran N commands', and mixed calls under 'Used N tools'", () => {
+    const { container } = mount([
+      bash(0, "t1", "ls"),
+      result(1, "t1", "a"),
+      bash(2, "t2", "pwd"),
+      result(3, "t2", "/"),
+      evt(4, "assistant_text", { text: "Now the file." }),
+      bash(5, "t3", "cat a"),
+      result(6, "t3", "x"),
+      evt(7, "tool_call", { toolCallId: "t4", name: "Read", input: { file_path: "a.ts" } }),
+      result(8, "t4", "y"),
+    ]);
+    const labels = [...container.querySelectorAll("[data-tool-run-label]")].map((node) => node.textContent);
+    expect(labels).toEqual(["Ran 2 commands", "Used 2 tools"]);
+  });
+
+  it("folds and unfolds the calls under its header", () => {
+    const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "a"), bash(2, "t2", "pwd"), result(3, "t2", "/")]);
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    const before = group.getAttribute("aria-expanded");
+    fireEvent.click(group);
+    expect(group.getAttribute("aria-expanded")).not.toBe(before);
+    expect(container.querySelectorAll("[data-tool-call]").length).toBe(before === "true" ? 0 : 2);
+  });
+
+  it("says a call failed, in words, outside the truncated label", () => {
+    const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "a"), bash(2, "t2", "false"), result(3, "t2", "", { isError: true })]);
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    const failure = [...group.querySelectorAll("span")].find((node) => node.textContent?.includes("something failed"));
+    expect(failure).toBeDefined();
+    expect(failure!.closest(".truncate")).toBeNull();
+  });
+});
+
+describe("the tool row's extension slots", () => {
+  const diff: ToolRowExtension = {
+    id: "test-diff",
+    matches: (call) => call.kind === "edit",
+    Body: ({ call }) => <div data-testid="slot-body">{`diff of ${call.filePath}`}</div>,
+    replacesInput: true,
+    HeaderActions: ({ call }) => (
+      <button type="button" aria-label={`Open diff for ${call.filePath}`}>
+        open
+      </button>
+    ),
+  };
+
+  it("puts header actions on the line, outside the toggle, and a body inside the open card", () => {
+    const { container } = mount(
+      [evt(0, "tool_call", { toolCallId: "e1", name: "Edit", input: { file_path: "a.ts", old_string: "x", new_string: "y" } }), result(1, "e1", "ok")],
+      [diff],
+    );
+    const action = screen.getByRole("button", { name: "Open diff for a.ts" });
+    // Outside the toggle: a button inside a button is invalid, and clicking it must not fold the row.
+    expect(action.closest("button[aria-expanded]")).toBeNull();
+    fireEvent.click(action);
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+    // The body is drawn only while open.
+    expect(screen.queryByTestId("slot-body")).toBeNull();
+
+    fireEvent.click(header(container, "Edit"));
+    expect(screen.getByTestId("slot-body").textContent).toBe("diff of a.ts");
+    // `replacesInput`: the raw JSON the diff is a better view of is left out.
+    expect(container.querySelector('[data-tool-card] [aria-label="Input"]')).toBeNull();
+    expect(container.querySelector('[data-tool-card] [aria-label="Output"]')?.textContent).toBe("ok");
+  });
+
+  it("leaves a call it does not match, and today's edit rendering, untouched", () => {
+    const { container } = mount(
+      [evt(0, "tool_call", { toolCallId: "e1", name: "Edit", input: { file_path: "a.ts", old_string: "x" } }), result(1, "e1", "ok")],
+    );
+    fireEvent.click(header(container, "Edit"));
+    // No extension registered: the input is drawn as JSON, as it was before the slots existed.
+    expect(container.querySelector('[data-tool-card] [aria-label="Input"]')?.textContent).toContain('"old_string": "x"');
+    expect(container.querySelector("[data-tool-header-actions]")).toBeNull();
+  });
+});

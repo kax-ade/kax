@@ -66,12 +66,9 @@ function turnFor(text: string): HTMLElement {
 /**
  * The disclosure on a **tool call**, as opposed to the one on the run that contains it.
  *
- * `getByRole("button", { name: /Read/ })` used to be unambiguous and is not any more: every call is
- * nested under a `ToolRun` header now, including a run of one, and that header names its tools —
- * `Tool use: Read · 1 tool call`. So the accessible name matches twice and the query throws.
- *
- * Scoped by `data-tool-call`, which is the handle that exists for exactly this and is what the
- * component's own comment says to reach for. See `ToolRun.tsx` for why a lone call is a run.
+ * The header's words are a translated verb and the call's target (`Read a.ts`), not the vendor's
+ * tool name, and a group header above several calls is a button too. So the call is found by
+ * `data-tool-call`, the handle that exists for exactly this. See `ToolCall.tsx`.
  */
 function callHeader(container: HTMLElement, toolName: string): HTMLElement {
   const button = container.querySelector<HTMLElement>(`[data-tool-call="${toolName}"] button`);
@@ -138,9 +135,11 @@ describe("transcript rendering", () => {
   it("renders assistant text and tool calls", () => {
     mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })]);
     expect(screen.getByText("hello world")).toBeDefined();
-    // The call carries no input, so the header is the bare tool name with no parenthesised
-    // argument after it.
-    expect(screen.getByText("Bash")).toBeDefined();
+    // One quiet line per call (#1029): the verb in words, and no target because the call carried no
+    // input. The vendor name stays the handle tests find the call by.
+    const row = document.querySelector('[data-tool-call="Bash"]');
+    expect(row?.getAttribute("data-tool-kind")).toBe("shell");
+    expect(row?.textContent).toContain("Running");
   });
 
   /**
@@ -949,42 +948,37 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * A preview is a *shape*: three lines, one row each, whatever length they are.
+   * Closed, a call is its header line and nothing else; opened, its card holds every line of the
+   * output, **wrapped** (#1029). Codex's reference cuts long lines and scrolls sideways; here a long
+   * line breaks at the edge and long output is capped vertically with its own scroll.
    *
-   * Wrapping broke that — a single long result line filled six rows, so "three lines" became most
-   * of the pane and the promise the `… +N lines` count makes was false. Opened, the opposite rule
-   * has to apply: the reader asked to see the whole thing, and an ellipsis there would hide exactly
-   * the part they opened it for.
-   *
-   * Asserted on the wrapping declarations because jsdom has no layout — there are no boxes to
-   * measure, so the mechanism is the only thing there is to check. `whitespace-pre` rather than
-   * Tailwind's `truncate`: `nowrap` still collapses runs of spaces, which flattened the indentation
-   * of every pretty-printed payload.
+   * Asserted on the declarations because jsdom has no layout; `e2e/tool-row-wrap.spec.ts` measures
+   * the real boxes.
    */
-  it("shows a closed tool call as its header alone, and every line once opened", () => {
-    // Requirement 7. This replaces the three-line preview: a round that greps and edits its way
-    // through a refactor makes twenty calls, and three rows of output each is sixty rows of
-    // machinery between two sentences.
+  it("shows a closed tool call as its header alone, and every line wrapped once opened", () => {
     const long = `${"x".repeat(400)}\n${"y".repeat(400)}\n${"z".repeat(400)}\n${"w".repeat(400)}`;
     const { container } = mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
       evt(1, "tool_result", { toolCallId: "t-1", output: long }),
     ]);
-    const rows = () => [...container.querySelectorAll('[data-tool-call="Read"] span.min-w-0')];
+    const output = () => container.querySelector('[data-tool-call="Read"] [data-tool-output][aria-label="Output"]');
 
-    // Nothing of the output before the click, and the header still names the call.
-    expect(rows().filter((el) => el.textContent?.startsWith("x"))).toHaveLength(0);
-    expect(callHeader(container, "Read")).toBeDefined();
+    expect(output()).toBeNull();
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+    expect(callHeader(container, "Read").textContent).toContain("a.ts");
 
     fireEvent.click(callHeader(container, "Read"));
-    // All four lines, not three: the held-back count is gone because nothing is held back.
-    const opened = rows();
-    for (const first of ["x", "y", "z", "w"]) {
-      expect(opened.filter((el) => el.textContent?.startsWith(first))).toHaveLength(1);
-    }
-    // Opened, a long line wraps rather than being cut - the reader asked to see the whole thing.
-    const wrapped = opened.find((el) => el.textContent?.startsWith("x"));
-    expect(wrapped!.className).toContain("whitespace-pre-wrap");
+    const block = output()!;
+    for (const first of ["x", "y", "z", "w"]) expect(block.textContent).toContain(first.repeat(400));
+    expect(block.className).toContain("whitespace-pre-wrap");
+    expect(block.className).toContain("[overflow-wrap:anywhere]");
+    expect(block.className).toContain("overflow-x-hidden");
+    // 1,600 characters is past the cap, so it is bounded and offers the rest.
+    expect(block.className).toContain("max-h-64");
+    const more = container.querySelector<HTMLButtonElement>("[data-tool-output-toggle]")!;
+    expect(more.textContent).toBe("Show full output");
+    fireEvent.click(more);
+    expect(output()!.className).not.toContain("max-h-64");
   });
 
   it("folds a tool result onto its call and expands both halves together", () => {
@@ -1016,26 +1010,19 @@ describe("transcript rendering", () => {
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
     ]);
-    // The status is a coloured dot now, and the dot is `aria-hidden`. What must survive that is
-    // the *non-colour* signal: the tag used to be `[ok]` unconditionally, so a failure read
-    // `[ok] CADRE refused the call` in red - the word contradicting the colour it was painted in -
-    // and leaving colour as the only truthful signal is the one cue a reader who cannot see it
-    // does not get. So the word moved into an `sr-only` span rather than being dropped.
-    //
-    // The word is on the **header**, so it is readable without expanding - which matters more now
-    // that the output is not: a reader who cannot see the dot must still learn the call failed from
-    // the one row a closed call draws.
-    // And it is *visible* too, outside the truncated argument: a colour-blind reader sees which call
-    // failed, not only that one in the run did. The visible word is `aria-hidden`, so the toggle's
-    // name still says it exactly once.
-    const words = screen.getAllByText("failed");
-    expect(words.filter((node) => node.classList.contains("sr-only"))).toHaveLength(1);
-    const visible = words.find((node) => node.hasAttribute("data-tool-failed"));
+    // The icon's colour is decorative; the failure is said in words twice over: an `sr-only` status
+    // inside the toggle, and a visible word outside the truncated target (itself `aria-hidden`, so
+    // the toggle's name says it once).
+    const header = callHeader(container, "Bash");
+    expect(header.querySelector(".sr-only")?.textContent).toContain("failed");
+    const visible = container.querySelector("[data-tool-failed]");
+    expect(visible?.textContent).toBe("Failed");
     expect(visible?.getAttribute("aria-hidden")).toBe("true");
     expect(visible?.closest(".truncate")).toBeNull();
+    expect(container.querySelector('[data-tool-call="Bash"]')?.getAttribute("data-tool-state")).toBe("failed");
     expect(screen.queryByText("succeeded")).toBeNull();
 
-    fireEvent.click(callHeader(container, "Bash"));
+    fireEvent.click(header);
     expect(screen.getByText("CADRE refused the call")).toBeDefined();
   });
 });
