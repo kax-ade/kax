@@ -1,0 +1,115 @@
+/**
+ * The line at the top of a subagent's tab: "Subagent of <parent> · <type> · <description>", its
+ * status and running time, and a refresh.
+ *
+ * What it says about the delegation is read off the **parent's** transcript: the call that started
+ * the child names its type and brief, and its result or notification says how it ended
+ * (`useSessionSubagents`). The child's own summary knows none of that. With the parent's transcript
+ * not loaded, the header still names the parent and links to it, and leaves the rest out rather
+ * than guessing.
+ *
+ * The transcript below updates on its own while the child is attached (the daemon tails the mirrored
+ * file). Refresh re-sends the attach, for a reader who suspects the tail has stalled.
+ */
+
+import { RefreshCw } from "lucide-react";
+import { useT } from "../i18n/index.js";
+import { useSessionSubagents } from "../hooks/useSessionSubagents.js";
+import { useClock } from "../hooks/useClock.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
+import { cn } from "../lib/utils.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { formatElapsed } from "./transcript/elapsed.js";
+import { subagentDurationMs } from "./transcript/subagents.js";
+
+export function SubagentHeader({
+  sessionId,
+  parentSessionId,
+  parentTitle,
+  onOpenParent,
+  onRefresh,
+}: {
+  sessionId: string;
+  parentSessionId: string;
+  parentTitle: string;
+  onOpenParent: () => void;
+  onRefresh: () => void;
+}) {
+  const t = useT();
+  const run = useSessionSubagents(parentSessionId).find((candidate) => candidate.sessionId === sessionId);
+  const status =
+    run === undefined
+      ? undefined
+      : run.status === "running"
+        ? t("session.subagents.statusRunning")
+        : run.status === "completed"
+          ? t("session.subagents.statusCompleted")
+          : run.status === "failed"
+            ? t("session.subagents.statusError")
+            : t("session.subagents.statusCancelled");
+  return (
+    <div
+      data-testid="subagent-header"
+      role="group"
+      aria-label={t("session.subagents.headerAria")}
+      className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="shrink-0">{t("session.subagents.headerOf")}</span>
+        <button
+          type="button"
+          data-testid="subagent-header-parent"
+          onClick={onOpenParent}
+          className={`max-w-[45%] shrink-0 truncate rounded-sm font-medium text-foreground underline-offset-2 hover:underline ${FOCUS_RING}`}
+          title={truncateForTooltip(parentTitle)}
+        >
+          {parentTitle}
+        </button>
+        {run?.agentType !== undefined || run?.nickname !== undefined ? (
+          <>
+            <span aria-hidden>·</span>
+            <span className="shrink-0 text-foreground">{run.name}</span>
+          </>
+        ) : null}
+        {run !== undefined ? (
+          <>
+            <span aria-hidden>·</span>
+            {/* Model output: text. The whole brief on hover. */}
+            <span className="min-w-0 truncate" title={truncateForTooltip(run.prompt ?? run.description)}>
+              {run.description}
+            </span>
+          </>
+        ) : null}
+      </div>
+      {status !== undefined ? (
+        <span data-testid="subagent-header-status" className={cn("shrink-0", run?.status === "failed" && "text-destructive")}>
+          {status}
+          {run === undefined ? null : run.endedAt === undefined ? <LiveElapsed startedAt={run.startedAt} /> : <Elapsed run={run} />}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        data-testid="subagent-refresh"
+        aria-label={t("session.subagents.refreshAria")}
+        title={t("session.subagents.refreshAria")}
+        onClick={onRefresh}
+        className={`shrink-0 rounded-sm hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
+      >
+        <RefreshCw aria-hidden className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/** A finished run's time is fixed; only a running one needs a ticking clock. */
+function Elapsed({ run, now }: { run: { startedAt: string; endedAt?: string }; now?: number }) {
+  const t = useT();
+  const ms = subagentDurationMs(run, now);
+  return ms === undefined ? null : <>{` · ${formatElapsed(ms, t)}`}</>;
+}
+
+function LiveElapsed({ startedAt }: { startedAt: string }) {
+  const now = useClock(1_000);
+  return <Elapsed run={{ startedAt }} now={now} />;
+}

@@ -3360,8 +3360,17 @@ function workbenchScenario(
      * something to draw. Opt-in like `presence`, and for the same reason.
      */
     subagents?: boolean;
-    /** With `subagents`, open the running child's tab the way a strip row does. */
-    openSubagent?: boolean;
+    /**
+     * With `subagents`, open the running child's tab the way a strip row does. A session id opens
+     * that child instead (the `subagentOutcomes` one, say).
+     */
+    openSubagent?: boolean | string;
+    /**
+     * Three more delegations in the primary session's turn, one per ending: completed (with a child
+     * session whose transcript is shaped like a real sidechain file), failed, and cancelled by the
+     * human. For the per-turn "Subagents (N)" list and a finished subagent's tab (#1035).
+     */
+    subagentOutcomes?: boolean;
     /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
     edits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
@@ -3560,6 +3569,17 @@ function workbenchScenario(
             { kind: "tool_call" as const, data: { toolCallId: "call_close_b", name: "close_agent", input: { target: "019ed048-1212-75e2-b6b0-7417d7c26b7f" } } },
           ]
         : []),
+      ...(options.subagentOutcomes
+        ? [
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_done", name: "Agent", input: { description: "Map every grammar rule in the parser", subagent_type: "Explore", prompt: "Map every grammar rule in packages/protocol/src/parser.ts and report which ones have no test. Read only; change nothing." } } },
+            { kind: "tool_result" as const, data: { toolCallId: "toolu_sub_done", output: "14 rules; 3 have no test: alternation, lookahead, escapes.", agentId: SUBAGENT_DONE_ID } },
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_fail", name: "Agent", input: { description: "Run the flaky e2e shard and bisect the first failure", subagent_type: "general-purpose", prompt: "Run shard 3 of the e2e suite until it fails, then bisect." } } },
+            { kind: "tool_result" as const, data: { toolCallId: "toolu_sub_fail", output: "The shard timed out after 10 minutes.", isError: true } },
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_stop", name: "Agent", input: { description: "Profile the transcript renderer", subagent_type: "general-purpose" } } },
+            { kind: "tool_result" as const, data: { toolCallId: "toolu_sub_stop", output: "[Request interrupted by user for tool use]", isError: true } },
+            { kind: "assistant_text" as const, data: { text: "The parser map is back. The e2e shard timed out, and I stopped the profiling run." } },
+          ]
+        : []),
       ...(options.shells
         ? [
             // The real shapes: a `Bash` run in the background, its result naming the task, and for
@@ -3652,6 +3672,27 @@ function workbenchScenario(
     seedTranscript(store, "019ed048-1212-75e2-b6b0-7417d7c26b7f", [
       { kind: "user_message", data: { text: "Write the migration for the parent column." } },
       { kind: "assistant_text", data: { text: "Done - one additive ALTER TABLE, guarded for reruns." } },
+    ]);
+  }
+  if (options.subagentOutcomes) {
+    // The completed child, adopted by discovery like the ones above, with a transcript shaped like a
+    // real `subagents/agent-<id>.jsonl` once normalized: the brief, its tool calls, the answer.
+    seedSession(
+      store,
+      claudeSession(`agent-${SUBAGENT_DONE_ID}`, EDITOR_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 6,
+        parentSessionId: "session-editor", parentToolCallId: "toolu_sub_done",
+        name: "Map every grammar rule in the parser", status: "ended", state: "dead", startedAt: minutesAgo(3),
+        tracked: false,
+      }),
+    );
+    seedTranscript(store, `agent-${SUBAGENT_DONE_ID}`, [
+      { kind: "user_message", data: { text: "Map every grammar rule in packages/protocol/src/parser.ts and report which ones have no test. Read only; change nothing." } },
+      { kind: "tool_call", data: { toolCallId: "toolu_c1", name: "Read", input: { file_path: `${EDITOR_CWD}/packages/protocol/src/parser.ts` } } },
+      { kind: "tool_result", data: { toolCallId: "toolu_c1", output: "export const RULES = [\n  \"sequence\", \"alternation\", \"lookahead\", …\n];" } },
+      { kind: "tool_call", data: { toolCallId: "toolu_c2", name: "Grep", input: { pattern: "describe\\(\"(alternation|lookahead|escapes)", path: "packages/protocol/src" } } },
+      { kind: "tool_result", data: { toolCallId: "toolu_c2", output: "No matches found" } },
+      { kind: "assistant_text", data: { text: "14 rules. Three have no test: **alternation**, **lookahead** and **escapes**." } },
     ]);
   }
   if (options.secondRoot) {
@@ -3770,7 +3811,9 @@ function workbenchScenario(
             dirty={options.dirty}
             buddy={options.layoutMode === "buddy"}
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
-            {...(options.openSubagent ? { openSubagent: "agent-a1d1f8561a527f516" } : {})}
+            {...(options.openSubagent
+              ? { openSubagent: typeof options.openSubagent === "string" ? options.openSubagent : "agent-a1d1f8561a527f516" }
+              : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
             {...(options.openToolDiff ? { openToolDiff: options.openToolDiff } : {})}
             {...(options.openReview
@@ -6633,6 +6676,8 @@ declare global {
  */
 /** The running shell's task id in the `shells` scenarios; the e2e spec opens its pane by it. */
 const SHELL_RUNNING_TASK = "bn0zrmlgx";
+/** The finished child of `subagentOutcomes`: its session is `agent-<id>`, as Claude names the file. */
+const SUBAGENT_DONE_ID = "c0ffee5eed0000001";
 
 /**
  * A fake output file behind `session.taskOutput`: the first read gets the tail, the second read
@@ -13118,6 +13163,52 @@ export const SCENARIOS: Scenario[] = [
       + "the whole session.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, openReview: { openScopeMenu: true } });
+    },
+  },
+  {
+    id: "buddy-subagents-turn-list",
+    title: "Buddy - the subagents a turn ran, listed after it (light)",
+    description:
+      "One turn that delegated five times: a Claude child still running, a Codex child closed, one that "
+      + "completed, one that failed and one the human cancelled. After the answer, a collapsible "
+      + "\"Subagents (5)\" list names each with its status and running time and an Open that puts its "
+      + "transcript in the right group. The delegation's own tool row carries the same Open (#1035).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, subagentOutcomes: true });
+    },
+  },
+  {
+    id: "buddy-subagent-done-open",
+    title: "Buddy - a finished subagent open beside its parent (light)",
+    description:
+      "The completed child opened from the list: its tab's header says whose subagent it is (a link "
+      + "back to the parent), its type and task, how it ended and how long it took, with a refresh; "
+      + "below it the child's own brief, tool calls and answer, read-only.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: `agent-${SUBAGENT_DONE_ID}` });
+    },
+  },
+  {
+    id: "buddy-subagents-turn-list-dark",
+    title: "Buddy - the subagents a turn ran, listed after it (dark)",
+    description:
+      "One turn that delegated five times: a Claude child still running, a Codex child closed, one that "
+      + "completed, one that failed and one the human cancelled. After the answer, a collapsible "
+      + "\"Subagents (5)\" list names each with its status and running time and an Open that puts its "
+      + "transcript in the right group. The delegation's own tool row carries the same Open (#1035).",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", subagents: true, subagentOutcomes: true });
+    },
+  },
+  {
+    id: "buddy-subagent-done-open-dark",
+    title: "Buddy - a finished subagent open beside its parent (dark)",
+    description:
+      "The completed child opened from the list: its tab's header says whose subagent it is (a link "
+      + "back to the parent), its type and task, how it ended and how long it took, with a refresh; "
+      + "below it the child's own brief, tool calls and answer, read-only.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: `agent-${SUBAGENT_DONE_ID}` });
     },
   },
   {

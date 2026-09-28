@@ -108,6 +108,15 @@ counts add up each edit the agent made, in order, so a line edited twice in one 
 counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared
 machine. They come from the chat itself, not from reading your files.
 
+When the agent hands work to a **subagent** (Claude's `Agent` tool, Codex's `spawn_agent`), its line
+has an open icon at the right. Click it to open that subagent's own conversation in a tab beside the
+chat: the instructions it was given, the tools it used and its answer. The tab's header names the
+chat that started it, with a link back, and says whether the subagent is running, completed, failed
+or was cancelled, and for how long. A subagent is read-only; steer it from the parent chat. After
+every turn that used subagents, a **Subagents (N)** list under the answer names each one with its
+status and time, and an **Open** for each. Subagents never appear as chats of their own in the
+sidebar. Anyone who can read a chat can read its subagents.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,

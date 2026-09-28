@@ -107,9 +107,9 @@ export function planProgress(entries: readonly { status: string }[]): { done: nu
  * carries. Claude Code renamed `Task` to `Agent` in 2.1.x and both are matched, since a transcript
  * from before the rename still says the old one. `spawn_agent` is Codex's.
  */
-const SPAWN_TOOLS = new Set(["Task", "Agent", "spawn_agent"]);
+export const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent", "spawn_agent"]);
 /** Codex ends a child explicitly; its `close_agent` names the child, not the spawn call. */
-const CLOSE_TOOL = "close_agent";
+export const CLOSE_TOOL = "close_agent";
 /** Claude's shell tool. A call becomes a row only when its result names a background task. */
 const BASH_TOOL = "Bash";
 /** The `status` phase `human_turn` gives a turn that was nothing but a `<task-notification>`. */
@@ -142,7 +142,7 @@ function text(value: unknown, limit = LABEL_LIMIT): string | undefined {
  * in `output` like every other tool result and is parsed here rather than in Rust, because it is the
  * one tool whose output the board reads. Untrusted either way: only a non-empty string is accepted.
  */
-function childIdOf(data: Record<string, unknown>): string | undefined {
+export function childIdOf(data: Record<string, unknown>): string | undefined {
   if (typeof data.agentId === "string" && data.agentId !== "") return data.agentId;
   const parsed = codexSpawnOutput(data);
   const id = parsed?.agent_id;
@@ -150,7 +150,7 @@ function childIdOf(data: Record<string, unknown>): string | undefined {
 }
 
 /** Codex's answer to `spawn_agent`, parsed, or `undefined` for any other result. */
-function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown } | undefined {
+export function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown } | undefined {
   const output = typeof data.output === "string" ? data.output.trim() : "";
   // Trimmed first: a trailing newline on the tool's output is the ordinary case, and one that read
   // as "not JSON" closed the row on the spawn's answer - so the child fell off the strip while it ran.
@@ -170,7 +170,7 @@ function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown }
  * notification carries one, else `taskId` — the corpus holds Agent notifications with only a
  * `<task-id>`, and an agent's task id is its agent id, which the launch result named.
  */
-function taskNotificationOf(
+export function taskNotificationOf(
   data: Record<string, unknown>,
 ): { toolUseId?: string; taskId?: string; status?: string; summary?: string } | undefined {
   if (data.phase !== NOTIFICATION_PHASE) return undefined;
@@ -389,7 +389,10 @@ function childSessionIds(agentId: string): readonly string[] {
  * names the call (`parentToolCallId`, from Claude's sidecar). Rows for children the roster does not
  * hold stay as they are, which is the mirror case before discovery has adopted the file.
  */
-export function attachSubagentSessions(rows: readonly SubagentRow[], children: readonly ChildRef[]): SubagentRow[] {
+export function attachSubagentSessions<R extends { toolCallId: string; agentId?: string; sessionId?: string }>(
+  rows: readonly R[],
+  children: readonly ChildRef[],
+): R[] {
   const known = new Set(children.map((child) => child.sessionId));
   const byCall = new Map<string, string>();
   for (const child of children) {

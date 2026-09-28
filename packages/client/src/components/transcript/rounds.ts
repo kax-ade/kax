@@ -31,6 +31,7 @@
 
 import { DATA_PART, type CadreRoundOutcome, type CadreRoundSpan } from "./convert.js";
 import { imagesOfParts, type TurnImage } from "./turnImages.js";
+import { SPAWN_TOOLS } from "./board.js";
 
 /**
  * What this module needs of a thread message, and nothing more.
@@ -135,10 +136,10 @@ export interface Round {
    */
   readonly collapsible: boolean;
   /**
-   * The images the round's work produced — files it wrote, generations, image blocks in results —
-   * for the per-turn summary's strip. See `turnImages.ts` for what counts.
+   * The subset of {@link toolCallIds} that started a subagent (`Agent`, `Task`, `spawn_agent`). Empty
+   * for almost every round, which is what lets the per-turn subagent list skip the round entirely.
    */
-  readonly images: readonly TurnImage[];
+  readonly subagentCallIds: readonly string[];
 }
 
 /**
@@ -564,7 +565,20 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     hasIntermediate,
     collapsible: promptId !== undefined,
     images: imagesOfParts(agents.flatMap((message) => message.content ?? [])),
+    subagentCallIds: toolCallIdsOf(agents, (part) => SPAWN_TOOLS.has(toolNameOf(part) ?? "")),
   };
+}
+
+function toolCallIdsOf(agents: readonly RoundMessageLike[], keep: (part: unknown) => boolean = () => true): string[] {
+  const ids: string[] = [];
+  for (const message of agents) {
+    for (const part of message.content ?? []) {
+      if (!isToolCall(part) || !keep(part)) continue;
+      const id = (part as { toolCallId?: unknown }).toolCallId;
+      if (typeof id === "string" && id !== "") ids.push(id);
+    }
+  }
+  return ids;
 }
 
 /* ── the small structural readers ──────────────────────────────────────────────────────────── */

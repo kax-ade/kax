@@ -939,6 +939,24 @@ export const session = {
       "A subagent that {{vendor}} started for itself, read-only here: nothing outside "
       + "{{vendor}} can send to a running subagent. Steer it from the parent chat:",
     openParent: "open “{{title}}”",
+    /** The per-turn list after a turn that delegated, and its rows. */
+    turnAria: "subagents this turn ran",
+    turnHeading_one: "Subagent ({{count}})",
+    turnHeading_other: "Subagents ({{count}})",
+    turnCollapse: "Collapse",
+    turnExpand_one: "Show {{count}} subagent",
+    turnExpand_other: "Show {{count}} subagents",
+    statusCompleted: "completed",
+    statusCancelled: "cancelled",
+    /** The action on a subagent's row, on its tool row, and in the list: opens its tab beside the chat. */
+    openInPanel: "Open",
+    openInPanelAria: "Open subagent “{{title}}” in a panel",
+    notFound: "Its transcript has not been found yet, so there is nothing to open",
+    /** A subagent tab's header: which chat started it, then its type and what it was asked. */
+    headerOf: "Subagent of",
+    headerAria: "subagent details",
+    refresh: "Refresh",
+    refreshAria: "Reload this subagent's transcript",
   },
 
   /**

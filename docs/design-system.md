@@ -145,6 +145,9 @@ button as `HeaderActions`, which opens the Review tab scoped to that call.
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
 
+The shipped extension is `SUBAGENT_TOOL_ROW` (`SubagentOpenAction.tsx`): on an `agent` call whose
+child session the roster holds, an open icon that puts the subagent's transcript in a tab.
+
 ## Per-turn summary
 
 The end of an assistant turn has one area for what the turn left behind: `TurnSummary` in
@@ -163,7 +166,8 @@ It is a list of sections, not a component each feature edits. To add one, append
   section has nothing to say about. A turn where every section returns `null` draws nothing, not
   even a gap (`empty:hidden`).
 - **`order`** leaves gaps: `10` is the edited-files card (`components/diff/TurnEditsCard.tsx`), `20`
-  is the generated images. Pick a number between two to sit between them.
+  is the generated images, `30` is the subagents the turn ran (`transcript/TurnSubagents.tsx`). Pick
+  a number between two to sit between them.
 - A section is a card of its own: `rounded-md border border-border bg-card`, a `font-medium` title,
   and actions as `Button size="xs"`.
 
