@@ -524,9 +524,12 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// this before the interrupt on `session.interrupt` only — a queue flush or a model rebind
     /// interrupts without it, which is the point of the declaration.
     ///
-    /// `Ok(())` by default: a session with no subagents has nothing to stop, and that is success.
-    async fn stop_all_subagents(&self) -> Result<(), AdapterError> {
-        Ok(())
+    /// `Ok(n)` is how many it stopped, so a caller can tell whether a sweep found anything. `Err`
+    /// means some may **still be running** — never merely that one had already ended.
+    ///
+    /// `Ok(0)` by default: a session with no subagents has nothing to stop, and that is success.
+    async fn stop_all_subagents(&self) -> Result<usize, AdapterError> {
+        Ok(0)
     }
 
     /// Stop one subagent by its id (Claude: the `agentId`, which is `task_started.task_id`).

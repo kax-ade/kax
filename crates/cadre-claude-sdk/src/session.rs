@@ -1192,24 +1192,83 @@ impl Session {
             .unwrap_or(true))
     }
 
-    /// Stop every running subagent and workflow, one `stop_task` each — what the CLI's own
-    /// `interrupt` did before this crate declared `perTaskStopAffordance`, now said explicitly.
+    /// Stop every running subagent and workflow — and every shell a subagent owns — one
+    /// `stop_task` each: what the CLI's own `interrupt` did before this crate declared
+    /// `perTaskStopAffordance`, now said explicitly. The parent's own background shells are left
+    /// alone, because the vendor's fail-closed interrupt never touched them either (see
+    /// [`crate::tasks`]).
     ///
-    /// Background shells are left alone, because the vendor's fail-closed interrupt never touched
-    /// them either (see [`crate::tasks`]). **Best-effort per task**: a task that ended between the
-    /// snapshot and the request is refused by the CLI, and that refusal is the outcome we wanted.
-    /// Returns the ids a `stop_task` was sent for.
-    pub async fn stop_all_tasks(&self) -> Vec<String> {
-        let targets: Vec<String> = self
-            .running_tasks()
-            .into_iter()
-            .filter(crate::tasks::RunningTask::is_agent_or_workflow)
-            .map(|t| t.task_id)
-            .collect();
-        for task_id in &targets {
-            let _ = self.stop_task(task_id).await;
+    /// # Swept until nothing new appears, and bounded
+    ///
+    /// A `stop_task` wakes the parent for a turn, and that turn can spawn another agent while the
+    /// sweep is still running — so one snapshot would leave it alive. Each round stops what the
+    /// previous rounds had not seen, up to [`STOP_SWEEP_ROUNDS`]. The stops within a round go out
+    /// **concurrently** under one [`STOP_SWEEP_BOUND`], because a Stop the person is waiting on
+    /// must not wait 120 s per task for a CLI that stopped answering.
+    ///
+    /// # What counts as a failure
+    ///
+    /// The CLI **refusing** a stop is not one: the task ended between the snapshot and the request,
+    /// which is the outcome Stop wanted. A timeout, a closed session or a CLI that does not know
+    /// `stop_task` is, and each is reported in [`StopAllReport::failed`] — an agent that may still
+    /// be running is not something to report as stopped.
+    pub async fn stop_all_tasks(&self) -> StopAllReport {
+        let mut report = StopAllReport::default();
+        let mut attempted = std::collections::BTreeSet::new();
+        for _ in 0..STOP_SWEEP_ROUNDS {
+            let targets: Vec<String> = self
+                .running_tasks()
+                .into_iter()
+                .filter(crate::tasks::RunningTask::is_session_stop_target)
+                // Agents before the shells they own: stopping the owner usually ends the shell,
+                // and a shell's refusal afterwards is then the benign kind.
+                .map(|t| (t.owned_by_subagent, t.task_id))
+                .filter(|(_, id)| !attempted.contains(id))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect();
+            if targets.is_empty() {
+                break;
+            }
+            let mut stops = tokio::task::JoinSet::new();
+            for task_id in &targets {
+                attempted.insert(task_id.clone());
+                let session = self.clone();
+                let task_id = task_id.clone();
+                stops.spawn(async move {
+                    let outcome = session.stop_task(&task_id).await;
+                    (task_id, outcome)
+                });
+            }
+            let mut answered = std::collections::BTreeSet::new();
+            let _ = tokio::time::timeout(STOP_SWEEP_BOUND, async {
+                while let Some(joined) = stops.join_next().await {
+                    let Ok((task_id, outcome)) = joined else {
+                        continue;
+                    };
+                    answered.insert(task_id.clone());
+                    match outcome {
+                        Ok(()) => report.stopped.push(task_id),
+                        Err(err @ ClaudeError::ControlRequestFailed { .. })
+                            if !err.is_unsupported() =>
+                        {
+                            report.already_ended.push(task_id);
+                        }
+                        Err(err) => report.failed.push((task_id, err.to_string())),
+                    }
+                }
+            })
+            .await;
+            stops.abort_all();
+            for task_id in targets.into_iter().filter(|id| !answered.contains(id)) {
+                report.failed.push((
+                    task_id,
+                    format!("no answer within {}s", STOP_SWEEP_BOUND.as_secs()),
+                ));
+            }
         }
-        targets
+        report
     }
 
     /// Change the model for subsequent turns without restarting the process — the T0 tier of a
@@ -2149,4 +2208,24 @@ mod child_env_tests {
 /// from the first `initialize` only, so a repeated handshake cannot withdraw it.
 pub(crate) fn initialize_request() -> Value {
     json!({"subtype": "initialize", "perTaskStopAffordance": true})
+}
+
+/// How many times [`Session::stop_all_tasks`] looks again for tasks started while it was stopping.
+pub const STOP_SWEEP_ROUNDS: usize = 4;
+
+/// The bound on one round of [`Session::stop_all_tasks`]. A live `stop_task` answers as soon as the
+/// task is dead — within milliseconds, measured on claude 2.1.280 — so this only matters when the
+/// CLI has stopped answering, and then a person pressing Stop must not wait out 120 s per task.
+pub const STOP_SWEEP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What [`Session::stop_all_tasks`] did, per task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopAllReport {
+    /// Stopped: the CLI answered success.
+    pub stopped: Vec<String>,
+    /// Refused because the task had already ended — the outcome Stop wanted, not a failure.
+    pub already_ended: Vec<String>,
+    /// May still be running: the request timed out, the session closed, or the CLI does not know
+    /// `stop_task`. `(task id, why)`.
+    pub failed: Vec<(String, String)>,
 }

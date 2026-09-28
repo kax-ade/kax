@@ -135,6 +135,8 @@ struct FakeState {
     /// Every call, in order: `interrupt` and `stop_all_subagents`, so a test can assert the
     /// session Stop stops the subagents *before* interrupting and the queue flush never does.
     stop_calls: Vec<&'static str>,
+    /// When set, `stop_all_subagents` fails with this message.
+    stop_subagents_error: Option<String>,
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
     interrupt_gate: Option<Arc<tokio::sync::Notify>>,
@@ -236,12 +238,18 @@ impl FakeSession {
         self.state.lock().unwrap().interrupt_gate = Some(gate);
     }
 
-    #[must_use]
+    /// Make `stop_all_subagents` fail, as a CLI that stopped answering would.
+    pub fn fail_stop_subagents(&self, message: &str) {
+        self.state.lock().unwrap().stop_subagents_error = Some(message.to_string());
+    }
+
     /// The order `stop_all_subagents` and `interrupt` were called in.
+    #[must_use]
     pub fn stop_calls(&self) -> Vec<&'static str> {
         self.state.lock().unwrap().stop_calls.clone()
     }
 
+    #[must_use]
     pub fn interrupts(&self) -> usize {
         self.state.lock().unwrap().interrupts
     }
@@ -424,13 +432,13 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
-    async fn stop_all_subagents(&self) -> Result<(), AgentError> {
-        self.state
-            .lock()
-            .unwrap()
-            .stop_calls
-            .push("stop_all_subagents");
-        Ok(())
+    async fn stop_all_subagents(&self) -> Result<usize, AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state.stop_calls.push("stop_all_subagents");
+        if let Some(message) = state.stop_subagents_error.clone() {
+            return Err(AgentError::new(message));
+        }
+        Ok(0)
     }
 
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {

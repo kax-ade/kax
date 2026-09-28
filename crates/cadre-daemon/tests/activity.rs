@@ -680,14 +680,51 @@ async fn an_interrupt_stops_the_turn_and_settles_it_as_cancelled() {
         h.adapter.last_session().expect("one session").interrupts(),
         1
     );
-    // #1032: the Stop button stops the session's subagents too, and before the interrupt — a
-    // `stop_task` wakes the parent for a turn the interrupt then cancels.
+    // #1032: the Stop button stops the session's subagents too, before the interrupt — a
+    // `stop_task` wakes the parent for a turn the interrupt then cancels — and sweeps once more
+    // after it for an agent born in between. That sweep found nothing, so no second interrupt.
     assert_eq!(
         h.adapter.last_session().expect("one session").stop_calls(),
-        ["stop_all_subagents", "interrupt"]
+        ["stop_all_subagents", "interrupt", "stop_all_subagents"]
     );
     let seen = states(&h.out);
     assert_eq!(seen.len(), 1, "one settle: {seen:?}");
+    assert_eq!(
+        (seen[0].1.as_str(), seen[0].2.as_deref()),
+        ("idle", Some("cancelled"))
+    );
+    h.manager.stop_all().await;
+}
+
+/// #1032: a subagent Stop could not reach is said to the person who pressed Stop — and the turn is
+/// still interrupted and settled, because it did stop.
+#[tokio::test]
+async fn a_subagent_stop_could_not_reach_is_reported_and_the_turn_still_stops() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
+    h.settle().await;
+    h.out.clear();
+    let agent = h.adapter.last_session().expect("one session");
+    agent.fail_stop_subagents("a1 (no answer within 10s)");
+
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
+        .await;
+    h.settle().await;
+
+    let errors = replies.errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("not every subagent"), "{errors:?}");
+    assert!(errors[0].contains("a1"), "{errors:?}");
+    assert_eq!(agent.interrupts(), 1);
+    let seen = states(&h.out);
     assert_eq!(
         (seen[0].1.as_str(), seen[0].2.as_deref()),
         ("idle", Some("cancelled"))

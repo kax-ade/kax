@@ -19,8 +19,12 @@
 //! - With the flag, the same `interrupt` killed nothing, and `stop_task` then killed exactly the
 //!   named agent (and the Bash it owned).
 //!
-//! So [`RunningTask::is_agent_or_workflow`] answers agents and workflows only — the set the vendor's own
-//! fail-closed interrupt kills — and not background shells, which an interrupt never touched.
+//! So [`RunningTask::is_session_stop_target`] answers agents and workflows — the set the vendor's
+//! own fail-closed interrupt kills — plus the shells a subagent owns (`owned_by_subagent`), and not
+//! the parent's own background shells, which an interrupt never touched. The owned shells are named
+//! because an agent can report `completed` while it stays parked on a shell it started, and the
+//! wire does not say which agent owns which task: the old interrupt reached that shell through its
+//! parked owner, and a `stop_task` naming the shell reaches it directly.
 //!
 //! # Edges, not the level
 //!
@@ -50,6 +54,8 @@ pub struct RunningTask {
     pub tool_use_id: Option<String>,
     /// Whether it runs in the background (a foreground one blocks its spawning tool call).
     pub is_backgrounded: bool,
+    /// `owned_by_subagent` on its `task_started`: a shell a subagent started, which dies with it.
+    pub owned_by_subagent: bool,
 }
 
 impl RunningTask {
@@ -59,6 +65,12 @@ impl RunningTask {
         self.task_type
             .as_deref()
             .is_some_and(|t| t.ends_with("_agent") || t.ends_with("_workflow"))
+    }
+
+    /// Whether stopping the whole session names this task: every agent and workflow, and every
+    /// shell a subagent owns. See the module docs.
+    pub fn is_session_stop_target(&self) -> bool {
+        self.is_agent_or_workflow() || self.owned_by_subagent
     }
 }
 
@@ -96,6 +108,10 @@ impl TaskTable {
                             .get("is_backgrounded")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        owned_by_subagent: extra
+                            .get("owned_by_subagent")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     },
                 );
             }
@@ -129,17 +145,26 @@ impl TaskTable {
                     let Some(task_id) = entry.get("task_id").and_then(Value::as_str) else {
                         continue;
                     };
+                    let task_type = entry
+                        .get("task_type")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     self.tasks
                         .entry(task_id.to_string())
-                        .and_modify(|t| t.is_backgrounded = true)
+                        .and_modify(|t| {
+                            t.is_backgrounded = true;
+                            // The level can classify a task its edge left unclassified; an
+                            // unclassified agent would otherwise be one no Stop names.
+                            if t.task_type.is_none() {
+                                t.task_type.clone_from(&task_type);
+                            }
+                        })
                         .or_insert_with(|| RunningTask {
                             task_id: task_id.to_string(),
-                            task_type: entry
-                                .get("task_type")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
+                            task_type,
                             tool_use_id: None,
                             is_backgrounded: true,
+                            owned_by_subagent: false,
                         });
                 }
             }
@@ -225,6 +250,25 @@ mod tests {
         ]);
         let ids: Vec<_> = t.snapshot().into_iter().map(|t| t.task_id).collect();
         assert_eq!(ids, ["a1", "w1"]);
+    }
+
+    #[test]
+    fn the_level_signal_classifies_a_task_its_edge_left_unclassified() {
+        let t = table(&[
+            json!({"type":"system","subtype":"task_started","task_id":"a1","description":"d"}),
+            json!({"type":"system","subtype":"background_tasks_changed",
+                   "tasks":[{"task_id":"a1","task_type":"local_agent","description":"d"}]}),
+        ]);
+        assert!(t.get("a1").unwrap().is_session_stop_target());
+    }
+
+    #[test]
+    fn a_shell_a_subagent_owns_is_a_session_stop_target_and_the_parents_is_not() {
+        let mut owned = started("b2", "local_bash", false);
+        owned["owned_by_subagent"] = json!(true);
+        let t = table(&[started("b1", "local_bash", true), owned]);
+        assert!(!t.get("b1").unwrap().is_session_stop_target());
+        assert!(t.get("b2").unwrap().is_session_stop_target());
     }
 
     #[test]

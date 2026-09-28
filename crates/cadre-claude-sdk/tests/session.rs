@@ -2847,10 +2847,71 @@ async fn stop_all_tasks_stops_every_agent_and_workflow_but_no_shell() {
         assert_eq!(request["subtype"], "stop_task");
         stopped.push(request["task_id"].as_str().unwrap().to_string());
     }
-    let sent = settled(pending).await.expect("task");
+    let report = settled(pending).await.expect("task");
     stopped.sort();
     assert_eq!(stopped, ["a1", "a2", "w1"]);
-    assert_eq!(sent.len(), 3);
+    assert_eq!(report.stopped.len(), 3);
+    assert!(report.failed.is_empty());
+}
+
+/// An agent the woken parent spawns while the first stops are in flight is stopped by the next
+/// round — one snapshot would have left it running past Stop (review finding on #1032).
+#[tokio::test]
+async fn stop_all_tasks_sweeps_again_for_an_agent_started_meanwhile() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&task_started("a1", "local_agent", true)).await;
+    next_event(&mut events).await;
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_all_tasks().await }
+    });
+    let first = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(first["request"]["task_id"], "a1");
+    // Born before the answer to the first stop.
+    cli.send(&task_started("a2", "local_agent", true)).await;
+    next_event(&mut events).await;
+    let id = first["request_id"].as_str().unwrap().to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": {} } }))
+        .await;
+    let second = answer_next_control(&mut cli, json!({})).await;
+    assert_eq!(second, json!({ "subtype": "stop_task", "task_id": "a2" }));
+    let report = settled(pending).await.expect("task");
+    assert_eq!(report.stopped, ["a1", "a2"]);
+}
+
+/// A refusal is a task that already ended, which is what Stop wanted. A CLI that does not know
+/// `stop_task`, or does not answer, may have left the agent running, and that is reported.
+#[tokio::test]
+async fn stop_all_tasks_tells_an_ended_task_from_one_that_may_still_run() {
+    let (session, mut events, mut cli) = scripted_with(SessionTuning {
+        close_grace: Duration::from_millis(50),
+        control_timeout: Duration::from_millis(300),
+    });
+    for id in ["a1", "a2", "a3"] {
+        cli.send(&task_started(id, "local_agent", true)).await;
+        next_event(&mut events).await;
+    }
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_all_tasks().await }
+    });
+    for _ in 0..3 {
+        let frame = cli.next_frame_ignoring_initialize().await;
+        let id = frame["request_id"].as_str().unwrap().to_string();
+        let error = match frame["request"]["task_id"].as_str().unwrap() {
+            "a1" => "No task found with ID: a1".to_string(),
+            "a2" => "Unsupported control request subtype: stop_task".to_string(),
+            _ => continue, // a3: never answered
+        };
+        cli.send(&json!({ "type": "control_response",
+            "response": { "subtype": "error", "request_id": id, "error": error } }))
+            .await;
+    }
+    let report = settled(pending).await.expect("task");
+    assert_eq!(report.already_ended, ["a1"]);
+    let failed: Vec<&str> = report.failed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failed, ["a2", "a3"]);
 }
 
 /// One agent's Stop names that agent and nothing else; a refused stop (the task already ended) is

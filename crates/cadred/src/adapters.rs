@@ -498,7 +498,7 @@ impl dm::AgentSession for BridgedSession {
         self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
 
-    async fn stop_all_subagents(&self) -> Result<(), dm::AgentError> {
+    async fn stop_all_subagents(&self) -> Result<usize, dm::AgentError> {
         self.inner
             .stop_all_subagents()
             .await

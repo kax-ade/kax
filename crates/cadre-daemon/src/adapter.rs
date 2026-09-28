@@ -310,9 +310,10 @@ pub trait AgentSession: Send + Sync {
     /// Stop every subagent and workflow, background ones included. The session-level Stop calls
     /// this before [`Self::interrupt`], because a Claude session declares `perTaskStopAffordance`
     /// and its interrupt alone spares background agents. `cadre_adapter::AgentSession::
-    /// stop_all_subagents` carries the reasoning. `Ok` by default: nothing to stop is success.
-    async fn stop_all_subagents(&self) -> Result<(), AgentError> {
-        Ok(())
+    /// stop_all_subagents` carries the reasoning. `Ok(n)` is how many were stopped; `Err` means
+    /// some may still be running. `Ok(0)` by default: nothing to stop is success.
+    async fn stop_all_subagents(&self) -> Result<usize, AgentError> {
+        Ok(0)
     }
 
     /// Stop one subagent by its id.

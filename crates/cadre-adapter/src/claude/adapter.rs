@@ -1110,11 +1110,23 @@ impl AgentSession for ClaudeSdkSession {
         Ok(InterruptOutcome::Confirmed)
     }
 
-    async fn stop_all_subagents(&self) -> Result<(), AdapterError> {
-        // Best-effort per task, inside the SDK: a task that ended between the snapshot and its
-        // `stop_task` is refused, and that refusal is the outcome Stop wanted.
-        self.session.stop_all_tasks().await;
-        Ok(())
+    async fn stop_all_subagents(&self) -> Result<usize, AdapterError> {
+        // A task that ended between the snapshot and its `stop_task` is refused, and that refusal
+        // is the outcome Stop wanted; the SDK files it apart from the failures that matter.
+        let report = self.session.stop_all_tasks().await;
+        if report.failed.is_empty() {
+            return Ok(report.stopped.len());
+        }
+        let failed: Vec<String> = report
+            .failed
+            .iter()
+            .map(|(id, why)| format!("{id} ({why})"))
+            .collect();
+        Err(AdapterError::Other(format!(
+            "{} subagent(s) may still be running: {}",
+            failed.len(),
+            failed.join(", ")
+        )))
     }
 
     async fn stop_subagent(&self, agent_id: &str) -> Result<(), AdapterError> {

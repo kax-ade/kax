@@ -2181,12 +2181,25 @@ impl SessionManager {
         // the interrupt that follows is what cancels that turn. The other way round leaves the
         // session running a fresh turn after its Stop. A failure here does not skip the
         // interrupt — the turn is still the thing the person can see running.
-        if scope == StopScope::Everything {
-            // Best-effort, per task, inside the adapter; nothing it can refuse is news the
-            // person needs before the interrupt lands.
-            let _ = agent.stop_all_subagents().await;
-        }
+        let swept = match scope {
+            StopScope::Everything => agent.stop_all_subagents().await.err(),
+            StopScope::Turn => None,
+        };
         let mut result = agent.interrupt().await;
+        // **And once more after it.** The turn a `stop_task` woke can spawn an agent between the
+        // sweep and the interrupt, and the interrupt spares background agents — so anything the
+        // second sweep finds was born in that window, and the turn it wakes is interrupted too.
+        let swept = match scope {
+            StopScope::Everything => match agent.stop_all_subagents().await {
+                Ok(0) => swept,
+                Ok(_) => {
+                    let _ = agent.interrupt().await;
+                    swept
+                }
+                Err(err) => swept.or(Some(err)),
+            },
+            StopScope::Turn => None,
+        };
         if matches!(
             result,
             Ok(cadre_protocol::lifecycle::InterruptOutcome::AlreadyIdle)
@@ -2225,6 +2238,16 @@ impl SessionManager {
                 return false;
             }
             state.note_operation(session_id, LifecycleOperation::Interrupt);
+            // The turn did stop, so this is not a failed interrupt — but a subagent that may still
+            // be running is news for the person who pressed Stop, and only for them.
+            if let Some(err) = &swept {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("the turn stopped, but not every subagent could be stopped: {err}"),
+                    None,
+                );
+            }
             state.withdraw_pending(
                 session_id,
                 &PermissionWithdrawalCause::Cancelled,
