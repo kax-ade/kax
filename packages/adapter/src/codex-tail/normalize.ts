@@ -134,6 +134,22 @@ function eventMsg(
     }
     case "error":
       return [{ kind: "error", data: { message: messageOf(payload) } }];
+    case "image_generation_end": {
+      // The call's result, carrying `saved_path` and never the base64 `result`: the desktop reads
+      // the file through the daemon, under the viewer's own roots. Twin of the Rust arm.
+      if (typeof payload.call_id !== "string") return [{ kind: "status", data: { phase: "image_generation_end" } }];
+      const failure = payload.failure;
+      return [
+        {
+          kind: "tool_result",
+          data: {
+            toolCallId: payload.call_id,
+            output: typeof payload.saved_path === "string" ? payload.saved_path : "",
+            isError: payload.status === "failed" || (failure !== undefined && failure !== null),
+          },
+        },
+      ];
+    }
     case "token_count":
       // Recurs every turn; would spam the mirror transcript — drop it, matching
       // the app-server normalizer's convention for token-usage notifications.

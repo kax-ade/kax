@@ -138,6 +138,9 @@ import {
   claudeSession,
   markdownTranscriptSample,
   inlineCodeTranscriptSample,
+  chatImageFiles,
+  chatImagesTranscript,
+  CHAT_IMAGE_DENIED_PATH,
   machine,
   memoryFileSystem,
   dayAt,
@@ -706,6 +709,30 @@ function installMemoryFileSystem(
    * about the runner rather than about the machines the fixtures describe (#33).
    */
   setWorkbenchPathStyles((machineId) => pathStylesOf(activeScenarioStore?.getState().machines)(machineId));
+}
+
+/**
+ * The chat-image fixtures behind the workbench seam, with one path refused the way the daemon
+ * refuses a read outside the viewer's roots — `EACCES`, carried on `.code` — so the "no permission"
+ * tile is a state the scenarios can show rather than one only a unit test reaches.
+ */
+function installChatImageFileSystem(): void {
+  installMemoryFileSystem(chatImageFiles(), { [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng() });
+  const base = memoryFileSystem(chatImageFiles(), { [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng() });
+  const refuse = (path: string) =>
+    Object.assign(new Error(`EACCES: '${path}' is outside every root this viewer may read`), { code: "EACCES", path });
+  const fs = {
+    ...base,
+    async stat(path: string) {
+      if (path === CHAT_IMAGE_DENIED_PATH) throw refuse(path);
+      return base.stat(path);
+    },
+    async readFileBytes(path: string) {
+      if (path === CHAT_IMAGE_DENIED_PATH) throw refuse(path);
+      return base.readFileBytes!(path);
+    },
+  };
+  setWorkbenchFileSystems(() => fs);
 }
 
 /** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */
@@ -3095,6 +3122,8 @@ function workbenchScenario(
      * resolved against the session's cwd, so a regression there shows up as nothing opening.
      */
     fileLinkTranscript?: boolean;
+    /** A round that produced images, and the files behind them. See `chatImagesTranscript`. */
+    imageTranscript?: boolean;
     dirty?: boolean;
     /** Open the fixture `.md`, which resolves to the rendered preview editor. */
     openMarkdown?: boolean;
@@ -3384,6 +3413,7 @@ function workbenchScenario(
         id and which stays open until `close_agent`. The board draws these; the strip and the previewer
         join them to the child sessions seeded below by those ids.
       */
+      ...(options.imageTranscript ? chatImagesTranscript().slice(1) : []),
       ...(options.fileLinkTranscript
         ? [
             {
@@ -3578,6 +3608,7 @@ function workbenchScenario(
       // Always present, not only for the markdown scenarios: a root the `cadre://` provider can
       // list is part of what these scenarios exercise, and one file does not make a project.
       [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
+      ...(options.imageTranscript ? chatImageFiles() : {}),
       ...(options.secondRoot
         ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
         : {}),
@@ -6978,6 +7009,23 @@ function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; co
   return null;
 }
 
+/** `chat-images` and its dark twin: one Claude session whose round produced images. */
+function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode });
+  const sessionId = `session-chat-images-${themeMode}`;
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 9 }), { active: true });
+  seedTranscript(store, sessionId, chatImagesTranscript());
+  installChatImageFileSystem();
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <SessionPanel sessionId={sessionId} />
+    </PlatformProvider>,
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-sidebar-isolation",
@@ -9349,6 +9397,36 @@ export const SCENARIOS: Scenario[] = [
           <SessionPanel sessionId={sessionId} />
         </PlatformProvider>,
       );
+    },
+  },
+  {
+    id: "chat-images",
+    title: "Chat images",
+    description:
+      "Images drawn in the chat (#1026): the person's attachment under their bubble, a markdown "
+      + "image in the answer read from the session's machine through the daemon, one the viewer may "
+      + "not read drawn as a no-permission tile, and the turn's generated images - a Write, a "
+      + "generation and a screenshot block - as a strip in the per-turn summary.",
+    render() {
+      return chatImagesScenario("light");
+    },
+  },
+  {
+    id: "chat-images-dark",
+    title: "Chat images - dark theme",
+    description: "The same round under the dark tokens: tiles, the error tile and the strip heading.",
+    render() {
+      return chatImagesScenario("dark");
+    },
+  },
+  {
+    id: "buddy-chat-images",
+    title: "Buddy - images in the conversation",
+    description:
+      "The chat-image round inside the workbench, so a tile's open-in-right-panel button has a right "
+      + "panel to open into. `e2e/chat-images.spec.ts` presses it.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", imageTranscript: true });
     },
   },
   {

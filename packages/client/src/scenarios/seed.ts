@@ -1344,3 +1344,87 @@ export function agentQuestionEvent(requestId: string): SeedTranscriptEvent {
     },
   };
 }
+
+/* ── chat images (#1026) ───────────────────────────────────────────────────────────────────── */
+
+/** A landscape bar chart, as SVG: the "file the agent wrote" of the chat-image scenarios. */
+const CHAT_IMAGE_CHART_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+<rect width="640" height="360" fill="#f7f4ee"/>
+<g fill="#2f6f8f"><rect x="70" y="200" width="60" height="120"/><rect x="170" y="140" width="60" height="180"/><rect x="270" y="90" width="60" height="230"/><rect x="370" y="170" width="60" height="150"/><rect x="470" y="60" width="60" height="260"/></g>
+<path d="M50 320H600M50 40V320" stroke="#333" stroke-width="3"/>
+<text x="320" y="32" font-family="sans-serif" font-size="22" text-anchor="middle" fill="#333">Frames delivered per second</text>
+</svg>`;
+
+/** A square sprite, as SVG: stands in for a Codex `image_generation` result. */
+const CHAT_IMAGE_SPRITE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7b4ae2"/><stop offset="1" stop-color="#e25a8b"/></linearGradient></defs>
+<rect width="512" height="512" fill="url(#g)"/>
+<circle cx="256" cy="220" r="120" fill="#ffd166"/><circle cx="215" cy="200" r="16" fill="#222"/><circle cx="297" cy="200" r="16" fill="#222"/>
+<path d="M200 262q56 50 112 0" stroke="#222" stroke-width="12" fill="none" stroke-linecap="round"/>
+<rect x="176" y="350" width="160" height="110" rx="24" fill="#06d6a0"/>
+</svg>`;
+
+/** A portrait screenshot, as SVG: the image the person attached. */
+const CHAT_IMAGE_ATTACHMENT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="640" viewBox="0 0 390 640">
+<rect width="390" height="640" rx="28" fill="#1f2430"/><rect x="20" y="70" width="350" height="44" rx="10" fill="#394056"/>
+<rect x="20" y="140" width="220" height="30" rx="8" fill="#e25a5a"/><rect x="20" y="190" width="350" height="300" rx="12" fill="#2b3142"/>
+<text x="195" y="44" font-family="sans-serif" font-size="20" text-anchor="middle" fill="#cfd6e6">Relay status</text>
+<text x="30" y="161" font-family="sans-serif" font-size="16" fill="#fff">frame 1 dropped</text>
+</svg>`;
+
+export const CHAT_IMAGE_CHART_PATH = `${EDITOR_CWD}/docs/img/frames.svg`;
+export const CHAT_IMAGE_SPRITE_PATH = "C:/Users/me/.codex/generated_images/s1/ig_sprite.svg";
+export const CHAT_IMAGE_ATTACHMENT_PATH = `${EDITOR_CWD}/.cadre/attachments/relay-status.svg`;
+/** A path the viewer's role may not read: the scenario's filesystem refuses it with `EACCES`. */
+export const CHAT_IMAGE_DENIED_PATH = "C:/Users/other/Pictures/private.png";
+
+/** The chat-image fixtures, as the memory filesystem takes them. */
+export function chatImageFiles(): Record<string, string> {
+  return {
+    [CHAT_IMAGE_CHART_PATH]: CHAT_IMAGE_CHART_SVG,
+    [CHAT_IMAGE_SPRITE_PATH]: CHAT_IMAGE_SPRITE_SVG,
+    [CHAT_IMAGE_ATTACHMENT_PATH]: CHAT_IMAGE_ATTACHMENT_SVG,
+  };
+}
+
+/**
+ * A round that produced images three ways — a `Write`, a Codex-style generation, and an image block
+ * in a tool result — with a markdown image in the answer, one that is refused, and an attachment.
+ */
+export function chatImagesTranscript(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario",
+        name: "You",
+        text: `The relay drops the first frame - here is what I see. Chart it and make a mascot for the README.\n\n${CHAT_IMAGE_ATTACHMENT_PATH}`,
+      },
+    },
+    { kind: "tool_call", data: { toolCallId: "toolu_shot", name: "mcp__playwright__browser_take_screenshot", input: {} } },
+    {
+      kind: "tool_result",
+      data: {
+        toolCallId: "toolu_shot",
+        output: JSON.stringify([
+          { type: "text", text: "Took a screenshot of the status page." },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: MARKDOWN_DOCUMENT_PNG_B64 } },
+        ]),
+      },
+    },
+    { kind: "tool_call", data: { toolCallId: "toolu_write", name: "Write", input: { file_path: CHAT_IMAGE_CHART_PATH, content: "<svg …>" } } },
+    { kind: "tool_result", data: { toolCallId: "toolu_write", output: `File created successfully at: ${CHAT_IMAGE_CHART_PATH}` } },
+    { kind: "tool_call", data: { toolCallId: "ig_sprite", name: "image_generation", input: { prompt: "A friendly relay mascot, flat colours" } } },
+    { kind: "tool_result", data: { toolCallId: "ig_sprite", output: CHAT_IMAGE_SPRITE_PATH } },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The chart shows the dip on the first second:\n\n"
+          + "![Frames delivered per second](docs/img/frames.svg)\n\n"
+          + `The mascot is saved beside the other generations. The reference picture you mentioned is not readable from this session:\n\n![private reference](${CHAT_IMAGE_DENIED_PATH})`,
+      },
+    },
+  ];
+}

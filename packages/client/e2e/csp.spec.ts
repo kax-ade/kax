@@ -335,6 +335,11 @@ const SCENARIOS = [
   "markdown-document",
   "session-transcript",
   "tool-calls",
+  // Chat images (#1026): every tile is painted from a `blob:` URL minted over bytes the daemon
+  // seam returned, including an inline image block and an SVG. A tile that pointed an `<img>` at a
+  // path, a `file:` URL or a remote host would be refused by `img-src` here.
+  "chat-images",
+  "buddy-chat-images",
   "login-panel",
   "theme-dark",
   "settings-appearance",

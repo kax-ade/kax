@@ -9,7 +9,7 @@ import {
   type AnchorHTMLAttributes,
   type ReactNode,
 } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
@@ -23,10 +23,21 @@ import {
   remarkSoftBreaks,
 } from "./plugins.js";
 import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
-import { FileLink } from "../transcript/fileLinks.js";
+import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
+import { resolveFilePath } from "../transcript/pathScope.js";
+import { baseName } from "../transcript/turnImages.js";
+import { SingleImage } from "../chatImages/ChatImages.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
-import { classifyImage, fetchRemoteImage, toDataUrl, type MarkdownImageLoader } from "./images.js";
+import {
+  chatImagePath,
+  classifyImage,
+  fetchRemoteImage,
+  imageMimeType,
+  keepsImageSrc,
+  toDataUrl,
+  type MarkdownImageLoader,
+} from "./images.js";
 import type { MathPlugins } from "./math.js";
 
 /**
@@ -482,6 +493,44 @@ function Image({
   return <ImagePlaceholder label={label} src={reason || undefined} action={failure ? "unavailable" : undefined} />;
 }
 
+/**
+ * An image in a chat turn.
+ *
+ * A machine path (`![](out/chart.png)`, `![](/tmp/a.png)`, `![](C:\\x.png)`) is drawn as a tile
+ * read from the **session's machine** through the daemon, resolved against the session's cwd —
+ * `images.ts` says why that is safe without a click. Everything else — a remote URL, anything
+ * inert — is {@link Image}'s, with the click-to-load rule for remote hosts unchanged. So is a path
+ * with no session behind it (an archive read in the page), which has nowhere to be read from.
+ */
+function ChatMarkdownImage({ alt, src, title }: { alt?: string; src?: unknown; title?: string }) {
+  const host = useFileLinkHost();
+  const raw = typeof src === "string" ? src : "";
+  const written = chatImagePath(raw);
+  const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
+  const mime = path === undefined ? undefined : imageMimeType(path);
+  if (host === undefined || path === undefined || mime === undefined) {
+    return <Image alt={alt} src={src} title={title} allowLocal={false} />;
+  }
+  return (
+    <SingleImage
+      image={{
+        key: `md:${path}`,
+        name: baseName(path),
+        ...(alt ? { alt } : {}),
+        machineName: host.machineName,
+        source: { kind: "file", machineId: host.machineId, path, mime },
+      }}
+    />
+  );
+}
+
+/**
+ * react-markdown's sanitiser, with one exception: an image `src` that is a machine path survives it.
+ * See `keepsImageSrc` — without this a Windows path is emptied before any component sees it.
+ */
+const urlTransform: UrlTransform = (url, key, node) =>
+  key === "src" && node.tagName === "img" && keepsImageSrc(url) ? url : defaultUrlTransform(url);
+
 /** The host a click would talk to, so consent to a fetch is consent to a named destination. */
 function hostOf(url: string): string {
   try {
@@ -683,7 +732,10 @@ function componentsFor(variant: MarkdownVariant): Components {
     // Only a document may read from disk - see `images.ts`. The flag is baked in here rather than
     // read from context so that the asymmetry between the two surfaces is a property of the
     // component map, not of whatever a caller happened to provide.
-    img: (props) => <Image {...props} allowLocal={!compact} />,
+    //
+    // A chat's own images are the exception, and a narrow one: a machine path with an image
+    // extension, read through the daemon under the viewer's role. See `ChatMarkdownImage`.
+    img: (props) => (compact ? <ChatMarkdownImage {...props} /> : <Image {...props} allowLocal />),
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }) => <em className="italic">{children}</em>,
     del: ({ children }) => <del className="line-through">{children}</del>,
@@ -969,6 +1021,7 @@ export const MarkdownContent = memo(function MarkdownContent({
            */
           rehypePlugins={math?.rehype}
           components={COMPONENTS[variant]}
+          urlTransform={urlTransform}
         >
           {text}
         </Markdown>

@@ -203,6 +203,20 @@ describe("splitRounds", () => {
   });
 });
 
+describe("round images", () => {
+  it("collects the images the round's work produced, across its agent messages", () => {
+    const write = { type: "tool-call", toolName: "Write", argsText: JSON.stringify({ file_path: "/w/a.png" }), result: "ok" };
+    const generate = { type: "tool-call", toolName: "image_generation", argsText: "{}", result: "/w/b.png" };
+    const [round] = splitRounds([user("u1", "go"), agent("a1", [write, text("made one")]), agent("a2", [generate, text("and another")])]);
+    expect(round?.images.map((image) => image.kind === "file" && image.path)).toEqual(["/w/a.png", "/w/b.png"]);
+  });
+
+  it("collects none for a round that only talked", () => {
+    const [round] = splitRounds([user("u1", "go"), agent("a1", [text("hello")])]);
+    expect(round?.images).toEqual([]);
+  });
+});
+
 describe("tailOwnerIndex", () => {
   it("is the position of the message the round's trailing text sits in", () => {
     expect(tailOwnerIndex([agent("a1", [tool("Bash")]), agent("a2", [text("done")])])).toBe(1);
