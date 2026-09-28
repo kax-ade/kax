@@ -717,8 +717,9 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::reads(At::Params, "item.server", Shape::Text, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.tool", Shape::Text, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.arguments", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.changes", Shape::Opaque, "normalize.rs::item_started"),
         ],
-        note: "Command and MCP calls share the tool event vocabulary; paths are selected by item.type.",
+        note: "Command, MCP and file-change calls share the tool event vocabulary; paths are selected by item.type.",
     },
     MethodSpec {
         method: "item/completed",
@@ -738,6 +739,7 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::reads(At::Params, "item.status", Shape::Text, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.result", Shape::Opaque, "normalize.rs::item_completed"),
             Claim::reads(At::Params, "item.error", Shape::Opaque, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.changes", Shape::Opaque, "normalize.rs::item_completed"),
         ],
         note: "The assistant's words, command results and MCP results reach a transcript here. `exitCode` is the one that decides `isError`, so a retype from integer \
                would mark every command successful.",

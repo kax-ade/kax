@@ -1,0 +1,54 @@
+import { fireEvent, render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { changeLocale } from "../../i18n/index.js";
+import { diffLines } from "../../diff/lineDiff.js";
+import { parseUnifiedDiff, type DiffHunk } from "../../diff/fileEdits.js";
+import { buildRows, DiffBlock } from "./DiffBlock.js";
+
+const hunk = (oldText: string, newText: string): DiffHunk => ({ lines: diffLines(oldText, newText), positioned: true });
+const range = (n: number, tag = "l") => Array.from({ length: n }, (_, i) => `${tag}${i + 1}`).join("\n");
+
+describe("DiffBlock", () => {
+  it("folds long unchanged runs behind a row that expands them", () => {
+    const view = render(<DiffBlock path="a.ts" edits={[{ hunks: [hunk(range(30), range(30).replace("l15", "L15"))] }]} />);
+    const fold = () => view.container.querySelectorAll("[data-diff-fold]");
+    expect(fold().length).toBe(2);
+    expect(fold()[0]!.textContent).toBe("11 unmodified lines");
+    expect(view.container.querySelectorAll("[data-diff-line]").length).toBe(8);
+    fireEvent.click(fold()[0]!);
+    expect(view.container.querySelectorAll("[data-diff-line]").length).toBe(19);
+  });
+
+  it("numbers removed lines from the old side and the rest from the new side", () => {
+    const view = render(<DiffBlock path="a.ts" edits={[{ hunks: parseUnifiedDiff("@@ -40,2 +40,2 @@\n-a\n+b\n c\n") }]} />);
+    const rows = [...view.container.querySelectorAll("[data-diff-line]")].map((r) => `${r.getAttribute("data-diff-line")} ${r.textContent}`);
+    // The sr-only words say which side a changed line is on; the drawn marker is hidden from readers.
+    expect(rows).toEqual(["del 40-Removed:a", "add 40+Added:b", "context 41c"]);
+  });
+
+  it("counts the file's own lines between two positioned hunks, and separates edits", () => {
+    const hunks = parseUnifiedDiff("@@ -1,1 +1,1 @@\n-a\n+b\n@@ -20,1 +20,1 @@\n-c\n+d\n");
+    const { rows } = buildRows([{ hunks }, { hunks: [hunk("x", "y")] }], 3);
+    expect(rows.map((r) => r.type)).toEqual(["line", "line", "gap", "line", "line", "break", "line", "line"]);
+    expect(rows[2]).toEqual({ type: "gap", count: 18 });
+  });
+
+  it("caps the rows it mounts and shows the rest on request", () => {
+    const view = render(<DiffBlock path="a.ts" maxRows={10} edits={[{ hunks: [hunk("", range(25))] }]} />);
+    expect(view.container.querySelectorAll("[data-diff-line]").length).toBe(10);
+    const more = view.container.querySelector("[data-diff-more]")!;
+    expect(more.textContent).toBe("Show 15 more lines");
+    fireEvent.click(more);
+    expect(view.container.querySelectorAll("[data-diff-line]").length).toBe(20);
+  });
+
+  it("renders in Chinese", async () => {
+    await changeLocale("zh-CN");
+    try {
+      const view = render(<DiffBlock path="a.ts" edits={[{ hunks: [hunk(range(30), range(30).replace("l15", "L15"))] }]} />);
+      expect(view.container.querySelector("[data-diff-fold]")!.textContent).toBe("11 行未修改");
+    } finally {
+      await changeLocale("en");
+    }
+  });
+});

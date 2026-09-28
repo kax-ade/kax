@@ -19,7 +19,12 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
     };
     match msg.get("type").and_then(Value::as_str) {
         Some("assistant") => blocks_of(raw).iter().flat_map(assistant_block).collect(),
-        Some("user") => blocks_of(raw).iter().flat_map(user_block).collect(),
+        Some("user") => {
+            let mut out: Vec<NormalizedEvent> =
+                blocks_of(raw).iter().flat_map(user_block).collect();
+            attach_edit_patch(&mut out, msg.get("tool_use_result"));
+            out
+        }
         Some("system") => {
             let phase = msg
                 .get("subtype")
@@ -60,6 +65,53 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The largest `structuredPatch`, serialized, that rides on a `tool_result`. A patch is bounded by
+/// the edit it describes plus three lines of context a side, so this only bites on a `Write` that
+/// rewrote a very large file; the client then falls back to diffing the call's own input.
+const MAX_EDIT_PATCH_BYTES: usize = 512 * 1024;
+
+/// Carry an edit's `structuredPatch` onto its `tool_result` as `patch`.
+///
+/// Claude reports what an `Edit` / `MultiEdit` / `Write` really did in the record-level result
+/// (`tool_use_result` on the live stream, `toolUseResult` in a transcript): unified-diff hunks with
+/// the file's own line numbers, `[{ oldStart, oldLines, newStart, newLines, lines: ["-a", "+b",
+/// " c"] }]`. The call's input alone (`old_string` / `new_string`) says *what* changed but not
+/// *where*, so this is what gives the client's Review panel real line numbers. Shared by both of
+/// this module's normalizers and `claude_tail`, for the reason [`todo_write_plan`] gives.
+///
+/// Only when the record answers exactly one call: the record-level result belongs to the record,
+/// and pinning it on one of several results would be a guess.
+pub(crate) fn attach_edit_patch(events: &mut [NormalizedEvent], tool_use_result: Option<&Value>) {
+    let Some(patch) = tool_use_result
+        .and_then(|result| result.get("structuredPatch"))
+        .and_then(Value::as_array)
+        .filter(|hunks| !hunks.is_empty() && hunks.iter().all(is_patch_hunk))
+    else {
+        return;
+    };
+    let mut results = events
+        .iter_mut()
+        .filter(|event| event.kind == EventKind::ToolResult);
+    let (Some(only), None) = (results.next(), results.next()) else {
+        return;
+    };
+    let patch = Value::Array(patch.clone());
+    if serde_json::to_string(&patch).map_or(true, |text| text.len() > MAX_EDIT_PATCH_BYTES) {
+        return;
+    }
+    only.data["patch"] = patch;
+}
+
+fn is_patch_hunk(hunk: &Value) -> bool {
+    ["oldStart", "oldLines", "newStart", "newLines"]
+        .iter()
+        .all(|key| hunk.get(key).is_some_and(Value::is_u64))
+        && hunk
+            .get("lines")
+            .and_then(Value::as_array)
+            .is_some_and(|lines| lines.iter().all(Value::is_string))
 }
 
 /// A `thinking` block, promoted to the one status every Claude normalizer agrees on.
@@ -355,7 +407,8 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
                 _ => Vec::new(),
             })
             .collect(),
-        Message::User(m) => m
+        Message::User(m) => {
+            let mut out: Vec<NormalizedEvent> = m
             .message
             .content
             .blocks()
@@ -378,7 +431,10 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
                 }
                 _ => Vec::new(),
             })
-            .collect(),
+            .collect();
+            attach_edit_patch(&mut out, m.extra.get("tool_use_result"));
+            out
+        }
         Message::System(m) => {
             let mut out = vec![NormalizedEvent::new(
                 EventKind::Status,
@@ -414,6 +470,66 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn edit_patch_frame(tool_use_result: Value, blocks: usize) -> Value {
+        let content: Vec<Value> = (0..blocks)
+            .map(|i| json!({ "type": "tool_result", "tool_use_id": format!("t{i}"), "content": "ok" }))
+            .collect();
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": content },
+            "tool_use_result": tool_use_result,
+        })
+    }
+
+    fn typed(raw: &Value) -> cadre_claude_sdk::Message {
+        let cadre_claude_sdk::Inbound::Message(typed) =
+            cadre_claude_sdk::Inbound::from_value(raw.clone())
+        else {
+            panic!("the SDK wire router did not read this as a message");
+        };
+        typed
+    }
+
+    /// The live stream's `tool_use_result.structuredPatch` is what gives the client's Review panel
+    /// the file's real line numbers, so both normalizers carry it onto the one result it answers.
+    #[test]
+    fn an_edit_result_carries_its_structured_patch_on_both_paths() {
+        let hunks = json!([{ "oldStart": 12, "oldLines": 1, "newStart": 12, "newLines": 1,
+            "lines": ["-let a = 1;", "+let a = 2;"] }]);
+        let raw = edit_patch_frame(
+            json!({ "filePath": "/p/a.rs", "oldString": "1", "newString": "2", "structuredPatch": hunks }),
+            1,
+        );
+        let events = normalize_claude(&raw);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data["patch"], hunks);
+        assert_eq!(events, normalize_sdk_message(&typed(&raw)));
+    }
+
+    #[test]
+    fn a_patch_is_not_guessed_onto_one_of_several_results_or_read_when_malformed() {
+        let hunks = json!([{ "oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-a", "+b"] }]);
+        let two = edit_patch_frame(json!({ "structuredPatch": hunks }), 2);
+        for raw in [
+            two,
+            // A `Write` that created its file reports an empty patch; the call's content says it all.
+            edit_patch_frame(json!({ "type": "create", "structuredPatch": [] }), 1),
+            edit_patch_frame(
+                json!({ "structuredPatch": [{ "oldStart": "1", "lines": [] }] }),
+                1,
+            ),
+            // A refused call's result is a bare string.
+            edit_patch_frame(json!("User rejected tool use"), 1),
+        ] {
+            let events = normalize_claude(&raw);
+            assert!(
+                events.iter().all(|e| e.data.get("patch").is_none()),
+                "{raw}"
+            );
+            assert_eq!(events, normalize_sdk_message(&typed(&raw)));
+        }
+    }
 
     #[test]
     fn the_two_normalizers_agree_on_a_message_both_can_read() {

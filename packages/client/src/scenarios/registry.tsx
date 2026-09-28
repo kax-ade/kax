@@ -167,6 +167,7 @@ import {
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
 } from "./seed.js";
+import { editsTranscript } from "./editsFixture.js";
 
 declare global {
   interface Window {
@@ -2260,6 +2261,7 @@ function WorkbenchBoot({
   workspacePage,
   openSubagent,
   openShell,
+  openReview,
   openPlugin = false,
 }: {
   machineId: string;
@@ -2277,6 +2279,8 @@ function WorkbenchBoot({
   openSubagent?: string;
   /** Open this shell's pane once the session is on screen, for `openSubagent`'s reason. */
   openShell?: { sessionId: string; taskId: string };
+  /** Open this session's Review tab once the session is on screen, for `openSubagent`'s reason. */
+  openReview?: { sessionId: string; path?: string; openScopeMenu?: boolean };
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -2498,6 +2502,39 @@ function WorkbenchBoot({
         await buddyLayoutSettled();
         await nextFrame();
         await nextFrame();
+      }
+      if (openReview !== undefined) {
+        // The same door the turn card's Review button uses.
+        const { openReview: open } = await import("../components/openReview.js");
+        await open(openReview.sessionId, { kind: "last" }, openReview.path);
+        const pane = "[data-cadre-review-pane]";
+        const mounted = (): boolean => document.querySelector(`${pane} [data-review-file]`) !== null;
+        for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
+        if (!mounted()) throw new Error("openReview: the Review pane never listed a file");
+        // Syntax colour arrives once the grammars register; a grey diff is the failure this waits out.
+        const coloured = (): boolean => document.querySelector(`${pane} [data-diff-line] span[class^="mtk"]`) !== null;
+        for (let attempts = 0; attempts < 400 && !coloured(); attempts += 1) await sleep(25);
+        if (!coloured()) throw new Error("openReview: the Review pane's rows were never tokenized");
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+        if (openReview.path !== undefined) {
+          // Laid out now, so ask again: the first scroll ran before the column had its width.
+          const { setReviewTarget } = await import("../diff/reviewTarget.js");
+          setReviewTarget(openReview.sessionId, { scope: { kind: "last" }, path: openReview.path });
+          await nextFrame();
+          await nextFrame();
+        }
+        if (openReview.openScopeMenu) {
+          // A Radix trigger opens on `pointerdown`, which `click()` never sends. See `AutoOpenMenu`.
+          const trigger = document.querySelector<HTMLElement>(`${pane} [data-review-scope]`);
+          if (!trigger) throw new Error("openReview: no scope menu trigger");
+          trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+          for (let attempts = 0; attempts < 200 && !document.querySelector('[role="menu"]'); attempts += 1) await sleep(25);
+          if (!document.querySelector('[role="menu"]')) throw new Error("openReview: the scope menu never opened");
+          await sleep(300);
+        }
       }
       if (openShell !== undefined) {
         // The same door a strip row uses. Waited on the *log* having text rather than on the pane
@@ -3168,6 +3205,10 @@ function workbenchScenario(
     subagents?: boolean;
     /** With `subagents`, open the running child's tab the way a strip row does. */
     openSubagent?: boolean;
+    /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
+    edits?: boolean;
+    /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
+    openReview?: boolean | { path?: string; openScopeMenu?: boolean };
     /**
      * Seed two background shells of the primary session - one still running, one finished with
      * exit code 0 - so the board and the strip have shell rows, and answer `session.taskOutput`
@@ -3370,6 +3411,7 @@ function workbenchScenario(
             { kind: "status" as const, data: { phase: "task_notification", detail: "<task-notification>…</task-notification>", task: { taskId: "b7d0neabc", toolUseId: "toolu_sh_done", status: "completed", summary: 'Background command "Build the daemon" completed (exit code 0)' } } },
           ]
         : []),
+      ...(options.edits ? editsTranscript(EDITOR_CWD) : []),
     ],
   );
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
@@ -3569,6 +3611,9 @@ function workbenchScenario(
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
             {...(options.openSubagent ? { openSubagent: "agent-a1d1f8561a527f516" } : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
+            {...(options.openReview
+              ? { openReview: { sessionId: "session-editor", ...(options.openReview === true ? {} : options.openReview) } }
+              : {})}
             // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
             // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
             // pane's own button, which only exists once that pane has mounted.
@@ -12718,6 +12763,44 @@ export const SCENARIOS: Scenario[] = [
       + "is not a session editor).",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, openSubagent: true });
+    },
+  },
+  ...(["dark", "light"] as const).map((mode) => ({
+    id: `buddy-review-last-turn-${mode}`,
+    title: `Buddy - the Review tab on the last turn (${mode})`,
+    description:
+      "A chat whose last turn edited four files, with its Review tab open in the right group: the scope "
+      + "menu on the last turn with its totals, then each file's unified diff - real line numbers where "
+      + "the adapter forwarded Claude's patch, none where only strings were reported, the new test file "
+      + "all green, and long unchanged runs folded behind \"N unmodified lines\".",
+    render() {
+      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true, openReview: true });
+    },
+  })),
+  {
+    id: "buddy-review-at-file",
+    title: "Buddy - the Review tab opened at one file",
+    description:
+      "The same Review, asked for one file the way a row of the turn card asks: scrolled to the edit "
+      + "Claude reported only as strings, which has no line numbers because none were reported, and the "
+      + "`MultiEdit` below it.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        edits: true,
+        openReview: { path: `${EDITOR_CWD}/packages/client/src/components/RelayOfflineBar.tsx` },
+      });
+    },
+  },
+  {
+    id: "buddy-review-scope-menu",
+    title: "Buddy - the Review tab's scope menu",
+    description:
+      "The scope menu open: every turn that edited files, newest first with its prompt and totals, then "
+      + "the whole session.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, openReview: { openScopeMenu: true } });
     },
   },
   {

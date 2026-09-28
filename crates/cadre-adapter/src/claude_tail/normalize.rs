@@ -253,7 +253,7 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
     let is_async =
         tool_use_result.and_then(|result| result.get("isAsync")) == Some(&Value::Bool(true));
 
-    blocks
+    let mut out: Vec<NormalizedEvent> = blocks
         .iter()
         .flat_map(|block| match block.get("type").and_then(Value::as_str) {
             Some("tool_result") => {
@@ -294,7 +294,9 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
                 Vec::new()
             }
         })
-        .collect()
+        .collect();
+    crate::claude::normalize::attach_edit_patch(&mut out, tool_use_result);
+    out
 }
 
 /// Renders a `tool_result` whose `content` is structured.
@@ -461,6 +463,22 @@ mod tests {
         let events = normalize(&line);
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["phase"], json!("compact_summary"));
+    }
+
+    #[test]
+    fn an_edit_result_carries_the_transcripts_structured_patch() {
+        let hunks = json!([{ "oldStart": 3, "oldLines": 2, "newStart": 3, "newLines": 1,
+            "lines": [" keep", "-gone"] }]);
+        let line = json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "The file has been updated." },
+            ] },
+            "toolUseResult": { "filePath": "/p/a.rs", "structuredPatch": hunks },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events[0].data["patch"], hunks);
     }
 
     #[test]

@@ -127,6 +127,14 @@ vi.mock("./mcpPane.js", () => ({
   },
 }));
 
+// The Review tab (`reviewPane.tsx`), mocked the same way and for the MCP pane's reason.
+vi.mock("./reviewPane.js", () => ({
+  registerReviewPane: () => {
+    const handle = register("preview", "cadre.reviewEditor");
+    return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
+  },
+}));
+
 vi.mock("@codingame/monaco-vscode-views-service-override", () => ({
   EditorPane: class {
     constructor(..._args: unknown[]) {}
@@ -179,8 +187,8 @@ function workbenchApi() {
 
 vi.mock("@codingame/monaco-vscode-api", workbenchApi);
 
-/** Pane, resolver, serializer, markdown, preview, subagent, shell, MCP, and the plugin pane with its serializer - one complete start. */
-const FULL_START = 10;
+/** Pane, resolver, serializer, markdown, preview, subagent, shell, MCP, the plugin pane with its serializer, and the Review pane - one complete start. */
+const FULL_START = 11;
 
 /*
   The default 5s is not enough for this file when the suite runs it beside 240 others.

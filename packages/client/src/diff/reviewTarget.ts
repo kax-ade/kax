@@ -1,0 +1,65 @@
+import { useSyncExternalStore } from "react";
+
+/**
+ * What a session's Review tab is showing: which slice of the session's edits, and which file to
+ * bring into view.
+ *
+ * Kept outside the tab's identity on purpose. A session has **one** Review tab
+ * (`cadre-review:/<sessionId>`), the way Codex has one, and every way into it - the turn card's
+ * Review button, a file row, a tool row's "Open diff" - retargets that tab rather than opening
+ * another. So the tab's resource names only the session, and this map carries the rest.
+ */
+export type ReviewScope =
+  /** The newest turn that edited anything. What a tab opened with no target shows. */
+  | { kind: "last" }
+  /** One turn, by the `toolCallId` of its first edit (see `TurnEdits.key`). */
+  | { kind: "turn"; key: string }
+  /** Every edit of the session. */
+  | { kind: "session" }
+  /** One tool call's edits. */
+  | { kind: "tool"; toolCallId: string };
+
+export interface ReviewTarget {
+  scope: ReviewScope;
+  /** A file to scroll to, as `FileDiff.path` has it. */
+  path?: string;
+  /**
+   * Bumped on every request, so asking for the same file twice scrolls to it twice: the second
+   * click is a person who scrolled away and wants it back.
+   */
+  nonce: number;
+}
+
+const DEFAULT_TARGET: ReviewTarget = { scope: { kind: "last" }, nonce: 0 };
+
+const targets = new Map<string, ReviewTarget>();
+const listeners = new Set<() => void>();
+let nonce = 0;
+
+export function setReviewTarget(sessionId: string, target: Omit<ReviewTarget, "nonce">): void {
+  targets.set(sessionId, { ...target, nonce: ++nonce });
+  for (const listener of listeners) listener();
+}
+
+export function reviewTarget(sessionId: string): ReviewTarget {
+  return targets.get(sessionId) ?? DEFAULT_TARGET;
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useReviewTarget(sessionId: string): ReviewTarget {
+  return useSyncExternalStore(
+    subscribe,
+    () => reviewTarget(sessionId),
+    () => reviewTarget(sessionId),
+  );
+}
+
+/** For tests. */
+export function resetReviewTargets(): void {
+  targets.clear();
+  for (const listener of listeners) listener();
+}
