@@ -682,6 +682,7 @@ export const session = {
     toolPending: "此调用尚未完成，这些修改可能尚未应用。",
     addedLine: "新增：",
     removedLine: "删除：",
+    openDiff: "在右侧面板中打开差异",
     card: {
       aria_one: "本轮修改了 {{count}} 个文件",
       aria_other: "本轮修改了 {{count}} 个文件",

@@ -102,7 +102,9 @@ A turn that changed files ends with an **Edited N files** card. It shows the lin
 in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
 panel as a diff, one file after another. Click a file in the card to open the diff at that file. The
 menu at the top of the Review tab switches to an earlier turn, or to every change the session has
-made. The counts add up each edit the agent made, in order, so a line edited twice in one turn
+made. An edit in the chat shows the same thing for one change: open its line to see the change as a
+small diff, or use the panel button on the line to open just that change in the Review tab. The
+counts add up each edit the agent made, in order, so a line edited twice in one turn
 counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared
 machine. They come from the chat itself, not from reading your files.
 

@@ -56,6 +56,7 @@ import { ToolRun } from "./ToolRun.js";
 import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
 import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
+import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /**
@@ -569,7 +570,9 @@ export function TranscriptRuntimeProvider({
           {/* Resolves this conversation's machine once for every file path rendered below it. A
               session the store does not know - an archive, read with no daemon behind it - yields
               no host, and the paths in it render as prose. See `fileLinks.tsx`. */}
-          <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
+          <TranscriptSessionProvider sessionId={sessionId}>
+            <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
+          </TranscriptSessionProvider>
         </ViewerProvider>
       </WindowContext.Provider>
     </AssistantRuntimeProvider>

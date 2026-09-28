@@ -1489,6 +1489,7 @@ export const session = {
     toolPending: "This call has not finished, so these edits may not have been applied yet.",
     addedLine: "Added:",
     removedLine: "Removed:",
+    openDiff: "Open diff in the right panel",
     /** The card at the end of a turn that edited files. */
     card: {
       aria_one: "{{count}} file edited in this turn",
