@@ -102,6 +102,20 @@ fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
             }),
         )];
     }
+    if item.get("type") == Some(&json!("fileChange")) {
+        // An `apply_patch` the app-server ran, one entry per file: `{ path, kind: { type:
+        // add|delete|update, move_path? }, diff }`, where `diff` is the unified diff of an update
+        // and the whole content of an add or delete. Carried verbatim as the call's input, under
+        // the name the client's diff model keys on.
+        return vec![NormalizedEvent::new(
+            EventKind::ToolCall,
+            json!({
+                "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+                "name": "fileChange",
+                "input": { "changes": file_changes(item) },
+            }),
+        )];
+    }
     if item.get("type") != Some(&json!("commandExecution")) {
         return Vec::new();
     }
@@ -143,8 +157,30 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
                 "isError": item.get("exitCode").and_then(Value::as_i64).is_some_and(|c| c != 0),
             }),
         )],
+        Some("fileChange") => {
+            let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+            vec![NormalizedEvent::new(
+                EventKind::ToolResult,
+                json!({
+                    "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+                    "output": status,
+                    "isError": matches!(status, "failed" | "declined"),
+                    // The completed item's changes are the ones that were applied, which can
+                    // differ from what the started item announced.
+                    "changes": file_changes(item),
+                }),
+            )]
+        }
         _ => Vec::new(),
     }
+}
+
+/// A `fileChange` item's `changes`, or none when the vendor sent something that is not a list.
+fn file_changes(item: &Value) -> Value {
+    item.get("changes")
+        .filter(|changes| changes.is_array())
+        .cloned()
+        .unwrap_or_else(|| json!([]))
 }
 
 /// What a person should read when an `error` notification arrives.
@@ -247,6 +283,37 @@ mod tests {
             } else {
                 "game window"
             }));
+        }
+    }
+
+    /// The app-server's own `apply_patch` used to be dropped whole, so a Codex session CADRE
+    /// spawned had no record of which files it edited. It is now a call and a result.
+    #[test]
+    fn a_file_change_item_is_a_tool_call_with_its_changes_and_a_result_with_its_status() {
+        let changes = json!([
+            { "path": "/p/a.rs", "kind": { "type": "update", "move_path": null },
+              "diff": "@@ -1 +1 @@\n-a\n+b\n" },
+            { "path": "/p/new.rs", "kind": { "type": "add" }, "diff": "fn main() {}\n" },
+        ]);
+        let item = json!({ "type": "fileChange", "id": "fc-1", "status": "inProgress", "changes": changes });
+        let started = normalize_app_server_notification("item/started", &json!({ "item": item }));
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].kind, EventKind::ToolCall);
+        assert_eq!(
+            started[0].data,
+            json!({ "toolCallId": "fc-1", "name": "fileChange", "input": { "changes": changes } })
+        );
+        for (status, is_error) in [("completed", false), ("failed", true), ("declined", true)] {
+            let mut done = item.clone();
+            done["status"] = json!(status);
+            let result =
+                normalize_app_server_notification("item/completed", &json!({ "item": done }));
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].kind, EventKind::ToolResult);
+            assert_eq!(
+                result[0].data,
+                json!({ "toolCallId": "fc-1", "output": status, "isError": is_error, "changes": changes })
+            );
         }
     }
 

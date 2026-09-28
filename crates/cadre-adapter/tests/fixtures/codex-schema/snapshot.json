@@ -573,6 +573,13 @@
         "string"
       ]
     },
+    "ServerNotification|item/completed|params|item.changes": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
     "ServerNotification|item/completed|params|item.error": {
       "present": true,
       "stringValues": [],
@@ -656,6 +663,13 @@
       "present": true,
       "stringValues": [],
       "types": []
+    },
+    "ServerNotification|item/started|params|item.changes": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
     },
     "ServerNotification|item/started|params|item.command": {
       "present": true,
