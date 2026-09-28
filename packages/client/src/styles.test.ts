@@ -191,9 +191,18 @@ function alphaModifiersInSource(): AlphaUse[] {
   return [...found.values()].sort((a, b) => a.className.localeCompare(b.className));
 }
 
-/** `.hover\:bg-accent\/60:hover` -> the class it is for, `hover:bg-accent/60`. */
+/**
+ * `.hover\:bg-accent\/60:hover` -> the class it is for, `hover:bg-accent/60`.
+ *
+ * Every class in the selector is credited - a `divide-*` utility's own class sits on the *ancestor*
+ * (`.divide-border\/50 > :not([hidden]) ~ :not([hidden])`) - except one that another class in the
+ * same selector spells out in its name. That is an arbitrary variant's ancestor: the rule for
+ * `[.bg-primary_&]:ring-primary-foreground/40` (#1025) is `.bg-primary .\[\.bg-primary_\&\]...`,
+ * and filing its declarations under `bg-primary` would blame a utility they never touch.
+ */
 function classesOf(selector: string): string[] {
-  return [...selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
+  const names = [...selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1"));
+  return names.filter((name) => !names.some((other) => other !== name && other.includes(`.${name}`)));
 }
 
 /**

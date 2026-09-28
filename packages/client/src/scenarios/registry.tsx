@@ -137,6 +137,7 @@ import {
   MCP_ROSTER_SAMPLE,
   claudeSession,
   markdownTranscriptSample,
+  inlineCodeTranscriptSample,
   machine,
   memoryFileSystem,
   dayAt,
@@ -9202,6 +9203,56 @@ export const SCENARIOS: Scenario[] = [
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
       // nothing at all, and a real popup would make "did not navigate" untestable.
+      return renderComponent(
+        store,
+        controller,
+        <PlatformProvider value={scenarioPlatform()}>
+          <SessionPanel sessionId={sessionId} />
+        </PlatformProvider>,
+      );
+    },
+  },
+  {
+    id: "chat-inline-code",
+    title: "Chat inline code",
+    description:
+      "Inline code in prose, a heading, list items, a link, a table, a quote and the reader's own "
+      + "bubble (#1025): a subtle token-filled chip on the text's baseline, beside an untouched fence.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-chat-inline-code";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, inlineCodeTranscriptSample());
+      return renderComponent(
+        store,
+        controller,
+        <PlatformProvider value={scenarioPlatform()}>
+          <SessionPanel sessionId={sessionId} />
+        </PlatformProvider>,
+      );
+    },
+  },
+  {
+    id: "chat-inline-code-dark",
+    title: "Chat inline code - dark theme",
+    description:
+      "Inline code in prose, a heading, list items, a link, a table, a quote and the reader's own "
+      + "bubble (#1025): a subtle token-filled chip on the text's baseline, beside an untouched fence.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = "session-chat-inline-code-dark";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, inlineCodeTranscriptSample());
       return renderComponent(
         store,
         controller,
