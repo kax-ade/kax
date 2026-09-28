@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { legalUrlsFor, officialLegalUrls } from "./legalUrls.js";
+import { legalUrlsFor, officialKnownIssuesUrl, officialLegalUrls } from "./legalUrls.js";
 
 describe("legal document URLs (#753)", () => {
   it("are the official relay's /privacy and /terms", () => {
@@ -30,5 +30,17 @@ describe("legal document URLs (#753)", () => {
     // Same host, different port: a different origin, and so a different service.
     expect(legalUrlsFor("https://cadre.example.com:8443", "https://cadre.example.com")).toBeNull();
     expect(legalUrlsFor("https://cadre.example.com", "")).toBeNull();
+  });
+});
+
+describe("the known-issues URL (#756)", () => {
+  it("is the official relay's /known-issues, whatever path the configured URL carries", () => {
+    expect(officialKnownIssuesUrl("https://cadre.example.com")).toBe("https://cadre.example.com/known-issues");
+    expect(officialKnownIssuesUrl("https://cadre.example.com/relay/")).toBe("https://cadre.example.com/known-issues");
+  });
+
+  it("does not exist in a build with no official relay", () => {
+    expect(officialKnownIssuesUrl("")).toBeNull();
+    expect(officialKnownIssuesUrl("not a url")).toBeNull();
   });
 });

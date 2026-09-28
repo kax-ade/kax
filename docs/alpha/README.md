@@ -21,8 +21,8 @@ unchecked on purpose.** They are not oversights.
 - [ ] A named **triage owner** ([feedback.md § Triage owner](./feedback.md#triage-owner)).
 - [ ] Wave 0 invitees chosen and invited.
 - [ ] GitHub Discussions enabled, once the repository is public (a repository setting).
-- [ ] The known-issues page linked from the desktop app's About box. That is product code
-      and outside this docs change.
+- [x] The known-issues page linked from the desktop app's About box. The hosted relay
+      serves it at `/known-issues`, rendered from [known-issues.md](./known-issues.md).
 
 ## How sign-up and the waves fit together
 
