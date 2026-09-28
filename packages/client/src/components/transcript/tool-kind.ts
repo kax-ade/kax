@@ -430,8 +430,23 @@ export function thinkingHeadline(data: unknown): { line: string; full: string } 
     if (full.length === 0) continue;
     const title = /^\*\*(.+?)\*\*/u.exec(full);
     const first = title ? title[1]! : full.split(/\r?\n/u).find((line) => line.trim().length > 0)!;
-    const line = first.replace(/[*_`#>]+/gu, "").replace(/\s+/gu, " ").trim();
+    const line = plainLine(first);
     if (line.length > 0) return { line, full };
   }
   return undefined;
+}
+
+/**
+ * One line of markdown as the plain text it reads as: real delimiters removed, literal characters
+ * kept. `**bold**`, `__bold__` and `` `code` `` lose their markers, and so does a leading heading or
+ * quote marker, but `foo_bar`, `n > 0` and `C#` are content and survive.
+ */
+function plainLine(line: string): string {
+  return line
+    .replace(/^\s*(?:#{1,6}\s+|>\s*)/u, "")
+    .replace(/\*\*(.+?)\*\*/gu, "$1")
+    .replace(/(^|\W)__(.+?)__(?=\W|$)/gu, "$1$2")
+    .replace(/`([^`]*)`/gu, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
