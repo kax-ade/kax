@@ -432,6 +432,12 @@ pub struct Lifecycle {
     state: SessionActivityState,
     pending: BTreeSet<String>,
     observations: u64,
+    /// Set when a **subagent's** question blocked a session that was idle, and cleared by any sign
+    /// of the session's own work. Answering that question then returns the session to `idle`
+    /// rather than `running`: nothing of the session's was running before it was asked, and the
+    /// subagent's later output is ignored here (see [`SUBAGENT_ID_KEY`]), so `running` would have
+    /// nothing left to end it. A question of the session's own keeps the table's rule.
+    unblock_to_idle: bool,
 }
 
 impl Default for Lifecycle {
@@ -454,6 +460,7 @@ impl Lifecycle {
             state: SessionActivityState::Idle,
             pending: BTreeSet::new(),
             observations: 0,
+            unblock_to_idle: false,
         }
     }
 
@@ -499,7 +506,17 @@ impl Lifecycle {
         {
             self.observations = self.observations.saturating_add(1);
         }
-        let (trigger, reason) = self.classify(input);
+        let from_subagent =
+            matches!(input, LifecycleInput::Observed { data, .. } if is_subagent_event(data));
+        let (trigger, mut reason) = self.classify(input);
+        match (trigger, &self.state) {
+            (Trigger::Block, SessionActivityState::Idle) => self.unblock_to_idle = from_subagent,
+            (Trigger::Block, SessionActivityState::Running)
+            | (Trigger::Start | Trigger::Settle, _) => {
+                self.unblock_to_idle = false;
+            }
+            _ => {}
+        }
         if trigger == Trigger::Settle {
             // **Foreground work ending retires its questions**, whether or not each one was
             // withdrawn individually. Leaving them would strand the *next* block: the session
@@ -522,6 +539,14 @@ impl Lifecycle {
             (_, Trigger::Block) => SessionActivityState::RequiresAction,
             // The last question went away. From `requires_action` that is a resumption; from
             // anywhere else the set was already empty and this cannot have been reached.
+            (SessionActivityState::RequiresAction, Trigger::Unblock) if self.unblock_to_idle => {
+                // The subagent's question, asked while the session was idle, is answered: the
+                // session goes back to where it was. An idle edge always carries a reason, and
+                // this one's is that the only thing it was waiting on is done.
+                self.unblock_to_idle = false;
+                reason = Some(StopReason::EndTurn);
+                SessionActivityState::Idle
+            }
             (SessionActivityState::RequiresAction, Trigger::Unblock) => {
                 SessionActivityState::Running
             }
@@ -1367,6 +1392,37 @@ mod tests {
             ))
             .is_some());
         assert_eq!(machine.pending(), 1);
+        // Answered: back to idle, not `running` — the subagent's completion that follows is
+        // ignored, so `running` would never end (review finding on #1033).
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+            )),
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: Some(StopReason::EndTurn),
+            })
+        );
+    }
+
+    /// The session's own work starting while a subagent's question is open means the answer
+    /// resumes that work, as the table says for any question.
+    #[test]
+    fn a_subagents_question_answered_after_the_session_started_resumes_running() {
+        let mut machine = Lifecycle::new();
+        machine.apply(observed(
+            EventKind::PermissionRequest,
+            &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+        ));
+        machine.apply(operation(Operation::Send));
+        let update = machine
+            .apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1" }),
+            ))
+            .expect("an edge");
+        assert_eq!(update.state, SessionActivityState::Running);
     }
 
     /// **Concurrent sends.** Two in flight, one settle signal: the session settles, and the stated

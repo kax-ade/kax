@@ -207,6 +207,21 @@ fn collab_tool_call(item: &Value) -> NormalizedEvent {
             input.insert(key.into(), value.clone());
         }
     }
+    // `target` is the rollout's spelling for the agent a `close_agent` (and `wait`, `send_input`)
+    // addresses, and the one the client's board reads to close a spawn's row. The live item names
+    // its receivers in a list instead; the first is the one a single-target call means.
+    if let Some(first) = item
+        .get("receiverThreadIds")
+        .and_then(Value::as_array)
+        .and_then(|r| r.first())
+    {
+        input.insert("target".into(), first.clone());
+    }
+    if let Some(prompt) = item.get("prompt").filter(|v| !v.is_null()) {
+        // The board labels a Codex spawn by its brief's first line, which the rollout calls
+        // `message`.
+        input.insert("message".into(), prompt.clone());
+    }
     NormalizedEvent::new(
         EventKind::ToolCall,
         json!({
@@ -219,23 +234,25 @@ fn collab_tool_call(item: &Value) -> NormalizedEvent {
 
 fn collab_tool_result(item: &Value) -> NormalizedEvent {
     let receivers = item.get("receiverThreadIds").cloned().unwrap_or(json!([]));
-    let mut output = json!({
-        "receiverThreadIds": receivers,
-        "agentsStates": item.get("agentsStates").cloned().unwrap_or(json!({})),
+    let mut data = json!({
+        "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+        "output": {
+            "receiverThreadIds": receivers,
+            "agentsStates": item.get("agentsStates").cloned().unwrap_or(json!({})),
+        },
+        "isError": matches!(item["status"].as_str(), Some("failed")),
     });
-    // The board joins a spawn to its agent through `agentId`, the same key a Claude hand-back
-    // carries. A spawn names exactly one receiver.
+    // The board joins a spawn to its agent through a top-level `agentId`, the key a Claude
+    // hand-back carries. A spawn names exactly one receiver.
     if let Some(first) = receivers.as_array().and_then(|r| r.first()) {
-        output["agentId"] = first.clone();
+        data["agentId"] = first.clone();
     }
-    NormalizedEvent::new(
-        EventKind::ToolResult,
-        json!({
-            "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
-            "output": output,
-            "isError": matches!(item["status"].as_str(), Some("failed")),
-        }),
-    )
+    // A spawn answers as soon as the child exists, and the child runs on: `async` keeps the
+    // board's row open until a `close_agent` names it, as it does for Claude's async launch.
+    if item["tool"] == "spawnAgent" {
+        data["async"] = json!(true);
+    }
+    NormalizedEvent::new(EventKind::ToolResult, data)
 }
 
 /// A parent's `subAgentActivity` item, tagged with the child it describes.

@@ -7,6 +7,7 @@ import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import type { PetMood } from "@cadre/desktop-pet-plugin/contract";
 import { permissionBarState } from "../components/permissionBar.js";
 import { sessionActivity, type ActivityVerb } from "../components/transcript/activity.js";
+import { isSubagentEvent } from "../store/subagents.js";
 
 export interface PetMoodSource {
   session: Pick<SessionSummary, "status" | "state"> | undefined;
@@ -41,7 +42,11 @@ export function petMood({ session, online, events }: PetMoodSource): PetMoodResu
       ? { mood: "thinking" }
       : { mood: "working", verb: activity.verb, target: activity.target };
   }
-  const last = events[events.length - 1];
+  // The session's own last word: a subagent's error is not this session failing (#1033).
+  let last: (typeof events)[number] | undefined;
+  for (let i = events.length - 1; i >= 0 && last === undefined; i -= 1) {
+    if (!isSubagentEvent(events[i]!)) last = events[i];
+  }
   if (last?.event.kind === "error") return { mood: "error" };
   return { mood: "idle" };
 }

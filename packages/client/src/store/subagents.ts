@@ -28,9 +28,25 @@ export function subagentIdOf(event: SessionEventMsg): string | undefined {
   return typeof id === "string" ? id : undefined;
 }
 
-/** Whether this event is a subagent's rather than the session's own. */
+/**
+ * The kinds a person answers. Tagged or not they stay the session's: whichever agent asked, the
+ * session waits on the answer, so hiding one would leave a question nobody can see. The lifecycle
+ * makes the same exception (`crates/cadre-protocol/src/lifecycle.rs`).
+ */
+const ANSWERABLE_KINDS: ReadonlySet<string> = new Set([
+  "permission_request",
+  "approval_resolved",
+  "permission_withdrawn",
+  "agent_question",
+  "question_answered",
+]);
+
+/**
+ * Whether this event is a subagent's work rather than the session's own — what the parent's
+ * transcript, board and activity strip skip. A tagged approval is not: see {@link ANSWERABLE_KINDS}.
+ */
 export function isSubagentEvent(event: SessionEventMsg): boolean {
-  return subagentIdOf(event) !== undefined;
+  return subagentIdOf(event) !== undefined && !ANSWERABLE_KINDS.has(event.event.kind);
 }
 
 /** Whether this session was started from another one. */
