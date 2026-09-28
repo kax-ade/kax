@@ -1,0 +1,46 @@
+/**
+ * Per-turn diffs (#1028): the edited-files card at the end of a turn opens the Review tab in the
+ * right group, at that turn, and at the file a row names. The jsdom tests pin the card's contents and
+ * the view's scopes; this file is about the real workbench - that the click lands a Review tab beside
+ * the chat, retargets the one tab rather than opening a second, and scrolls it to the file.
+ *
+ * `serial` for `subagents.spec.ts`'s reason: every case opens editors into one persisted layout.
+ */
+
+import { expect, test } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+
+const FILES = "[data-cadre-review-pane] [data-review-file]";
+
+test.describe.serial("turn diffs", () => {
+  test("a turn's Review opens that turn beside the chat, and a file row opens it at that file", async ({ page }) => {
+    await gotoScenario(page, "buddy-turn-edits-card-dark");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const cards = page.locator("[data-turn-edits]");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(1)).toContainText("Edited 4 files");
+
+    await cards.nth(1).getByRole("button", { name: "Review" }).click();
+    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    await expect(pane).toHaveCount(1);
+    await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
+    await expect(page.locator(FILES)).toHaveCount(4);
+    // Beside the chat, not instead of it.
+    const groups = page.locator(".part.editor > .content .editor-group-container");
+    await expect(groups).toHaveCount(2);
+    await expect(groups.nth(0).locator(".cadre-session-pane[data-session-id='session-editor']")).toHaveCount(1);
+
+    // The earlier turn's card retargets the same tab, at its one file.
+    await cards.nth(0).locator("[data-turn-edits-file]").first().click();
+    await expect(pane.locator("[data-review-scope]")).toHaveText(/Turn 2/);
+    await expect(page.locator(FILES)).toHaveCount(1);
+    await expect(page.locator(".tabs-container > .tab").filter({ hasText: "Review" })).toHaveCount(1);
+
+    // A row of the last turn scrolls the list to the file it names.
+    await cards.nth(1).locator('[data-turn-edits-file$="known-limitations.md"]').click();
+    await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
+    const target = pane.locator('[data-review-file$="known-limitations.md"]');
+    await expect(target).toBeInViewport();
+  });
+});

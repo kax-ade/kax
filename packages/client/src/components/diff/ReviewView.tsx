@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -13,11 +12,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.js";
-import { joinHistory } from "../transcript/joinHistory.js";
 import {
   aggregateEdits,
   displayPath,
-  sessionEdits,
   splitDisplayPath,
   totals,
   type FileDiff,
@@ -26,30 +23,9 @@ import {
 import { setReviewTarget, useReviewTarget, type ReviewScope } from "../../diff/reviewTarget.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
+import { useSessionEdits } from "./useSessionEdits.js";
 
-const NO_EVENTS: SessionEventMsg[] = [];
-
-/**
- * The session's edits for these two event arrays, computed once however many components ask: the
- * Review tab and every turn card of the transcript read the same answer. Keyed on the arrays'
- * identity, which the store changes exactly when an event arrives.
- */
-const sessionCache = new WeakMap<readonly SessionEventMsg[], { older: readonly SessionEventMsg[]; edits: SessionEdits }>();
-
-export function editsOfEvents(older: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): SessionEdits {
-  const hit = sessionCache.get(live);
-  if (hit && hit.older === older) return hit.edits;
-  const edits = sessionEdits(joinHistory(older as SessionEventMsg[], live as SessionEventMsg[]));
-  sessionCache.set(live, { older, edits });
-  return edits;
-}
-
-/** The session's edits, derived once per change of its events. */
-export function useSessionEdits(sessionId: string): SessionEdits {
-  const live = useSessionState((s) => s.transcripts.get(sessionId)) ?? NO_EVENTS;
-  const older = useSessionState((s) => s.history.get(sessionId)?.events) ?? NO_EVENTS;
-  return useMemo(() => editsOfEvents(older, live), [older, live]);
-}
+export { useSessionEdits };
 
 interface ResolvedScope {
   /** The radio value of the scope menu. */

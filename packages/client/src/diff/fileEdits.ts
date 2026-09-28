@@ -1,5 +1,6 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 import { diffLines, diffStats, splitLines, type DiffLine, type DiffStats } from "./lineDiff.js";
+import { uniqueToolCallId } from "../components/transcript/convert.js";
 
 /**
  * Which files an agent edited, read off the session's own events.
@@ -84,6 +85,8 @@ export interface TurnEdits {
   number: number;
   /** The prompt that opened the turn, when one did. */
   prompt: string;
+  /** The prompt's position in the events read, as `CadreRoundSpan.promptIndex` has it. */
+  promptIndex?: number;
   files: FileDiff[];
   /** Every applied edit of the turn, in the order it ran - what a wider scope aggregates. */
   edits: ToolFileEdit[];
@@ -93,10 +96,17 @@ export interface TurnEdits {
 }
 
 export interface SessionEdits {
-  /** Every edit of every tool call, failed and pending ones included, by tool call id. */
+  /**
+   * Every edit of every tool call, failed and pending ones included, by tool call id - the id the
+   * transcript gives the call, which is the wire id except for a repeated one (see `sessionEdits`).
+   */
   byToolCall: Map<string, ToolFileEdit[]>;
-  /** Turns that applied at least one edit, in order. */
+  /** Turns whose applied edits changed at least one file, in order. */
   turns: TurnEdits[];
+  /** The same turns by their prompt's event index, for a round to find its own in O(1). */
+  turnByPromptIndex: Map<number, TurnEdits>;
+  /** And by each of their tool call ids, for a round with no prompt. */
+  turnByToolCall: Map<string, TurnEdits>;
 }
 
 /** The tool names this module reads. Anything else is not an edit. */
@@ -137,6 +147,7 @@ function cachedEditsOfCall(call: CallRecord): ToolFileEdit[] {
 interface TurnRecord {
   number: number;
   prompt: string;
+  promptIndex?: number;
   calls: string[];
 }
 
@@ -148,46 +159,71 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 export function sessionEdits(events: readonly SessionEventMsg[]): SessionEdits {
   const calls = new Map<string, CallRecord>();
   const turns: TurnRecord[] = [{ number: 0, prompt: "", calls: [] }];
-  for (const message of events) {
+  /*
+    Ids minted exactly as the transcript mints them (`convert.ts`, pass 1): every tool call, edit or
+    not, in event order, so a wire id the vendor reused gets the same `#<seq>` suffix here as on the
+    row - and the tool row, the turn card and the Review name the same call. Results pair with the
+    earliest unanswered call under their wire id, which is `takeCall`'s answer whenever the calls are
+    in separate runs.
+  */
+  const usedIds = new Set<string>();
+  const unanswered = new Map<string, (CallRecord | undefined)[]>();
+  events.forEach((message, index) => {
     const { kind, data } = message.event;
     const d = record(data);
-    if (!d) continue;
+    if (!d) return;
     if (kind === "user_message") {
-      turns.push({ number: turns.length, prompt: text(d["text"]) ?? "", calls: [] });
+      turns.push({ number: turns.length, prompt: text(d["text"]) ?? "", promptIndex: index, calls: [] });
     } else if (kind === "tool_call") {
-      const id = text(d["toolCallId"]);
+      const wire = text(d["toolCallId"]) ?? text(d["id"]);
+      if (!wire) return;
+      const id = uniqueToolCallId(wire, message.seq, usedIds);
       const name = text(d["name"]);
-      if (!id || !name || !isEditToolName(name) || calls.has(id)) continue;
+      const edit = name !== undefined && isEditToolName(name);
       const turn = turns[turns.length - 1]!;
-      calls.set(id, { toolCallId: id, name, input: d["input"], turn: turn.number, data: d });
+      const call: CallRecord | undefined = edit ? { toolCallId: id, name, input: d["input"], turn: turn.number, data: d } : undefined;
+      const queue = unanswered.get(wire);
+      if (queue) queue.push(call);
+      else unanswered.set(wire, [call]);
+      if (!call) return;
+      calls.set(id, call);
       turn.calls.push(id);
     } else if (kind === "tool_result") {
-      const id = text(d["toolCallId"]);
-      const call = id ? calls.get(id) : undefined;
+      const wire = text(d["toolCallId"]) ?? text(d["id"]);
+      const queue = wire ? unanswered.get(wire) : undefined;
+      if (!queue || queue.length === 0) return;
+      const call = queue.shift();
       if (call) call.result = d;
     }
-  }
+  });
 
   const byToolCall = new Map<string, ToolFileEdit[]>();
   for (const call of calls.values()) byToolCall.set(call.toolCallId, cachedEditsOfCall(call));
 
   const out: TurnEdits[] = [];
+  const turnByPromptIndex = new Map<number, TurnEdits>();
+  const turnByToolCall = new Map<string, TurnEdits>();
   for (const turn of turns) {
     const applied = turn.calls.flatMap((id) => (byToolCall.get(id) ?? []).filter((e) => e.status === "applied"));
-    if (applied.length === 0) continue;
     const files = aggregateEdits(applied);
-    out.push({
+    // A turn whose edits cancel out (a scratch file created and removed) changed nothing to review.
+    if (files.length === 0) continue;
+    const edits: TurnEdits = {
       key: applied[0]!.toolCallId,
       // Agent output before any prompt is turn 0; the first prompt opens turn 1.
       number: turn.number,
       prompt: turn.prompt,
+      ...(turn.promptIndex !== undefined ? { promptIndex: turn.promptIndex } : {}),
       files,
       edits: applied,
       ...totals(files),
       toolCallIds: [...new Set(applied.map((e) => e.toolCallId))],
-    });
+    };
+    out.push(edits);
+    if (turn.promptIndex !== undefined) turnByPromptIndex.set(turn.promptIndex, edits);
+    for (const id of edits.toolCallIds) turnByToolCall.set(id, edits);
   }
-  return { byToolCall, turns: out };
+  return { byToolCall, turns: out, turnByPromptIndex, turnByToolCall };
 }
 
 export function totals(files: readonly FileDiff[]): DiffStats {

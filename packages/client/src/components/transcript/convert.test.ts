@@ -2021,7 +2021,7 @@ describe("eventsToMessages - the end-of-turn result status", () => {
 
 describe("eventsToMessages - the round span on a prompt", () => {
   /** The `round` payload a user message carries, or `undefined`. */
-  function roundOf(message: ConverterMessage | AnyMessage | undefined): { startedAt?: string; endedAt?: string } | undefined {
+  function roundOf(message: ConverterMessage | AnyMessage | undefined): { startedAt?: string; endedAt?: string; promptIndex?: number } | undefined {
     return (message as AnyMessage | undefined)?.metadata?.custom?.round;
   }
 
@@ -2040,6 +2040,7 @@ describe("eventsToMessages - the round span on a prompt", () => {
     );
     expect(roundOf(promptOf(messages))).toEqual({
       startedAt: "2026-08-08T10:00:00.000Z",
+      promptIndex: 0,
       endedAt: "2026-08-08T10:04:12.000Z",
     });
   });
@@ -2059,6 +2060,8 @@ describe("eventsToMessages - the round span on a prompt", () => {
       "2026-08-08T10:00:30.000Z",
       "2026-08-08T11:00:10.000Z",
     ]);
+    // Each prompt names its own place in the events, which is what the turn card joins on.
+    expect(prompts.map((p) => roundOf(p)?.promptIndex)).toEqual([0, 2]);
   });
 
   it("ends a round at the prompt itself when nothing has answered it yet", () => {
@@ -2068,6 +2071,7 @@ describe("eventsToMessages - the round span on a prompt", () => {
     );
     expect(roundOf(promptOf(messages))).toEqual({
       startedAt: "2026-08-08T10:00:00.000Z",
+      promptIndex: 0,
       endedAt: "2026-08-08T10:00:00.000Z",
     });
   });
@@ -2120,6 +2124,7 @@ describe("eventsToMessages - the round span on a prompt", () => {
     );
     expect(roundOf(promptOf(thread))).toEqual({
       startedAt: "2026-08-08T10:00:00.000Z",
+      promptIndex: 0,
       endedAt: "2026-08-08T10:03:00.000Z",
     });
   });

@@ -315,6 +315,13 @@ export type CadreAuthor = { userId: string; name: string };
 export type CadreRoundSpan = {
   /** The prompt's own instant — when the round began. */
   startedAt: string;
+  /**
+   * Where the prompt's `user_message` sits in the events this conversion read, so something else
+   * reading the same array (`diff/fileEdits.ts`, for the turn card) can name the same turn without
+   * joining on tool calls the transcript window may not have mounted. Optional: absent from older
+   * archives' shape and meaningless across two different arrays.
+   */
+  promptIndex?: number;
   /** The last in-band instant in the round. Equal to `startedAt` until something answers. */
   endedAt: string;
   /**
@@ -535,7 +542,7 @@ function rawToolCallId(d: Record<string, unknown>): string | undefined {
  * Accepted: duplicate wire ids are already a protocol violation, `toolCallId` is not a React key,
  * and the alternative (suffixing every id) would break the requestId correlation for every call.
  */
-function uniqueToolCallId(preferred: string, seq: number, used: Set<string>): string {
+export function uniqueToolCallId(preferred: string, seq: number, used: Set<string>): string {
   let candidate = used.has(preferred) ? `${preferred}#${seq}` : preferred;
   let n = 2;
   while (used.has(candidate)) candidate = `${preferred}#${seq}~${n++}`;
@@ -1352,6 +1359,7 @@ export function eventsToMessages(
         const close = roundEnds.get(index);
         custom["round"] = {
           startedAt: event.ts,
+          promptIndex: index,
           endedAt: close?.endedAt ?? event.ts,
           // Spread rather than always written: a round with no lifecycle edge behind it must carry
           // no `outcome` key at all, so an archive from before this landed and a live round still
