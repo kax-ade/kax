@@ -90,8 +90,6 @@ concurrency:
 
 permissions:
   contents: read
-  # The MinIO image is pulled from the org's GHCR mirror, a private package linked to this repo.
-  packages: read
 
 # Actions are pinned to commit SHAs, not tags, exactly as `ci.yml` and `installer.yml` are: a tag
 # is a movable pointer, so `@v3` silently re-points at whatever the action author pushes next. The
@@ -111,20 +109,16 @@ jobs:
     # the org projection bus, and `cadre-api` refuses to boot with a Redis that is configured and
     # unreachable. That refusal is the behaviour worth proving.
     #
-    # MinIO is **not** here, and that is a placement decision rather than the absence this comment
-    # used to record. It used to say archive storage is optional in both services so leaving it out
-    # was a supported deployment; that stopped being the whole truth when `cadre-registry` arrived,
-    # since that service refuses to start without a bucket it can reach. So MinIO is started by a
-    # `docker run` step below instead of being declared here, for one reason: `services:` cannot
-    # supply a command, and `minio/minio` needs `server /data` (its CMD is bare `minio`, which
-    # prints help and exits). A step can also `mkdir` the bucket the way the compose entrypoint
-    # does, which is the provisioning path a deployment actually takes.
+    # The object store (Garage, #997) is **not** here, and that is a placement decision. It used to
+    # be left out because archive storage is optional in both services; that stopped being the
+    # whole truth when `cadre-registry` arrived, since that service refuses to start without a
+    # bucket it can reach. So Garage is started by a `docker run` step below instead of being
+    # declared here: `services:` cannot mount the checked-in garage.toml, and the provisioning
+    # (layout, key, bucket) has to run after it is up - through deploy/garage/garage-init.sh, the
+    # same script compose's `garage-init` runs, which is the provisioning path a deployment takes.
     #
-    # The cost, stated because the old comment was written to avoid it: this job now pulls the
-    # pinned MinIO tag, so #25 - a pin nothing exercises - reaches this workflow. That is the right
-    # side of the trade. `deploy/docker-compose.yml` says at length that closing #25 needs a job
-    # that actually brings the image up, and this is now the only one that does; a dead tag failing
-    # here in a minute is what the pin was supposed to buy.
+    # This is also the one job that pulls the pinned Garage image, so a tag that stops resolving
+    # (#25, which is how the MinIO pin died) fails here in a minute rather than on a fresh host.
     services:
       postgres:
         image: postgres:17-alpine
@@ -169,19 +163,14 @@ jobs:
       RELAY_IMAGE: cadre-relay:ci
       REGISTRY_IMAGE: cadre-registry:ci
       WEB_IMAGE: cadre-web:ci
-      # Pinned to the exact tag `deploy/docker-compose.yml` runs, and the two must be bumped
-      # together: the point of booting the registry against MinIO here is that CI exercises the
-      # object store a deployment gets. A `latest` would make this job pass against an image no
-      # deployment runs, which is the divergence `docker-compose.dev.yml` records deleting a second
-      # MinIO image to end.
-      # The same tag, from the org's mirror: `minio/minio` no longer exists on Docker Hub and Quay
-      # refuses anonymous pulls (#782/#997), so the last community image was mirrored unmodified to
-      # ghcr.io/alayagear/minio (AGPL-3.0, labelled with its upstream source). Private and linked to
-      # this repository, so the job pulls it with its own token; see "Pull the mirrored MinIO image".
-      MINIO_IMAGE: ghcr.io/alayagear/minio:RELEASE.2025-09-07T16-13-09Z
-      # On again now that MINIO_IMAGE is the org mirror (#997). It gates the MinIO start and the
-      # registry's boot, health and catalog steps, which is the switch to flip if the mirror is
-      # ever unavailable; the registry image is built either way.
+      # The tag `deploy/docker-compose.yml` runs, pinned here by digest as well: the point of booting
+      # the registry against Garage is that CI exercises the object store a deployment gets, and a
+      # digest cannot move underneath a tag. Bump the two together.
+      GARAGE_IMAGE: dxflrs/garage:v2.4.1@sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020
+      # garage-init's image in compose (busybox sh/wget/grep/sed), by digest for the same reason.
+      GARAGE_INIT_IMAGE: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+      # Gates the Garage start and the registry's boot, health and catalog steps: the switch to
+      # flip if the object store is ever unavailable. The registry image is built either way.
       REGISTRY_BOOT: 'true'
       # Throwaway credentials for containers that live for about a minute and are never reachable
       # from outside the runner. This used to say "on a disposable runner", which stopped being
@@ -192,14 +181,17 @@ jobs:
       # base64 of the literal `ci-only-not-a-secret-32-bytes!!!` - exactly 32 bytes, which the
       # Ed25519 seed loader requires and refuses to round.
       CADRE_API_SIGNING_KEY: Y2ktb25seS1ub3QtYS1zZWNyZXQtMzItYnl0ZXMhISE=
-      # The throwaway MinIO root credentials, which are also the registry's S3 credentials -
-      # inline for the same reason as the signing key above, and long enough to satisfy MinIO's
-      # own minimum (it refuses a root password under 8 characters and reports it as a startup
-      # error that reads nothing like a length rule).
+      # The throwaway S3 key garage-init imports, which the registry then signs with - inline for
+      # the same reason as the signing key above. Garage's import rules (8+ characters of
+      # [A-Za-z0-9._-] for the id, 16+ printable characters for the secret) are met on purpose.
       S3_ACCESS_KEY_ID: ci-only-not-a-secret
       S3_SECRET_ACCESS_KEY: ci-only-not-a-secret
+      # Garage's own two, equally throwaway: the RPC secret must be exactly 32 bytes of hex, the
+      # admin token 32+ characters (garage-init refuses shorter).
+      GARAGE_RPC_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      GARAGE_ADMIN_TOKEN: ci-only-garage-admin-token-not-a-secret
       # Matches the compose default, so the bucket this job provisions is the bucket a deployment
-      # provisions. A different name here would let a mismatch between the minio entrypoint and
+      # provisions. A different name here would let a mismatch between garage-init and
       # cadre-registry's boot probe pass CI.
       S3_REGISTRY_BUCKET: cadre-plugins
       # `DATABASE_URL` and `CADRE_RELAY_REDIS_URL` are **not** here any more. They named 5432 and
@@ -347,7 +339,7 @@ jobs:
       # and leaves the port conflict. See the note on the teardown step.
       - name: Remove containers an earlier run left on this runner
         run: |
-          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-minio; do
+          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-garage cadre-garage-init; do
             if [ -n "$(docker ps -aq -f "name=^${name}$")" ]; then
               echo "removing $name, left behind by an earlier run on this runner"
               docker rm -f "$name"
@@ -500,65 +492,52 @@ jobs:
             exit 1
           fi
 
-      # The object store `cadre-registry` cannot start without. Started here rather than declared in
-      # `services:` above, for the reason that block records: a service container takes no command,
-      # and this image needs `server /data`.
-      #
-      # The entrypoint is the compose file's, shortened to the one bucket this job uses: MinIO
-      # exposes each top-level directory of its data root as a bucket, so `mkdir` is the whole
-      # provisioning step. Deliberately the same mechanism rather than `mc mb` - if `mkdir` ever
-      # stops being enough, a deployment breaks and this job is where that shows up.
-      #
-      # No volume: the data root is the container's own filesystem and goes away with it, which is
-      # what a throwaway registry wants. Nothing here is asserted about durability.
-      #
-      # The bucket reaches the inner shell as a **positional argument** (`sh -c '...$1' sh "$VAR"`,
-      # the placeholder being `$0`) rather than being pasted into the script text. The value here
-      # is a literal in this file's `env:` block, so there is nothing to inject today; the point is
-      # that a name is never concatenated into a command, which is the property the compose
-      # entrypoint spends twenty lines defending with a `case` guard. A review flagged the text
-      # form, and this is cheaper than importing the guard into a job that needs one bucket.
-      # A throwaway DOCKER_CONFIG under $RUNNER_TEMP, with the credential written *into* its
-      # config.json rather than through `docker login`: this runner is persistent and shared, and
-      # a config with no `auths` makes the CLI auto-detect a native credential helper (`pass`,
-      # `secretservice`) and store the token there for every later job. An `auths` entry already
-      # present turns that detection off. The pulled image stays in the daemon for `docker run`.
-      - name: Pull the mirrored MinIO image
-        if: env.REGISTRY_BOOT == 'true'
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          export DOCKER_CONFIG="$RUNNER_TEMP/ghcr-docker-config-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -p "$DOCKER_CONFIG"
-          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-          ( umask 077
-            auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GHCR_TOKEN" | base64 | tr -d '\n')
-            printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" > "$DOCKER_CONFIG/config.json" )
-          docker pull -q "$MINIO_IMAGE"
-
-      - name: Start MinIO and provision the registry bucket
+      # The object store `cadre-registry` cannot start without, started the way compose starts it:
+      # the image's own `/garage server` reading the checked-in garage.toml, secrets from the
+      # environment, and `garage status` (compose's healthcheck) as the wait. Host networking like
+      # the services above, so S3 is 127.0.0.1:3900 and the admin API 127.0.0.1:3903; the metadata
+      # and blocks live in the container's own layer and go with it.
+      - name: Start Garage
         if: env.REGISTRY_BOOT == 'true'
         run: |
-          docker run -d --name cadre-minio --network host \
-            -e MINIO_ROOT_USER="$S3_ACCESS_KEY_ID" \
-            -e MINIO_ROOT_PASSWORD="$S3_SECRET_ACCESS_KEY" \
-            --entrypoint sh "$MINIO_IMAGE" \
-            -c 'mkdir -p "/data/$1" && exec minio server /data --console-address :9001' \
-            sh "$S3_REGISTRY_BUCKET"
+          docker run -d --name cadre-garage --network host \
+            -v "$GITHUB_WORKSPACE/deploy/garage/garage.toml:/etc/garage.toml:ro" \
+            -e GARAGE_RPC_SECRET -e GARAGE_ADMIN_TOKEN \
+            "$GARAGE_IMAGE"
           for _ in $(seq 1 30); do
-            code=$(curl -sS --connect-timeout 2 --max-time 5 \
-              -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/minio/health/ready) || code=000
-            if [ "$code" = "200" ]; then break; fi
-            if [ -z "$(docker ps -q -f name=cadre-minio -f status=running)" ]; then
-              echo "::error::MinIO exited before it answered its readiness probe"
-              docker logs cadre-minio
+            if docker exec cadre-garage /garage status >/dev/null 2>&1; then exit 0; fi
+            if [ -z "$(docker ps -q -f name=cadre-garage -f status=running)" ]; then
+              echo "::error::Garage exited before \`garage status\` answered"
+              docker logs cadre-garage
               exit 1
             fi
             sleep 2
           done
-          if [ "$code" != "200" ]; then
-            echo "::error::MinIO readiness answered $code after 60s"
-            docker logs cadre-minio
+          echo "::error::\`garage status\` did not succeed within 60s"
+          docker logs cadre-garage
+          exit 1
+
+      # deploy/garage/garage-init.sh, the script compose's `garage-init` runs, in the image it runs
+      # in: layout, key import, bucket, grant. Run **twice**, because idempotency is its contract -
+      # it runs on every `docker compose up` - and a second run that changed or refused anything
+      # would be a broken deployment on its next restart.
+      - name: Provision Garage with garage-init, twice
+        if: env.REGISTRY_BOOT == 'true'
+        run: |
+          # Without it the default `bash -e` would take tee's status, and a failed run would pass.
+          set -o pipefail
+          for pass in first second; do
+            echo "== garage-init, $pass run"
+            docker run --rm --name cadre-garage-init --network host \
+              -v "$GITHUB_WORKSPACE/deploy/garage/garage-init.sh:/garage-init.sh:ro" \
+              -e GARAGE_ADMIN_URL=http://127.0.0.1:3903 -e GARAGE_ADMIN_TOKEN \
+              -e S3_ACCESS_KEY_ID -e S3_SECRET_ACCESS_KEY -e S3_REGISTRY_BUCKET \
+              --entrypoint sh "$GARAGE_INIT_IMAGE" /garage-init.sh \
+              | tee "$RUNNER_TEMP/garage-init-$pass.log"
+          done
+          # The second run must have found everything in place and created nothing.
+          if grep -Eq 'applied layout|imported key|created bucket' "$RUNNER_TEMP/garage-init-second.log"; then
+            echo "::error::garage-init's second run changed something; it is meant to be idempotent"
             exit 1
           fi
 
@@ -580,7 +559,7 @@ jobs:
             -e CADRE_API_ISSUER=cadre-api \
             -e CADRE_API_BASE_URL=http://127.0.0.1:8788 \
             -e DATABASE_URL="$DATABASE_URL" \
-            -e S3_ENDPOINT=http://127.0.0.1:9000 \
+            -e S3_ENDPOINT=http://127.0.0.1:3900 \
             -e S3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
             -e S3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" \
             -e S3_REGISTRY_BUCKET="$S3_REGISTRY_BUCKET" \
@@ -692,7 +671,7 @@ jobs:
       - name: Logs
         if: always()
         run: |
-          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-minio; do
+          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-garage cadre-garage-init; do
             echo "===== $name ====="
             docker logs "$name" 2>&1 || true
           done
@@ -708,7 +687,7 @@ jobs:
       #
       # Renaming per-run (`cadre-api-${{ github.run_id }}`) was considered and rejected: it dodges
       # the name conflict and leaves the real one, because `--network host` means these containers
-      # hold the runner's ports 8788, 8790, 8792, 8080, 9000 and 9001. `cadre-web` and `cadre-minio`
+      # hold the runner's ports 8788, 8790, 8792, 8080, 3900, 3901 and 3903. `cadre-web` and `cadre-garage`
       # are never stopped by any step, so a leftover one holds 8080 or 9000 forever, and a
       # uniquely-named replacement would fail to bind rather than fail to start - the same outage
       # reported as a different error. Removing by name fixes both, and it keeps the names greppable
@@ -723,5 +702,5 @@ jobs:
       - name: Remove the boot containers
         if: always()
         run: |
-          docker rm -f cadre-api cadre-relay cadre-registry cadre-web cadre-minio \
+          docker rm -f cadre-api cadre-relay cadre-registry cadre-web cadre-garage cadre-garage-init \
             || echo "::warning::could not remove every boot container; the next run's pre-flight will"

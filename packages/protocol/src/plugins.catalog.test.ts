@@ -187,7 +187,7 @@ describe("PluginCatalogAsset", () => {
     expect(PluginCatalogAsset.safeParse({ ...asset, sizeBytes: 1.5 }).success).toBe(false);
     // The download route, not a presigned URL — a presigned URL expires inside a cacheable response.
     expect(
-      PluginCatalogAsset.safeParse({ ...asset, url: "https://minio.example/x?X-Amz-Signature=y" })
+      PluginCatalogAsset.safeParse({ ...asset, url: "https://objects.example/x?X-Amz-Signature=y" })
         .success,
     ).toBe(false);
   });

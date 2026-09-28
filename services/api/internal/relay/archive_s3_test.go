@@ -20,7 +20,7 @@ import (
 //
 // Two things are asserted here and they are not equally interesting. The key shape is the security
 // fix and is asserted on its own; the signature is asserted structurally against a fixed clock, and
-// then *for real* against a live MinIO in TestPresignedURLsRoundTripThroughRealObjectStorage --
+// then *for real* against a live object store in TestPresignedURLsRoundTripThroughRealObjectStorage --
 // which is the only oracle that can say a signature verifies, since checking it against a second
 // implementation of the same algorithm written by the same author proves nothing.
 
@@ -102,7 +102,7 @@ func TestPresignedURLsCarrySigV4QueryAuthentication(t *testing.T) {
 		t.Fatalf("the presigned URL is not a URL: %v", err)
 	}
 	if parsed.Path != "/cadre-archives/ws/ws-1/sess/s-1/0-e1-0.bin" {
-		// Path style, forced. Virtual-host addressing needs DNS per bucket, which MinIO in the dev
+		// Path style, forced. Virtual-host addressing needs DNS per bucket, which the bundled Garage in the dev
 		// stack does not have, and a signature computed for one style does not verify under the
 		// other.
 		t.Errorf("the URL addresses %q rather than the bucket path", parsed.Path)
@@ -229,7 +229,8 @@ func TestTheStorageConfigurationIsValidated(t *testing.T) {
 // nothing in this repository can answer that question except S3 -- so this PUTs bytes through a
 // minted URL and GETs them back through another.
 //
-// It runs against the dev stack's MinIO when `CADRE_ARCHIVE_S3_TEST=1` and skips otherwise, so
+// It runs against an S3-compatible store (the dev stack's Garage; verified against Garage v2.4.1)
+// when `CADRE_ARCHIVE_S3_TEST=1` and skips otherwise, so
 // `go test ./...` on a machine with no object store still passes. The bucket is **created and
 // dropped by this test** and its name carries a per-run random suffix: no bucket another service is
 // using is read, written or removed.
@@ -241,7 +242,7 @@ func TestTheStorageConfigurationIsValidated(t *testing.T) {
 func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 	if os.Getenv("CADRE_ARCHIVE_S3_TEST") != "1" {
 		t.Skip("CADRE_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
-			"with S3_ENDPOINT, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY to run it against a MinIO; " +
+			"with S3_ENDPOINT, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY to run it against an S3-compatible store (the dev stack's Garage, whose key then needs the createBucket permission); " +
 			"the bucket it uses is created and dropped by the test.")
 	}
 	endpoint := strings.TrimSuffix(envOrDefault("S3_ENDPOINT", "http://127.0.0.1:9000"), "/")
@@ -403,7 +404,7 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 //
 // Structural, like the presigner tests above: a fake object store can say the request was addressed
 // and encoded the way S3 specifies, and cannot say the signature verifies. The live half is in
-// TestPresignedURLsRoundTripThroughRealObjectStorage, which lists a real MinIO bucket.
+// TestPresignedURLsRoundTripThroughRealObjectStorage, which lists a real bucket.
 func TestTheBucketListingIsAddressedAndPagedTheWayS3Specifies(t *testing.T) {
 	// A token carrying the three characters that separate SigV4's UriEncode from `url.QueryEscape`:
 	// `/`, `+` and `=` must all be percent-encoded, or the request is signed as one string and sent

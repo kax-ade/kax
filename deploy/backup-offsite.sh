@@ -69,7 +69,7 @@ cd "$here"
 
 ENV_FILE="${CADRE_ENV_FILE:-$here/.env}"
 BACKUP_DIR="${CADRE_BACKUP_DIR:-$here/backups}"
-# Pinned for the reason docker-compose.yml pins minio: an image that changes underneath a
+# Pinned for the reason docker-compose.yml pins garage: an image that changes underneath a
 # scheduled job is the job that fails at 3am. Bump deliberately.
 AWS_IMAGE="${CADRE_OFFSITE_AWS_IMAGE:-amazon/aws-cli:2.37.2}"
 
