@@ -437,6 +437,35 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
+  it("maps an image_generation_end to the call's result, carrying saved_path and never the bytes", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "image_generation_end",
+        call_id: "ig_0d2f5883",
+        status: "completed",
+        result: "iVBORw0KGgoAAAANSUhEUgAA…",
+        saved_path: "/home/me/.codex/generated_images/s1/ig_0d2f5883.png",
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "tool_result",
+        data: { toolCallId: "ig_0d2f5883", output: "/home/me/.codex/generated_images/s1/ig_0d2f5883.png", isError: false },
+      },
+    ]);
+  });
+
+  it("ends a failed image generation as an errored result with no path", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "image_generation_end", call_id: "ig_1", status: "failed", result: "", failure: { message: "blocked" } },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      { kind: "tool_result", data: { toolCallId: "ig_1", output: "", isError: true } },
+    ]);
+  });
+
   it("drops turn_context and world_state, and maps compacted to a status", () => {
     const turnContext = JSON.stringify({
       type: "turn_context",

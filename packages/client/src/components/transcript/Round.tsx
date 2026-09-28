@@ -7,6 +7,7 @@ import { cn } from "../../lib/utils.js";
 import { roundSlot } from "../../store/roundMemory.js";
 import { elapsedMs, formatElapsed } from "./elapsed.js";
 import type { Round } from "./rounds.js";
+import { TurnSummary } from "./TurnSummary.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
@@ -153,6 +154,11 @@ export function RoundBlock({
       >
         {reply}
       </RoundContext.Provider>
+      {/* After the reply and outside the fold: what the turn produced stays on screen when its work
+          folds away. See `TurnSummary.tsx`. */}
+      {round.agentMessageIds.length > 0 ? (
+        <TurnSummary round={round} sessionId={sessionId} running={running} />
+      ) : null}
     </div>
   );
 }

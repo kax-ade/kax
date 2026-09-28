@@ -11,6 +11,10 @@ import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
 import { TranscriptToolCall } from "./ToolCall.js";
+import { useFileLinkHost } from "./fileLinks.js";
+import { ImageStrip } from "../chatImages/ChatImages.js";
+import { useGalleryImages } from "./TurnSummary.js";
+import { baseName, splitAttachmentImages, type TurnImage } from "./turnImages.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -525,13 +529,13 @@ function previewOf(text: string): string {
  * short can widen it. Nothing *moves*, which is the property that matters; the alternative (a
  * hard width on a chat bubble) would make every short turn a full-width slab.
  */
-export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
+export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => {
   const { mine } = useUserTurn();
+  const t = useT();
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
   const mentionsJson = useAuiState(selectMentionsJson);
   const [expanded, setExpanded] = useState(false);
-  const clampable = text.length > PROMPT_PREVIEW_LIMIT;
   /*
     Non-empty means this turn was addressed to a colleague and **withheld from the agent**. Parsed
     from the serialised selector above; the `catch` is not defensive dressing, it is what keeps a
@@ -546,8 +550,27 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
     }
   }, [mentionsJson]);
   const held = mentions.length > 0;
+  /*
+    Image attachments are drawn as images. `withAttachments` sent them as trailing absolute paths
+    under `.cadre/attachments/`, which is what the agent needed; the reader needs the picture. Only
+    with a session to read them from, and never for a held turn, whose mention offsets index the
+    text as sent.
+  */
+  const host = useFileLinkHost();
+  const split = useMemo(
+    () => (host === undefined || held ? { text: sent, paths: [] as string[] } : splitAttachmentImages(sent)),
+    [host, held, sent],
+  );
+  const text = split.text;
+  const attached = useMemo<TurnImage[]>(
+    () => split.paths.map((path) => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
+    [split.paths],
+  );
+  const attachedImages = useGalleryImages(attached);
+  const clampable = text.length > PROMPT_PREVIEW_LIMIT;
   return (
     <>
+    {text.length > 0 || attachedImages.length === 0 ? (
     <div
       data-turn="user"
       /*
@@ -593,6 +616,14 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
         <MarkdownContent text={text} className={BUBBLE_PROSE} />
       )}
     </div>
+    ) : null}
+      {attachedImages.length > 0 ? (
+        <ImageStrip
+          images={attachedImages}
+          label={t("session.images.attachments")}
+          className={cn(MEASURE, "justify-end")}
+        />
+      ) : null}
       {/* The fact that matters is not "this mentions somebody" - the `@` says so - but "the model
           has not been told this", which is invisible and changes how the rest of the conversation
           should be read. */}

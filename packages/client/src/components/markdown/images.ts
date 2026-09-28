@@ -25,12 +25,25 @@
  * violations. Going through `fetch` keeps the click honest instead of offering a button that
  * cannot work.
  *
- * ## The chat variant reads nothing
+ * ## The chat variant reads images, and only images
  *
- * Local loading is offered to the **document** surface only. Agent markdown in a transcript gets
- * no filesystem reads at all, because its author is not its reader: `![](../../.ssh/id_ed25519)`
- * in a transcript is an agent asking the app to read a file on the agent's behalf and paint it
- * where a human will screenshot it. A `.md` file the user opened is a document the user chose.
+ * This used to say "the chat variant reads nothing", because an agent's markdown is written by
+ * something other than its reader: `![](../../.ssh/id_ed25519)` in a transcript is an agent asking
+ * the app to read a file on its behalf and paint it where a human will screenshot it. The owner
+ * asked for chat images to render (#1026), and {@link chatImagePath} is what makes that safe to do
+ * without a click:
+ *
+ * - **An image extension or nothing.** The key file above has none, so it is never read; a
+ *   `secret.png` that is not an image fails to decode and draws as an error tile.
+ * - **No `~`, no other machine.** A relative path resolves against the session's cwd and is
+ *   normalized (`resolveFilePath`), and the read goes to the session's own machine. A `..` that
+ *   climbs out of the cwd is *not* refused: an absolute path is accepted just the same, so refusing
+ *   it would guard nothing, and containment is the daemon's to decide (below), not a lexical check.
+ * - **The daemon decides the rest**, with the *viewer's* role: an observer is confined to the
+ *   granted roots, a refusal is `EACCES` and draws as "no permission" (`chatImages/source.ts`).
+ *
+ * The agent itself could read any of these files anyway — it runs as the same OS user — so what the
+ * rule guards is the *viewer's* authority, and that is the daemon's to enforce, not this file's.
  */
 
 /** Reads an image the document points at. Resolved, absolute; the caller has not read anything. */
@@ -234,4 +247,52 @@ async function readCapped(response: Response): Promise<Uint8Array> {
     offset += chunk.byteLength;
   }
   return bytes;
+}
+
+/**
+ * The machine path a chat image `src` names, or `undefined` when it names none.
+ *
+ * A POSIX path (absolute or relative), a Windows drive path, or a `file:` URL — each only with an
+ * image extension. `~`, `//authority` and every other scheme are not paths here: `~` would resolve
+ * under the cwd rather than home, and the rest address somewhere that is not the session's machine.
+ * See the header for why a chat may read these at all.
+ */
+export function chatImagePath(src: string): string | undefined {
+  let value = src.trim();
+  if (value.length === 0 || value.startsWith("//") || value.startsWith("~")) return undefined;
+  if (/^file:/i.test(value)) {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return undefined;
+    }
+    if (url.host !== "" && url.host !== "localhost") return undefined;
+    try {
+      value = decodeURIComponent(url.pathname);
+    } catch {
+      return undefined;
+    }
+    // `file:///C:/x.png` has the pathname `/C:/x.png`.
+    if (/^\/[A-Za-z]:\//.test(value)) value = value.slice(1);
+  } else if (!/^[A-Za-z]:[\\/]/.test(value)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return undefined;
+    try {
+      value = decodeURI(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return imageMimeType(value) === undefined ? undefined : value;
+}
+
+/**
+ * Whether a markdown image `src` should survive react-markdown's URL sanitising.
+ *
+ * Its default drops any value whose "scheme" is not on a short web list, and to it `C:\out.png`
+ * has the scheme `c:`, so a Windows path never reached {@link chatImagePath}. Only image `src`s are
+ * kept this way, and only ones that are machine paths; a link's `href` is untouched.
+ */
+export function keepsImageSrc(src: string): boolean {
+  return chatImagePath(src) !== undefined;
 }

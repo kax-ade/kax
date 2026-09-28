@@ -1,0 +1,210 @@
+/**
+ * The images a round **produced**, read off its tool calls.
+ *
+ * Pure, like `rounds.ts`: no React, no filesystem. What this decides is *which* things are images,
+ * and that is a table of vendor shapes that is easy to get subtly wrong, so it is a table-driven
+ * test rather than something to spot in a screenshot. Reading the bytes is `chatImages/`' job.
+ *
+ * # The three shapes
+ *
+ * - **A file the agent wrote.** `Write` (Claude) with an image extension in `file_path`, once the
+ *   call has come back without an error — a call still in flight has written nothing yet.
+ * - **A generated image.** Codex's `image_generation` call, whose result is the `saved_path` the
+ *   adapter forwards instead of the base64 (`codex_tail/normalize.rs`, `image_generation_end`).
+ * - **An image content block in a tool result.** Claude's `{type:"image", source:{type:"base64",
+ *   media_type, data}}` and MCP's `{type:"image", data, mimeType}`, either as the result itself or
+ *   as the JSON string the Claude normalizers stringify an array result into.
+ *
+ * Paths are returned **as written**. Resolving a relative one needs the session's cwd, which is the
+ * transcript's to know (`FileLinkHost.scope`), not this module's.
+ */
+
+import { imageMimeType, MAX_IMAGE_BYTES } from "../markdown/images.js";
+
+/** One image a round produced. */
+export type TurnImage =
+  | {
+      readonly kind: "file";
+      /** Stable within a round: the same file written twice is one image. */
+      readonly key: string;
+      /** As the tool call wrote it — absolute in practice, but not resolved here. */
+      readonly path: string;
+      readonly name: string;
+    }
+  | {
+      readonly kind: "inline";
+      readonly key: string;
+      readonly mime: string;
+      /** Base64, undecoded. Decoding is deferred to the tile that draws it. */
+      readonly base64: string;
+      readonly name: string;
+    };
+
+/** What this module reads of a message part. Structural, like `rounds.ts`'s readers. */
+interface ToolCallLike {
+  readonly type?: unknown;
+  readonly toolCallId?: unknown;
+  readonly toolName?: unknown;
+  readonly argsText?: unknown;
+  readonly result?: unknown;
+  readonly isError?: unknown;
+}
+
+/** Tools whose `file_path` / `path` argument is a file they wrote whole. */
+const WRITE_TOOLS = new Set(["Write", "write_file", "create_file"]);
+
+/** Tools whose result is the path of an image they generated. */
+const GENERATE_TOOLS = new Set(["image_generation"]);
+
+/**
+ * MIME types an inline block may claim. The set `images.ts` draws, and no wider: the MIME in a
+ * `blob:` is what the browser believes, so a block claiming `text/html` is refused, not painted.
+ */
+const INLINE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/svg+xml"]);
+
+/** Base64 is 4/3 the size of what it encodes; past this the decoded image is over the ceiling. */
+const MAX_BASE64_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4;
+
+/** The last path segment, for a tile's label. Both separators, because the machine may be Windows. */
+export function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return cut >= 0 ? trimmed.slice(cut + 1) : trimmed;
+}
+
+function parseJson(text: unknown): unknown {
+  if (typeof text !== "string") return undefined;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function writtenPath(call: ToolCallLike): string | undefined {
+  const args = parseJson(call.argsText);
+  if (typeof args !== "object" || args === null) return undefined;
+  const record = args as Record<string, unknown>;
+  const path = record["file_path"] ?? record["path"];
+  return typeof path === "string" && path.length > 0 ? path : undefined;
+}
+
+/** The content blocks a result carries, whichever of the three spellings it arrived in. */
+function blocksOf(result: unknown): readonly unknown[] {
+  const value = typeof result === "string" ? parseJson(result) : result;
+  if (Array.isArray(value)) return value;
+  if (typeof value === "object" && value !== null) {
+    const content = (value as { content?: unknown }).content;
+    if (Array.isArray(content)) return content;
+  }
+  return [];
+}
+
+function inlineOf(block: unknown): { mime: string; base64: string } | undefined {
+  if (typeof block !== "object" || block === null) return undefined;
+  const record = block as Record<string, unknown>;
+  if (record["type"] !== "image") return undefined;
+  // Claude: `source: { type: "base64", media_type, data }`.
+  const source = record["source"];
+  let mime: unknown;
+  let data: unknown;
+  if (typeof source === "object" && source !== null) {
+    const s = source as Record<string, unknown>;
+    if (s["type"] !== "base64") return undefined;
+    mime = s["media_type"];
+    data = s["data"];
+  } else {
+    // MCP: `{ type: "image", data, mimeType }`.
+    mime = record["mimeType"];
+    data = record["data"];
+  }
+  if (typeof mime !== "string" || typeof data !== "string") return undefined;
+  const normalized = mime.toLowerCase();
+  if (!INLINE_MIMES.has(normalized)) return undefined;
+  if (data.length === 0 || data.length > MAX_BASE64_CHARS) return undefined;
+  return { mime: normalized, base64: data };
+}
+
+/**
+ * Every image the given parts produced, in the order they were produced, a file written twice
+ * counted once (at its first position — the tile reads the file as it is now either way).
+ */
+export function imagesOfParts(parts: readonly unknown[]): TurnImage[] {
+  const out: TurnImage[] = [];
+  const seen = new Set<string>();
+  const push = (image: TurnImage) => {
+    if (seen.has(image.key)) return;
+    seen.add(image.key);
+    out.push(image);
+  };
+  for (const part of parts) {
+    const call = part as ToolCallLike | undefined;
+    if (call?.type !== "tool-call") continue;
+    const name = typeof call.toolName === "string" ? call.toolName : "";
+    const done = call.result !== undefined && call.isError !== true;
+    if (!done) continue;
+
+    if (WRITE_TOOLS.has(name)) {
+      const path = writtenPath(call);
+      if (path !== undefined && imageMimeType(path) !== undefined) {
+        push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
+      }
+      continue;
+    }
+    if (GENERATE_TOOLS.has(name)) {
+      const path = typeof call.result === "string" ? call.result.trim() : "";
+      if (path.length > 0 && imageMimeType(path) !== undefined) {
+        push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
+      }
+      continue;
+    }
+    const id = typeof call.toolCallId === "string" ? call.toolCallId : String(out.length);
+    let index = 0;
+    for (const block of blocksOf(call.result)) {
+      const inline = inlineOf(block);
+      if (inline === undefined) continue;
+      index += 1;
+      push({
+        kind: "inline",
+        key: `inline:${id}:${index}`,
+        mime: inline.mime,
+        base64: inline.base64,
+        name: `${name || "tool"} #${index}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Image attachments the reader sent, split off the end of their message.
+ *
+ * `withAttachments` (`Transcript.tsx`) appends each staged file's absolute path on a line of its
+ * own after a blank line, under `<cwd>/.cadre/attachments/`. Those trailing lines are what this
+ * recognises — **only** those: a path the person typed mid-sentence is prose, and a path under any
+ * other directory is not something this app staged. Everything else stays text.
+ */
+export function splitAttachmentImages(text: string): { text: string; paths: string[] } {
+  const lines = text.split("\n");
+  const paths: string[] = [];
+  while (lines.length > 0) {
+    const last = (lines[lines.length - 1] ?? "").trim();
+    if (last.length === 0 && paths.length > 0) {
+      lines.pop();
+      break;
+    }
+    if (!isStagedImage(last)) break;
+    paths.unshift(last);
+    lines.pop();
+  }
+  if (paths.length === 0) return { text, paths };
+  return { text: lines.join("\n").trimEnd(), paths };
+}
+
+function isStagedImage(line: string): boolean {
+  if (!/^(?:\/|[A-Za-z]:[\\/])/.test(line)) return false;
+  if (!/[\\/]\.cadre[\\/]attachments[\\/][^\\/]+$/.test(line)) return false;
+  return imageMimeType(line) !== undefined;
+}

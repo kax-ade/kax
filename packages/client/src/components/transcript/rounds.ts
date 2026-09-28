@@ -30,6 +30,7 @@
  */
 
 import { DATA_PART, type CadreRoundOutcome, type CadreRoundSpan } from "./convert.js";
+import { imagesOfParts, type TurnImage } from "./turnImages.js";
 
 /**
  * What this module needs of a thread message, and nothing more.
@@ -122,6 +123,11 @@ export interface Round {
    * summary row over it would fold the top of the conversation behind a description of nothing.
    */
   readonly collapsible: boolean;
+  /**
+   * The images the round's work produced — files it wrote, generations, image blocks in results —
+   * for the per-turn summary's strip. See `turnImages.ts` for what counts.
+   */
+  readonly images: readonly TurnImage[];
 }
 
 /**
@@ -519,6 +525,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     endedAt: span?.endedAt,
     hasIntermediate,
     collapsible: promptId !== undefined,
+    images: imagesOfParts(agents.flatMap((message) => message.content ?? [])),
   };
 }
 
