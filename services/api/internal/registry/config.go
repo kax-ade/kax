@@ -517,7 +517,7 @@ func validatePublicEndpoint(endpoint string, fail func(string, ...any)) string {
 // # The value is never quoted back
 //
 // The first version of this check was a `strings.HasPrefix` pair whose refusal read
-// `S3_ENDPOINT=%q must be an http:// or https:// URL` -- so `S3_ENDPOINT=ftp://minio:secret@host`
+// `S3_ENDPOINT=%q must be an http:// or https:// URL` -- so `S3_ENDPOINT=ftp://garage:secret@host`
 // put the secret in a configuration error that goes straight to a log. Found by an independent
 // review. Every message here names the *variable* and never the value, which is the same rule
 // EnvAPIBaseURL follows and the same rule internal/db's redactError encodes for its errors.

@@ -30,8 +30,8 @@ func minimal() map[string]string {
 		EnvIssuer:      "cadre-api",
 		EnvAPIBaseURL:  "https://api.example.com",
 		EnvBucket:      "cadre-plugins",
-		EnvS3AccessKey: "minioadmin",
-		EnvS3Secret:    "minioadmin-secret",
+		EnvS3AccessKey: "cadre-test-key",
+		EnvS3Secret:    "cadre-test-secret",
 	}
 }
 
@@ -372,15 +372,15 @@ func TestLoadConfigRefusesANonHTTPAPIBaseURL(t *testing.T) {
 	}
 }
 
-// A refused endpoint must not be echoed back. `S3_ENDPOINT=ftp://minio:secret@host` is a plausible
+// A refused endpoint must not be echoed back. `S3_ENDPOINT=ftp://garage:secret@host` is a plausible
 // typo -- an operator pasting a URL from somewhere else -- and the first version of this check put
 // the secret straight into a configuration error, which goes to a log.
 func TestARefusedObjectStoreEndpointIsNeverQuotedBack(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
-		"ftp://minio:hunter2@host",
-		"minio:hunter2@host:9000",
-		"http://user:hunter2@minio:9000",
+		"ftp://garage:hunter2@host",
+		"garage:hunter2@host:9000",
+		"http://user:hunter2@garage:9000",
 		"http://garage:3900?token=hunter2",
 	} {
 		values := minimal()

@@ -224,7 +224,7 @@ var signingParameter = regexp.MustCompile(`(?i)X-Amz-(?:Credential|Signature|Sec
 // The document is the *peer's* text, so what it contains is the peer's choice: the two lines above
 // go out of their way to keep the signed URL out of the transport-error path, and then this one
 // took whatever the store echoed back. An S3-compatible implementation that quotes the offending
-// request -- MinIO's `Resource`, or an `AuthorizationQueryParametersError` naming the parameter it
+// request -- the store's `Resource`, or an `AuthorizationQueryParametersError` naming the parameter it
 // disliked -- puts `X-Amz-Credential` and `X-Amz-Signature` into an operator's log, where they last
 // as long as the log does. Raised by an independent review pass.
 //

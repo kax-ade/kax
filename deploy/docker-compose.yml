@@ -28,8 +28,7 @@ x-logging: &logging
 # The object store is Garage (`garage` below, provisioned by `garage-init`), behind the `s3`
 # profile, so the default stack neither pulls nor starts it. That default is the supported
 # "no archive storage" deployment: every S3_* unset, which both Go services read as "this
-# deployment keeps no objects". (It was MinIO until #997; MinIO stopped publishing images and
-# its pinned tag can no longer be pulled.)
+# deployment keeps no objects".
 #
 # Turning archive storage on takes these settings in .env, and all are needed:
 #
@@ -51,12 +50,6 @@ x-logging: &logging
 #     missing `s3` profile fails as `service "cadre-relay" depends on undefined service
 #     "garage-init"`. Unset, they are `false`, and compose starts the relay without it.
 #
-# **An .env from the MinIO era is refused, not reinterpreted.** CADRE_MINIO set to anything
-# fails every command with the rename (the second extension field below). Treating it as
-# CADRE_S3 would start an empty Garage in front of the relay while the objects still sit in the
-# old `miniodata` volume, so every archived transcript would 404; the refusal points at the
-# migration instead.
-#
 # CADRE_S3=false while S3_* is set is not caught: it says "no bundled object store" out loud,
 # which is also what an external S3 store looks like. backup.sh refuses that state (S3
 # configured, no garage service), so the first scheduled backup names it.
@@ -71,7 +64,6 @@ x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_S3:?S3_ACCESS_KEY_ID is set, so ar
 # missing one would otherwise surface as a Garage that exits at boot (rpc_secret) or a
 # garage-init refused by the admin API (admin_token), each named only in a container log.
 x-garage-guard: "${CADRE_S3:+${S3_ACCESS_KEY_ID:+${GARAGE_RPC_SECRET:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_RPC_SECRET is required: openssl rand -hex 32. See deploy/README.md, Archive storage.}${GARAGE_ADMIN_TOKEN:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_ADMIN_TOKEN is required: openssl rand -base64 32. See deploy/README.md, Archive storage.}}}"
-x-minio-retired: "${CADRE_MINIO:+${CADRE_MINIO_WAS_RETIRED_BY_997:?CADRE_MINIO is set, but MinIO was replaced by Garage (#997) and this setting does nothing now. Rename it to CADRE_S3=true, change COMPOSE_PROFILES=minio to COMPOSE_PROFILES=s3, add GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN, and move the objects first: see deploy/README.md, Migrating from MinIO to Garage.}}"
 
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
@@ -313,7 +305,7 @@ services:
       # genuinely serves cadre-api from a public origin behind an egress proxy still works.
       # Both spellings because the resolution order is not worth relying on.
       #
-      # The object store (`garage`, `minio` before #997) was missing here until a review of the
+      # The object store (`garage`) was missing here until a review of the
       # registry's copy of these lines noticed it. Latent rather than fatal on this service - presigning is arithmetic and opens no
       # socket, so what an injected proxy breaks is the GC sweep's deletes and nothing at boot -
       # but it is the same compose-network name reached by the same Go transport.
