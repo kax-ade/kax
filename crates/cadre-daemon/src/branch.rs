@@ -447,9 +447,14 @@ impl SessionManager {
     }
 
     /// Refuse a branch, correlated to its `requestId` as a spawn's refusal is.
+    ///
+    /// Addressed to a session id nobody holds, as a spawn's refusal is (it names the id it minted):
+    /// addressed to the *source*, the refusal would be drawn in the source's transcript, which a
+    /// branch never touches.
     fn refuse_branch(&self, cmd: &SessionBranch, ctx: &ReplyContext, reason: &str) {
+        let address = format!("branch:{}", cmd.request_id);
         self.inner.with_state(|state| {
-            state.reply_error(ctx, &cmd.source_session_id, reason, Some(&cmd.request_id));
+            state.reply_error(ctx, &address, reason, Some(&cmd.request_id));
         });
     }
 

@@ -25,8 +25,15 @@ type Translate = ReturnType<typeof useT>;
  */
 export function spawnSourceLine(
   t: Translate,
-  session: Pick<SessionSummary, "spawnSource" | "spawnSourceDetail">,
+  session: Pick<SessionSummary, "spawnSource" | "spawnSourceDetail"> & Partial<Pick<SessionSummary, "branchedFrom">>,
 ): string | undefined {
+  // A branch (#1027) was started in CADRE too, and *where from* is the more useful half of that.
+  const origin = session.branchedFrom;
+  if (origin !== undefined) {
+    return t("session.chatList.cardBranchedInCadre", {
+      title: origin.title ?? t("session.branch.branchedFromUnknown"),
+    });
+  }
   const source = session.spawnSource;
   if (source === undefined) return undefined;
   const detail = session.spawnSourceDetail;

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { X } from "lucide-react";
+import { AlertTriangle, MoreHorizontal, Split, X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -11,7 +11,12 @@ import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js"
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
+import { useBranchAction } from "./branch/BranchContext.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -147,6 +152,7 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
   }
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
+  const branch = useBranchAction();
 
   return (
     /*
@@ -195,6 +201,7 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         long name gives way and this stays put instead of being pushed off the row.
       */}
       <SessionModeBadge session={session} />
+      <BranchedFrom session={session} />
       {isVcs && worktree ? (
         <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>
           {project.vcs.refKind} {worktree.ref}
@@ -302,6 +309,29 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         Codex. Before the presence faces so those stay last, for the title-bar reason just given.
       */}
       {summaryToggle}
+      {/*
+        More actions (#1027). One item today, "Branch from here" — the latest message, which is the
+        header's own reading of "here" — and a menu rather than a button so the next verb that belongs
+        to the whole conversation has a place to go that is not another label in this row.
+      */}
+      {branch === undefined ? null : (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={t("session.branch.headerMenuAria")}
+            title={t("session.branch.headerMenuAria")}
+            data-testid="session-header-more"
+            className={CLOSE_BUTTON}
+          >
+            <MoreHorizontal aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem data-testid="session-header-branch" onSelect={() => branch({})}>
+              <Split className="h-3.5 w-3.5" aria-hidden />
+              {t("session.branch.headerFromHere")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <PresenceAvatars sessionId={session.sessionId} />
       {/*
         Close, after everything else, where a tab's own close button sits (#975). It closes the view
@@ -324,3 +354,50 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
     </div>
   );
 }
+
+/**
+ * "Branched from <title>" (#1027): where this chat came from, as a link back to it.
+ *
+ * Inline in the row rather than on a line of its own, because in buddy mode this row is portaled
+ * into a 40px strip that clips anything taller. The provider change rides along when there is one,
+ * and a seed that had to be shortened says so — the reader is about to rely on context that is not
+ * all there.
+ */
+function BranchedFrom({ session }: { session: SessionSummary }) {
+  const t = useT();
+  const controller = useController();
+  const origin = session.branchedFrom;
+  const known = useSessionState((s) => (origin === undefined ? false : s.sessions.has(origin.sessionId)));
+  if (origin === undefined) return null;
+  const title = origin.title ?? t("session.branch.branchedFromUnknown");
+  const label = origin.vendor === session.vendor
+    ? t("session.branch.branchedFrom", { title })
+    : t("session.branch.branchedFromWith", { title, from: origin.vendor, to: session.vendor });
+  return (
+    <span className="flex min-w-0 max-w-[24rem] shrink items-center gap-1 text-xs text-muted-foreground" data-testid="session-branched-from">
+      <Split className="h-3 w-3 shrink-0" aria-hidden />
+      {known ? (
+        <button
+          type="button"
+          className={`min-w-0 truncate rounded px-0.5 hover:text-foreground hover:underline ${FOCUS_RING}`}
+          aria-label={t("session.branch.branchedFromAria", { title })}
+          title={label}
+          onClick={() => controller.openSession(origin.sessionId)}
+        >
+          {label}
+        </button>
+      ) : (
+        <span className="min-w-0 truncate" title={label}>
+          {label}
+        </span>
+      )}
+      {origin.truncated === true ? (
+        <span className="flex shrink-0 items-center text-warn" title={t("session.branch.truncated")}>
+          <AlertTriangle className="h-3 w-3" aria-hidden />
+          <span className="sr-only">{t("session.branch.truncated")}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
