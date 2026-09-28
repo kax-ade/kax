@@ -369,7 +369,7 @@ export function agentActivityTranscript(secondsIn = 12): SeedTranscriptEvent[] {
  */
 export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
   const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
-  const longLine = `WARNING: The script httpx2.exe is installed in 'C:\\Users\\ADMIN\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\Scripts' which is not on PATH. ${"Consider adding this directory to PATH or, if you prefer to suppress this warning, use --no-warn-script-location. ".repeat(3)}`;
+  const longLine = `WARNING: The script httpx2.exe is installed in 'C:\\Users\\you\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\Scripts' which is not on PATH. ${"Consider adding this directory to PATH or, if you prefer to suppress this warning, use --no-warn-script-location. ".repeat(4)}`;
   const longOutput = [
     "Collecting openai",
     "  Downloading openai-2.13.1-py3-none-any.whl (1.1 MB)",
@@ -378,7 +378,7 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
     "Successfully installed anyio-4.15.1 h11-0.16.0 httpcore2-2.13.1 httpx2-2.13.1 idna-3.20 jiter-0.11 openai-2.13.1",
   ].join("\n");
   const longCommand =
-    "$outDir = 'C:\\Users\\ADMIN\\.codex\\visualizations\\2026\\09\\12\\01a09580-043c-7d30-8b58-2d45f05ea302\\output\\imagegen'; " +
+    "$outDir = 'C:\\Users\\you\\.codex\\visualizations\\2026\\09\\12\\01a09580-043c-7d30-8b58-2d45f05ea302\\output\\imagegen'; " +
     "New-Item -ItemType Directory -Force -Path $outDir | Out-Null; & python -m openai images generate --model gpt-image-2.5 --size 1024x1024 --quality medium --output $outDir";
   return [
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Generate the 1024x1024 test chart with gpt-image-2.5." }, ts: ago(secondsIn + 1) },
@@ -387,7 +387,7 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
     { kind: "tool_call", data: { toolCallId: "tr-long-cmd", name: "PowerShell", input: { command: longCommand } }, ts: ago(secondsIn - 2) },
     { kind: "tool_result", data: { toolCallId: "tr-long-cmd", output: "Exit code 1\nPython was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.", isError: true }, ts: ago(secondsIn - 4) },
     { kind: "assistant_text", data: { text: "`python` is not on PATH here. Installing the dependency into the bundled runtime instead." }, ts: ago(secondsIn - 5) },
-    { kind: "tool_call", data: { toolCallId: "tr-long-out", name: "exec_command", input: { cmd: "& 'C:\\Users\\ADMIN\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\python.exe' -m pip install openai" } }, ts: ago(secondsIn - 6) },
+    { kind: "tool_call", data: { toolCallId: "tr-long-out", name: "exec_command", input: { cmd: "& 'C:\\Users\\you\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\python.exe' -m pip install openai" } }, ts: ago(secondsIn - 6) },
     { kind: "tool_result", data: { toolCallId: "tr-long-out", output: `Chunk ID: 4f2a\nWall time: 12.4000 seconds\nProcess exited with code 0\nOriginal token count: 812\nOutput:\n${longOutput}\n` }, ts: ago(secondsIn - 18) },
     { kind: "assistant_text", data: { text: "Installed. Checking the key and the output folder before retrying." }, ts: ago(secondsIn - 19) },
     { kind: "tool_call", data: { toolCallId: "tr-g1", name: "Bash", input: { command: "echo $OPENAI_API_KEY | cut -c1-7" } }, ts: ago(secondsIn - 20) },
