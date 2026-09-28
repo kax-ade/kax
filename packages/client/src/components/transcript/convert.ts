@@ -1,6 +1,7 @@
 import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import type { MessageKey } from "../../i18n/index.js";
+import { isSubagentEvent } from "../../store/subagents.js";
 import {
   DEFAULT_LOG_LEVEL,
   levelOf,
@@ -1039,10 +1040,13 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
 type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
 
 export function eventsToMessages(
-  events: readonly SessionEventMsg[],
+  allEvents: readonly SessionEventMsg[],
   sessionId: string,
   minLevel: LogLevel = DEFAULT_LOG_LEVEL,
 ): ConverterMessage[] {
+  // A subagent's events are its own, not rows of this transcript (#1033). Dropped before every
+  // pass, so tool pairing and orphan detection see the same set the rows are built from.
+  const events = allEvents.filter((event) => !isSubagentEvent(event));
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();

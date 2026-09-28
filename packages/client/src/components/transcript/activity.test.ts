@@ -337,3 +337,11 @@ describe("sessionActivity - the current thought", () => {
     ).toEqual({ kind: "idle" });
   });
 });
+
+describe("sessionActivity and a subagent's events (#1033)", () => {
+  it("does not report what a subagent is running as this session's activity", () => {
+    const own = [running(1), call(2, "t-1", "Bash", { command: "pnpm test" })];
+    const child = evt(3, "tool_call", { toolCallId: "c-t", name: "Bash", input: { command: "rm -rf build" }, subagentId: "c-1" });
+    expect(sessionActivity([...own, child])).toEqual(sessionActivity(own));
+  });
+});

@@ -39,6 +39,11 @@ describe("petMood", () => {
     expect(petMood({ session: alive, online: true, events: answered }).mood).toBe("idle");
   });
 
+  it("is not upset by a subagent's error (#1033)", () => {
+    const events = [event("state_update", { state: "idle" }), event("error", { message: "x", subagentId: "c-1" })];
+    expect(petMood({ session: alive, online: true, events }).mood).toBe("idle");
+  });
+
   it("is upset by an errored session or an error as the newest event", () => {
     expect(petMood({ session: { status: "error", state: "alive" }, online: true, events: [] }).mood).toBe("error");
     expect(petMood({ session: alive, online: true, events: [event("state_update", { state: "idle" }), event("error", { message: "x" })] }).mood).toBe("error");

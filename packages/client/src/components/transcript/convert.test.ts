@@ -2124,3 +2124,20 @@ describe("eventsToMessages - the round span on a prompt", () => {
     });
   });
 });
+
+describe("a subagent's events (#1033)", () => {
+  it("are not rows of the parent's transcript", () => {
+    const own = [
+      evt(1, "user_message", { text: "count the files" }),
+      evt(2, "tool_call", { toolCallId: "call-1", name: "spawn_agent", input: { prompt: "count" } }),
+      evt(5, "tool_result", { toolCallId: "call-1", output: { agentId: "c-1" } }),
+      evt(6, "assistant_text", { text: "there are seven" }),
+    ];
+    const child = [
+      evt(3, "tool_call", { toolCallId: "cmd-1", name: "commandExecution", input: { command: "ls" }, subagentId: "c-1" }),
+      evt(4, "assistant_text", { text: "seven files", subagentId: "c-1" }),
+    ];
+    const mixed = [...own, ...child].sort((a, b) => a.seq - b.seq);
+    expect(eventsToMessages(mixed, SESSION)).toEqual(eventsToMessages(own, SESSION));
+  });
+});

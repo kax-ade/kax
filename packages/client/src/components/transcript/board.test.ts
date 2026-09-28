@@ -352,3 +352,17 @@ describe("the join between rows and child sessions", () => {
     expect(kept.filter((row) => row.sessionId !== undefined && strip.includes(row.sessionId))).toEqual([]);
   });
 });
+
+describe("agentBoard and a subagent's events (#1033)", () => {
+  it("opens no row and no shell for a call a subagent made", () => {
+    const tagged = (e: SessionEventMsg): SessionEventMsg => ({
+      ...e,
+      event: { ...e.event, data: { ...(e.event.data as object), subagentId: "c-1" } },
+    });
+    const board = agentBoard([
+      tagged(task(1, "t-1", "nested explorer")),
+      tagged(evt(2, "tool_call", { toolCallId: "b-1", name: "Bash", input: { command: "sleep 9", run_in_background: true } })),
+    ]);
+    expect(board).toEqual({ subagents: [], shells: [] });
+  });
+});

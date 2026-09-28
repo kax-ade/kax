@@ -36,6 +36,7 @@
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
+import { isSubagentEvent } from "../../store/subagents.js";
 
 /** One task in the agent's plan, coerced. Mirrors `convert.ts`'s `CadrePlanEntry` for its reasons. */
 export type BoardPlanEntry = { content: string; status: string; priority: string };
@@ -240,6 +241,8 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
   const bashCalls = new Map<string, { command: string; label: string; ts: string }>();
 
   for (const event of events) {
+    // A subagent's own calls are not this session's board (#1033): its shells are not ours.
+    if (isSubagentEvent(event)) continue;
     const kind = event.event.kind;
 
     if (kind === "user_message") {
