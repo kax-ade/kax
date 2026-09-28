@@ -1252,6 +1252,12 @@
           "$ref": "#/$defs/SessionInterrupt"
         },
         {
+          "$ref": "#/$defs/SessionSubagentStop"
+        },
+        {
+          "$ref": "#/$defs/SessionSubagentBackground"
+        },
+        {
           "$ref": "#/$defs/SessionMcpRefresh"
         },
         {
@@ -2421,7 +2427,8 @@
         "state_update",
         "goal",
         "loop",
-        "mcp_status"
+        "mcp_status",
+        "subagent"
       ]
     },
     "FileEntryStatus": {
@@ -10237,6 +10244,58 @@
         "error"
       ]
     },
+    "SessionSubagentBackground": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.subagent.background"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "toolCallId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "toolCallId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionSubagentStop": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.subagent.stop"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "subagentId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "subagentId"
+      ],
+      "additionalProperties": false
+    },
     "SessionSummary": {
       "type": "object",
       "properties": {
@@ -11251,6 +11310,90 @@
         "_exited",
         "_stopped",
         "_rebound"
+      ]
+    },
+    "SubagentData": {
+      "type": "object",
+      "properties": {
+        "subagentId": {
+          "type": "string"
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "parentSubagentId": {
+          "type": "string"
+        },
+        "agentType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "promptTruncated": {
+          "type": "boolean"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "depth": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/SubagentStatus"
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolUses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastToolName": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "ambient": {
+          "type": "boolean"
+        },
+        "canStop": {
+          "type": "boolean"
+        },
+        "canBackground": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subagentId",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "SubagentStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "running",
+        "completed",
+        "failed",
+        "cancelled"
       ]
     },
     "TerminalId": {

@@ -825,10 +825,21 @@ impl Session {
 /// A missing field is left missing rather than defaulted: the protocol schema is what says a
 /// withdrawal needs all three, and quietly inventing a `cause` would be this function committing the
 /// sin it exists to prevent.
+///
+/// **Plus `subagentId`, and only because it is not a decision.** It names *who asked* — a subagent
+/// whose question went away because the subagent stopped (#1034) — and the lifecycle reads it to
+/// retire that question without settling the session's own turn. Dropping it here turned a stopped
+/// subagent's withdrawal into a `cancelled` that ended the parent's turn and cleared every other
+/// open question with it.
 fn withdrawal_only(data: &Value) -> Value {
     let mut out = Map::new();
     if let Some(object) = data.as_object() {
-        for key in ["requestId", "cause", "reason"] {
+        for key in [
+            "requestId",
+            "cause",
+            "reason",
+            cadre_protocol::lifecycle::SUBAGENT_ID_KEY,
+        ] {
             if let Some(value) = object.get(key) {
                 out.insert(key.to_string(), value.clone());
             }

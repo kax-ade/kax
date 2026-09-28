@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod ambient_mcp;
 pub mod executable;
 pub mod normalize;
+pub mod subagents;
 
 pub use adapter::{claude_availability, ClaudeAdapter};
 pub use ambient_mcp::{ambient_mcp_servers, AmbientMcp, ClaudeHome};

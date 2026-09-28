@@ -280,6 +280,13 @@ pub fn domain(kind: EventKind) -> Domain {
                   fact about *who drives the session* rather than a payload needing a variant. \
                   Not projected for that reason, and not projectable by adding `_meta` either.",
         },
+        EventKind::Subagent => Domain::Excluded {
+            reason: ExclusionReason::NoV1Equivalent,
+            why: "One subagent's lifecycle and progress. ACP v1 is one agent per session and has \
+                  no notion of an agent spawning another, so there is no `SessionUpdate` for a \
+                  child's status, tokens or activity. The spawning tool call itself is still \
+                  projected, as the `tool_call` it is.",
+        },
         EventKind::McpStatus => Domain::Excluded {
             reason: ExclusionReason::ElsewhereInAcp,
             why: "The session's MCP roster and where each server stands. In ACP, MCP servers \
@@ -645,6 +652,7 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         | EventKind::Goal
         | EventKind::Loop
         | EventKind::McpStatus
+        | EventKind::Subagent
         | EventKind::BindingChanged => None,
     }
 }
@@ -727,10 +735,11 @@ mod tests {
             .expect("EventKind is a string enum in the artifact");
         // 20 since `agent_question` and `question_answered`, both classified `Excluded` above: a
         // question is a *request*, so the argument that keeps `permission_request` out of a
-        // notification-shaped projection keeps this out too.
+        // notification-shaped projection keeps this out too. 21 with `subagent` (#1034), excluded:
+        // ACP v1 has one agent per session and no update for a child's status.
         assert_eq!(
             members.len(),
-            20,
+            21,
             "the vocabulary changed; classify the new kinds"
         );
 
@@ -793,6 +802,7 @@ mod tests {
                 "goal",
                 "loop",
                 "mcp_status",
+                "subagent",
             ]
         );
     }

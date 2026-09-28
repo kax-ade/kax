@@ -732,6 +732,38 @@ async fn a_subagent_stop_could_not_reach_is_reported_and_the_turn_still_stops() 
     h.manager.stop_all().await;
 }
 
+/// #1034: a subagent's question withdrawn because the subagent stopped reaches the lifecycle with
+/// its tag, so it retires that question and leaves the session's own turn running. The daemon
+/// narrows every withdrawal on its way into the log; the tag must survive that.
+#[tokio::test]
+async fn a_withdrawn_subagent_question_leaves_the_sessions_turn_running() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionRequest,
+        json!({ "requestId": "r-c", "tool": "Bash", "input": {}, "subagentId": "c-1" }),
+    ));
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionWithdrawn,
+        json!({ "requestId": "r-c", "cause": "cancelled", "reason": "the subagent stopped",
+                "subagentId": "c-1" }),
+    ));
+    h.settle().await;
+    let seen = states(&h.out);
+    let last = seen.last().expect("state edges");
+    assert_eq!(last.1.as_str(), "running", "{seen:?}");
+    let logged = h.out.session_events(EventKind::PermissionWithdrawn);
+    assert_eq!(
+        logged[0].event.data.as_ref().unwrap()["subagentId"],
+        "c-1",
+        "the tag survives the narrowing"
+    );
+    h.manager.stop_all().await;
+}
+
 #[tokio::test]
 async fn issue_646_failed_interrupt_preserves_activity_and_pending_permissions() {
     let (h, queue) = live().await;

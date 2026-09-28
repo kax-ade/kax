@@ -569,10 +569,19 @@ async fn pump(
     pump_questions: Arc<Mutex<std::collections::HashMap<String, AskedQuestions>>>,
     session_mcp: Arc<BTreeSet<String>>,
 ) {
+    // The session's subagents, from the `task_*` frames. See `super::subagents`.
+    let mut subagents = super::subagents::SubagentTracker::default();
     while let Some(event) = sdk_events.next().await {
         match event {
             cadre_claude_sdk::Event::Message(msg) => {
-                for ev in normalize_sdk_message(&msg) {
+                let mut events = match &msg {
+                    cadre_claude_sdk::Message::System(system) => subagents
+                        .observe(system)
+                        .unwrap_or_else(|| normalize_sdk_message(&msg)),
+                    _ => normalize_sdk_message(&msg),
+                };
+                subagents.tag(&msg, &mut events);
+                for ev in events {
                     pump_sink.push(stamp_mcp_origin(ev, &session_mcp));
                 }
             }
@@ -594,7 +603,12 @@ async fn pump(
                 if ask.request.tool_name == ASK_USER_QUESTION {
                     match asked_questions(&ask.request.input) {
                         Ok(asked) => {
-                            let data = agent_question_data(&tool_use_id, &asked);
+                            let mut data = agent_question_data(&tool_use_id, &asked);
+                            if let Some(agent) =
+                                ask.request.agent_id.as_deref().filter(|a| !a.is_empty())
+                            {
+                                data[cadre_protocol::lifecycle::SUBAGENT_ID_KEY] = json!(agent);
+                            }
                             pump_questions.lock().await.insert(tool_use_id, asked);
                             pump_sink.emit(EventKind::AgentQuestion, data);
                         }
@@ -881,6 +895,14 @@ fn permission_request_data(ask: &cadre_claude_sdk::PermissionRequest) -> serde_j
     data.insert("input".into(), ask.request.input.clone());
     if let Some(required) = ask.request.requires_user_interaction {
         data.insert("requiresUserInteraction".into(), json!(required));
+    }
+    // A subagent asked. Still raised and answered here — the tag names the agent for the card and
+    // tells the lifecycle whose question it is; the client never hides an approval for it.
+    if let Some(agent) = ask.request.agent_id.as_deref().filter(|a| !a.is_empty()) {
+        data.insert(
+            cadre_protocol::lifecycle::SUBAGENT_ID_KEY.into(),
+            json!(agent),
+        );
     }
     serde_json::Value::Object(data)
 }

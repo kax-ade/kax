@@ -1752,6 +1752,14 @@ export function eventsToMessages(
         break;
       }
 
+      case "subagent": {
+        // **Not a row of this transcript.** A snapshot of one subagent, re-sent on every step it
+        // takes and tagged with its `subagentId`, so the filter at the top has already dropped it;
+        // named so the `never` fence below still covers every kind. Its surfaces are the
+        // subagent's own panel and the session's agent list, which fold it to the newest per id.
+        break;
+      }
+
       case "agent_question": {
         // **No row, on purpose.** The card above the composer is the live surface for as long as
         // the question is open, and `question_answered` leaves the record afterwards. A row here

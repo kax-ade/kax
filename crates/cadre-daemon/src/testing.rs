@@ -137,6 +137,10 @@ struct FakeState {
     stop_calls: Vec<&'static str>,
     /// When set, `stop_all_subagents` fails with this message.
     stop_subagents_error: Option<String>,
+    /// `stop:<agent id>` and `background:<tool call id>`, in order.
+    subagent_calls: Vec<String>,
+    /// When set, `stop_subagent` and `background_subagent` fail with this message.
+    subagent_error: Option<String>,
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
     interrupt_gate: Option<Arc<tokio::sync::Notify>>,
@@ -236,6 +240,17 @@ impl FakeSession {
 
     pub fn hold_interrupt(&self, gate: Arc<tokio::sync::Notify>) {
         self.state.lock().unwrap().interrupt_gate = Some(gate);
+    }
+
+    /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
+    #[must_use]
+    pub fn subagent_calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().subagent_calls.clone()
+    }
+
+    /// Make `stop_subagent` and `background_subagent` fail, as a vendor that refuses would.
+    pub fn fail_subagent_calls(&self, message: &str) {
+        self.state.lock().unwrap().subagent_error = Some(message.to_string());
     }
 
     /// Make `stop_all_subagents` fail, as a CLI that stopped answering would.
@@ -439,6 +454,26 @@ impl AgentSession for FakeSession {
             return Err(AgentError::new(message));
         }
         Ok(0)
+    }
+
+    async fn stop_subagent(&self, agent_id: &str) -> Result<(), AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state.subagent_calls.push(format!("stop:{agent_id}"));
+        match state.subagent_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
+    }
+
+    async fn background_subagent(&self, tool_call_id: &str) -> Result<(), AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .subagent_calls
+            .push(format!("background:{tool_call_id}"));
+        match state.subagent_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
     }
 
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {

@@ -25,6 +25,7 @@ pub mod contract;
 pub mod mcp;
 pub mod normalize;
 pub mod protocol;
+pub mod subagents;
 
 pub use adapter::CodexAppServerAdapter;
 pub use client::{JsonRpcClient, Transport};

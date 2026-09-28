@@ -1217,6 +1217,75 @@ export const McpStatusData = z.object({
 export type McpStatusData = z.infer<typeof McpStatusData>;
 
 /**
+ * Where a subagent stands. `cancelled` is a stop — somebody's, or the parent's own. Open, so a
+ * status a newer daemon learns degrades to a value a reader can still show rather than failing
+ * the event.
+ */
+export const SubagentStatus = openEnum(["running", "completed", "failed", "cancelled"]);
+export type SubagentStatus = z.infer<typeof SubagentStatus>;
+
+/** The most a `subagent` event carries of the brief it was given. See {@link SubagentData.prompt}. */
+export const SUBAGENT_PROMPT_LIMIT = 2000;
+
+/**
+ * The `data` of a `subagent` event — one subagent, as it is now.
+ *
+ * **A complete snapshot every time**, as {@link McpStatusData} is: a reader replaces what it held
+ * for `subagentId` and never merges. The key is the one every event a subagent produced carries
+ * (`subagentId`, see `SUBAGENT_ID_KEY` in `cadre_protocol::lifecycle`), which is what keeps this
+ * event out of the parent's transcript and out of its lifecycle: it is *about* the agent.
+ *
+ * The prompt is truncated to {@link SUBAGENT_PROMPT_LIMIT} characters; the full brief is the
+ * `input.prompt` of the `tool_call` named by `toolCallId`, which is already in the same log — so
+ * "the full text on request" is a lookup, not a second copy of it in every progress event.
+ */
+export const SubagentData = z.object({
+  /** The agent's own id: Claude's `agentId` (= `task_started.task_id`), a Codex child `threadId`. */
+  subagentId: z.string(),
+  /** The parent's tool call that spawned it (Claude's `Agent` tool use, Codex's `spawnAgent`). */
+  toolCallId: z.string().optional(),
+  /** The agent that spawned this one, when it is not the session itself (a nested subagent). */
+  parentSubagentId: z.string().optional(),
+  /** The vendor's agent type or role: Claude's `subagent_type`, Codex's `agentRole`. */
+  agentType: z.string().optional(),
+  /** A name the vendor gave it: Codex's `agentNickname`. */
+  name: z.string().optional(),
+  /** The one-line description of what it was asked to do. */
+  description: z.string().optional(),
+  /** The brief, at most {@link SUBAGENT_PROMPT_LIMIT} characters. */
+  prompt: z.string().optional(),
+  /** `true` when {@link SubagentData.prompt} was cut. */
+  promptTruncated: z.boolean().optional(),
+  /** Runs in the background: the spawning tool call returned without waiting for it. */
+  background: z.boolean().optional(),
+  /** Nesting depth: 1 for an agent the session spawned, N+1 for one a depth-N agent spawned. */
+  depth: z.number().int().positive().optional(),
+  status: SubagentStatus,
+  /** Tokens it has used so far. */
+  totalTokens: z.number().int().nonnegative().optional(),
+  /** Tool calls it has made so far. */
+  toolUses: z.number().int().nonnegative().optional(),
+  /** How long it has run, in milliseconds, as the vendor reports it. */
+  durationMs: z.number().int().nonnegative().optional(),
+  /** The tool it called most recently. */
+  lastToolName: z.string().optional(),
+  /**
+   * A present-tense line about what it is doing now. Claude sends it only when progress summaries
+   * are on (a per-machine setting, off by default), and as its final summary when it ends.
+   */
+  summary: z.string().optional(),
+  /** Why it failed, in the vendor's words. Render as text. */
+  error: z.string().optional(),
+  /** Housekeeping the vendor asks hosts to leave out of activity indicators. */
+  ambient: z.boolean().optional(),
+  /** Whether `session.subagent.stop` can stop it now. */
+  canStop: z.boolean().optional(),
+  /** Whether `session.subagent.background` can move it to the background now. */
+  canBackground: z.boolean().optional(),
+});
+export type SubagentData = z.infer<typeof SubagentData>;
+
+/**
  * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.
  *
  * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded

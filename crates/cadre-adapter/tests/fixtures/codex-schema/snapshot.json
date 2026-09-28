@@ -340,6 +340,16 @@
       "required": [
         "permissions"
       ]
+    },
+    "ServerNotification|thread/closed|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ServerNotification|thread/closed|result": {
+      "present": false
     }
   },
   "paths": {
@@ -1001,6 +1011,13 @@
         "session",
         "turn"
       ],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|thread/closed|params|threadId": {
+      "present": true,
+      "stringValues": [],
       "types": [
         "string"
       ]
