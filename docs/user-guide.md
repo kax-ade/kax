@@ -120,6 +120,31 @@ shared machine does not let you read that file, you see "No permission to read t
 place. An image hosted on a website is not fetched until you click to load it, so a web address in
 a chat never contacts that site on its own.
 
+### Branching a chat into a new one
+
+To try another direction without losing the one you are on, branch the chat. Under the agent's
+answer, press the **Branch in new chat** icon (next to **Copy**). To branch from the latest
+message, use **Branch from here** in the chat header's **⋯** menu. Under one of your own prompts,
+the same icon branches from just before that prompt and puts the prompt in the new chat's message
+box, so you can edit it and send it again. The chat you branched from is not changed.
+
+The dialog starts with the source chat's own machine, provider, model and folder, and you can
+change any of them. You can also type a follow-up for the new chat to start with. The line under
+the controls tells you what will happen:
+
+- **Same provider, same machine** (and, for Claude, the same folder): the conversation continues
+  natively. Claude Code resumes the conversation cut at that message, and Codex forks its thread
+  at that turn. The new chat has the history as its own.
+- **Another provider or another machine**: the conversation up to that message is carried as a
+  transcript in the new chat's first message. It includes what was said, plus a compact list of the
+  tool calls and their results with file paths kept. Very long conversations are shortened,
+  oldest turns first, and the new chat's header then shows a warning icon.
+
+The new chat's header says **Branched from** and names the chat it came from; click it to go back.
+Branching needs read access to the source chat and permission to start chats on the target
+machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
+you can start chats, but not onto that machine itself.
+
 ### Two kinds of session
 
 | | |

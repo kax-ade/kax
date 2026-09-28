@@ -534,6 +534,7 @@ export const session = {
     cardStartedFrom: "Started from: {{source}}",
     cardStartedInCadre: "Started in CADRE",
     cardStartedInCadreBy: "Started in CADRE by {{name}}",
+    cardBranchedInCadre: "Branched in CADRE from {{title}}",
     cardStarted: "Started {{relative}} · {{absolute}}",
     cardLastActive: "Last active {{relative}} · {{absolute}}",
     /** What started a session, by `SessionSummary.spawnSource`. */
@@ -1669,5 +1670,50 @@ export const session = {
     failed: "The enhancement failed: {{message}}",
     /** The request never reached the machine, or nothing answered. */
     unreachable: "The enhancement could not reach this machine: {{message}}",
+  },
+  /** "Branch in new chat" (#1027): the message action, the header menu, the dialog and provenance. */
+  branch: {
+    copy: "Copy",
+    copied: "Copied",
+    /** The icon under a message. */
+    messageAction: "Branch in new chat",
+    /** The same icon under one of your prompts: branching there means "edit and resend". */
+    messageActionUser: "Branch in new chat from before this message, with it ready to edit and resend",
+    headerMenuAria: "More actions",
+    headerFromHere: "Branch from here",
+    dialogTitle: "Branch in new chat",
+    dialogFromMessage: "The new chat starts with this conversation up to the message you chose. This chat is not changed.",
+    dialogFromLatest: "The new chat starts with this whole conversation. This chat is not changed.",
+    dialogFromPrompt: "The new chat starts with the conversation before this prompt, and the prompt ready to edit and send. This chat is not changed.",
+    machineLabel: "Machine",
+    machineAria: "Machine the new chat runs on",
+    folderAria: "Folder the new chat runs in",
+    folderSame: "Same folder",
+    folderPlaceholder: "Folder path on that machine",
+    followUpLabel: "Follow-up (optional)",
+    followUpPlaceholder: "What should the new chat do next?",
+    /** Which method the daemon will use, stated before the reader commits. */
+    methodFork: "Continues natively in {{vendor}} where it can, with this chat's history as the new chat's own. If it cannot (a turn still running, say), the conversation is carried as a transcript instead.",
+    methodSeeded: "Carried to {{vendor}} as a transcript in the new chat's first message. Long conversations are shortened, oldest turns first.",
+    methodSeededMachine: "Carried to the other machine as a transcript in the new chat's first message. Long conversations are shortened, oldest turns first.",
+    submit: "Branch",
+    submitting: "Branching…",
+    cancel: "Cancel",
+    failed: "Could not branch: {{reason}}",
+    /** In the new chat's header. */
+    branchedFrom: "Branched from {{title}}",
+    branchedFromWith: "Branched from {{title}} ({{from}} to {{to}})",
+    branchedFromAria: "Open {{title}}, the chat this one was branched from",
+    branchedFromUnknown: "another chat",
+    unresolvable: "That message cannot be branched from here. Scroll so it loads, or branch from a nearby message.",
+    errorNoReason: "the machine gave no reason",
+    errorUnknownSource: "that chat is not known here any more",
+    errorSourceSilent: "the machine this chat is on did not answer",
+    errorSourceOffline: "there is no connection to the machine this chat is on",
+    errorNeedsFolder: "choose a folder on the other machine",
+    errorTargetSilent: "the machine did not answer in time",
+    errorTargetOffline: "there is no connection to that machine",
+    pickTarget: "Choose a machine you can start chats on, and a provider it can run.",
+    truncated: "Older messages were shortened to fit this model's context.",
   },
 };

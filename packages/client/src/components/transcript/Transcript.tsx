@@ -54,6 +54,7 @@ import {
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
 import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
+import { MessageActions, messageText } from "./MessageActions.js";
 import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -615,9 +616,16 @@ function AssistantMessage() {
   */
   const closes = closingMessageId !== undefined && id === closingMessageId;
   const lastSlot = slots.length - 1;
+  /*
+    The action row (#1027) goes under the round's **answer** — the message that owns the tail, or the
+    closing one of a round that ended on work — which is where Codex draws it too. Under every
+    agent message it would repeat once per tool run, and under a folded one it would hang beneath
+    nothing. Branching from the answer keeps the whole round, which is the only cut the daemon makes.
+  */
+  const answers = (tailMessageId !== undefined && id === tailMessageId) || closes;
 
   return (
-    <MessagePrimitive.Root className="mt-2 flex w-full flex-col items-start gap-1.5">
+    <MessagePrimitive.Root className="group/message mt-2 flex w-full flex-col items-start gap-1.5">
       <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
       {slots.map((slot, position) => {
         const closing = closes && position === lastSlot;
@@ -649,6 +657,9 @@ function AssistantMessage() {
         if (slot.visibility === "intermediate" && !expanded && !closing) return null;
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
+      {answers ? (
+        <MessageActions messageId={id} side="assistant" text={messageText(content)} pinned />
+      ) : null}
     </MessagePrimitive.Root>
   );
 }
@@ -789,13 +800,16 @@ function SpeakerCard({ name, userId, children }: { name: string; userId: string;
  */
 function UserMessage() {
   const tr = useT();
+  const id = useAuiState(selectMessageId);
+  const content = useAuiState(selectMessageContent);
   const { name, userId, mine, grouped } = useUserTurn();
   return (
     <MessagePrimitive.Root
-      className={cn("flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
+      className={cn("group/message flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
     >
       <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
+      <MessageActions messageId={id} side="user" text={messageText(content)} align="end" />
     </MessagePrimitive.Root>
   );
 }

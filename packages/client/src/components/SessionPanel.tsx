@@ -41,6 +41,10 @@ import { AgentQuestionCard } from "./AgentQuestionCard.js";
 import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
+import { BranchContext, type BranchIntent } from "./branch/BranchContext.js";
+import { BranchDialog } from "./branch/BranchDialog.js";
+import { branchPointFor } from "./branch/branchPoint.js";
+import type { BranchPoint } from "@cadre/protocol";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
@@ -374,6 +378,26 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
+  /*
+    The branch point is resolved **when the button is pressed** and kept, never re-derived while the
+    dialog is open: a history page landing in between could otherwise move a `seq` from one space to
+    the other and send a point the reader did not choose. The arrays are read through a ref so the
+    callback stays stable for the transcript's memoized messages.
+  */
+  const eventsRef = useRef({ older, live });
+  eventsRef.current = { older, live };
+  const [branchIntent, setBranchIntent] = useState<
+    { intent: BranchIntent; point: BranchPoint | undefined; opening: number } | undefined
+  >(undefined);
+  const branchOpenings = useRef(0);
+  const openBranch = useCallback((intent: BranchIntent) => {
+    const { older: pages, live: ring } = eventsRef.current;
+    const point = intent.messageId === undefined
+      ? undefined
+      : branchPointFor(intent.messageId, pages, ring, intent.side ?? "assistant");
+    branchOpenings.current += 1;
+    setBranchIntent({ intent, point, opening: branchOpenings.current });
+  }, []);
   /**
    * This conversation has a transcript and none of it is here yet.
    *
@@ -1348,12 +1372,34 @@ export function SessionPanel({
    * `headerSlot` is only honoured while there is a header to place: a session that has not loaded
    * yet renders nothing in either position rather than an empty strip.
    */
-  const header = session ? (
-    <SessionHeader
-      session={session}
-      onClose={onClose}
-      summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} /> : undefined}
+  /*
+    "Branch in new chat" (#1027). The pane owns it because the pane holds both event arrays a message's
+    `seq` has to be resolved against (`branchPointFor`), and because the header's "Branch from here"
+    and every message's button have to open the same dialog.
+  */
+  const branchDialog = session && branchIntent ? (
+    <BranchDialog
+      key={branchIntent.opening}
+      source={session}
+      at={branchIntent.point}
+      unresolvable={branchIntent.intent.messageId !== undefined && branchIntent.point === undefined}
+      prefill={branchIntent.intent.prefill}
+      open
+      onOpenChange={(next) => {
+        if (!next) setBranchIntent(undefined);
+      }}
     />
+  ) : null;
+  const branchAction = session && session.vendor !== "gemini" ? openBranch : undefined;
+  const header = session ? (
+    <BranchContext.Provider value={branchAction}>
+      <SessionHeader
+        session={session}
+        onClose={onClose}
+        summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} /> : undefined}
+      />
+      {branchDialog}
+    </BranchContext.Provider>
   ) : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
@@ -1520,10 +1566,11 @@ export function SessionPanel({
   }
 
   return (
-    /*
+    <BranchContext.Provider value={branchAction}>
+    {/*
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
-    */
+    */}
     <SummaryPopoverRoot state={summary}>
     <div
       ref={setPanelElement}
@@ -2161,5 +2208,6 @@ export function SessionPanel({
       </TranscriptRuntimeProvider>
     </div>
     </SummaryPopoverRoot>
+    </BranchContext.Provider>
   );
 }

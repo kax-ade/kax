@@ -59,6 +59,12 @@ describe("spawnSourceLine (#977), one fixture per value", () => {
     expect(line({})).toBeUndefined();
   });
 
+  it("says a branch was branched, and from what (#1027)", () => {
+    const branchedFrom = { sessionId: "s-src", machineId: "m", vendor: "claude", method: "seeded", title: "Fix login" } as const;
+    expect(line({ spawnSource: "cadre", spawnSourceDetail: "Ann", branchedFrom })).toBe("Branched in CADRE from Fix login");
+    expect(line({ spawnSource: "cadre", branchedFrom: { ...branchedFrom, title: undefined } })).toBe("Branched in CADRE from another chat");
+  });
+
   it("is localised", async () => {
     await changeLocale("zh-CN");
     expect(line({ spawnSource: "codex-exec" })).toBe("启动方式：Codex 命令行（exec）");

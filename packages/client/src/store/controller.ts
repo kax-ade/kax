@@ -37,6 +37,8 @@ import type {
   DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
+  SessionBranchExportResultMsg,
+  BranchPoint,
   SessionSummary,
   SessionTaskOutputResultMsg,
   SlashCommand,
@@ -305,6 +307,21 @@ export type FirstIntent =
   | { kind: "loop"; prompt: string; schedule: LoopSchedule }
   | { kind: "loopStatus"; status: "active" | "paused" | "cleared" };
 
+/** What {@link Controller.branchSession} is asked for. */
+export interface BranchRequest {
+  sourceSessionId: string;
+  /** The message branched from. Absent means the latest: the whole conversation. */
+  at?: BranchPoint;
+  vendor: Vendor;
+  model?: string;
+  /** The machine the new session runs on. */
+  machineId: string;
+  /** The folder it runs in. Absent means the source's own (same machine only). */
+  cwd?: string;
+  /** Sent as its first message. */
+  followUp?: string;
+}
+
 export interface Controller {
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
@@ -384,6 +401,17 @@ export interface Controller {
     firstIntent?: FirstIntent,
   ): void;
   openSession(sessionId: string): void;
+  /**
+   * "Branch in new chat" (#1027): start a new session carrying `sourceSessionId`'s conversation up
+   * to `at` (absent: all of it), on the named vendor, model, machine and folder.
+   *
+   * Resolves with the new session's id once the daemon has created it — and the new chat is opened,
+   * exactly as a spawn's is — or rejects with the daemon's reason. A branch to **another machine**
+   * is two round trips: the source machine renders the conversation (`session.branchExport`, under
+   * the caller's read right there), and the target starts it (`session.branch` with that seed, under
+   * the caller's spawn right there). Nothing is granted that either machine would not grant alone.
+   */
+  branchSession(request: BranchRequest): Promise<string>;
   renameSession(sessionId: string, name: string): void;
   /**
    * Declare a conversation finished, or take that back.
@@ -1090,6 +1118,11 @@ export interface Controller {
 export interface ControllerOptions {
   fsTimeoutMs?: number;
   /**
+   * How long a branch (#1027) may take to be created: a transcript read, and a vendor process
+   * started — which for a native fork is the CLI resuming the source.
+   */
+  branchTimeoutMs?: number;
+  /**
    * Where the local daemon's loopback capability token comes from (#746) - the desktop host, which
    * reads it from `daemon.lock`. The daemon requires it by default, so a controller with no source
    * dials without one and is refused by any daemon that was not started with
@@ -1377,6 +1410,7 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const branchTimeoutMs = options.branchTimeoutMs ?? 60_000;
   // Two minutes: the daemon's own worst case is three 30s vendor turns in sequence plus their cold
   // starts, and a client that gave up first would report a timeout for verdicts it was about to be
   // handed. See {@link ControllerOptions.providerProbeTimeoutMs}.
@@ -2840,6 +2874,38 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const pendingHistory = new Map<string, Pending<SessionHistoryResultMsg>>();
 
+  /** `session.branchExport` replies in flight (#1027), correlated strictly like history pages. */
+  const pendingBranchExport = new Map<string, Pending<SessionBranchExportResultMsg>>();
+  /**
+   * `session.branch` requests in flight, by the `requestId` their `created` (or refusal) will carry.
+   * Resolved with the new session's id. The spawn bookkeeping runs beside it — the same request id
+   * is in `pendingSpawnRequests` — so focus and the refusal gate behave exactly as for a spawn.
+   */
+  const pendingBranches = new Map<string, Pending<string>>();
+
+  /**
+   * Forget a branch request everywhere it was recorded: its pending entry, its timer, and its id in
+   * `pendingSpawnRequests` (which is only there so a refusal is correlated as ours). The one exit
+   * for every way a branch ends, so a timeout or a departed machine cannot leave a late answer to
+   * be read as a spawn's.
+   */
+  function retireBranch(requestId: string): void {
+    const entry = pendingBranches.get(requestId);
+    if (entry !== undefined) clearTimeout(entry.timer);
+    pendingBranches.delete(requestId);
+    pendingSpawnRequests.delete(requestId);
+  }
+
+  function settleBranchExport(result: SessionBranchExportResultMsg): void {
+    const entry = pendingBranchExport.get(result.requestId);
+    if (!entry) return;
+    pendingBranchExport.delete(result.requestId);
+    clearTimeout(entry.timer);
+    if (result.error !== undefined || result.seed === undefined) {
+      entry.reject(new Error(result.error ?? translate("session.branch.errorNoReason")));
+    } else entry.resolve(result);
+  }
+
   /** Correlated strictly, with no positional fallback -- see {@link settleModels}. */
   function settleHistory(result: SessionHistoryResultMsg): void {
     const entry = pendingHistory.get(result.requestId);
@@ -3718,7 +3784,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingDiscovery,
         pendingHistory,
         pendingTaskOutput,
+        pendingBranchExport,
       ];
+    for (const [requestId, entry] of [...pendingBranches]) {
+      if (entry.machineId !== machineId) continue;
+      retireBranch(requestId);
+      entry.reject(new Error(reason));
+    }
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
       // defined behaviour for a `Map`, so this is not fixing a bug - it removes the need for the
@@ -3889,6 +3961,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.history.result") {
       settleHistory(event);
+    }
+    if (event.type === "session.branchExport.result") {
+      settleBranchExport(event);
     }
     if (event.type === "session.taskOutput.result") {
       settleTaskOutput(event);
@@ -4132,7 +4207,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       ? correlation
       : undefined;
     const notOurs = correlation !== undefined && answeredRequest === undefined;
+    /*
+      A refused **branch** (#1027) is answered in the dialog that asked, and owns none of the spawn
+      wait below: it never armed the fallback count or the focus flag, so it must not spend a
+      concurrent spawn's, nor raise the spawn banner.
+    */
+    const refusedBranch =
+      event.type === "session.event" && event.event.kind === "error" && answeredRequest !== undefined
+        ? pendingBranches.get(answeredRequest)
+        : undefined;
+    if (refusedBranch !== undefined && answeredRequest !== undefined && event.type === "session.event") {
+      const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
+      retireBranch(answeredRequest);
+      refusedBranch.reject(new Error(message === "" ? translate("session.branch.errorNoReason") : message));
+    }
     if (
+      refusedBranch === undefined &&
       event.type === "session.event" &&
       event.event.kind === "error" &&
       !notOurs &&
@@ -4298,8 +4388,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * too and would disqualify every spawn there is.
        */
       const alreadyKnown = createdSessionIds.has(event.sessionId);
+      // A branch's `created` (#1027) answers the branch alone: it spends none of the spawn wait.
+      const createdBranch = event.requestId === undefined ? undefined : pendingBranches.get(event.requestId);
       createdSessionIds.add(event.sessionId);
-      if (event.summary.state === "alive" && !foreignCreated && !alreadyKnown && spawnsAwaitingAnswer > 0) {
+      if (
+        createdBranch === undefined
+        && event.summary.state === "alive"
+        && !foreignCreated
+        && !alreadyKnown
+        && spawnsAwaitingAnswer > 0
+      ) {
         spawnsAwaitingAnswer -= 1;
       }
       // The success half of the same correlation: the daemon echoes the `requestId` on the `created`
@@ -4310,15 +4408,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // successful spawn in the set for the life of the connection. A `Set` iterates in insertion
       // order, so the oldest outstanding request is the one this answer belongs to as far as
       // anything here can tell — which is exactly the accuracy the fallback path has.
-      if (event.requestId !== undefined) pendingSpawnRequests.delete(event.requestId);
-      else if (event.summary.state === "alive" && !alreadyKnown) {
+      if (event.requestId !== undefined) {
+        pendingSpawnRequests.delete(event.requestId);
+        if (createdBranch !== undefined) {
+          retireBranch(event.requestId);
+          // Opened here, for this request, rather than through the shared focus flag a concurrent
+          // spawn may be holding or may already have spent.
+          if (!alreadyKnown) openSession(event.sessionId);
+          createdBranch.resolve(event.sessionId);
+        }
+      } else if (event.summary.state === "alive" && !alreadyKnown) {
         const oldest = pendingSpawnRequests.values().next();
         if (oldest.done !== true) pendingSpawnRequests.delete(oldest.value);
       }
       // Focus follows the same rule as the wait. Left unconditional, a `created` that *names another
       // client's request* — one we have just established is not ours — opened their session in our
       // editor and disarmed the flag, so our own session arrived a moment later unfocused.
-      if (selectOnNextCreate && !foreignCreated && !alreadyKnown) {
+      if (selectOnNextCreate && createdBranch === undefined && !foreignCreated && !alreadyKnown) {
         selectOnNextCreate = false;
         openSession(event.sessionId);
       }
@@ -5025,6 +5131,71 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     },
     openSession,
+    async branchSession(request) {
+      const source = store.getState().sessions.get(request.sourceSessionId);
+      if (source === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
+      const sourceMachine = source.machineId;
+      const crossMachine = request.machineId !== sourceMachine;
+      // Another machine cannot read the source, so it is handed the conversation, rendered on the
+      // machine that holds it for the target it is going to.
+      let seed: SessionBranchExportResultMsg["seed"];
+      if (crossMachine) {
+        const exported = await new Promise<SessionBranchExportResultMsg>((resolve, reject) => {
+          const requestId = nextRequestId();
+          const timer = setTimeout(() => {
+            pendingBranchExport.delete(requestId);
+            reject(new Error(translate("session.branch.errorSourceSilent")));
+          }, fsTimeoutMs);
+          pendingBranchExport.set(requestId, { resolve, reject, timer, machineId: sourceMachine });
+          const sent = engine.send({
+            type: "session.branchExport",
+            machineId: sourceMachine,
+            requestId,
+            sessionId: request.sourceSessionId,
+            vendor: request.vendor,
+            ...(request.at === undefined ? {} : { at: request.at }),
+            ...(request.model === undefined ? {} : { model: request.model }),
+          });
+          if (!sent) {
+            pendingBranchExport.delete(requestId);
+            clearTimeout(timer);
+            reject(new Error(translate("session.branch.errorSourceOffline")));
+          }
+        });
+        seed = exported.seed;
+      }
+      // The daemon defaults a same-machine branch to the source's folder, so only a choice travels.
+      const cwd = request.cwd;
+      if (crossMachine && cwd === undefined) throw new Error(translate("session.branch.errorNeedsFolder"));
+      return new Promise<string>((resolve, reject) => {
+        // Minted into `pendingSpawnRequests` so the refusal path correlates it as ours; the focus flag
+        // and the fallback count are a spawn's and are left alone (see `retireBranch`).
+        const requestId = nextSpawnRequestId();
+        const timer = setTimeout(() => {
+          retireBranch(requestId);
+          reject(new Error(translate("session.branch.errorTargetSilent")));
+        }, branchTimeoutMs);
+        pendingBranches.set(requestId, { resolve, reject, timer, machineId: request.machineId });
+        const followUp = request.followUp?.trim() === "" ? undefined : request.followUp;
+        const sent = engine.send({
+          type: "session.branch",
+          machineId: request.machineId,
+          requestId,
+          sourceSessionId: request.sourceSessionId,
+          vendor: request.vendor,
+          ...(crossMachine ? { sourceMachineId: sourceMachine } : {}),
+          ...(request.at === undefined ? {} : { at: request.at }),
+          ...(request.model === undefined ? {} : { model: request.model }),
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(followUp === undefined ? {} : { followUp }),
+          ...(seed === undefined ? {} : { seed }),
+        });
+        if (!sent) {
+          retireBranch(requestId);
+          reject(new Error(translate("session.branch.errorTargetOffline")));
+        }
+      });
+    },
     renameSession(sessionId, name) {
       send(
         // Minted the same way every other correlated command's is (`nextRequestId`), and sent even

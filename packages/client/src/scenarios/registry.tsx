@@ -83,6 +83,7 @@ import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js"
 import { McpPanel } from "../components/McpPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
+import { BranchDialog } from "../components/branch/BranchDialog.js";
 import { PresenceAvatars } from "../components/PresenceAvatars.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
 import type { DraftChat } from "../store/drafts.js";
@@ -1189,6 +1190,46 @@ function ScenarioTypeaheadMenu({
     <>
       {typed ? null : <span data-scenario-loading hidden />}
       {children ?? (sessionId === undefined ? null : <SessionPanel sessionId={sessionId} />)}
+    </>
+  );
+}
+
+/**
+ * A transcript with the answer's **Branch in new chat** pressed, so the dialog it opens is the shot
+ * (#1027). Pressed through the real button, like `ScenarioOpenUserCard`, so the wiring from a message
+ * to the pane's dialog is what is photographed rather than a dialog rendered on its own.
+ */
+function ScenarioOpenBranch({ sessionId }: { sessionId: string }) {
+  const [opened, setOpened] = useState(false);
+  const clicked = useRef(false);
+
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (!clicked.current) {
+        const buttons = document.querySelectorAll<HTMLButtonElement>("[data-message-actions='assistant'] [data-testid='message-branch']");
+        const last = buttons[buttons.length - 1];
+        if (last) {
+          clicked.current = true;
+          last.click();
+        }
+      }
+      if (document.querySelector("[data-testid='branch-dialog']")) {
+        setOpened(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} />
     </>
   );
 }
@@ -14198,6 +14239,109 @@ export const SCENARIOS: Scenario[] = [
         if (summary !== undefined) seedSession(store, { ...summary, status, done: true });
       }
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "branch-message-actions",
+    title: "Branch in new chat - the message action row",
+    description:
+      "A conversation with the icon row under the agent's answer (#1027): Copy, and Branch in new "
+      + "chat. The row rests under the answer; under a prompt it comes up on hover.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "branch-dialog",
+    title: "Branch in new chat - the dialog, same provider",
+    description:
+      "The dialog the answer's Branch button opens (#1027): machine, provider, model and folder "
+      + "default to the source's own, the line under them says the conversation will continue "
+      + "natively, and there is room for a follow-up.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <ScenarioOpenBranch sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "branch-dialog-cross-provider",
+    title: "Branch in new chat - carried to another provider",
+    description:
+      "The same dialog with Codex chosen for a Claude conversation (#1027): the line under the "
+      + "controls now says the conversation is carried as a transcript and that long ones are "
+      + "shortened, before anything is sent.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      const source = claudeSession("branch-source", "C:/work/cadre", {
+        machineId: "machine-studio",
+        name: "Trim the archive manifest",
+      });
+      seedSession(store, source, { active: true });
+      return renderComponent(
+        store,
+        controller,
+        <BranchDialog
+          source={source}
+          at={{ space: "live", seq: 12, side: "assistant" }}
+          initialVendor="codex"
+          prefill="Now port the same change to the Go relay."
+          open
+          onOpenChange={() => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "session-header-branched",
+    title: "Session header - a branched chat",
+    description:
+      "Headers of chats that were branched (#1027): \"Branched from <title>\" links back to the "
+      + "source, the provider change rides along when there is one, and a branch whose carried "
+      + "conversation had to be shortened says so.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachines(store, [MACHINES[0]]);
+      const source = claudeSession("branch-source", "C:/work/cadre", {
+        machineId: "machine-studio",
+        name: "Trim the archive manifest",
+      });
+      seedSession(store, source);
+      const branched = claudeSession("branch-native", "C:/work/cadre", {
+        machineId: "machine-studio",
+        name: "Trim the archive manifest (branch)",
+        branchedFrom: {
+          sessionId: "branch-source",
+          machineId: "machine-studio",
+          title: "Trim the archive manifest",
+          vendor: "claude",
+          method: "fork",
+          turns: 4,
+        },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex flex-col gap-3 p-4">
+          <div className="rounded border border-border bg-card">
+            <SessionHeader session={branched} />
+          </div>
+          <div className="rounded border border-border bg-card">
+            <SessionHeader
+              session={{
+                ...branched,
+                sessionId: "branch-seeded",
+                vendor: "codex",
+                name: "Port the manifest trim to Codex",
+                branchedFrom: { ...branched.branchedFrom!, method: "seeded", truncated: true },
+              }}
+            />
+          </div>
+        </div>,
+      );
     },
   },
   {
