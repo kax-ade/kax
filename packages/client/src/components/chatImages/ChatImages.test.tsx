@@ -259,6 +259,7 @@ function roundWith(images: Round["images"]): Round {
     key: "r1",
     promptId: "u1",
     prompt: "draw it",
+    subagentCallIds: [],
     messageIds: ["u1", "a1"],
     agentMessageIds: ["a1"],
     tailMessageId: "a1",
