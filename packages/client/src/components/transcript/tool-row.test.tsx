@@ -111,6 +111,29 @@ describe("a tool row", () => {
   });
 });
 
+describe("a shell card's parameters", () => {
+  it("keeps the call's other parameters beside `$ command`", () => {
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "c1", name: "shell_command", input: { command: "ls", workdir: "/srv/app" } }),
+      result(1, "c1", "Exit code: 0\nWall time: 0.2 seconds\nOutput:\nok"),
+    ]);
+    fireEvent.click(header(container, "shell_command"));
+    const card = container.querySelector("[data-tool-card]")!;
+    expect(card.textContent).toContain("$ ls");
+    expect(card.querySelector('[aria-label="Input"]')?.textContent).toContain('"workdir": "/srv/app"');
+    expect(card.querySelector('[aria-label="Input"]')?.textContent).not.toContain('"command"');
+    expect(card.querySelector("[data-tool-exit]")?.textContent).toBe("Exit code 0");
+  });
+
+  it("keeps a result's exit code when it arrived before its call", () => {
+    const { container } = mount([
+      result(0, "c1", "", { exitCode: 3 }),
+      evt(1, "tool_call", { toolCallId: "c1", name: "commandExecution", input: { command: "make" } }),
+    ]);
+    expect(container.querySelector('[data-tool-call="commandExecution"] [data-tool-failed]')?.textContent).toBe("Exit code 3");
+  });
+});
+
 describe("a run of tool calls", () => {
   it("draws no group header for a lone call", () => {
     const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "a")]);

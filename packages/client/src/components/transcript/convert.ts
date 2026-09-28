@@ -452,7 +452,7 @@ type CallRecord = {
   /** A result already paired with this call. */
   consumed: boolean;
   /** A result that arrived *before* its call, applied when the call is emitted. */
-  pendingResult?: { result: unknown; isError: boolean };
+  pendingResult?: { result: unknown; isError: boolean; data: Record<string, unknown>; ts: string };
   /** The `tool_call` event's stamp, for the duration `stampOutcome` works out. */
   callTs?: string;
   /** Paired and correlated as usual, but never rendered. See {@link HIDDEN_TOOLS}. */
@@ -1272,6 +1272,9 @@ export function eventsToMessages(
         if (record.pendingResult) {
           part.result = record.pendingResult.result;
           part.isError = record.pendingResult.isError;
+          // The result came first, so its stamp is earlier than this one and no gap is worked out;
+          // the wire's own exit code and duration still apply.
+          stampOutcome(part, record.pendingResult.data, undefined, record.pendingResult.ts);
         }
         record.part = part;
         record.runId = runId;
@@ -1305,6 +1308,7 @@ export function eventsToMessages(
             isError,
             providerMetadata: ORPHAN_METADATA,
           };
+          stampOutcome(part, d, undefined, event.ts);
           out.push(assistantMessage(id(), [part]));
           break;
         }
@@ -1315,7 +1319,7 @@ export function eventsToMessages(
 
         if (!record.part) {
           // The call is later in the array; attach the result when it is emitted.
-          record.pendingResult = { result, isError };
+          record.pendingResult = { result, isError, data: d, ts: event.ts };
           break;
         }
 

@@ -56,7 +56,16 @@ export interface ToolDescription {
 }
 
 /** Tools that run a command. Claude, the Codex rollout, and the Codex app-server, in that order. */
-const SHELL = new Set(["Bash", "PowerShell", "BashOutput", "exec_command", "shell", "local_shell", "commandExecution"]);
+const SHELL = new Set([
+  "Bash",
+  "PowerShell",
+  "BashOutput",
+  "exec_command",
+  "shell",
+  "shell_command",
+  "local_shell",
+  "commandExecution",
+]);
 const READ = new Set(["Read", "NotebookRead", "LS"]);
 const EDIT = new Set(["Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange"]);
 const WRITE = new Set(["Write"]);
@@ -99,9 +108,33 @@ function commandOf(input: unknown): string | undefined {
     if (argv.length === 3 && (shell === "bash" || shell === "sh" || shell === "zsh") && /^-l?c$/u.test(argv[1] ?? "")) {
       return text(argv[2]);
     }
-    return text(argv.join(" "));
+    return text(argv.map(quoteArg).join(" "));
   }
   return text(value);
+}
+
+/**
+ * One argv element as a POSIX shell would need it written, so the `$ command` line is the invocation
+ * that ran and not a different one: `["printf", "%s", "a b"]` is `printf %s 'a b'`, not three words.
+ */
+function quoteArg(arg: string): string {
+  if (arg.length > 0 && /^[\w@%+=:,./-]+$/u.test(arg)) return arg;
+  return `'${arg.replace(/'/gu, `'\\''`)}'`;
+}
+
+/** The input keys that *are* the command, left out of the card's parameters block. */
+const COMMAND_KEYS = new Set(["command", "cmd"]);
+
+/**
+ * A shell call's other parameters — `workdir`, `timeout`, `env`, `description` — or `undefined`
+ * when the command is all there is. The card draws `$ command` and then these, so nothing the old
+ * JSON block showed is lost.
+ */
+export function shellParameters(input: unknown): Record<string, unknown> | undefined {
+  const fields = record(input);
+  if (!fields) return undefined;
+  const rest = Object.fromEntries(Object.entries(fields).filter(([key]) => !COMMAND_KEYS.has(key)));
+  return Object.keys(rest).length === 0 ? undefined : rest;
 }
 
 /** The first file an `apply_patch` body touches, plus how many more, e.g. `src/a.ts (+2)`. */
@@ -193,17 +226,18 @@ export function parseShellOutput(
   isError: boolean,
 ): { output: string; exitCode?: number; durationMs?: number } {
   // Only on a result the vendor marked as failed: a successful command may print these words itself.
-  const claude = isError ? /^Exit code (-?\d+)\r?\n?/u.exec(output) : null;
+  const claude = isError ? /^Exit code (-?\d+)(?:\r?\n|$)/u.exec(output) : null;
   if (claude) return { output: output.slice(claude[0].length), exitCode: Number(claude[1]) };
   const marker = /(^|\n)Output:\r?\n/u.exec(output);
   if (marker && marker.index < 400) {
     const head = output.slice(0, marker.index);
     const lines = head.split(/\r?\n/u).filter((line) => line.length > 0);
-    // Every line before `Output:` has to be bookkeeping, or this is somebody's real output that
-    // happens to contain the word.
-    if (lines.length > 0 && lines.every((line) => /^[A-Z][A-Za-z ]*(:| with code )/u.test(line))) {
-      const exit = /Process exited with code (-?\d+)/u.exec(head);
-      const wall = /Wall time: ([\d.]+) seconds/u.exec(head);
+    // Every line before `Output:` has to be one of the fields Codex writes, whole, or this is
+    // somebody's real output that happens to contain the word — `Error: failed\nOutput:\n…` from a
+    // build tool must survive intact.
+    if (lines.length > 0 && lines.every((line) => CODEX_HEADER.some((pattern) => pattern.test(line)))) {
+      const exit = /^(?:Process exited with code|Exit code:) (-?\d+)$/mu.exec(head);
+      const wall = /^Wall time:? ([\d.]+) seconds$/mu.exec(head);
       return {
         output: output.slice(marker.index + marker[0].length),
         ...(exit ? { exitCode: Number(exit[1]) } : {}),
@@ -213,6 +247,21 @@ export function parseShellOutput(
   }
   return { output };
 }
+
+/**
+ * The bookkeeping lines Codex writes above a result's `Output:`, each matched whole. Two generations
+ * of the format: `exec_command`'s (`Chunk ID`, `Process exited with code N`) and the older
+ * `shell`/`shell_command` one (`Exit code: N`), both read off real rollouts and the adapter's fixtures.
+ */
+const CODEX_HEADER: readonly RegExp[] = [
+  /^Chunk ID: \S+$/u,
+  /^Wall time:? [\d.]+ seconds$/u,
+  /^Process exited with code -?\d+$/u,
+  /^Process running with session ID \S+$/u,
+  /^Original token count: \d+$/u,
+  /^Total output lines: \d+$/u,
+  /^Exit code: -?\d+$/u,
+];
 
 /** The CADRE-owned metadata the converter hangs on a call part. See `convert.ts`. */
 export interface ToolCallMeta {
@@ -251,7 +300,9 @@ export function toolOutcome(
   const running = result === undefined;
   const raw = resultText(result);
   const meta = toolCallMeta(providerMetadata);
-  const parsed = kind === "shell" ? parseShellOutput(raw, isError === true) : { output: raw };
+  // Codex's header block is matched field by field, so it is safe to look for on any call — an
+  // `apply_patch` result carries one too. Claude's bare `Exit code N` line is only a shell's.
+  const parsed = parseShellOutput(raw, kind === "shell" && isError === true);
   const exitCode = meta.exitCode ?? parsed.exitCode;
   const durationMs = meta.durationMs ?? parsed.durationMs ?? meta.elapsedMs;
   return {

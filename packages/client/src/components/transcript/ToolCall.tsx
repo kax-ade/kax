@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bot,
   ChevronDown,
@@ -24,6 +24,7 @@ import {
   formatDuration,
   headerTarget,
   isLongOutput,
+  shellParameters,
   toolOutcome,
   type ToolKind,
 } from "./tool-kind.js";
@@ -114,8 +115,9 @@ export function TranscriptToolCall({
     [description.filePath],
   );
 
-  // The command *is* a shell call's input, drawn as `$ command`; the JSON beside it would repeat it.
-  const input = description.command !== undefined ? undefined : inputText(args);
+  // The command *is* a shell call's input, drawn as `$ command`; the JSON under it carries only the
+  // other parameters (`workdir`, `timeout`, …), so nothing the old block showed is lost.
+  const input = description.command !== undefined ? inputText(shellParameters(args)) : inputText(args);
   const hidesInput = extensions.some((extension) => extension.Body !== undefined && extension.replacesInput === true);
   const hasBody =
     description.command !== undefined ||
@@ -323,11 +325,29 @@ function CappedBlock({
 }) {
   const t = useT();
   const [full, setFull] = useState(false);
-  const long = isLongOutput(text);
+  const box = useRef<HTMLDivElement>(null);
+  /*
+    Whether the capped box really overflows, measured. The count below is what jsdom can see, but a
+    single 1,500-character line wraps past the cap in a narrow pane without being "long" by count, and
+    a capped box with no control to lift the cap would leave only the inner scroll.
+  */
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const node = box.current;
+    if (!node || full) return undefined;
+    const measure = (): void => setOverflows(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [full, text]);
+  const long = isLongOutput(text) || overflows;
   const lines = useMemo(() => outputLines(text), [text]);
   return (
     <div className="min-w-0">
       <div
+        ref={box}
         data-tool-output
         role="region"
         aria-label={label}

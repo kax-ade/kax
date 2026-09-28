@@ -17,6 +17,9 @@ describe("describeTool", () => {
     expect(describeTool("exec_command", { cmd: "pwd", max_output_tokens: 1000 })).toMatchObject({ kind: "shell", command: "pwd" });
     expect(describeTool("shell", { command: ["bash", "-lc", "ls -la"] })).toMatchObject({ kind: "shell", command: "ls -la" });
     expect(describeTool("shell", { command: ["git", "status"] })).toMatchObject({ command: "git status" });
+    // An argv element with a space is quoted, or the line would name a different invocation.
+    expect(describeTool("shell", { command: ["printf", "%s", "a b", "it's"] })).toMatchObject({ command: "printf %s 'a b' 'it'\\''s'" });
+    expect(describeTool("shell_command", { command: "ls", workdir: "/x" })).toMatchObject({ kind: "shell", command: "ls" });
     expect(describeTool("commandExecution", { command: "pnpm test" })).toMatchObject({ kind: "shell", command: "pnpm test" });
   });
 
@@ -70,6 +73,18 @@ describe("parseShellOutput", () => {
   it("leaves real output that merely contains the word alone", () => {
     const raw = "building the thing\nOutput:\nnot a header";
     expect(parseShellOutput(raw, false)).toEqual({ output: raw });
+    // Capitalised `Key: value` lines are not enough; only the fields Codex writes are bookkeeping.
+    const build = "Error: compilation failed\nOutput:\ndetails";
+    expect(parseShellOutput(build, false)).toEqual({ output: build });
+    expect(parseShellOutput("Exit code 123suffix\nx", true)).toEqual({ output: "Exit code 123suffix\nx" });
+  });
+
+  it("reads the older Codex shell header, `Exit code: N`, as well", () => {
+    expect(parseShellOutput("Exit code: 1\nWall time: 0.2 seconds\nOutput:\nboom", false)).toEqual({
+      output: "boom",
+      exitCode: 1,
+      durationMs: 200,
+    });
   });
 });
 
