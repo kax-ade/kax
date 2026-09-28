@@ -275,13 +275,18 @@ export function chatImagePath(src: string): string | undefined {
     }
     // `file:///C:/x.png` has the pathname `/C:/x.png`.
     if (/^\/[A-Za-z]:\//.test(value)) value = value.slice(1);
-  } else if (!/^[A-Za-z]:[\\/]/.test(value)) {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return undefined;
+  } else {
+    // react-markdown percent-encodes a destination before any component sees it — `C:\\x.png`
+    // arrives as `C:%5Cx.png`, `<my chart.png>` as `my%20chart.png` — so decode first and classify
+    // what the author wrote. `decodeURI` leaves reserved escapes (`%2F`, `%3A`) alone, so no
+    // separator or scheme can be smuggled in by encoding it.
     try {
       value = decodeURI(value);
     } catch {
       return undefined;
     }
+    if (value.startsWith("//") || value.startsWith("~")) return undefined;
+    if (!/^[A-Za-z]:[\\/]/.test(value) && /^[a-z][a-z0-9+.-]*:/i.test(value)) return undefined;
   }
   return imageMimeType(value) === undefined ? undefined : value;
 }

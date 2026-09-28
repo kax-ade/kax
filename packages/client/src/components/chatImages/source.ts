@@ -69,6 +69,12 @@ export class ImageLoadError extends Error {
 
 /** Reads a file's bytes from a machine. Injected so a jsdom test needs no workbench. */
 export interface ImageReader {
+  /**
+   * What version of the file is there now — mtime and size — refusing anything too big to draw.
+   * Optional so a test reader can omit it; without one every file is "the same version" for as
+   * long as something shows it.
+   */
+  version?(machineId: string, path: string): Promise<string>;
   read(machineId: string, path: string): Promise<Uint8Array>;
 }
 
@@ -78,19 +84,26 @@ export interface ImageReader {
  * Imported lazily for the reason `openFilePath.ts` gives: a transcript must not pull the editor
  * graph in behind the first image it draws.
  */
+async function machineFs(machineId: string) {
+  const { workbenchFileSystem } = await import("../../workbench/services.js");
+  const fs = workbenchFileSystem(machineId);
+  if (fs === undefined || fs.readFileBytes === undefined) {
+    throw new ImageLoadError("unavailable", `no filesystem for machine ${machineId}`);
+  }
+  return fs as typeof fs & { readFileBytes: NonNullable<typeof fs.readFileBytes> };
+}
+
 export const daemonImageReader: ImageReader = {
-  async read(machineId, path) {
-    const { workbenchFileSystem } = await import("../../workbench/services.js");
-    const fs = workbenchFileSystem(machineId);
-    if (fs === undefined || fs.readFileBytes === undefined) {
-      throw new ImageLoadError("unavailable", `no filesystem for machine ${machineId}`);
-    }
-    const stat = await fs.stat(path);
+  async version(machineId, path) {
+    const stat = await (await machineFs(machineId)).stat(path);
     if (stat.isDir) throw new ImageLoadError("failed", `${path} is a directory`);
     if (stat.size > MAX_IMAGE_BYTES) {
       throw new ImageLoadError("tooLarge", `${path} is ${stat.size} bytes, over ${MAX_IMAGE_BYTES}`);
     }
-    return fs.readFileBytes(path);
+    return `${stat.mtime ?? ""}:${stat.size}`;
+  },
+  async read(machineId, path) {
+    return (await machineFs(machineId)).readFileBytes(path);
   },
 };
 
@@ -192,11 +205,44 @@ function revoke(entry: Entry): void {
 /**
  * Hold an image for as long as a surface draws it. Every call must be matched by one `release`.
  *
+ * **Keyed on the file's version, not only its path.** A later turn that rewrites `chart.png` is a
+ * different picture, and a path-only key would hand it the earlier turn's blob for as long as
+ * anything still showed that one. So a file is stat'ed first (which the size ceiling needs anyway)
+ * and the cache entry is `(machine, path, mtime, size)`; the bytes are read only for a version
+ * nothing holds yet. An earlier tile keeps the version it drew, which is what it showed at the time.
+ *
  * A **failed** load is not cached: the reason may be transient (the machine was offline), and a
  * retry must actually retry.
  */
 export function acquireImage(source: ImageSource, reader: ImageReader): { promise: Promise<LoadedImage>; release(): void } {
-  const key = sourceKey(source);
+  let held: Entry | undefined;
+  let heldKey = "";
+  let released = false;
+  const versioned =
+    source.kind === "file" && reader.version !== undefined
+      ? reader.version(source.machineId, source.path).then((version) => `${sourceKey(source)}\u0000${version}`)
+      : Promise.resolve(sourceKey(source));
+  const promise = versioned.then((key) => {
+    const entry = hold(key, source, reader);
+    if (released) {
+      letGo(key, entry);
+    } else {
+      held = entry;
+      heldKey = key;
+    }
+    return entry.promise;
+  });
+  return {
+    promise,
+    release() {
+      if (released) return;
+      released = true;
+      if (held !== undefined) letGo(heldKey, held);
+    },
+  };
+}
+
+function hold(key: string, source: ImageSource, reader: ImageReader): Entry {
   let entry = entries.get(key);
   if (entry === undefined) {
     const created: Entry = { refs: 0, promise: Promise.resolve(undefined as never) };
@@ -220,22 +266,30 @@ export function acquireImage(source: ImageSource, reader: ImageReader): { promis
     entry.evict = undefined;
   }
   entry.refs += 1;
-  const held = entry;
-  let released = false;
-  return {
-    promise: held.promise,
-    release() {
-      if (released) return;
-      released = true;
-      held.refs -= 1;
-      if (held.refs > 0) return;
-      held.evict = setTimeout(() => {
-        if (held.refs > 0 || entries.get(key) !== held) return;
-        entries.delete(key);
-        revoke(held);
-      }, LINGER_MS);
-    },
-  };
+  return entry;
+}
+
+function letGo(key: string, entry: Entry): void {
+  entry.refs -= 1;
+  if (entry.refs > 0) return;
+  entry.evict = setTimeout(() => {
+    if (entry.refs > 0 || entries.get(key) !== entry) return;
+    entries.delete(key);
+    revoke(entry);
+  }, LINGER_MS);
+}
+
+/**
+ * The bytes were read but the browser could not draw them — a `.png` that is not a PNG. Drops the
+ * entry so a retry reads again, and says so in the tile's words.
+ */
+export function forgetBroken(source: ImageSource): void {
+  const prefix = sourceKey(source);
+  for (const [key, entry] of entries) {
+    if (key !== prefix && !key.startsWith(`${prefix}\u0000`)) continue;
+    entries.delete(key);
+    if (entry.refs === 0) revoke(entry);
+  }
 }
 
 /** Test seam: drop every entry, revoking what was minted, as a fresh page would. */
@@ -258,7 +312,7 @@ export type ImageState =
  * `attempt` is the retry: bumping it re-acquires, and since a failure is never cached that is a
  * fresh read.
  */
-export function useImage(source: ImageSource | undefined, attempt = 0): ImageState {
+export function useImage(source: ImageSource | undefined, attempt = 0): ImageState & { markBroken(): void } {
   const reader = useImageReader();
   const key = source === undefined ? "" : sourceKey(source);
   const [state, setState] = useState<{ key: string; state: ImageState }>({ key, state: { status: "loading" } });
@@ -289,6 +343,12 @@ export function useImage(source: ImageSource | undefined, attempt = 0): ImageSta
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, reader, attempt]);
 
-  if (source === undefined) return { status: "error", reason: "unavailable", detail: "" };
-  return state.key === key ? state.state : { status: "loading" };
+  // The `<img>`'s own `onError`: bytes that arrived but do not decode. Shown as the error tile, not
+  // as the browser's broken-image glyph, and never cached as ready.
+  const markBroken = () => {
+    if (source !== undefined) forgetBroken(source);
+    setState({ key, state: { status: "error", reason: "failed", detail: "the image could not be decoded" } });
+  };
+  if (source === undefined) return { status: "error", reason: "unavailable", detail: "", markBroken };
+  return { ...(state.key === key ? state.state : { status: "loading" as const }), markBroken };
 }

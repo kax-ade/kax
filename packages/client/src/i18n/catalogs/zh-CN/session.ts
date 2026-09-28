@@ -693,6 +693,7 @@ export const session = {
     retry: "重试",
     open: "放大查看 {{name}}",
     openInPanel: "在右侧面板中打开",
+    openInPanelFailed: "无法在右侧面板中打开图片",
     stripLabel: "本轮生成的图片",
     stripHeading_one: "{{count}} 张图片",
     stripHeading_other: "{{count}} 张图片",

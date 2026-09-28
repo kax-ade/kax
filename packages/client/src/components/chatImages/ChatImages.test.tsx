@@ -118,6 +118,43 @@ describe("a markdown image in a chat turn", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reads a Windows path and a path with spaces, which react-markdown percent-encodes first", async () => {
+    const reader = readerOf(async () => PNG);
+    const windows = host({ scope: { cwd: "C:/work", roots: [], pathStyle: "windows" } });
+    const { container } = mountMarkdown("![](C:\\work\\shot.png)\n\n![](<out/my chart.png>)", reader, windows);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(2));
+    expect(reader.read).toHaveBeenCalledWith("m-remote", "C:/work/shot.png");
+    expect(reader.read).toHaveBeenCalledWith("m-remote", "C:/work/out/my chart.png");
+  });
+
+  it("draws bytes that do not decode as an error tile, not a broken image", async () => {
+    const reader = readerOf(async () => new Uint8Array([1, 2, 3]));
+    const { container } = mountMarkdown("![](/srv/work/not-really.png)", reader);
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    fireEvent.error(container.querySelector("[data-chat-image-img]")!);
+    await waitFor(() => expect(container.querySelector("[data-chat-image=error]")).not.toBeNull());
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("reads a rewritten file again, keyed on its version rather than its path alone", async () => {
+    let version = "1:10";
+    const reader = { version: vi.fn(async () => version), read: vi.fn(async () => PNG) } satisfies ImageReader;
+    const first = mountMarkdown("![](/srv/work/chart.png)", reader);
+    await waitFor(() => expect(first.container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    // Still on screen when a later turn rewrites the same file.
+    version = "2:12";
+    const second = mountMarkdown("![](/srv/work/chart.png)", reader);
+    await waitFor(() => expect(second.container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledTimes(2);
+    expect(second.container.querySelector("img")?.getAttribute("src")).not.toBe(
+      first.container.querySelector("img")?.getAttribute("src"),
+    );
+    // And an unchanged file is not read again.
+    const third = mountMarkdown("![](/srv/work/chart.png)", reader);
+    await waitFor(() => expect(third.container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a file shown twice once", async () => {
     const reader = readerOf(async () => PNG);
     const { container } = mountMarkdown("![](/a.png)\n\n![](/a.png)", reader);

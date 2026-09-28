@@ -80,6 +80,14 @@ describe("splitAttachmentImages", () => {
     });
   });
 
+  it("finds images anywhere in the staged block, and keeps the other attachments as text", () => {
+    const text = "notes\n\n/w/.cadre/attachments/a.png\n/w/.cadre/attachments/spec.pdf\n/w/.cadre/attachments/b.jpg";
+    expect(splitAttachmentImages(text)).toEqual({
+      text: "notes\n\n/w/.cadre/attachments/spec.pdf",
+      paths: ["/w/.cadre/attachments/a.png", "/w/.cadre/attachments/b.jpg"],
+    });
+  });
+
   it.each([
     ["a path somewhere else", "see\n\n/tmp/a.png"],
     ["a staged file that is not an image", "see\n\n/work/.cadre/attachments/notes.pdf"],

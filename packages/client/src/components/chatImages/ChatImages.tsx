@@ -110,6 +110,7 @@ export function ChatImageTile({
               alt={label}
               draggable={false}
               data-chat-image-img=""
+              onError={state.markBroken}
               className="block max-h-full max-w-full object-contain"
             />
           </button>
@@ -350,6 +351,7 @@ export function ImageLightbox({
                 alt={label}
                 data-lightbox-image=""
                 data-lightbox-zoom={actual ? "actual" : "fit"}
+                onError={state.markBroken}
                 onClick={() => setActual((value) => !value)}
                 className={cn(
                   actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain",

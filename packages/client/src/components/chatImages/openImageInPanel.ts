@@ -8,11 +8,14 @@ import type { GalleryImage } from "./source.js";
  * reported rather than swallowed — the reader clicked, and no tab appearing says nothing on its own.
  */
 export async function openImageInPanel(image: GalleryImage): Promise<void> {
-  const { reportWorkbenchProblem } = await import("../../workbench/problems.js");
+  const [{ reportWorkbenchProblem }, { t }] = await Promise.all([
+    import("../../workbench/problems.js"),
+    import("../../i18n/index.js"),
+  ]);
   try {
     const { registerImagePane } = await import("../../workbench/imagePane.js");
     await (await registerImagePane()).open(image);
   } catch (error) {
-    reportWorkbenchProblem("Could not open the image in the right panel", error);
+    reportWorkbenchProblem(t("session.images.openInPanelFailed"), error);
   }
 }

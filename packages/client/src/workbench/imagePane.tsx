@@ -18,8 +18,10 @@
  */
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
+import { Maximize2, Minimize2 } from "lucide-react";
 import { useState } from "react";
-import { useImage, type GalleryImage } from "../components/chatImages/source.js";
+import { Button } from "../components/ui/button.js";
+import { sourceKey, useImage, type GalleryImage } from "../components/chatImages/source.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { isWorkbenchStarted } from "./host.js";
@@ -39,19 +41,16 @@ const INERT: ImagePaneApi = { open: async () => {}, dispose() {} };
 
 let registration: Promise<ImagePaneApi> | undefined;
 
-/** A short, stable id for an image's identity, so two opens of the same image are one tab. */
-function identity(image: GalleryImage): string {
-  const source = image.source;
-  const raw =
-    source.kind === "file"
-      ? `file:${source.machineId}:${source.path}`
-      : source.kind === "url"
-        ? `url:${source.url}`
-        : `inline:${source.mime}:${source.base64.length}:${source.base64.slice(0, 64)}:${source.base64.slice(-64)}`;
-  // FNV-1a: an identity, not a secret. The resource is shown nowhere and read by nothing.
+/**
+ * An image's identity: the full cache key, so two different inline images can never be one tab.
+ * Hashed only for the resource path, which is shown nowhere and read by nothing; equality is on the
+ * key itself (see `matches`), so a hash collision cannot merge two tabs either.
+ */
+function identityHash(key: string): string {
+  // FNV-1a over the whole key.
   let hash = 0x811c9dc5;
-  for (let i = 0; i < raw.length; i += 1) {
-    hash ^= raw.charCodeAt(i);
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16);
@@ -74,6 +73,18 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
         <span className="min-w-0 flex-1 truncate font-mono" title={image.source.kind === "file" ? image.source.path : image.name}>
           {image.source.kind === "file" ? image.source.path : image.name}
         </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-pressed={actual}
+          disabled={state.status !== "ready"}
+          onClick={() => setActual((value) => !value)}
+          data-image-pane-zoom=""
+        >
+          {actual ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+          {actual ? t("session.images.fitToWindow") : t("session.images.actualSize")}
+        </Button>
       </div>
       <div className={cn("min-h-0 flex-1 p-4", actual ? "overflow-auto" : "flex items-center justify-center overflow-hidden")}>
         {state.status === "ready" ? (
@@ -81,7 +92,7 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
             src={state.image.url}
             alt={label}
             data-image-pane-img=""
-            title={actual ? t("session.images.fitToWindow") : t("session.images.actualSize")}
+            onError={state.markBroken}
             onClick={() => setActual((value) => !value)}
             className={actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain"}
           />
@@ -117,10 +128,10 @@ export function registerImagePane(): Promise<ImagePaneApi> {
       readonly imageId: string;
 
       constructor(image: GalleryImage) {
-        const id = identity(image);
-        super(URI.from({ scheme: IMAGE_PANE_SCHEME, path: `/${id}` }));
+        const key = sourceKey(image.source);
+        super(URI.from({ scheme: IMAGE_PANE_SCHEME, path: `/${identityHash(key)}` }));
         this.image = image;
-        this.imageId = id;
+        this.imageId = key;
         this.setName(image.name);
       }
 
@@ -160,9 +171,25 @@ export function registerImagePane(): Promise<ImagePaneApi> {
         token: Parameters<InstanceType<typeof EditorPane>["setInput"]>[3],
       ): Promise<void> {
         await super.setInput(input, options, context, token);
-        if (!this.host || !(input instanceof ImagePaneInput)) return;
-        portals.get(this)?.dispose();
+        // A later `setInput` or a `clearInput` may have landed while this one awaited.
+        if (!this.host || !(input instanceof ImagePaneInput) || this.input !== input) return;
+        this.unmount();
         portals.set(this, addPortal(this.host, <ImagePaneBody key={input.imageId} image={input.image} />));
+      }
+
+      /**
+       * The workbench keeps a pane and clears its input when the tab closes or is hidden, so the
+       * body is unmounted here and not only in `dispose()` — otherwise a closed tab would keep its
+       * React tree, and through it the image's blob, alive for the life of the group.
+       */
+      override clearInput(): void {
+        this.unmount();
+        super.clearInput();
+      }
+
+      private unmount(): void {
+        portals.get(this)?.dispose();
+        portals.delete(this);
       }
 
       override layout(dimension: { width: number; height: number }): void {
@@ -172,8 +199,7 @@ export function registerImagePane(): Promise<ImagePaneApi> {
       }
 
       override dispose(): void {
-        portals.get(this)?.dispose();
-        portals.delete(this);
+        this.unmount();
         super.dispose();
       }
     }

@@ -134,46 +134,76 @@ function inlineOf(block: unknown): { mime: string; base64: string } | undefined 
 export function imagesOfParts(parts: readonly unknown[]): TurnImage[] {
   const out: TurnImage[] = [];
   const seen = new Set<string>();
-  const push = (image: TurnImage) => {
-    if (seen.has(image.key)) return;
-    seen.add(image.key);
-    out.push(image);
-  };
   for (const part of parts) {
-    const call = part as ToolCallLike | undefined;
-    if (call?.type !== "tool-call") continue;
-    const name = typeof call.toolName === "string" ? call.toolName : "";
-    const done = call.result !== undefined && call.isError !== true;
-    if (!done) continue;
+    for (const image of imagesOfPart(part)) {
+      if (seen.has(image.key)) continue;
+      seen.add(image.key);
+      out.push(image);
+    }
+  }
+  return out;
+}
 
-    if (WRITE_TOOLS.has(name)) {
-      const path = writtenPath(call);
-      if (path !== undefined && imageMimeType(path) !== undefined) {
-        push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
-      }
-      continue;
+/**
+ * One part's images, remembered per part object.
+ *
+ * `splitRounds` runs on every event, over every part in the window, and a finished tool call's
+ * result is a string that may be megabytes of JSON. Parsing it again per streamed token is the cost
+ * the window exists to keep off the hot path, so the answer is kept against the part — which
+ * `createMessageMemo` reuses exactly when it is unchanged (see `indexRounds`' cache for the same
+ * argument). A `WeakMap`, so a superseded part takes its entry with it.
+ */
+const PART_IMAGES = new WeakMap<object, readonly TurnImage[]>();
+const NONE: readonly TurnImage[] = [];
+
+function imagesOfPart(part: unknown): readonly TurnImage[] {
+  if (typeof part !== "object" || part === null) return NONE;
+  const cached = PART_IMAGES.get(part);
+  if (cached !== undefined) return cached;
+  const found = computeImagesOfPart(part as ToolCallLike);
+  // Only a settled call is cached: one still in flight gets its result later, on the same object
+  // if the library mutates rather than replaces it.
+  if ((part as ToolCallLike).result !== undefined) PART_IMAGES.set(part, found);
+  return found;
+}
+
+function computeImagesOfPart(call: ToolCallLike): readonly TurnImage[] {
+  const out: TurnImage[] = [];
+  const push = (image: TurnImage) => out.push(image);
+  if (call.type !== "tool-call") return NONE;
+  const name = typeof call.toolName === "string" ? call.toolName : "";
+  const done = call.result !== undefined && call.isError !== true;
+  if (!done) return NONE;
+
+  if (WRITE_TOOLS.has(name)) {
+    const path = writtenPath(call);
+    if (path !== undefined && imageMimeType(path) !== undefined) {
+      push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
     }
-    if (GENERATE_TOOLS.has(name)) {
-      const path = typeof call.result === "string" ? call.result.trim() : "";
-      if (path.length > 0 && imageMimeType(path) !== undefined) {
-        push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
-      }
-      continue;
+    return out;
+  }
+  if (GENERATE_TOOLS.has(name)) {
+    const path = typeof call.result === "string" ? call.result.trim() : "";
+    if (path.length > 0 && imageMimeType(path) !== undefined) {
+      push({ kind: "file", key: `file:${path}`, path, name: baseName(path) });
     }
-    const id = typeof call.toolCallId === "string" ? call.toolCallId : String(out.length);
-    let index = 0;
-    for (const block of blocksOf(call.result)) {
-      const inline = inlineOf(block);
-      if (inline === undefined) continue;
-      index += 1;
-      push({
-        kind: "inline",
-        key: `inline:${id}:${index}`,
-        mime: inline.mime,
-        base64: inline.base64,
-        name: `${name || "tool"} #${index}`,
-      });
-    }
+    return out;
+  }
+  // Cheap refusal before a parse: a result with no `"image"` in it has no image block.
+  if (typeof call.result === "string" && !call.result.includes('"image"')) return NONE;
+  const id = typeof call.toolCallId === "string" ? call.toolCallId : "tool";
+  let index = 0;
+  for (const block of blocksOf(call.result)) {
+    const inline = inlineOf(block);
+    if (inline === undefined) continue;
+    index += 1;
+    push({
+      kind: "inline",
+      key: `inline:${id}:${index}`,
+      mime: inline.mime,
+      base64: inline.base64,
+      name: `${name || "tool"} #${index}`,
+    });
   }
   return out;
 }
@@ -188,23 +218,21 @@ export function imagesOfParts(parts: readonly unknown[]): TurnImage[] {
  */
 export function splitAttachmentImages(text: string): { text: string; paths: string[] } {
   const lines = text.split("\n");
-  const paths: string[] = [];
-  while (lines.length > 0) {
-    const last = (lines[lines.length - 1] ?? "").trim();
-    if (last.length === 0 && paths.length > 0) {
-      lines.pop();
-      break;
-    }
-    if (!isStagedImage(last)) break;
-    paths.unshift(last);
-    lines.pop();
-  }
-  if (paths.length === 0) return { text, paths };
-  return { text: lines.join("\n").trimEnd(), paths };
+  // The whole trailing block of staged files, whatever their type: an attached PDF after an image
+  // must not hide the image. Only the images leave the text; the rest stay as the paths they were.
+  let start = lines.length;
+  while (start > 0 && isStaged((lines[start - 1] ?? "").trim())) start -= 1;
+  if (start === lines.length) return { text, paths: [] };
+  const block = lines.slice(start).map((line) => line.trim());
+  const paths = block.filter((line) => imageMimeType(line) !== undefined);
+  if (paths.length === 0) return { text, paths: [] };
+  const rest = block.filter((line) => imageMimeType(line) === undefined);
+  const head = lines.slice(0, start).join("\n").trimEnd();
+  const kept = rest.length === 0 ? head : head.length === 0 ? rest.join("\n") : `${head}\n\n${rest.join("\n")}`;
+  return { text: kept, paths };
 }
 
-function isStagedImage(line: string): boolean {
+function isStaged(line: string): boolean {
   if (!/^(?:\/|[A-Za-z]:[\\/])/.test(line)) return false;
-  if (!/[\\/]\.cadre[\\/]attachments[\\/][^\\/]+$/.test(line)) return false;
-  return imageMimeType(line) !== undefined;
+  return /[\\/]\.cadre[\\/]attachments[\\/][^\\/]+$/.test(line);
 }
