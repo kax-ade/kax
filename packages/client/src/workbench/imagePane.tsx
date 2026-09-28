@@ -128,7 +128,8 @@ export function registerImagePane(): Promise<ImagePaneApi> {
       readonly imageId: string;
 
       constructor(image: GalleryImage) {
-        const key = sourceKey(image.source);
+        // The pin too: a rewritten file is a different picture, and each version gets its own tab.
+        const key = `${sourceKey(image.source)}\u0000${image.source.kind === "file" ? (image.source.pin ?? "") : ""}`;
         super(URI.from({ scheme: IMAGE_PANE_SCHEME, path: `/${identityHash(key)}` }));
         this.image = image;
         this.imageId = key;

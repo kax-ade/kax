@@ -34,7 +34,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { useImage, type GalleryImage, type ImageState } from "./source.js";
+import { pinned, useImage, type GalleryImage, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
 
 type TileSize = "inline" | "thumb";
@@ -74,16 +74,26 @@ export function ChatImageTile({
   size,
   onOpen,
   onOpenInPanel,
+  onLoaded,
 }: {
   image: GalleryImage;
   size: TileSize;
   onOpen: () => void;
-  onOpenInPanel?: () => void;
+  /** Handed the image pinned to the version this tile drew. */
+  onOpenInPanel?: (image: GalleryImage) => void;
+  /** The version this tile drew, so the gallery's lightbox can show the same one. */
+  onLoaded?: (loaded: LoadedImage) => void;
 }) {
   const t = useT();
   const failureText = useFailureText();
   const [attempt, setAttempt] = useState(0);
   const state = useImage(image.source, attempt);
+  const ready = state.status === "ready" ? state.image : undefined;
+  useEffect(() => {
+    if (ready !== undefined) onLoaded?.(ready);
+    // Once per drawn version; the callback is the gallery's and may be a fresh closure per render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on what was drawn, not on the closure
+  }, [ready]);
   const label = image.alt || image.name;
   const machine = image.machineName ?? "";
 
@@ -119,7 +129,7 @@ export function ChatImageTile({
               type="button"
               variant="secondary"
               size="xs"
-              onClick={onOpenInPanel}
+              onClick={() => onOpenInPanel(pinned(image, ready))}
               aria-label={t("session.images.openInPanel")}
               title={t("session.images.openInPanel")}
               data-chat-image-panel=""
@@ -178,7 +188,10 @@ export function ImageStrip({
   className?: string;
 }) {
   const [open, setOpen] = useState<number | undefined>(undefined);
+  // What each tile drew, so the lightbox walks the same versions the strip shows.
+  const drawn = useRef(new Map<string, LoadedImage>());
   if (images.length === 0) return null;
+  const shown = images.map((image) => pinned(image, drawn.current.get(image.key)));
   return (
     <div role="group" aria-label={label} data-image-strip="" className={cn("flex flex-wrap gap-2", className)}>
       {images.map((image, index) => (
@@ -187,10 +200,11 @@ export function ImageStrip({
           image={image}
           size={size}
           onOpen={() => setOpen(index)}
-          onOpenInPanel={() => void openImageInPanel(image)}
+          onOpenInPanel={(at) => void openImageInPanel(at)}
+          onLoaded={(loaded) => drawn.current.set(image.key, loaded)}
         />
       ))}
-      <ImageLightbox images={images} index={open} onIndexChange={setOpen} />
+      <ImageLightbox images={shown} index={open} onIndexChange={setOpen} />
     </div>
   );
 }
@@ -198,15 +212,17 @@ export function ImageStrip({
 /** One image with its own lightbox — a markdown image in the middle of a paragraph. */
 export function SingleImage({ image }: { image: GalleryImage }) {
   const [open, setOpen] = useState<number | undefined>(undefined);
+  const [drawn, setDrawn] = useState<LoadedImage | undefined>(undefined);
   return (
     <>
       <ChatImageTile
         image={image}
         size="inline"
         onOpen={() => setOpen(0)}
-        onOpenInPanel={() => void openImageInPanel(image)}
+        onOpenInPanel={(at) => void openImageInPanel(at)}
+        onLoaded={setDrawn}
       />
-      <ImageLightbox images={[image]} index={open} onIndexChange={setOpen} />
+      <ImageLightbox images={[pinned(image, drawn)]} index={open} onIndexChange={setOpen} />
     </>
   );
 }

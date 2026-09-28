@@ -30,13 +30,23 @@
  * holds it.
  */
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { MAX_IMAGE_BYTES } from "../markdown/images.js";
 
 /** What a tile is asked to draw. */
 export type ImageSource =
   /** A file on a machine. `path` is absolute and already resolved against the session's cwd. */
-  | { readonly kind: "file"; readonly machineId: string; readonly path: string; readonly mime: string }
+  | {
+      readonly kind: "file";
+      readonly machineId: string;
+      readonly path: string;
+      readonly mime: string;
+      /**
+       * The version a tile already drew, so the lightbox, a download and the right panel show
+       * *that* picture rather than whatever the file holds now. Set by the tile; see `pinned`.
+       */
+      readonly pin?: string;
+    }
   /** Bytes a tool result carried inline, as base64. */
   | { readonly kind: "inline"; readonly mime: string; readonly base64: string }
   /** A URL this app already minted (a remote image the reader clicked to load). */
@@ -133,6 +143,8 @@ export function failureOf(error: unknown): ImageFailure {
 export interface LoadedImage {
   readonly url: string;
   readonly mime: string;
+  /** The file version these bytes are, for a `file` source whose reader reports one. */
+  readonly version?: string;
   /** Absent for a `url` source, whose bytes this app does not hold. */
   readonly bytes?: Uint8Array;
 }
@@ -149,6 +161,12 @@ export function sourceKey(source: ImageSource): string {
   }
 }
 
+/** The same image, pinned to the version a surface already drew. Identity for anything but a file. */
+export function pinned(image: GalleryImage, loaded: LoadedImage | undefined): GalleryImage {
+  if (image.source.kind !== "file" || loaded?.version === undefined) return image;
+  return { ...image, source: { ...image.source, pin: loaded.version } };
+}
+
 function decodeBase64(base64: string): Uint8Array {
   const binary = atob(base64.replace(/\s+/g, ""));
   const bytes = new Uint8Array(binary.length);
@@ -160,7 +178,7 @@ function objectUrl(bytes: Uint8Array, mime: string): string {
   return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }));
 }
 
-async function load(source: ImageSource, reader: ImageReader): Promise<LoadedImage> {
+async function load(source: ImageSource, reader: ImageReader, version?: string): Promise<LoadedImage> {
   switch (source.kind) {
     case "url":
       return { url: source.url, mime: "" };
@@ -177,7 +195,7 @@ async function load(source: ImageSource, reader: ImageReader): Promise<LoadedIma
     case "file": {
       const bytes = await reader.read(source.machineId, source.path);
       if (bytes.byteLength > MAX_IMAGE_BYTES) throw new ImageLoadError("tooLarge", `${source.path} is over the ceiling`);
-      return { url: objectUrl(bytes, source.mime), mime: source.mime, bytes };
+      return { url: objectUrl(bytes, source.mime), mime: source.mime, bytes, ...(version === undefined ? {} : { version }) };
     }
   }
 }
@@ -214,22 +232,28 @@ function revoke(entry: Entry): void {
  * A **failed** load is not cached: the reason may be transient (the machine was offline), and a
  * retry must actually retry.
  */
-export function acquireImage(source: ImageSource, reader: ImageReader): { promise: Promise<LoadedImage>; release(): void } {
+export function acquireImage(
+  source: ImageSource,
+  reader: ImageReader,
+): { promise: Promise<LoadedImage>; release(): void; invalidate(): void } {
   let held: Entry | undefined;
   let heldKey = "";
   let released = false;
-  const versioned =
-    source.kind === "file" && reader.version !== undefined
-      ? reader.version(source.machineId, source.path).then((version) => `${sourceKey(source)}\u0000${version}`)
-      : Promise.resolve(sourceKey(source));
-  const promise = versioned.then((key) => {
-    const entry = hold(key, source, reader);
-    if (released) {
-      letGo(key, entry);
-    } else {
-      held = entry;
-      heldKey = key;
-    }
+  let invalid = false;
+  const base = sourceKey(source);
+  const versioned: Promise<string | undefined> =
+    source.kind !== "file" || reader.version === undefined
+      ? Promise.resolve(undefined)
+      : source.pin !== undefined
+        ? Promise.resolve(source.pin)
+        : reader.version(source.machineId, source.path);
+  const promise = versioned.then((version) => {
+    const key = version === undefined ? base : `${base}\u0000${version}`;
+    const entry = hold(key, source, reader, version);
+    heldKey = key;
+    held = entry;
+    if (invalid) drop(key, entry);
+    if (released) letGo(key, entry);
     return entry.promise;
   });
   return {
@@ -239,18 +263,27 @@ export function acquireImage(source: ImageSource, reader: ImageReader): { promis
       released = true;
       if (held !== undefined) letGo(heldKey, held);
     },
+    /**
+     * These bytes did not decode. Takes **this** acquisition's entry out of the cache — never
+     * another version's — so the next acquire reads again; the blob is revoked when its last
+     * holder lets go (see {@link letGo}).
+     */
+    invalidate() {
+      invalid = true;
+      if (held !== undefined) drop(heldKey, held);
+    },
   };
 }
 
-function hold(key: string, source: ImageSource, reader: ImageReader): Entry {
+function hold(key: string, source: ImageSource, reader: ImageReader, version: string | undefined): Entry {
   let entry = entries.get(key);
   if (entry === undefined) {
     const created: Entry = { refs: 0, promise: Promise.resolve(undefined as never) };
-    created.promise = load(source, reader).then(
+    created.promise = load(source, reader, version).then(
       (loaded) => {
         created.loaded = loaded;
-        // Released while loading and already evicted: nobody will ever revoke this, so do it now.
-        if (entries.get(key) !== created) revoke(created);
+        // Evicted while loading with nobody holding it: nobody will ever revoke this, so do it now.
+        if (entries.get(key) !== created && created.refs === 0) revoke(created);
         return loaded;
       },
       (error: unknown) => {
@@ -269,27 +302,26 @@ function hold(key: string, source: ImageSource, reader: ImageReader): Entry {
   return entry;
 }
 
+function drop(key: string, entry: Entry): void {
+  if (entries.get(key) === entry) entries.delete(key);
+}
+
+/**
+ * One holder is done. The last one either starts the linger timer or, for an entry already taken
+ * out of the cache (invalidated), revokes its URL at once — nothing can reach it again.
+ */
 function letGo(key: string, entry: Entry): void {
   entry.refs -= 1;
   if (entry.refs > 0) return;
+  if (entries.get(key) !== entry) {
+    revoke(entry);
+    return;
+  }
   entry.evict = setTimeout(() => {
     if (entry.refs > 0 || entries.get(key) !== entry) return;
     entries.delete(key);
     revoke(entry);
   }, LINGER_MS);
-}
-
-/**
- * The bytes were read but the browser could not draw them — a `.png` that is not a PNG. Drops the
- * entry so a retry reads again, and says so in the tile's words.
- */
-export function forgetBroken(source: ImageSource): void {
-  const prefix = sourceKey(source);
-  for (const [key, entry] of entries) {
-    if (key !== prefix && !key.startsWith(`${prefix}\u0000`)) continue;
-    entries.delete(key);
-    if (entry.refs === 0) revoke(entry);
-  }
 }
 
 /** Test seam: drop every entry, revoking what was minted, as a fresh page would. */
@@ -316,12 +348,14 @@ export function useImage(source: ImageSource | undefined, attempt = 0): ImageSta
   const reader = useImageReader();
   const key = source === undefined ? "" : sourceKey(source);
   const [state, setState] = useState<{ key: string; state: ImageState }>({ key, state: { status: "loading" } });
+  const handle = useRef<ReturnType<typeof acquireImage> | undefined>(undefined);
 
   useEffect(() => {
     if (source === undefined) return;
     let live = true;
     setState({ key, state: { status: "loading" } });
     const held = acquireImage(source, reader);
+    handle.current = held;
     held.promise.then(
       (image) => {
         if (live) setState({ key, state: { status: "ready", image } });
@@ -337,6 +371,7 @@ export function useImage(source: ImageSource | undefined, attempt = 0): ImageSta
     );
     return () => {
       live = false;
+      if (handle.current === held) handle.current = undefined;
       held.release();
     };
     // `source` is represented by `key`; a new object with the same key is the same image.
@@ -346,7 +381,7 @@ export function useImage(source: ImageSource | undefined, attempt = 0): ImageSta
   // The `<img>`'s own `onError`: bytes that arrived but do not decode. Shown as the error tile, not
   // as the browser's broken-image glyph, and never cached as ready.
   const markBroken = () => {
-    if (source !== undefined) forgetBroken(source);
+    handle.current?.invalidate();
     setState({ key, state: { status: "error", reason: "failed", detail: "the image could not be decoded" } });
   };
   if (source === undefined) return { status: "error", reason: "unavailable", detail: "", markBroken };
