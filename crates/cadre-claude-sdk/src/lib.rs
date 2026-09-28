@@ -76,15 +76,17 @@ mod error;
 mod options;
 mod permission;
 mod session;
+pub mod tasks;
 pub mod wire;
 
 pub use error::{ClaudeError, CwdProblem, Result};
 pub use options::ClaudeOptions;
 pub use permission::{PermissionCancelReason, PermissionKey, PermissionResult};
 pub use session::{
-    Event, Events, InterruptReceipt, PermissionRequest, Session, SessionTuning,
-    DEFAULT_CONTROL_TIMEOUT,
+    Event, Events, InterruptReceipt, PermissionRequest, Session, SessionTuning, StopAllReport,
+    DEFAULT_CONTROL_TIMEOUT, STOP_SWEEP_BOUND, STOP_SWEEP_ROUNDS,
 };
+pub use tasks::RunningTask;
 pub use wire::{
     ApiMessage, AssistantMessage, CanUseToolRequest, CapabilitySpec, ContentBlock, Direction,
     FrameSpec, Inbound, Message, MessageContent, Provenance, Reliance, ResultMessage,

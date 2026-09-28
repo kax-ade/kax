@@ -1251,7 +1251,8 @@ async fn the_initialize_response_is_retained() {
         async move { session.initialize().await }
     });
     let frame = cli.next_frame().await;
-    assert_eq!(frame["request"], json!({ "subtype": "initialize" }));
+    // The body's other keys are pinned by `initialize_declares_the_per_task_stop_affordance`.
+    assert_eq!(frame["request"]["subtype"], "initialize");
     let request_id = frame["request_id"].as_str().unwrap().to_string();
     cli.send(&json!({
         "type": "control_response",
@@ -2773,4 +2774,189 @@ async fn a_working_directory_that_is_a_file_is_not_called_missing() {
     let message = err.to_string();
     assert!(message.contains("is not a directory"), "{message}");
     assert!(!message.contains("does not exist"), "{message}");
+}
+
+// ---- per-task stop (#1032) ------------------------------------------------------------------
+
+fn task_started(id: &str, kind: &str, background: bool) -> Value {
+    json!({ "type": "system", "subtype": "task_started", "task_id": id, "task_type": kind,
+            "tool_use_id": format!("toolu_{id}"), "is_backgrounded": background,
+            "description": "d", "session_id": "s" })
+}
+
+/// Answer the next control request with success and `body`, returning the request it answered.
+async fn answer_next_control(cli: &mut ScriptedCli, body: Value) -> Value {
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("a control request")
+        .to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id, "response": body } }))
+        .await;
+    frame["request"].clone()
+}
+
+/// The handshake declares `perTaskStopAffordance`, without which every `interrupt` the daemon
+/// sends — a queue flush, a model rebind — would kill the session's background agents.
+#[tokio::test]
+async fn initialize_declares_the_per_task_stop_affordance() {
+    let (session, _events, mut cli) = scripted();
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.initialize().await }
+    });
+    let frame = cli.next_frame().await;
+    assert_eq!(
+        frame["request"],
+        json!({ "subtype": "initialize", "perTaskStopAffordance": true })
+    );
+    let id = frame["request_id"].as_str().unwrap().to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": {} } }))
+        .await;
+    settled(pending).await.expect("task").expect("initialize");
+}
+
+/// Stopping the whole session names every running agent and workflow — and leaves a background
+/// shell alone, as the CLI's own fail-closed interrupt did (measured on 2.1.280).
+#[tokio::test]
+async fn stop_all_tasks_stops_every_agent_and_workflow_but_no_shell() {
+    let (session, mut events, mut cli) = scripted();
+    for frame in [
+        task_started("a1", "local_agent", true),
+        task_started("a2", "local_agent", false),
+        task_started("w1", "local_workflow", true),
+        task_started("b1", "local_bash", true),
+        task_started("gone", "local_agent", true),
+        json!({ "type": "system", "subtype": "task_notification", "task_id": "gone",
+                "status": "completed", "output_file": "", "summary": "", "session_id": "s" }),
+    ] {
+        cli.send(&frame).await;
+        next_event(&mut events).await;
+    }
+    assert_eq!(session.running_tasks().len(), 4);
+
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_all_tasks().await }
+    });
+    let mut stopped = Vec::new();
+    for _ in 0..3 {
+        let request = answer_next_control(&mut cli, json!({})).await;
+        assert_eq!(request["subtype"], "stop_task");
+        stopped.push(request["task_id"].as_str().unwrap().to_string());
+    }
+    let report = settled(pending).await.expect("task");
+    stopped.sort();
+    assert_eq!(stopped, ["a1", "a2", "w1"]);
+    assert_eq!(report.stopped.len(), 3);
+    assert!(report.failed.is_empty());
+}
+
+/// An agent the woken parent spawns while the first stops are in flight is stopped by the next
+/// round — one snapshot would have left it running past Stop (review finding on #1032).
+#[tokio::test]
+async fn stop_all_tasks_sweeps_again_for_an_agent_started_meanwhile() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&task_started("a1", "local_agent", true)).await;
+    next_event(&mut events).await;
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_all_tasks().await }
+    });
+    let first = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(first["request"]["task_id"], "a1");
+    // Born before the answer to the first stop.
+    cli.send(&task_started("a2", "local_agent", true)).await;
+    next_event(&mut events).await;
+    let id = first["request_id"].as_str().unwrap().to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": {} } }))
+        .await;
+    let second = answer_next_control(&mut cli, json!({})).await;
+    assert_eq!(second, json!({ "subtype": "stop_task", "task_id": "a2" }));
+    let report = settled(pending).await.expect("task");
+    assert_eq!(report.stopped, ["a1", "a2"]);
+}
+
+/// A refusal is a task that already ended, which is what Stop wanted. A CLI that does not know
+/// `stop_task`, or does not answer, may have left the agent running, and that is reported.
+#[tokio::test]
+async fn stop_all_tasks_tells_an_ended_task_from_one_that_may_still_run() {
+    let (session, mut events, mut cli) = scripted_with(SessionTuning {
+        close_grace: Duration::from_millis(50),
+        control_timeout: Duration::from_millis(300),
+    });
+    for id in ["a1", "a2", "a3"] {
+        cli.send(&task_started(id, "local_agent", true)).await;
+        next_event(&mut events).await;
+    }
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_all_tasks().await }
+    });
+    for _ in 0..3 {
+        let frame = cli.next_frame_ignoring_initialize().await;
+        let id = frame["request_id"].as_str().unwrap().to_string();
+        let error = match frame["request"]["task_id"].as_str().unwrap() {
+            "a1" => "No task found with ID: a1".to_string(),
+            "a2" => "Unsupported control request subtype: stop_task".to_string(),
+            _ => continue, // a3: never answered
+        };
+        cli.send(&json!({ "type": "control_response",
+            "response": { "subtype": "error", "request_id": id, "error": error } }))
+            .await;
+    }
+    let report = settled(pending).await.expect("task");
+    assert_eq!(report.already_ended, ["a1"]);
+    let failed: Vec<&str> = report.failed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failed, ["a2", "a3"]);
+}
+
+/// One agent's Stop names that agent and nothing else; a refused stop (the task already ended) is
+/// reported to the caller.
+#[tokio::test]
+async fn stop_task_names_exactly_one_task() {
+    let (session, _events, mut cli) = scripted();
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_task("a1").await }
+    });
+    let request = answer_next_control(&mut cli, json!({})).await;
+    assert_eq!(request, json!({ "subtype": "stop_task", "task_id": "a1" }));
+    settled(pending).await.expect("task").expect("stop_task");
+
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.stop_task("nope").await }
+    });
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let id = frame["request_id"].as_str().unwrap().to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "error", "request_id": id, "error": "No task found with ID: nope" } }))
+        .await;
+    assert!(settled(pending).await.expect("task").is_err());
+}
+
+/// Send-to-background targets one tool call and reads the vendor's `backgrounded` answer, absent
+/// meaning `true` as the vendor SDK reads it.
+#[tokio::test]
+async fn background_tasks_targets_one_tool_call_and_reads_the_answer() {
+    let (session, _events, mut cli) = scripted();
+    for (body, expected) in [(json!({ "backgrounded": false }), false), (json!({}), true)] {
+        let pending = tokio::spawn({
+            let session = session.clone();
+            async move { session.background_tasks(Some("toolu_x")).await }
+        });
+        let request = answer_next_control(&mut cli, body).await;
+        assert_eq!(
+            request,
+            json!({ "subtype": "background_tasks", "tool_use_id": "toolu_x" })
+        );
+        assert_eq!(
+            settled(pending).await.expect("task").expect("answer"),
+            expected
+        );
+    }
 }

@@ -307,6 +307,29 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Stop every subagent and workflow, background ones included. The session-level Stop calls
+    /// this before [`Self::interrupt`], because a Claude session declares `perTaskStopAffordance`
+    /// and its interrupt alone spares background agents. `cadre_adapter::AgentSession::
+    /// stop_all_subagents` carries the reasoning. `Ok(n)` is how many were stopped; `Err` means
+    /// some may still be running. `Ok(0)` by default: nothing to stop is success.
+    async fn stop_all_subagents(&self) -> Result<usize, AgentError> {
+        Ok(0)
+    }
+
+    /// Stop one subagent by its id.
+    async fn stop_subagent(&self, _agent_id: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "this session cannot stop one subagent on its own",
+        ))
+    }
+
+    /// Move a foreground subagent to the background, by its spawning tool call's id.
+    async fn background_subagent(&self, _tool_call_id: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "this session cannot move a subagent to the background",
+        ))
+    }
+
     /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
     /// re-emitting lines a client already saw.
     fn tail_offset(&self) -> Option<u64> {

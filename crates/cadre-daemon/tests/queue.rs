@@ -415,6 +415,11 @@ async fn flush_interrupts_the_running_turn_and_then_sends() {
     h.settle().await;
 
     assert_eq!(sent(&h), vec!["do this instead".to_string()]);
+    // #1032: sending the queue early is not asking the subagents to die. Only the turn stops.
+    assert_eq!(
+        h.adapter.last_session().expect("one session").stop_calls(),
+        ["interrupt"]
+    );
     let reasons: Vec<String> = h
         .out
         .session_events(EventKind::StateUpdate)

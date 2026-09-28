@@ -1110,6 +1110,40 @@ impl AgentSession for ClaudeSdkSession {
         Ok(InterruptOutcome::Confirmed)
     }
 
+    async fn stop_all_subagents(&self) -> Result<usize, AdapterError> {
+        // A task that ended between the snapshot and its `stop_task` is refused, and that refusal
+        // is the outcome Stop wanted; the SDK files it apart from the failures that matter.
+        let report = self.session.stop_all_tasks().await;
+        if report.failed.is_empty() {
+            return Ok(report.stopped.len());
+        }
+        let failed: Vec<String> = report
+            .failed
+            .iter()
+            .map(|(id, why)| format!("{id} ({why})"))
+            .collect();
+        Err(AdapterError::Other(format!(
+            "{} subagent(s) may still be running: {}",
+            failed.len(),
+            failed.join(", ")
+        )))
+    }
+
+    async fn stop_subagent(&self, agent_id: &str) -> Result<(), AdapterError> {
+        self.session.stop_task(agent_id).await?;
+        Ok(())
+    }
+
+    async fn background_subagent(&self, tool_call_id: &str) -> Result<(), AdapterError> {
+        if self.session.background_tasks(Some(tool_call_id)).await? {
+            Ok(())
+        } else {
+            Err(AdapterError::Other(format!(
+                "no foreground task was started by tool call {tool_call_id}"
+            )))
+        }
+    }
+
     async fn stop(&self) -> Result<(), AdapterError> {
         // **The courtesy interrupt gets its own, much shorter bound.** `interrupt()` is bounded by
         // the SDK now (`ClaudeOptions::control_timeout`, 120 s), which is sized for an operation
