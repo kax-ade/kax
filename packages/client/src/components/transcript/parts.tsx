@@ -961,9 +961,33 @@ function thinkingMeta({ segments, startedAt, endedAt }: CadreThinkingData): stri
  * reason `Disclosure` documents: a run that is still growing would otherwise snap shut under a
  * reader who had opened it, at whatever token crossed the threshold.
  */
+/**
+ * The thoughts a reader has opened, by identity, so an opened thought stays open when it moves.
+ *
+ * A thought can change parent as a turn streams in: it is drawn on its own until a tool call arrives
+ * after it, and then it is drawn inside that call's run, because the run's header shows it (#1029).
+ * Moving between parents remounts the component, and a `useState` alone would snap an opened thought
+ * shut under the reader. Keyed on where the thought started and how it began, which is what identifies
+ * one; a module-level set rather than the persisted round memory, because this is a transient reading
+ * aid and not a preference worth storing.
+ */
+const OPENED_THOUGHTS = new Set<string>();
+
+function thoughtKey({ segments, startedAt }: CadreThinkingData): string {
+  return `${startedAt}\u0000${(segments[0] ?? "").slice(0, 80)}`;
+}
+
 const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const key = thoughtKey(data);
+  const [open, setOpenState] = useState(() => OPENED_THOUGHTS.has(key));
+  const setOpen = (next: (was: boolean) => boolean): void =>
+    setOpenState((was) => {
+      const value = next(was);
+      if (value) OPENED_THOUGHTS.add(key);
+      else OPENED_THOUGHTS.delete(key);
+      return value;
+    });
   const meta = thinkingMeta(data);
   // `aria-expanded` on a button that controls nothing nameable is half a statement: the clamp is
   // visual only, so the body is in the tree either way and a reader hearing "collapsed" needs to be

@@ -340,17 +340,31 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
                 "isError": item["status"] == "failed" || !item["error"].is_null(),
             }),
         )],
-        Some("commandExecution") => vec![NormalizedEvent::new(
-            EventKind::ToolResult,
-            json!({
+        Some("commandExecution") => {
+            let mut data = json!({
                 "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
                 "output": item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or(""),
                 // Derived from the exit code when there is one — which is what makes this
                 // normalizer's `isError` real, unlike the rollout mirror's, where the record does
                 // not carry one.
                 "isError": item.get("exitCode").and_then(Value::as_i64).is_some_and(|c| c != 0),
-            }),
-        )],
+            });
+            // The exit code and the vendor's own duration, forwarded as they are so the tool row
+            // can say "Exit code 2" and "4.2s" (#1029). Both are nullable on the wire, and an absent
+            // one is left out rather than sent as `null`: the client treats a missing field as
+            // unknown, which is what it is.
+            if let Some(code) = item.get("exitCode").and_then(Value::as_i64) {
+                data["exitCode"] = json!(code);
+            }
+            if let Some(ms) = item
+                .get("durationMs")
+                .and_then(Value::as_i64)
+                .filter(|ms| *ms >= 0)
+            {
+                data["durationMs"] = json!(ms);
+            }
+            vec![NormalizedEvent::new(EventKind::ToolResult, data)]
+        }
         Some("fileChange") => {
             let status = item.get("status").and_then(Value::as_str).unwrap_or("");
             vec![NormalizedEvent::new(
@@ -364,6 +378,31 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
                     "changes": file_changes(item),
                 }),
             )]
+        }
+        // A reasoning **summary**, as the same `thinking` status the Claude normalizer and the
+        // rollout mirror produce, so the client folds it into the thinking block and shows its
+        // latest line in the tool group's header (#1029). This driver used to drop reasoning items
+        // entirely, so a Codex session CADRE launched showed no thinking at all while a mirrored
+        // one did.
+        //
+        // `summary` only, never `content`: `content` is the raw reasoning text, which Codex itself
+        // does not show a user, and the summary is the part written to be read. An item with no
+        // summary — the model was not asked for one, or the reasoning is encrypted — yields nothing.
+        Some("reasoning") => {
+            let text = item
+                .get("summary")
+                .and_then(Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                })
+                .unwrap_or_default();
+            crate::claude::normalize::thinking_status(&text)
         }
         _ => Vec::new(),
     }
@@ -541,6 +580,60 @@ mod tests {
         );
         assert_eq!(completed[0].data["toolCallId"], json!("c1"));
         assert_eq!(completed[0].data["isError"], json!(false));
+    }
+
+    #[test]
+    fn a_command_result_carries_its_exit_code_and_duration_when_the_vendor_sent_them() {
+        let events = normalize_app_server_notification(
+            "item/completed",
+            &json!({ "item": { "type": "commandExecution", "id": "c1", "aggregatedOutput": "boom", "exitCode": 2, "durationMs": 4200 } }),
+        );
+        assert_eq!(events[0].data["exitCode"], json!(2));
+        assert_eq!(events[0].data["durationMs"], json!(4200));
+        let bare = normalize_app_server_notification(
+            "item/completed",
+            &json!({ "item": { "type": "commandExecution", "id": "c1", "exitCode": null, "durationMs": null } }),
+        );
+        // Absent rather than `null`: the client reads a missing field as unknown.
+        assert!(bare[0].data.get("exitCode").is_none());
+        assert!(bare[0].data.get("durationMs").is_none());
+    }
+
+    #[test]
+    fn a_reasoning_summary_becomes_a_thinking_status_and_the_raw_content_does_not() {
+        let events = normalize_app_server_notification(
+            "item/completed",
+            &json!({ "item": {
+                "type": "reasoning", "id": "r1",
+                "summary": ["**Locating the runtime**", "  ", "Then retry."],
+                "content": ["private chain of thought"],
+            } }),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(events[0].data["phase"], json!("thinking"));
+        assert_eq!(
+            events[0].data["detail"],
+            json!("**Locating the runtime**\n\nThen retry.")
+        );
+        assert!(!events[0]
+            .data
+            .to_string()
+            .contains("private chain of thought"));
+    }
+
+    #[test]
+    fn a_reasoning_item_with_no_summary_says_nothing() {
+        for item in [
+            json!({ "type": "reasoning", "id": "r1" }),
+            json!({ "type": "reasoning", "id": "r1", "summary": [], "content": ["raw"] }),
+            json!({ "type": "reasoning", "id": "r1", "summary": ["   "] }),
+        ] {
+            assert!(
+                normalize_app_server_notification("item/completed", &json!({ "item": item }))
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

@@ -53,7 +53,7 @@ import {
 } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
-import { summarizeRun } from "./tool-kind.js";
+import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
 import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -633,11 +633,14 @@ function AssistantMessage() {
               toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
               sessionId={sessionId}
               summary={summarizeRun(slot.indices.map((index) => content[index]))}
+              {...runLabel(slot.thoughts.map((index) => content[index]))}
               // Shown *and* open: a closing run drawn collapsed would answer "what was it doing" with
               // a row that has to be clicked, which is the state this exists to get out of.
               openByDefault={closing}
             >
-              {slot.indices.map((index) => (
+              {/* The calls and the thinking between them, in the order they happened: the header shows
+                  the latest thought on one line, and opening the run shows every one in full. */}
+              {slot.members.map((index) => (
                 <AssistantPart key={index} part={content[index]} />
               ))}
             </ToolRun>
@@ -648,6 +651,18 @@ function AssistantMessage() {
       })}
     </MessagePrimitive.Root>
   );
+}
+
+/**
+ * The group header's label, from the latest thought in the run — Codex's behaviour, for both vendors
+ * (#1029). Empty when the run carries no readable thinking, and the header then says "Ran N commands".
+ */
+function runLabel(thoughts: readonly unknown[]): { label?: string; labelTitle?: string } {
+  for (let at = thoughts.length - 1; at >= 0; at -= 1) {
+    const headline = thinkingHeadline((thoughts[at] as { data?: unknown } | undefined)?.data);
+    if (headline) return { label: headline.line, labelTitle: headline.full };
+  }
+  return {};
 }
 
 /** Structural readers for the raw parts, matching the ones in `rounds.ts`. */

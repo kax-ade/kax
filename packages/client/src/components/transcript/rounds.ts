@@ -202,6 +202,18 @@ export type RunSlot =
       readonly indices: readonly number[];
       /** Every distinct tool name, in first-use order. Capping is the renderer's business. */
       readonly tools: readonly string[];
+      /**
+       * Every part the run draws, in document order: its calls **and the thinking between them**.
+       *
+       * Codex reasons between commands — reasoning, a command, reasoning, a command — and with the
+       * thinking outside the run, every command was a run of one and "Ran commands" never formed.
+       * So a thinking part that leads into a call is folded in, and the run's header can show the
+       * latest of it in place of the count (#1029). `indices` stays the calls alone, which is what
+       * every count of tool uses wants.
+       */
+      readonly members: readonly number[];
+      /** The thinking parts among {@link members}, in order. The last is the header's. */
+      readonly thoughts: readonly number[];
     };
 
 /**
@@ -308,12 +320,25 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
   let index = 0;
   while (index < parts.length) {
     // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
-    if (isToolCall(parts[index])) {
-      const start = index;
+    if (isToolCall(parts[index]) || (isThinking(parts[index]) && leadsIntoCall(parts, index))) {
       const tools: string[] = [];
-      while (index < parts.length && isToolCall(parts[index])) {
-        const name = toolNameOf(parts[index]);
-        if (name !== undefined && !tools.includes(name)) tools.push(name);
+      const calls: number[] = [];
+      const members: number[] = [];
+      const thoughts: number[] = [];
+      while (index < parts.length && (isToolCall(parts[index]) || isThinking(parts[index]))) {
+        // Thinking after the run's last call joins it only while nothing else follows — that is the
+        // reasoning the agent is doing *now*, ahead of its next call, and it is what Codex shows in
+        // the header while a turn runs. Once an answer arrives after it, it is about the answer, and
+        // it is drawn on its own below the run.
+        if (isThinking(parts[index]) && !leadsIntoCall(parts, index) && !trailsToEnd(parts, index)) break;
+        if (isThinking(parts[index])) {
+          thoughts.push(index);
+        } else {
+          const name = toolNameOf(parts[index]);
+          if (name !== undefined && !tools.includes(name)) tools.push(name);
+          calls.push(index);
+        }
+        members.push(index);
         index += 1;
       }
       /*
@@ -329,7 +354,7 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
         `ToolRun` draws no header and no disclosure for a single call, which keeps the original
         argument intact. Found by an independent review pass.
       */
-      slots.push({ kind: "tool-run", indices: range(start, index), tools });
+      slots.push({ kind: "tool-run", indices: calls, tools, members, thoughts });
       continue;
     }
     slots.push({
@@ -575,6 +600,27 @@ function isErroredToolCall(part: unknown): boolean {
   return isToolCall(part) && (part as PartLike).isError === true;
 }
 
+/** The thinking part the converter emits (`CadreThinkingData`), in either of its two spellings. */
+const THINKING_PART = strippedName(DATA_PART.thinking);
+
+function isThinking(part: unknown): boolean {
+  return dataPartName(part) === THINKING_PART;
+}
+
+/** A run of thinking starting at `index` is followed, through more thinking, by a tool call. */
+function leadsIntoCall(parts: readonly unknown[], index: number): boolean {
+  let at = index;
+  while (at < parts.length && isThinking(parts[at])) at += 1;
+  return at < parts.length && isToolCall(parts[at]);
+}
+
+/** A run of thinking starting at `index` runs to the end of the message with nothing after it. */
+function trailsToEnd(parts: readonly unknown[], index: number): boolean {
+  let at = index;
+  while (at < parts.length && isThinking(parts[at])) at += 1;
+  return at === parts.length;
+}
+
 function toolNameOf(part: unknown): string | undefined {
   const name = (part as PartLike | undefined)?.toolName;
   return typeof name === "string" && name.length > 0 ? name : undefined;
@@ -698,10 +744,4 @@ function firstLine(text: string): string {
   const line = (text.split("\n").find((candidate) => candidate.trim().length > 0) ?? "").trim();
   const points = [...line];
   return points.length <= PROMPT_LINE_LIMIT ? line : `${points.slice(0, PROMPT_LINE_LIMIT).join("")}…`;
-}
-
-function range(from: number, to: number): number[] {
-  const out: number[] = [];
-  for (let i = from; i < to; i += 1) out.push(i);
-  return out;
 }

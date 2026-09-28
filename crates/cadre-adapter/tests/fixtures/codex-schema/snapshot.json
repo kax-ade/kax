@@ -659,6 +659,14 @@
         "array"
       ]
     },
+    "ServerNotification|item/completed|params|item.durationMs": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
     "ServerNotification|item/completed|params|item.error": {
       "present": true,
       "stringValues": [],
@@ -702,6 +710,13 @@
       ],
       "types": [
         "string"
+      ]
+    },
+    "ServerNotification|item/completed|params|item.summary": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
       ]
     },
     "ServerNotification|item/completed|params|item.text": {

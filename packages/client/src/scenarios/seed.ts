@@ -399,6 +399,40 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
 }
 
 /**
+ * A tool group whose header carries the agent's latest thinking instead of "Ran N commands" (#1029),
+ * for either vendor: Codex's reasoning summaries arrive as `thinking` statuses led by a bold title,
+ * Claude's thinking as `agent_thought_chunk`s. Two finished groups and one still running, so the shot
+ * shows the header both as the turn goes and once it is done — plus a group with no thinking at all,
+ * which falls back to the count.
+ */
+export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 30): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const thought = (text: string, at: number): SeedTranscriptEvent =>
+    vendor === "codex"
+      ? { kind: "status", data: { phase: "thinking", detail: text }, ts: ago(at) }
+      : { kind: "agent_thought_chunk", data: { text: text.replace(/\*\*/gu, "") }, ts: ago(at) };
+  const run = (id: string, command: string, output: string, at: number): SeedTranscriptEvent[] => [
+    { kind: "tool_call", data: { toolCallId: id, name: vendor === "codex" ? "exec_command" : "Bash", input: vendor === "codex" ? { cmd: command } : { command } }, ts: ago(at) },
+    { kind: "tool_result", data: { toolCallId: id, output }, ts: ago(at - 1) },
+  ];
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the relay drop the first frame after a reconnect?" }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    thought("**Locating the reconnect path**\n\nThe drop has to happen between the socket swap and the first flush, so I will find where the socket is replaced.", secondsIn - 1),
+    ...run("th-1", "rg -n 'replaceSocket' packages/relay/src", "packages/relay/src/forward.ts:88: replaceSocket(next)", secondsIn - 2),
+    thought("**Reading the swap and the ack**", secondsIn - 4),
+    ...run("th-2", "sed -n 70,120p packages/relay/src/forward.ts", "markDelivered(seq)\nawait socket.write(frame)", secondsIn - 5),
+    { kind: "assistant_text", data: { text: "The window is marked delivered before the write resolves. Checking the tests before changing the order." }, ts: ago(secondsIn - 8) },
+    ...run("th-3", "ls packages/relay/test", "forward.test.ts\nreconnect.test.ts", secondsIn - 9),
+    ...run("th-4", "wc -l packages/relay/test/reconnect.test.ts", "212 packages/relay/test/reconnect.test.ts", secondsIn - 11),
+    { kind: "assistant_text", data: { text: "Neither test reconnects mid-window. Writing one that does." }, ts: ago(secondsIn - 13) },
+    thought("**Reproducing the drop in a test**\n\nA reconnect with one frame in flight should fail today.", 6),
+    ...run("th-5", "pnpm --filter @cadre/relay test reconnect", "✓ 11 passed", 5),
+    { kind: "tool_call", data: { toolCallId: "th-6", name: vendor === "codex" ? "exec_command" : "Bash", input: vendor === "codex" ? { cmd: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } : { command: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } }, ts: ago(2) },
+  ];
+}
+
+/**
  * The same turn, mid-thought instead of mid-tool-call.
  *
  * `agentActivityTranscript` ends on an outstanding `Read`, so its strip reads `Reading convert.ts…`
