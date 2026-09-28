@@ -228,6 +228,17 @@ for svc in caddy $postgres_writers; do
 done
 [ -z "$stop_failed" ] || log "not services in this project, skipped:$stop_failed"
 
+# Garage too, when its volumes are about to be replaced - here, before the database is dropped,
+# so a Garage that will not stop is refused while nothing has been touched. Refused rather than
+# swallowed: replacing a SQLite database and its blocks under a Garage that is still up is the
+# corruption the swap below is written to avoid.
+if [ "$have_garage" -eq 1 ]; then
+  compose stop garage >/dev/null || die "compose stop garage failed; refusing to restore under a running Garage"
+  garage_up="$(compose ps --status running --status restarting -q garage)" \
+    || die "could not query whether garage is running; refusing to restore blind"
+  [ -z "$garage_up" ] || die "garage is still up after 'compose stop garage'; it would write into the volumes this restore replaces, so stop it (or fix why it cannot stop) before restoring"
+fi
+
 # The assertion, and the one that matters. `--status` and not a bare `ps -q`: every value
 # passed to `--status` implies `--all`, so this filters the project's containers by state
 # instead of depending on the plain command's default (compose v2 shows running containers
@@ -304,11 +315,10 @@ compose exec -T postgres pg_restore -U cadre -d cadre --no-owner --no-privileges
 # ---------------------------------------------------------------------------
 # 3. Garage: both volumes, with the service stopped.
 # ---------------------------------------------------------------------------
-# Stopped for the swap: replacing a SQLite database and its blocks under a live server is asking
-# for it to write back what it had open. Not started again here - step 5's `up -d` starts it,
-# and garage-init with it, which finds the restored layout, key and buckets and changes nothing.
+# Garage was stopped in step 1, with the writers, and asserted stopped there. Not started again
+# here - step 5's `up -d` starts it, and garage-init with it, which finds the restored layout,
+# key and buckets and changes nothing.
 if [ "$have_garage" -eq 1 ]; then
-  compose stop garage >/dev/null 2>&1 || true
   log "replacing $garage_meta_volume"
   docker_run --rm -i -v "$garage_meta_volume":/data "$HELPER_IMAGE" \
     sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' \

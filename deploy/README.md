@@ -789,7 +789,9 @@ them from `deploy/`.
 
 1. **Back up first, with the old files still in place**, so the backup is a MinIO-era one that
    `restore.sh` of that version can put back: `./backup.sh`.
-2. **Stop the writers** (the old compose file still knows them): `docker compose stop cadre-relay cadre-registry`.
+2. **Stop the writers and MinIO itself** (the old compose file still knows all three):
+   `docker compose stop cadre-relay cadre-registry minio`. MinIO has to be down before step 5
+   mounts its volume in a second container: two servers on one data directory corrupt it.
 3. **Update `deploy/`** to this version, then edit `.env`: delete `CADRE_MINIO`, add
    `CADRE_S3=true`, change `minio` to `s3` in `COMPOSE_PROFILES`, and add `GARAGE_RPC_SECRET`
    (`openssl rand -hex 32`) and `GARAGE_ADMIN_TOKEN` (`openssl rand -base64 32`). Keep
@@ -833,7 +835,9 @@ them from `deploy/`.
 6. **Start everything**: `docker compose up -d`. Check an archived transcript opens and, with
    the registry, that a plugin downloads (`curl -sL -o /dev/null -w '%{http_code}'` on a
    `/registry/v1/plugins/<id>/versions/<version>/download` URL answers 200).
-7. **Only then clean up**: `docker rm -f cadre-minio-old`, take a new backup (`./backup.sh`,
+7. **Only then clean up**: `docker rm -f cadre-minio-old`, remove the old compose container the
+   new file no longer knows (`docker rm cadre-minio-1`, or `docker compose up -d --remove-orphans`),
+   take a new backup (`./backup.sh`,
    now Garage's two volumes), and after you are satisfied - a week of normal use, say - remove
    the old volume with `docker volume rm cadre_miniodata`. `restore.sh` refuses the MinIO-era
    backups from step 1 on a Garage stack; keep them until the new ones have aged in.

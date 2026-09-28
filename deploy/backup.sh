@@ -200,17 +200,25 @@ garage_meta_volume="$(volume_of garage /var/lib/garage/meta || true)"
 garage_data_volume="$(volume_of garage /var/lib/garage/data || true)"
 if [ -n "${garage_meta_volume:-}" ] && [ -n "${garage_data_volume:-}" ]; then
   # Started again on the way out whatever happens below, and only if this script stopped it:
-  # a Garage an operator had stopped on purpose stays stopped.
-  garage_was_running="$(compose ps -q --status running garage 2>/dev/null || true)"
+  # a Garage an operator had stopped on purpose stays stopped. `restarting` counts as up - a
+  # crash-looping Garage is between attempts, not stopped, and would write mid-tar - and a
+  # query that fails is a refusal, not "stopped".
+  garage_was_running="$(compose ps -q --status running --status restarting garage)" \
+    || die "could not ask compose whether garage is running; refusing to tar its volumes blind"
+  garage_restart_failed=""
   restart_garage() {
     if [ -n "${garage_was_running:-}" ]; then
-      compose start garage >/dev/null 2>&1 || echo "backup: WARNING: could not start garage again; run: docker compose start garage" >&2
+      compose start garage >/dev/null 2>&1 || garage_restart_failed=1
     fi
   }
   trap restart_garage EXIT
   if [ -n "$garage_was_running" ]; then
     log "stopping garage for a consistent copy of its two volumes"
     compose stop garage >/dev/null || die "could not stop garage"
+    # The assertion that matters: nothing of Garage's is left running to write under the tar.
+    still_up="$(compose ps -q --status running --status restarting garage)" \
+      || die "could not confirm garage stopped; refusing to tar its volumes"
+    [ -z "$still_up" ] || die "garage is still up after 'compose stop garage'; refusing to tar its volumes while it can write"
   fi
   log "archiving garage volumes $garage_meta_volume and $garage_data_volume"
   docker_run --rm -v "$garage_meta_volume":/data:ro "$HELPER_IMAGE" \
@@ -221,7 +229,13 @@ if [ -n "${garage_meta_volume:-}" ] && [ -n "${garage_data_volume:-}" ]; then
     || die "garage data volume tar failed"
   restart_garage
   trap - EXIT
-  [ -z "$garage_was_running" ] || log "garage started again"
+  if [ -n "$garage_restart_failed" ]; then
+    # The backup below is still written - its tarballs are complete and consistent - but the
+    # run exits non-zero at the end, so a scheduled backup that left storage down is noticed.
+    echo "backup: WARNING: could not start garage again; archives and plugin downloads are down until: docker compose start garage" >&2
+  elif [ -n "$garage_was_running" ]; then
+    log "garage started again"
+  fi
 elif has_service garage; then
   # The service is in the compose file but its volumes could not be resolved: the container
   # was never created, or it binds a host path instead of a named volume, or `docker inspect`
@@ -326,3 +340,7 @@ fi
 # a fortnight-old one is just disk. Unbounded `.partial` growth is otherwise the one way
 # this script can fill a volume without ever reporting a problem.
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -name '*.partial' -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+
+# Last, so the backup above is kept: a Garage this run stopped and could not start again is an
+# outage this run caused, and a scheduled job has to fail for anyone to hear about it.
+[ -z "${garage_restart_failed:-}" ] || die "backup written to $dest, but garage could not be started again: run docker compose start garage"

@@ -75,6 +75,16 @@ if [ "${1:-}" = "config" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "inspect" ]; then
+  # The volume mounted at the path the format string asks for, named after it.
+  case "$*" in
+    */var/lib/garage/meta*) echo "stub-garage-meta" ;;
+    */var/lib/garage/data*) echo "stub-garage-data" ;;
+    *) echo "stub-volume" ;;
+  esac
+  exit 0
+fi
+
 if [ "${1:-}" = "run" ]; then
   # Helper containers: `pg_restore --list` and `tar -tzf -` read their input from stdin.
   # Draining it is enough to return the same status a working helper would.
@@ -172,8 +182,18 @@ case "$sub" in
     echo "PostgreSQL 17.0"
     exit "${STUB_EXEC_STATUS:-0}"
     ;;
-  up|down|restart|logs|create)
-    # `up -d postgres` / `create garage` must leave something for the later `ps -aq`.
+  create)
+    # A created container is not running: `create garage` gives the later `ps -aq` a container
+    # and the stop in step 1 something to stop, without starting anything.
+    for svc in "$@"; do
+      case "$svc" in -*) continue ;; esac
+      services | grep -qx "$svc" || continue
+      [ -n "$(state_of "$svc")" ] || set_state "$svc" created
+    done
+    exit 0
+    ;;
+  up|down|restart|logs)
+    # `up -d postgres` must leave something for the later `ps -aq`.
     for svc in "$@"; do
       case "$svc" in -*) continue ;; esac
       services | grep -qx "$svc" || continue
@@ -410,6 +430,17 @@ services_list="$saved"
 run_restore objects-with-garage "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "a backup with objects gets past the check when the project has garage" out_has "resolving the garage volumes"
 check "and is not refused for want of a garage service" bash -c "! grep -q 'has no garage service' '$work/out'"
+check "and restores both garage volumes" bash -c "grep -q 'replacing stub-garage-meta' '$work/out' && grep -q 'replacing stub-garage-data' '$work/out'"
+check "stopping garage before the database is dropped" bash -c "awk '/compose .* stop garage/{s=NR} /DROP DATABASE/{d=NR} END{exit !(s && d && s<d)}' '$work/log'"
+
+# A Garage that reports stopped but is still up must be refused before the database is touched.
+STUB_UNSTOPPABLE="garage" run_restore garage-unstoppable "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a restore while garage is still up after stop" out_has "garage is still up after 'compose stop garage'"
+check "before the database is dropped" bash -c "! grep -q 'DROP DATABASE' '$work/log'"
+check "and before either volume is replaced" bash -c "! grep -q 'replacing stub-garage' '$work/out'"
+STUB_REFUSE_STOP="garage" run_restore garage-stop-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses when compose stop garage fails" out_has "compose stop garage failed; refusing to restore under a running Garage"
+check "also before the database is dropped" bash -c "! grep -q 'DROP DATABASE' '$work/log'"
 
 # Half a store is refused: the index without its blocks, or the reverse.
 add_to_manifest garage-meta.tar.gz

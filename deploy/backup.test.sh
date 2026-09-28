@@ -54,10 +54,23 @@ case "$cmd" in
   ps)
     svc="${*: -1}"
     case "$*" in
-      *--status*) case " ${STUB_RUNNING:-} " in *" $svc "*) echo "$svc";; esac ;;
+      *--status*)
+        # A service in the running file is `running`; one in STUB_RESTARTING is `restarting`
+        # (between crash-loop attempts) and is reported only when that status is asked for -
+        # which is what makes the backup's `--status restarting` observable here.
+        if grep -qx "$svc" "$STUB_RUNNING_FILE" 2>/dev/null; then echo "$svc"
+        elif case " ${STUB_RESTARTING:-} " in *" $svc "*) true;; *) false;; esac \
+             && [ ! -e "$STUB_RUNNING_FILE.stopped-$svc" ] \
+             && case "$*" in *"--status restarting"*) true;; *) false;; esac; then echo "$svc"; fi ;;
       *) if has "$svc"; then echo "$svc"; fi ;;
     esac ;;
-  stop|start) ;;
+  stop)
+    svc="${*: -1}"
+    [ -n "${STUB_STOP_NOOP:-}" ] || { grep -vx "$svc" "$STUB_RUNNING_FILE" > "$STUB_RUNNING_FILE.n" || true; mv "$STUB_RUNNING_FILE.n" "$STUB_RUNNING_FILE"; : > "$STUB_RUNNING_FILE.stopped-$svc"; } ;;
+  start)
+    svc="${*: -1}"
+    [ -z "${STUB_START_FAILS:-}" ] || exit 1
+    echo "$svc" >> "$STUB_RUNNING_FILE" ;;
   exec)
     case "$*" in
       *pg_dump*)  echo "dump" ;;
@@ -74,11 +87,16 @@ REDIS_PASSWORD=test-redis-password'
 # run_backup <case> <services> <containers> <env file body> [env assignments...]
 run_backup() {
   local name="$1" services="$2" containers="$3" body="$4"; shift 4
+  local STUB_RUNNING_INIT="" arg
+  for arg in "$@"; do case "$arg" in STUB_RUNNING_INIT=*) STUB_RUNNING_INIT="${arg#STUB_RUNNING_INIT=}";; esac; done
   rm -rf "$work/backups"; : > "$work/log"
   printf '%s\n%s\n' "$base_env" "$body" > "$work/.env"
   echo "$name" > "$work/case"
+  rm -f "$work"/running.stopped-*
+  printf '%s\n' ${STUB_RUNNING_INIT:-} > "$work/running"
   env -i PATH="$work/bin:$PATH" HOME="$work" \
     STUB_LOG="$work/log" STUB_SERVICES="$services" STUB_CONTAINERS="$containers" \
+    STUB_RUNNING_FILE="$work/running" \
     CADRE_ENV_FILE="$work/.env" CADRE_BACKUP_DIR="$work/backups" \
     "$@" \
     bash "$script" > "$work/out" 2>&1 < /dev/null
@@ -163,23 +181,39 @@ check "a shell S3_BUCKET= overrides the file, as it does for compose" status_is 
 s3_env='S3_ACCESS_KEY_ID=cadre-access
 S3_SECRET_ACCESS_KEY=a-long-enough-secret
 S3_BUCKET=cadre-archives'
-run_backup garage "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING="postgres garage"
+run_backup garage "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres garage"
 check "backs up with garage running and S3 configured" status_is -eq
 check "tars both garage volumes" tarred_garage
 check "stops garage, tars, then starts it again, in that order" stopped_tarred_started
 check "records objectStore=garage in the manifest" manifest_says_garage
 
-run_backup garage-stopped "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING="postgres"
+run_backup garage-stopped "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres"
 check "backs up a garage an operator had stopped" status_is -eq
 check "still tars both volumes" tarred_garage
 check "and leaves it stopped: no stop" log_lacks "stop garage"
 check "and no start" log_lacks "start garage"
 
-run_backup garage-tar-fails "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING="postgres garage" STUB_FAIL_TAR=1
+run_backup garage-tar-fails "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres garage" STUB_FAIL_TAR=1
 check "a failed garage tar fails the backup" status_is -ne
 check "naming the volume that failed" out_has "garage metadata volume tar failed"
 check "but starts garage again anyway" log_has "start garage"
 check "and leaves no completed backup" no_backup
+
+# A Garage between crash-loop attempts is `restarting`, not stopped: it is stopped like a running one.
+run_backup garage-restarting "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres" STUB_RESTARTING=garage
+check "a restarting garage is stopped before the tar, like a running one" stopped_tarred_started
+
+# stop "succeeds" but the container is still up: refuse rather than tar under a live writer.
+run_backup garage-wont-stop "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres garage" STUB_STOP_NOOP=1
+check "refuses when garage is still up after stop" status_is -ne
+check "saying so" out_has "garage is still up after 'compose stop garage'"
+check "and tars nothing" bash -c "! grep -q '^docker run' '$work/log'"
+
+# The tars succeed but garage cannot be started again: the backup is kept, the run fails.
+run_backup garage-start-fails "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres garage" STUB_START_FAILS=1
+check "a garage that cannot be started again fails the run" status_is -ne
+check "naming the outage and the fix" out_has "garage could not be started again: run docker compose start garage"
+check "but keeps the backup it took" completed
 
 run_backup garage-no-container "$with_garage" "postgres" 'S3_BUCKET=cadre-archives'
 check "refuses a garage service whose volumes cannot be resolved" status_is -ne
