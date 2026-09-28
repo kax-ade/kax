@@ -553,6 +553,9 @@ struct Inner {
     /// The `request_id` of the handshake `spawn` fired for us, so the reader can file its answer
     /// without a waiter. See `Session::spawn` for why there is no task holding that waiter.
     auto_initialize_id: Mutex<Option<String>>,
+    /// The tasks the CLI reports as running, fed by the reader. See [`crate::tasks`] for why a
+    /// session that declares `perTaskStopAffordance` has to be able to name them.
+    tasks: Mutex<crate::tasks::TaskTable>,
     child: Mutex<Option<tokio::process::Child>>,
     close_grace: std::time::Duration,
     /// The bound on one outbound control round trip. See [`SessionTuning::control_timeout`].
@@ -776,7 +779,7 @@ impl Session {
                 .expect("init id poisoned") = Some(request_id.clone());
             session.write_frame(&Outbound::ControlRequest {
                 request_id,
-                request: json!({"subtype": "initialize"}),
+                request: initialize_request(),
             })?;
         }
         Ok((session, events))
@@ -821,6 +824,7 @@ impl Session {
             initialize_result: Mutex::new(None),
             initialize_arrived: Notify::new(),
             auto_initialize_id: Mutex::new(None),
+            tasks: Mutex::new(crate::tasks::TaskTable::default()),
             child: Mutex::new(child),
             close_grace,
             control_timeout,
@@ -1045,7 +1049,7 @@ impl Session {
     /// Calling it again re-runs the handshake, which the CLI permits.
     pub async fn initialize(&self) -> Result<Value> {
         let response = self
-            .control_request("initialize", json!({"subtype": "initialize"}))
+            .control_request("initialize", initialize_request())
             .await?;
         let value = response.unwrap_or(Value::Null);
         *self
@@ -1141,6 +1145,130 @@ impl Session {
             }
         };
         Ok(InterruptReceipt { still_queued })
+    }
+
+    /// The tasks the CLI has reported as started and not yet as ended: subagents, workflows,
+    /// background shells. Empty until the first `task_started`.
+    pub fn running_tasks(&self) -> Vec<crate::tasks::RunningTask> {
+        self.inner
+            .tasks
+            .lock()
+            .expect("task table poisoned")
+            .snapshot()
+    }
+
+    /// Stop one task — for a subagent, `task_id` is its `agentId`.
+    ///
+    /// The CLI answers once the task is dead and follows with `task_updated {status: killed}` and
+    /// `task_notification {status: stopped}`. **It also wakes the parent** for a turn about the
+    /// stopped agent (measured, claude 2.1.280): that is the vendor's behaviour for a per-agent
+    /// stop, and why [`Session::stop_all_tasks`] is followed by an `interrupt` when the whole
+    /// session is being stopped.
+    pub async fn stop_task(&self, task_id: &str) -> Result<()> {
+        self.control_request(
+            "stop_task",
+            json!({"subtype": "stop_task", "task_id": task_id}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Move foreground work to the background — Ctrl+B in the terminal. With `tool_use_id`, only
+    /// the task that `tool_use` block started; without, every foreground task.
+    ///
+    /// `Ok(false)` only when `tool_use_id` matched no foreground task. The vendor SDK reads an
+    /// absent `backgrounded` as `true`, and so does this. A session with background tasks
+    /// disabled (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`) refuses, which arrives as `Err`.
+    pub async fn background_tasks(&self, tool_use_id: Option<&str>) -> Result<bool> {
+        let mut request = json!({"subtype": "background_tasks"});
+        if let Some(id) = tool_use_id {
+            request["tool_use_id"] = Value::String(id.to_string());
+        }
+        let response = self.control_request("background_tasks", request).await?;
+        Ok(response
+            .as_ref()
+            .and_then(|v| v.get("backgrounded"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true))
+    }
+
+    /// Stop every running subagent and workflow — and every shell a subagent owns — one
+    /// `stop_task` each: what the CLI's own `interrupt` did before this crate declared
+    /// `perTaskStopAffordance`, now said explicitly. The parent's own background shells are left
+    /// alone, because the vendor's fail-closed interrupt never touched them either (see
+    /// [`crate::tasks`]).
+    ///
+    /// # Swept until nothing new appears, and bounded
+    ///
+    /// A `stop_task` wakes the parent for a turn, and that turn can spawn another agent while the
+    /// sweep is still running — so one snapshot would leave it alive. Each round stops what the
+    /// previous rounds had not seen, up to [`STOP_SWEEP_ROUNDS`]. The stops within a round go out
+    /// **concurrently** under one [`STOP_SWEEP_BOUND`], because a Stop the person is waiting on
+    /// must not wait 120 s per task for a CLI that stopped answering.
+    ///
+    /// # What counts as a failure
+    ///
+    /// The CLI **refusing** a stop is not one: the task ended between the snapshot and the request,
+    /// which is the outcome Stop wanted. A timeout, a closed session or a CLI that does not know
+    /// `stop_task` is, and each is reported in [`StopAllReport::failed`] — an agent that may still
+    /// be running is not something to report as stopped.
+    pub async fn stop_all_tasks(&self) -> StopAllReport {
+        let mut report = StopAllReport::default();
+        let mut attempted = std::collections::BTreeSet::new();
+        for _ in 0..STOP_SWEEP_ROUNDS {
+            let targets: Vec<String> = self
+                .running_tasks()
+                .into_iter()
+                .filter(crate::tasks::RunningTask::is_session_stop_target)
+                // Agents before the shells they own: stopping the owner usually ends the shell,
+                // and a shell's refusal afterwards is then the benign kind.
+                .map(|t| (t.owned_by_subagent, t.task_id))
+                .filter(|(_, id)| !attempted.contains(id))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect();
+            if targets.is_empty() {
+                break;
+            }
+            let mut stops = tokio::task::JoinSet::new();
+            for task_id in &targets {
+                attempted.insert(task_id.clone());
+                let session = self.clone();
+                let task_id = task_id.clone();
+                stops.spawn(async move {
+                    let outcome = session.stop_task(&task_id).await;
+                    (task_id, outcome)
+                });
+            }
+            let mut answered = std::collections::BTreeSet::new();
+            let _ = tokio::time::timeout(STOP_SWEEP_BOUND, async {
+                while let Some(joined) = stops.join_next().await {
+                    let Ok((task_id, outcome)) = joined else {
+                        continue;
+                    };
+                    answered.insert(task_id.clone());
+                    match outcome {
+                        Ok(()) => report.stopped.push(task_id),
+                        Err(err @ ClaudeError::ControlRequestFailed { .. })
+                            if !err.is_unsupported() =>
+                        {
+                            report.already_ended.push(task_id);
+                        }
+                        Err(err) => report.failed.push((task_id, err.to_string())),
+                    }
+                }
+            })
+            .await;
+            stops.abort_all();
+            for task_id in targets.into_iter().filter(|id| !answered.contains(id)) {
+                report.failed.push((
+                    task_id,
+                    format!("no answer within {}s", STOP_SWEEP_BOUND.as_secs()),
+                ));
+            }
+        }
+        report
     }
 
     /// Change the model for subsequent turns without restarting the process — the T0 tier of a
@@ -1624,6 +1752,11 @@ async fn reader_task<R: AsyncRead + Unpin>(
                 // chance to notice that this session's approvals are being answered by the CLI
                 // rather than by a human, *before* anything has run unapproved.
                 if let Message::System(system) = &message {
+                    inner
+                        .tasks
+                        .lock()
+                        .expect("task table poisoned")
+                        .observe(system);
                     if system.subtype == "init" {
                         if let Some(mode) =
                             system.extra.get("permissionMode").and_then(Value::as_str)
@@ -2062,4 +2195,37 @@ mod child_env_tests {
             Some(Some("custom".to_string()))
         );
     }
+}
+
+/// The `initialize` request this crate sends.
+///
+/// **`perTaskStopAffordance: true`** tells the CLI this client stops tasks one at a time with
+/// `stop_task` ([`Session::stop_task`]), so an `interrupt` aborts the current turn and spares
+/// background agents. Without it the CLI fails closed and every interrupt — a queue flush, a model
+/// rebind, not only a person pressing Stop — kills them. It is declared **only because** the
+/// per-task stop exists and [`Session::stop_all_tasks`] can still end everything: a declaration
+/// with nothing behind it would leave a runaway background agent unstoppable. The vendor reads it
+/// from the first `initialize` only, so a repeated handshake cannot withdraw it.
+pub(crate) fn initialize_request() -> Value {
+    json!({"subtype": "initialize", "perTaskStopAffordance": true})
+}
+
+/// How many times [`Session::stop_all_tasks`] looks again for tasks started while it was stopping.
+pub const STOP_SWEEP_ROUNDS: usize = 4;
+
+/// The bound on one round of [`Session::stop_all_tasks`]. A live `stop_task` answers as soon as the
+/// task is dead — within milliseconds, measured on claude 2.1.280 — so this only matters when the
+/// CLI has stopped answering, and then a person pressing Stop must not wait out 120 s per task.
+pub const STOP_SWEEP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What [`Session::stop_all_tasks`] did, per task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopAllReport {
+    /// Stopped: the CLI answered success.
+    pub stopped: Vec<String>,
+    /// Refused because the task had already ended — the outcome Stop wanted, not a failure.
+    pub already_ended: Vec<String>,
+    /// May still be running: the request timed out, the session closed, or the CLI does not know
+    /// `stop_task`. `(task id, why)`.
+    pub failed: Vec<(String, String)>,
 }

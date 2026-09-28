@@ -516,6 +516,36 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Stop every subagent and workflow the session is running, background ones included.
+    ///
+    /// The half of the session-level Stop that [`AgentSession::interrupt`] no longer does on its
+    /// own: a Claude session declares `perTaskStopAffordance`, so an interrupt spares its
+    /// background agents, and the person pressing Stop still means *everything*. The daemon calls
+    /// this before the interrupt on `session.interrupt` only — a queue flush or a model rebind
+    /// interrupts without it, which is the point of the declaration.
+    ///
+    /// `Ok(n)` is how many it stopped, so a caller can tell whether a sweep found anything. `Err`
+    /// means some may **still be running** — never merely that one had already ended.
+    ///
+    /// `Ok(0)` by default: a session with no subagents has nothing to stop, and that is success.
+    async fn stop_all_subagents(&self) -> Result<usize, AdapterError> {
+        Ok(0)
+    }
+
+    /// Stop one subagent by its id (Claude: the `agentId`, which is `task_started.task_id`).
+    async fn stop_subagent(&self, _agent_id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot stop one subagent on its own".into(),
+        ))
+    }
+
+    /// Move a foreground subagent to the background, by the id of the tool call that spawned it.
+    async fn background_subagent(&self, _tool_call_id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot move a subagent to the background".into(),
+        ))
+    }
+
     /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims
     /// these for discovery dedup.
     fn vendor_session_id(&self) -> Option<String> {
