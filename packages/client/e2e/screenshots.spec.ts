@@ -79,6 +79,23 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
   });
 }
 
+/*
+  The Summary card (#1031) in both themes, each at the width that poses its rule: wide pinned at
+  1440, narrow as a popover (the scenario's own 760px pane), and multi-panel at 2400 so that each pane
+  is *above* the breakpoint and it is the second pane alone that keeps both cards hidden.
+*/
+for (const mode of ["light", "dark"]) for (const [id, width] of [
+  ["session-summary-card-wide", 1440],
+  ["session-summary-card-narrow", 1280],
+  ["session-summary-card-multi", 2400],
+] as const) {
+  test(`captures ${id}-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoScenario(page, id, { query: { mode } });
+    await page.screenshot({ path: `screenshots/${id}-${mode}.png`, fullPage: false });
+  });
+}
+
 for (const mode of ["light", "dark"]) {
   test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });

@@ -29,7 +29,7 @@ import {
 } from "./convert.js";
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
-import { PLAN_MARK, planProgress } from "./board.js";
+import { planProgress } from "./board.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
@@ -1020,54 +1020,30 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
 };
 
 /**
- * The agent's plan: one checklist, replaced in place by the converter rather than re-appended.
+ * Where the agent's plan changed, as one line: `[plan] 2/5`.
  *
- * A monospace list rather than the `Disclosure`-over-JSON that `binding_changed` and a long status
- * detail get, because a plan is the one `data-*` payload a reader *scans*: the marks have to align
- * down the left edge, and `{"entries":[{"content":…` does not. In {@link MachineryRow} for the same
- * reason one step out: the checklist's own left edge is worth nothing if the block holding it floats
- * in the middle of the pane, which is where `Meta` used to put it - measured at 371px in on a
- * 1024px scenario, with the tool rows it sits between starting at 61px.
+ * **The checklist itself lives in the Summary card now** (#1031), pinned beside the conversation or
+ * behind the header's toggle, so drawing it here as well would put the same list on screen twice —
+ * and the scrollback's copy was always the stale one, frozen at whatever the turn last sent. What
+ * stays is the record that the plan moved, and how far along it was, in the place it happened. The
+ * converter still folds a turn's re-sent plans onto one row, so a turn that flips ten statuses
+ * leaves one line, not ten.
  *
  * `1/3` rather than a phase word: the question a plan row answers at a glance is how far along the
- * agent is, and the entries underneath say the rest.
- *
- * Two degradations that are deliberate rather than defensive. `PlanEntryStatus` is an **open enum**
- * on the wire, so a status this build has never heard of gets `[?]` instead of being coerced into
- * one of the three we know - "this build cannot tell you the state of this task" is honest, and
- * drawing it as pending would not be. And only `high` priority is surfaced: `medium` and `low`
- * would put a word on every line to say nothing, while a high-priority task is the one thing in a
- * plan a reader needs pulled out of it.
+ * agent is. An empty `entries` means the plan *is* now empty (protocol `PlanData`), so it says so.
  */
 const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
   // Annotated on the way in, because the library's generic is inert: `DataMessagePartProps<T>` is
-  // `MessagePartState & DataMessagePart<T>`, and `MessagePartState` is a union that already
-  // contains `DataMessagePart` at its default `any` - so `props.data` widens back to `any` no
-  // matter what `T` says. Every other part in this file gets the same `any` and only notices it
-  // when, like this one, it reads through an array callback.
+  // `MessagePartState & DataMessagePart<T>`, and `MessagePartState` already contains
+  // `DataMessagePart` at its default `any`, so `props.data` widens back to `any` otherwise.
   const { entries }: CadrePlanData = props.data;
-  // `planProgress` and `PLAN_MARK` come from `agentBoard.ts` because the pinned board draws the same
-  // checklist from the same events; two copies of "how far along is it" is two answers waiting to
-  // disagree.
+  // `planProgress` comes from `board.ts` because the Summary card counts the same checklist from the
+  // same events; two copies of "how far along is it" is two answers waiting to disagree.
   const { done, total } = planProgress(entries);
-  // An empty `entries` means the plan *is* now empty (protocol `PlanData`), not that nothing
-  // changed, so it says so rather than drawing a headless `0/0` over nothing.
   const summary = total === 0 ? "[plan] cleared" : `[plan] ${done}/${total}`;
   return (
     <MachineryRow kind="plan">
-      <div className="font-medium">{summary}</div>
-      {entries.map((entry, index) => (
-        <div
-          // Index in the key because a plan may legitimately hold two identically worded entries,
-          // and the wire carries no entry identity at all - that absence is why a plan is a
-          // replacement rather than a delta in the first place.
-          key={`${index}:${entry.content}`}
-          // Struck through and muted, not faded: opacity on muted ink fell to 2.3:1.
-          className={entry.status === "completed" ? "text-muted-foreground line-through" : undefined}
-        >
-          {`[${PLAN_MARK[entry.status] ?? "?"}] ${entry.content}${entry.priority === "high" ? " (high)" : ""}`}
-        </div>
-      ))}
+      <div data-testid="plan-part" className="font-medium">{summary}</div>
     </MachineryRow>
   );
 };

@@ -15,7 +15,7 @@ import { FOCUS_RING_ROW } from "./ui/focus.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 
-/** Product names, untranslated - the same table `SubagentStrip` and `SessionPanel` keep. */
+/** Product names, untranslated - the same table `SessionPanel` keeps. */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**

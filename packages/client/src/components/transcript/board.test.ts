@@ -334,8 +334,7 @@ describe("the join between rows and child sessions", () => {
    * exactly the rows the predicate claims, so the board's filter and the strip's list cannot come
    * to disagree about which is which. That the two *sets* are disjoint is true by construction; what
    * this pins is which rows land on which side, and that the answer is the same one both callers
-   * ask for. The rendered halves are asserted where they render, in `AgentBoard.test.tsx` and
-   * `SubagentStrip.test.tsx`.
+   * ask for. The rendered half is asserted where it renders, in `summary/SummaryCard.test.tsx`.
    */
   it("selects for the strip exactly the rows the board's filter drops", () => {
     const board = rows();

@@ -1569,8 +1569,15 @@ export function TranscriptThread({
           too narrow to spare 5%. Together with `MEASURE` dropping its own inset, that makes every
           message exactly `panel − 2 × margin`, which is requirement 2.
         */
+        /*
+          The right margin also makes room for the Summary card while it is pinned beside the column
+          (#1031): `--summary-card-reserve` is set by the card's wrapper in `SessionPanel` and unset
+          otherwise, so the margin is the one above whenever nothing is pinned. `max()` rather than a
+          sum: the reserve already spans the card, its inset and the gap, and the 5% would only widen
+          the gutter between the text and the card.
+        */
         // `bg-inherit` continues the chain the sticky round header's fill rides on — see `Root` above.
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit px-[max(1rem,5%)] py-2 text-sm [overflow-anchor:none]"
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit px-[max(1rem,5%)] pr-[max(1rem,5%,var(--summary-card-reserve,0px))] py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.

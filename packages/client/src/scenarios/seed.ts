@@ -433,6 +433,60 @@ export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 3
 }
 
 /**
+ * A turn with everything the Summary card lists (#1031): a plan mid-way, three delegations - one still
+ * running, one back whose child discovery has adopted (`agent-summary-docs`, seeded beside it), one
+ * failed - a background command, files written and edited, an image, and an MCP roster. Prose long
+ * enough to fill the text column, so a shot shows whether the pinned card sits beside it or over it.
+ *
+ * @param secondsIn how long the turn has been going when the shot is taken.
+ */
+export function summaryCardTranscript(secondsIn = 95): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const prose =
+    "I'll move the plan and the agents into a summary card at the top right of the panel. In a wide "
+    + "panel it is pinned beside the conversation and closable; in a narrow one, or when several panels "
+    + "share the window, it waits behind the list icon in the header and opens as a popover over the "
+    + "transcript. The width comes from a ResizeObserver on the panel itself, never the window.";
+  return [
+    { kind: "mcp_status", data: { servers: [
+      { name: "github", status: "connected", tools: 26 },
+      { name: "playwright", status: "connected", tools: 21 },
+      { name: "linear", status: "needs-auth" },
+    ] }, ts: ago(secondsIn + 5) },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Move the plan and the agents into a Codex-style summary card." }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    { kind: "assistant_text", data: { text: prose }, ts: ago(secondsIn - 1) },
+    {
+      kind: "plan",
+      data: {
+        entries: [
+          { content: "Read the refs and the board it replaces", status: "completed", priority: "high" },
+          { content: "Derive outputs from the edit tools", status: "completed", priority: "medium" },
+          { content: "Build the card and the header toggle", status: "in_progress", priority: "high" },
+          { content: "Measure the panel with a ResizeObserver", status: "pending", priority: "medium" },
+          { content: "Screenshot wide, narrow and multi-panel", status: "pending", priority: "low" },
+        ],
+      },
+      ts: ago(secondsIn - 2),
+    },
+    { kind: "tool_call", data: { toolCallId: "sum-a", name: "Agent", input: { description: "Audit the transcript for plan frames" } }, ts: ago(secondsIn - 3) },
+    { kind: "tool_call", data: { toolCallId: "sum-b", name: "Agent", input: { description: "Write the zh-CN strings" } }, ts: ago(secondsIn - 4) },
+    { kind: "tool_call", data: { toolCallId: "sum-c", name: "Agent", input: { description: "Profile the resize path" } }, ts: ago(secondsIn - 5) },
+    { kind: "tool_result", data: { toolCallId: "sum-b", output: "both catalogs carry every key", agentId: "summary-docs" }, ts: ago(secondsIn - 40) },
+    { kind: "tool_result", data: { toolCallId: "sum-c", output: "the profiler could not attach", isError: true }, ts: ago(secondsIn - 52) },
+    { kind: "tool_call", data: { toolCallId: "sum-sh", name: "Bash", input: { command: "pnpm --filter @cadre/client test:e2e", description: "Run the e2e suite", run_in_background: true } }, ts: ago(secondsIn - 55) },
+    { kind: "tool_result", data: { toolCallId: "sum-sh", output: "Command running in background", backgroundTaskId: "bsum1" }, ts: ago(secondsIn - 56) },
+    { kind: "tool_call", data: { toolCallId: "sum-w1", name: "Write", input: { file_path: "C:/work/cadre/packages/client/src/components/summary/SummaryCard.tsx", content: "" } }, ts: ago(secondsIn - 60) },
+    { kind: "tool_result", data: { toolCallId: "sum-w1", output: "ok" }, ts: ago(secondsIn - 61) },
+    { kind: "tool_call", data: { toolCallId: "sum-w2", name: "Edit", input: { file_path: "C:/work/cadre/packages/client/src/components/SessionPanel.tsx", old_string: "a", new_string: "b" } }, ts: ago(secondsIn - 62) },
+    { kind: "tool_result", data: { toolCallId: "sum-w2", output: "ok" }, ts: ago(secondsIn - 63) },
+    { kind: "tool_call", data: { toolCallId: "sum-w3", name: "Write", input: { file_path: "C:/work/cadre/docs/summary-card.png", content: "" } }, ts: ago(secondsIn - 64) },
+    { kind: "tool_result", data: { toolCallId: "sum-w3", output: "ok" }, ts: ago(secondsIn - 65) },
+    { kind: "assistant_text", data: { text: `${prose} ${prose}` }, ts: ago(secondsIn - 66) },
+  ];
+}
+
+/**
  * The same turn, mid-thought instead of mid-tool-call.
  *
  * `agentActivityTranscript` ends on an outstanding `Read`, so its strip reads `Reading convert.ts…`

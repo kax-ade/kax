@@ -166,12 +166,14 @@ import {
   agentThinkingTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
+  summaryCardTranscript,
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
 } from "./seed.js";
 import { editsTranscript } from "./editsFixture.js";
+import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
 declare global {
   interface Window {
@@ -880,6 +882,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
   state.clearMachineSessionViews();
   state.setKeybindings(DEFAULT_KEYBINDINGS);
+  // The Summary card's remembered defaults (#1031), persisted like the rest: back to pinned-when-wide.
+  store.setState({ summaryCard: DEFAULT_SUMMARY_CARD_PREFS });
   // Project scope is persisted to the same origin every scenario shares, so a scenario that picks
   // one would otherwise leak into the next one navigated to in the same test. Reset to the
   // documented default; a scenario that wants otherwise says so after seeding.
@@ -1439,20 +1443,10 @@ function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
 }
 
 /**
- * The board, opened.
- *
- * Clicked rather than seeded, because the collapse state is component state with no prop behind it
- * - the same reason `ScenarioComposerAttachment` pastes at the real field. A hand-built open board
- * would be a picture of markup nobody ships.
- *
- * The `data-scenario-loading` sentinel keeps the shot honest: without it the screenshot is taken
- * before the click lands, of a board that is still one line.
- */
-/**
  * Opens the composer's model menu and leaves it open for the shot.
  *
  * Scoped by the trigger's own testid rather than by "the first closed disclosure":
- * the pane holds several, and {@link ScenarioOpenBoard} is next to this one for exactly that
+ * the pane holds several, and {@link ScenarioOpenSummary} scopes its query for exactly that
  * reason. Polling rather than a single click because the trigger mounts after the transcript.
  */
 function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
@@ -1558,22 +1552,28 @@ function ScenarioTurnBegins({
   );
 }
 
-function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
+/**
+ * The Summary card's popover, opened (#1031).
+ *
+ * Clicked rather than seeded, for the reason the model-menu scenario gives: whether the card is open
+ * is pane state behind a real control, so the shot is of what a click produces. Clicks only a toggle
+ * that is in narrow mode and closed, and waits for the popover to be on screen.
+ */
+function ScenarioOpenSummary({ children }: { children: ReactNode }) {
   const [opened, setOpened] = useState(false);
   useEffect(() => {
     if (opened) return;
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
-      // Scoped to the board: the pane holds other disclosures (a Radix select is one), and an
-      // unscoped query would click whichever happened to render first and then wait forever.
-      const board = document.querySelector("[data-testid='agent-board']");
-      const toggle = board?.querySelector<HTMLButtonElement>("button[aria-expanded='false']");
-      if (toggle) toggle.click();
-      if (board?.querySelector("button[aria-expanded='true']")) {
+      if (document.querySelector("[data-testid='summary-card'][data-mode='narrow']")) {
         setOpened(true);
         return;
       }
+      const toggle = document.querySelector<HTMLButtonElement>(
+        "button[data-testid='summary-toggle'][data-mode='narrow'][aria-expanded='false']",
+      );
+      if (toggle) toggle.click();
       requestAnimationFrame(poll);
     };
     requestAnimationFrame(poll);
@@ -1582,16 +1582,37 @@ function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
 
   return (
     <>
-      {opened ? null : <span data-scenario-loading="the agent board to open" hidden />}
-      <SessionPanel sessionId={sessionId} />
+      {opened ? null : <span data-scenario-loading="the summary card to open" hidden />}
+      {children}
     </>
   );
 }
 
 /**
+ * One or two chats seeded for the Summary card scenarios. The second chat, when asked for, is a
+ * quieter one with only a plan: two panes that each have something to summarise, and neither pinned.
+ */
+function seedSummaryChats(store: StoreApi<SessionState>, second: boolean): [string, string | undefined] {
+  const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+  seedSession(
+    store,
+    claudeSession("agent-summary-docs", "C:/work/cadre", {
+      machineId: "machine-studio",
+      parentSessionId: sessionId,
+      name: "Write the zh-CN strings",
+    }),
+  );
+  if (!second) return [sessionId, undefined];
+  seedSession(store, claudeSession("session-claude-2", "C:/work/cadre", { machineId: "machine-studio", name: "Second chat" }));
+  seedTranscript(store, "session-claude-2", agentActivityTranscript());
+  return [sessionId, "session-claude-2"];
+}
+
+
+/**
  * The interface-mode badge on the title row, opened.
  *
- * Clicked at the real control rather than seeded, for the reason {@link ScenarioOpenBoard} gives:
+ * Clicked at the real control rather than seeded, for the reason {@link ScenarioOpenSummary} gives:
  * the disclosure is component state with no prop behind it, and a hand-built open panel would be a
  * picture of markup nobody ships. The query is scoped by the badge's own accessible name because
  * this pane holds other `aria-expanded` controls (the agent board is one), and an unscoped
@@ -8071,15 +8092,61 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "session-agent-board-open",
-    title: "Session - the plan and its sub-agents",
+    id: "session-summary-card-wide",
+    title: "Session - the Summary card, pinned beside a wide chat",
     description:
-      "The same turn with the board opened: the checklist, then one row per delegation - the one "
-      + "still running and the one that came back.",
+      "A chat panel wider than the card's breakpoint (1100px), on its own: the Summary card is open by "
+      + "default at the top right below the header, beside the text column rather than over it - the "
+      + "plan with its current task highlighted, the subagents (running, done, failed), the background "
+      + "command, the files and image the turn wrote, and the MCP servers. No plan or agent frame above "
+      + "the composer.",
     render() {
       const { store, controller } = createScenarioContext();
-      const sessionId = seedActiveTranscript(store, "session-claude", agentActivityTranscript());
-      return renderComponent(store, controller, <ScenarioOpenBoard sessionId={sessionId} />);
+      const [sessionId] = seedSummaryChats(store, false);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-summary-card-narrow",
+    title: "Session - the Summary card as a popover in a narrow chat",
+    description:
+      "The same chat in a 760px panel, below the breakpoint: the card is hidden by default and the list "
+      + "icon in the header opens it as a popover over the transcript (opened here by clicking it).",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const [sessionId] = seedSummaryChats(store, false);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioOpenSummary>
+          <div className="h-screen w-[760px] border-r border-divider">
+            <SessionPanel sessionId={sessionId} />
+          </div>
+        </ScenarioOpenSummary>,
+      );
+    },
+  },
+  {
+    id: "session-summary-card-multi",
+    title: "Session - two chats side by side, the Summary card hidden in each",
+    description:
+      "Multi-panel mode: two chat panels share the window, so neither pins its card however wide it is - "
+      + "each shows only the header toggle, and opening one pane's card leaves the other's alone.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const [first, second] = seedSummaryChats(store, true);
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex h-screen">
+          <div className="h-full min-w-0 flex-1">
+            <SessionPanel sessionId={first} />
+          </div>
+          <div className="h-full min-w-0 flex-1 border-l border-divider">
+            <SessionPanel sessionId={second!} />
+          </div>
+        </div>,
+      );
     },
   },
   {
@@ -12849,11 +12916,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-subagents-strip",
-    title: "Buddy - a chat with subagents, the strip under its board",
+    title: "Buddy - a chat with subagents, listed in its Summary card",
     description:
       "A chat whose agent fanned out: a Claude `Agent` child still running, a Codex `spawn_agent` child "
-      + "closed. The strip under the agent board lists the running one, and the board's own rows open "
-      + "the same children. Neither is a sidebar row - they are reached from here and from the previewer.",
+      + "closed. The Summary card behind the header's list icon lists both, and each row opens its child. "
+      + "Neither is a sidebar row - they are reached from here and from the previewer.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true });
     },
@@ -12921,11 +12988,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-shells-strip",
-    title: "Buddy - a chat with background shells, on the board and the strip",
+    title: "Buddy - a chat with background shells, in its Summary card",
     description:
       "A chat whose agent ran two `Bash` calls in the background: one still running, one finished with "
-      + "exit code 0. The board lists both as rows you can open; the strip under it lists the running one. "
-      + "Codex has no counterpart, so this is Claude's board only.",
+      + "exit code 0. The Summary card lists both as rows you can open. Codex has no counterpart, so this "
+      + "is Claude's only.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", shells: true });
     },
