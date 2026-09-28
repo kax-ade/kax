@@ -118,7 +118,7 @@ jobs:
     # same script compose's `garage-init` runs, which is the provisioning path a deployment takes.
     #
     # This is also the one job that pulls the pinned Garage image, so a tag that stops resolving
-    # (#25, which is how the MinIO pin died) fails here in a minute rather than on a fresh host.
+    # (#25: a pinned image that stops resolving) fails here in a minute rather than on a fresh host.
     services:
       postgres:
         image: postgres:17-alpine

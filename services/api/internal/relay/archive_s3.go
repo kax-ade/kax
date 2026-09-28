@@ -378,7 +378,7 @@ var credentialQueryParameter = regexp.MustCompile(
 //
 // The body is worth keeping: "403, the credentials cannot list" and "503, try later" are the same
 // status class to this code and completely different to an operator, and only the store can tell
-// them apart. But a gateway in front of S3 -- nginx, a corporate proxy, MinIO behind a load
+// them apart. But a gateway in front of S3 -- nginx, a corporate proxy, an object store behind a load
 // balancer -- routinely echoes the request URI it refused, and that URI is the *presigned* one. Its
 // query carries `X-Amz-Credential` (which contains the access key id) and `X-Amz-Signature`. These
 // errors are printed straight to the relay log, so an unredacted excerpt writes both into a file
@@ -419,7 +419,7 @@ var listClient = &http.Client{Timeout: archiveListTimeout}
 // listBucketResult is ListObjectsV2's answer, in the fields the audit reads.
 //
 // Namespace-agnostic on purpose: `xml:"Contents"` matches whatever namespace the store declares,
-// and MinIO, AWS and the various gateways do not agree on it. The fields not read -- ETag,
+// and AWS, Garage and the various gateways do not agree on it. The fields not read -- ETag,
 // StorageClass, Owner -- are dropped rather than parsed.
 type listBucketResult struct {
 	IsTruncated           bool   `xml:"IsTruncated"`
