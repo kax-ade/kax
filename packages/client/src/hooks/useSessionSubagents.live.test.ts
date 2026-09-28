@@ -30,6 +30,13 @@ describe("joinSessionSubagents with live reports", () => {
     ];
     const [run] = joinSessionSubagents(PARENT, events, [], new Map());
     expect(run).toMatchObject({ status: "running", activity: "Reading src/app.ts", tokens: 1200, agentId: "aaa" });
+    const launched = joinSessionSubagents(
+      PARENT,
+      [spawn, evt(2, "tool_result", { toolCallId: "toolu_1", output: "launched" }), report(3, {})],
+      [],
+      new Map(),
+    );
+    expect(launched[0]!.endedAt, "still running by the report").toBeUndefined();
   });
 
   it("says a stopped agent was cancelled, and keeps the parsed status for a state it cannot draw", () => {

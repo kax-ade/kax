@@ -25,6 +25,7 @@ describe("summarySubagents with live reports", () => {
     ];
     const [row] = summarySubagents(sessionBoard(events), [], liveSubagents(events));
     expect(row).toMatchObject({ name: "Count the files", status: "running", activity: "Bash", tokens: 4200 });
+    expect(row!.endedAt, "the launch's result is not its end").toBeUndefined();
   });
 
   it("draws a stopped agent as failed, as the board draws a killed task", () => {

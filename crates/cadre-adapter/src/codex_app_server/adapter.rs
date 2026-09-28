@@ -217,6 +217,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let request_sink = sink.clone();
         let pending = Arc::clone(&approvals);
         let child_approvals = Arc::clone(&approvals);
+        let withdrawn: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+        let child_withdrawn = Arc::clone(&withdrawn);
         let roster: Arc<Mutex<mcp::McpRoster>> = Arc::default();
         // The session's own handle on the roster the notification handler is about to take: an
         // asked-for refresh folds into the same one rather than into a second copy.
@@ -283,8 +285,12 @@ impl AgentAdapter for CodexAppServerAdapter {
                                     .filter(|(_, a)| a.params["threadId"].as_str() == Some(thread))
                                     .map(|(id, _)| id.clone())
                                     .collect();
+                                let mut gone = child_withdrawn
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                                 for id in &ids {
                                     open.remove(id);
+                                    gone.insert(id.clone());
                                 }
                                 ids
                             };
@@ -431,6 +437,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
             subagents,
+            withdrawn,
             mcp_config,
             roster: session_roster,
             session_mcp,
@@ -692,6 +699,9 @@ pub struct CodexAppServerSession {
     /// Every child thread, shared with the notification handler that folds them. See
     /// [`super::subagents`]; the session reads it for a per-agent Stop.
     subagents: Arc<Mutex<super::subagents::CodexSubagents>>,
+    /// Approvals withdrawn because the subagent that asked stopped, so a late answer to one is
+    /// recognised as moot. Grows by one per such withdrawal, which is rare and ends with the session.
+    withdrawn: Arc<Mutex<std::collections::HashSet<String>>>,
     /// The `config` override `thread/start` carries — see [`mcp::thread_config`]. `None` sends the
     /// byte-identical request that shipped before.
     mcp_config: Option<Value>,
@@ -1106,6 +1116,17 @@ impl AgentSession for CodexAppServerSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = pending.get(request_id) else {
+                // Withdrawn because the subagent that asked stopped: an answer racing that is
+                // moot, not a failure. An `Err` would make the daemon roll its record back and
+                // re-open a prompt nothing can answer (second review of #1034).
+                if self
+                    .withdrawn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(request_id)
+                {
+                    return Ok(());
+                }
                 return Err(AdapterError::BadRequest(format!(
                     "no tool call is waiting on {request_id} in this codex session"
                 )));
@@ -3214,7 +3235,7 @@ mod tests {
     /// ours stays open (review finding on #1034).
     #[tokio::test]
     async fn a_childs_approval_is_withdrawn_when_its_turn_ends() {
-        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         for (id, thread) in [("a1", "c-1"), ("a2", "t-1")] {
             transport.feed(json!({
                 "jsonrpc": "2.0", "id": id, "method": "item/commandExecution/requestApproval",
@@ -3240,6 +3261,15 @@ mod tests {
         assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
         assert_eq!(withdrawn[0]["requestId"], "a1");
         assert_eq!(withdrawn[0]["subagentId"], "c-1");
+        // An answer that raced the withdrawal is moot, not an error the daemon would roll back.
+        session
+            .respond_permission("a1", true, ApprovalScope::Once, None)
+            .await
+            .expect("a late answer to a withdrawn question is accepted and dropped");
+        assert!(session
+            .respond_permission("nope", true, ApprovalScope::Once, None)
+            .await
+            .is_err());
     }
 
     /// A child's own spawn names its grandchild's brief and call, as ours names our children's.

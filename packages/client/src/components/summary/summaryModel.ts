@@ -157,7 +157,9 @@ export function summarySubagents(
       status: report === undefined ? row.status : boardStatus(report),
       sessionId: row.sessionId,
       startedAt: row.startedAt,
-      endedAt: row.endedAt,
+      // A background launch's result is not the agent's end: while the report says running, the
+      // row has no end, so its elapsed reading keeps counting.
+      endedAt: report?.status === "running" ? undefined : row.endedAt,
       ...(report === undefined ? {} : { activity: liveActivity(report), tokens: report.totalTokens }),
     });
   }

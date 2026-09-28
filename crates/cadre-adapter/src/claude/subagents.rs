@@ -94,10 +94,17 @@ impl SubagentTracker {
                 let (prompt, truncated) = str_at(extra, "prompt")
                     .map(|p| truncate_subagent_prompt(&p))
                     .unzip();
+                // A resume (the model's `SendMessage` to a finished agent) is started by a call that is
+                // not a spawn, so the agent keeps the parent it already had.
                 let parent_subagent_id = tool_call_id
                     .as_ref()
                     .and_then(|id| self.called_by.get(id))
-                    .cloned();
+                    .cloned()
+                    .or_else(|| {
+                        self.agents
+                            .get(task_id)
+                            .and_then(|a| a.parent_subagent_id.clone())
+                    });
                 // A second start for the same id is a resume — the model's `SendMessage` to a
                 // finished agent — and is a new run with a new spawning call: replaced, not merged.
                 let data = SubagentData {
@@ -480,6 +487,14 @@ mod tests {
         ));
         assert_eq!(nested.parent_subagent_id.as_deref(), Some(AGENT));
         assert_eq!(nested.depth, Some(2));
+        // Resumed by a `SendMessage` — a call that is not a spawn: it keeps its parent.
+        let resumed = subagent(&feed(
+            &mut t,
+            json!({"type":"system","subtype":"task_started","task_id":"a-nested",
+                "tool_use_id":"toolu_sendmessage","description":"d","task_type":"local_agent",
+                "is_backgrounded":true,"session_id":"s"}),
+        ));
+        assert_eq!(resumed.parent_subagent_id.as_deref(), Some(AGENT));
     }
 
     #[test]

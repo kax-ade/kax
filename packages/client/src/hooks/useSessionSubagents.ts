@@ -106,8 +106,11 @@ function joinRuns(
       (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
     const vendor = run.sessionId === undefined ? undefined : vendorOf.get(run.sessionId);
     const tokens = report?.totalTokens;
+    const { endedAt, ...rest } = run;
     return {
-      ...run,
+      ...rest,
+      // Still running by the live report: the spawn call's result was a background launch, not an end.
+      ...(endedAt === undefined || report?.status === "running" ? {} : { endedAt }),
       ...(report !== undefined && isRunStatus(report.status) ? { status: report.status } : {}),
       ...(report !== undefined && run.agentId === undefined ? { agentId: report.subagentId } : {}),
       name: subagentName(run),
