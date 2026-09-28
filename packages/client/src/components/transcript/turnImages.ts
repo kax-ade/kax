@@ -258,7 +258,7 @@ export function imagesOfToolCall(call: ToolCallImageSource): readonly TurnImage[
   if (call.running || call.failed) return NONE;
   const cached = VIEW_IMAGES.get(call);
   if (cached !== undefined) return cached;
-  let argsText = "";
+  let argsText: string;
   try {
     argsText = JSON.stringify(call.input ?? {}) ?? "";
   } catch {
