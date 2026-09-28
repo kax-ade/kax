@@ -41,8 +41,9 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";
 import { useSessionState } from "../../react/context.js";
-import { liveSubagents, subagentsOf } from "../../store/subagents.js";
-import { openShell, openSubagent } from "../openSubagent.js";
+import { subagentsOf } from "../../store/subagents.js";
+import { openShell } from "../openSubagent.js";
+import { useOpenSubagentInPanel, useSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import { openReview } from "../openReview.js";
 import { DiffCounts } from "../diff/DiffCounts.js";
 import { openImageInPanel } from "../chatImages/openImageInPanel.js";
@@ -271,14 +272,15 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
   const mcp = useMemo(() => mcpStatusOf(events), [events]);
   const roster = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const transcripts = useSessionState((s) => s.transcripts);
+  // One source of truth for subagents: the same list the per-turn card and a subagent tab read.
+  const runs = useSessionSubagents(sessionId, events);
   const subagents = useMemo(
     () =>
       summarySubagents(
-        board,
+        runs,
         roster.map((session) => ({ session, title: sessionTitle(session, transcripts) })),
-        liveSubagents(events),
       ),
-    [board, roster, transcripts, events],
+    [runs, roster, transcripts],
   );
   return useMemo(() => {
     const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);
@@ -293,7 +295,7 @@ function SummaryBody({
   sessionId,
   content,
   onOpenMcp,
-  onOpenSubagent = openSubagent,
+  onOpenSubagent,
   onOpenShell = openShell,
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
@@ -301,11 +303,14 @@ function SummaryBody({
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
   const { board, subagents, outputs, servers } = content;
+  // Opens only a child of this session (`useOpenSubagentInPanel`); a test may inject its own.
+  const openChild = useOpenSubagentInPanel(sessionId);
+  const openSubagentRow = onOpenSubagent ?? ((childId: string) => void openChild(childId));
 
   const sections: ReactNode[] = [];
   if (hasPlan(board)) sections.push(<PlanSection key="plan" plan={board.plan!} />);
   if (subagents.length > 0) {
-    sections.push(<SubagentsSection key="subagents" rows={subagents} onOpen={onOpenSubagent} />);
+    sections.push(<SubagentsSection key="subagents" rows={subagents} onOpen={openSubagentRow} />);
   }
   if (board.shells.length > 0) {
     sections.push(<ShellsSection key="shells" sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} />);
@@ -531,7 +536,9 @@ function SubagentsSection({
               ? t("session.agent.agentRunning")
               : row.status === "failed"
                 ? t("session.agent.agentFailed")
-                : t("summary.subagents.statusDone");
+                : row.status === "cancelled"
+                  ? t("session.subagents.statusCancelled")
+                  : t("summary.subagents.statusDone");
           const meta = [
             ms === undefined || ms < 0 ? undefined : formatElapsed(ms, t),
             row.tokens === undefined ? undefined : t("summary.subagents.tokens", { count: row.tokens }),
@@ -568,7 +575,7 @@ function SubagentsSection({
   );
 }
 
-/** ● running, ○ done, ✕ failed — the Claude CLI's dots, with the word for a screen reader. */
+/** ● running, ○ done (amber when cancelled), ✕ failed — the Claude CLI's dots, with the word for a screen reader. */
 function StatusDot({ status, label }: { status: SummarySubagent["status"]; label: string }) {
   return (
     <span className="flex size-3.5 shrink-0 items-center justify-center self-start pt-1">
@@ -581,7 +588,9 @@ function StatusDot({ status, label }: { status: SummarySubagent["status"]; label
             "inline-block size-2 rounded-full",
             status === "running"
               ? "bg-ok motion-safe:animate-pulse"
-              : "border border-muted-foreground",
+              : status === "cancelled"
+                ? "border border-warn"
+                : "border border-muted-foreground",
           )}
         />
       )}

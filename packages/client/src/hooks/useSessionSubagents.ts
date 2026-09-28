@@ -172,17 +172,23 @@ function sharedJoin(
   return value;
 }
 
-/** Every subagent `parentSessionId` started, oldest first. `[]` with no store or no transcript. */
-export function useSessionSubagents(parentSessionId: string): SessionSubagent[] {
-  const events = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
+/**
+ * Every subagent `parentSessionId` started, oldest first. `[]` with no store or no transcript.
+ *
+ * `events` overrides the parent's transcript as the store holds it, for a caller that already has
+ * the array (the Summary card is handed its session's events) - the same derivation either way.
+ */
+export function useSessionSubagents(parentSessionId: string, events?: readonly SessionEventMsg[]): SessionSubagent[] {
+  const stored = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
+  const source = events ?? stored;
   const sessions = useOptionalSessionState<ReadonlyMap<string, SessionSummary>>((s) => s.sessions, EMPTY_SESSIONS);
   const transcripts = useOptionalSessionState<ReadonlyMap<string, readonly SessionEventMsg[]>>(
     (s) => s.transcripts,
     EMPTY_TRANSCRIPTS,
   );
   return useMemo(
-    () => sharedJoin(parentSessionId, runsOf(events), sessions, transcripts),
-    [parentSessionId, events, sessions, transcripts],
+    () => sharedJoin(parentSessionId, runsOf(source), sessions, transcripts),
+    [parentSessionId, source, sessions, transcripts],
   );
 }
 

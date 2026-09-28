@@ -8,8 +8,9 @@
  * - **Plan** is `agentBoard(...).plan` unchanged: the newest checklist in the session.
  * - **Subagents** are *session-wide*, unlike the board's rows, which are scoped to the current turn.
  *   The card is a summary of the whole conversation — Codex's lists every agent the chat ever
- *   started — so the board's rows (which know running/failed and when) are merged with the roster's
- *   children (which outlive the turn that spawned them).
+ *   started — so it reads `useSessionSubagents` (the same list as the per-turn "Subagents (N)"
+ *   card and a subagent tab's header, so the three agree on every status), merged with any roster
+ *   child that no delegation in the loaded transcript names.
  * - **Outputs** are the files the agent wrote or edited, newest first, from the diff model.
  * - **Sources** are `transcript/mcp.ts`'s roster; nothing to derive here.
  */
@@ -17,9 +18,8 @@
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { aggregateEdits, sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { imagesOfToolCall } from "../transcript/turnImages.js";
-import { agentBoard, attachSubagentSessions, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
-import { liveActivity, type LiveSubagents } from "../../store/subagents.js";
-import type { SubagentData } from "@cadre/protocol";
+import { agentBoard, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
+import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
 
 /**
  * The panel width at and above which the card is pinned beside the text column by default.
@@ -105,7 +105,7 @@ export interface SummarySubagent {
   readonly key: string;
   /** What to call it. Untrusted model output — render as text. */
   readonly name: string;
-  readonly status: SubagentStatus;
+  readonly status: SubagentStatus | "cancelled";
   /** The child's own session, when discovery has adopted it: what makes the row openable. */
   readonly sessionId?: string | undefined;
   readonly startedAt?: string | undefined;
@@ -123,9 +123,9 @@ export interface SummaryChild {
 }
 
 /**
- * The session's subagents, running ones first: the board's delegations (which know their status and
- * times), then any child in the roster no delegation accounts for. Pass a **session-wide** board
- * (`sessionBoard`) so a delegation that failed three turns ago still says it failed.
+ * The session's subagents, running ones first: every delegation (`useSessionSubagents`, which knows
+ * each one's status, times, and - once the child's transcript is here - its activity), then any child
+ * in the roster no delegation accounts for.
  *
  * A roster child with no row is **done**, by `joinSubagents`' reasoning: nothing reports a
  * subagent's liveness except the parent's spawn call, and a child no delegation in the loaded
@@ -135,32 +135,20 @@ export interface SummaryChild {
  * it is short and says what the agent was asked to do, where a child's derived title is usually the
  * first line of its whole brief. A roster child with no delegation has only its title.
  */
-export function summarySubagents(
-  board: AgentBoard,
-  children: readonly SummaryChild[],
-  live?: LiveSubagents,
-): SummarySubagent[] {
-  const rows = attachSubagentSessions(
-    board.subagents,
-    children.map((child) => ({ sessionId: child.session.sessionId, parentToolCallId: child.session.parentToolCallId })),
-  );
+export function summarySubagents(runs: readonly SessionSubagent[], children: readonly SummaryChild[]): SummarySubagent[] {
   const out: SummarySubagent[] = [];
   const claimed = new Set<string>();
-  for (const row of rows) {
-    if (row.sessionId !== undefined) claimed.add(row.sessionId);
-    // The adapter's live report, when there is one (#1034): the activity and token columns, and a
-    // status that knows a background agent is still running after its spawn call returned.
-    const report = live?.byCall.get(row.toolCallId);
+  for (const run of runs) {
+    if (run.sessionId !== undefined) claimed.add(run.sessionId);
     out.push({
-      key: row.toolCallId,
-      name: row.label,
-      status: report === undefined ? row.status : boardStatus(report),
-      sessionId: row.sessionId,
-      startedAt: row.startedAt,
-      // A background launch's result is not the agent's end: while the report says running, the
-      // row has no end, so its elapsed reading keeps counting.
-      endedAt: report?.status === "running" ? undefined : row.endedAt,
-      ...(report === undefined ? {} : { activity: liveActivity(report), tokens: report.totalTokens }),
+      key: run.toolCallId,
+      name: run.description,
+      status: run.status === "completed" ? "done" : run.status,
+      sessionId: run.sessionId,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      activity: run.status === "running" ? run.activity : undefined,
+      tokens: run.tokens,
     });
   }
   for (const child of children) {
@@ -178,13 +166,6 @@ export function summarySubagents(
   return out.sort(
     (a, b) => Number(b.status === "running") - Number(a.status === "running") || compareStamps(a.startedAt, b.startedAt),
   );
-}
-
-/** A live status in the board's words: a stop is a failure there, as a killed task is. */
-function boardStatus(report: SubagentData): SubagentStatus {
-  if (report.status === "running") return "running";
-  if (report.status === "completed") return "done";
-  return "failed";
 }
 
 function compareStamps(a: string | undefined, b: string | undefined): number {
