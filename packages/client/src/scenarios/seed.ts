@@ -1410,7 +1410,7 @@ export const CHAT_IMAGE_CHART_PATH = `${EDITOR_CWD}/docs/img/frames.svg`;
 export const CHAT_IMAGE_SPRITE_PATH = "C:/Users/me/.codex/generated_images/s1/ig_sprite.svg";
 export const CHAT_IMAGE_ATTACHMENT_PATH = `${EDITOR_CWD}/.cadre/attachments/relay-status.svg`;
 /** A path the viewer's role may not read: the scenario's filesystem refuses it with `EACCES`. */
-export const CHAT_IMAGE_DENIED_PATH = "C:/Users/other/Pictures/private.png";
+export const CHAT_IMAGE_DENIED_PATH = "C:/Users/someone/Pictures/private.png";
 
 /** The chat-image fixtures, as the memory filesystem takes them. */
 export function chatImageFiles(): Record<string, string> {
