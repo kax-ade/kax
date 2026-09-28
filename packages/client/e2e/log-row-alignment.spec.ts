@@ -128,7 +128,9 @@ test.describe("machinery rows", () => {
       };
       return {
         row: of(document.querySelector("[data-machinery-row]")!),
-        run: of(document.querySelector("[data-tool-run]")!),
+        // The monospace half of a tool row is its target — the command, the path. The verb beside it is
+        // prose, in the page's face, as Codex draws it (#1029).
+        run: of(document.querySelector("[data-tool-run] [data-tool-target]")!),
       };
     });
     expect(type.row.family).toBe(type.run.family);

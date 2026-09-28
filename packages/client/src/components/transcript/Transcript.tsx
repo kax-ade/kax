@@ -53,6 +53,7 @@ import {
 } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
+import { summarizeRun } from "./tool-kind.js";
 import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -631,9 +632,7 @@ function AssistantMessage() {
               key={`run-${slot.indices[0] ?? 0}`}
               toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
               sessionId={sessionId}
-              tools={slot.tools}
-              count={slot.indices.length}
-              failed={slot.indices.some((index) => erroredCall(content[index]))}
+              summary={summarizeRun(slot.indices.map((index) => content[index]))}
               // Shown *and* open: a closing run drawn collapsed would answer "what was it doing" with
               // a row that has to be clicked, which is the state this exists to get out of.
               openByDefault={closing}
@@ -652,16 +651,13 @@ function AssistantMessage() {
 }
 
 /** Structural readers for the raw parts, matching the ones in `rounds.ts`. */
-type RawCall = { toolCallId?: unknown; isError?: unknown };
+type RawCall = { toolCallId?: unknown };
 
 function toolCallIdOf(part: unknown): string | undefined {
   const id = (part as RawCall | undefined)?.toolCallId;
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
-function erroredCall(part: unknown): boolean {
-  return (part as RawCall | undefined)?.isError === true;
-}
 
 const selectMessageId = (state: { message: { id?: string } }): string => state.message.id ?? "";
 

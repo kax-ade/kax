@@ -92,10 +92,10 @@ test.describe("round chrome", () => {
     await openAll(page, '[data-round-header] button[aria-expanded="false"]');
     await openAll(page, '[data-tool-run] > button[aria-expanded="false"]');
 
-    const runs = page.locator("[data-tool-run] > button");
-    // Both shapes are on screen, or this asserts alignment over one kind of row.
-    await expect(runs.filter({ hasText: "1 tool use" }).first()).toBeVisible();
-    await expect(runs.filter({ hasText: "3 tool uses" }).first()).toBeVisible();
+    // Both shapes are on screen, or this asserts alignment over one kind of row: a lone call, drawn
+    // bare with no group header (#1029), and a group of several under one.
+    await expect(page.locator("[data-tool-run]:not([data-tool-run-grouped]) [data-tool-call]").first()).toBeVisible();
+    await expect(page.locator("[data-tool-run][data-tool-run-grouped] > button").first()).toBeVisible();
 
     const edges = await page.evaluate(() => {
       const read = (selector: string) =>
@@ -117,11 +117,11 @@ test.describe("round chrome", () => {
       return { runs: read("[data-tool-run] > button"), calls: read("[data-tool-call]"), column };
     });
 
-    expect(edges.runs.length).toBeGreaterThan(1);
+    expect(edges.runs.length).toBeGreaterThan(0);
     expect(edges.calls.length).toBeGreaterThan(1);
-    // One left edge for every run header, and one for every call — including the runs of one.
-    expect(new Set(edges.runs.map((row) => row.left)).size).toBe(1);
-    expect(new Set(edges.calls.map((row) => row.left)).size).toBe(1);
+    // One left edge for every group header and every call, the lone ones included: a group header and
+    // the calls under it are the same kind of quiet line and start in one column.
+    expect(new Set([...edges.runs, ...edges.calls].map((row) => row.left)).size).toBe(1);
     // And they reach the column's right edge rather than stopping at their own text.
     for (const row of [...edges.runs, ...edges.calls]) {
       expect(Math.abs(row.right - edges.column)).toBeLessThanOrEqual(2);
