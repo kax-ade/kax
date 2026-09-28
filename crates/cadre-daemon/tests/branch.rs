@@ -452,6 +452,13 @@ async fn a_stranger_cannot_branch_and_nothing_is_read() {
         .map(|e| e.request_id)
         .collect();
     assert_eq!(answered, vec![Some("req-b".to_string())]);
+    // Not addressed to the source, whose transcript a refused branch must not appear in.
+    let addressed: Vec<String> = replies
+        .session_events(EventKind::Error)
+        .into_iter()
+        .map(|e| e.session_id)
+        .collect();
+    assert_eq!(addressed, vec!["branch:req-b".to_string()]);
 }
 
 #[tokio::test]
