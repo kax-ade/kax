@@ -16,6 +16,7 @@ import { session } from "./session.js";
 import { settings } from "./settings.js";
 import { signin } from "./signin.js";
 import { spawn } from "./spawn.js";
+import { summary } from "./summary.js";
 import { workbench } from "./workbench.js";
 import { workspace } from "./workspace.js";
 
@@ -30,6 +31,7 @@ export const en = {
   settings,
   signin,
   spawn,
+  summary,
   workbench,
   workspace,
 };

@@ -21,8 +21,14 @@ import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
-import { AgentBoard } from "./transcript/AgentBoard.js";
-import { SubagentStrip } from "./SubagentStrip.js";
+import {
+  SummaryCard,
+  SummaryPopoverRoot,
+  SummaryToggle,
+  summaryReserveStyle,
+  useSummaryContent,
+} from "./summary/SummaryCard.js";
+import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
@@ -1303,6 +1309,18 @@ export function SessionPanel({
     return () => controller.detach(sessionId);
   }, [controller, sessionId, known]);
 
+  /*
+    The Summary card's state (#1031), measured on this panel's own root through a callback ref, so a
+    panel that first renders one of the early returns below and only later the chat still gets
+    measured. Only the chat view attaches the ref: a terminal or diff tab has no card, and does not
+    count as a chat panel on screen.
+  */
+  const [panelElement, setPanelElement] = useState<HTMLDivElement | null>(null);
+  const summaryContent = useSummaryContent(sessionId, events);
+  const summary = useSummaryCard(kind === "chat" ? panelElement : null, !summaryContent.empty);
+  const summaryToggle = useRef<HTMLButtonElement>(null);
+  const summaryId = useId();
+
   // Connected, and the daemon still does not list it: the session is gone rather than slow to
   // arrive. Say that, and offer the only useful action, instead of leaving an empty panel.
   if (!known && connection === "connected") {
@@ -1330,7 +1348,13 @@ export function SessionPanel({
    * `headerSlot` is only honoured while there is a header to place: a session that has not loaded
    * yet renders nothing in either position rather than an empty strip.
    */
-  const header = session ? <SessionHeader session={session} onClose={onClose} /> : null;
+  const header = session ? (
+    <SessionHeader
+      session={session}
+      onClose={onClose}
+      summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} /> : undefined}
+    />
+  ) : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
   /**
@@ -1500,7 +1524,9 @@ export function SessionPanel({
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
     */
+    <SummaryPopoverRoot state={summary}>
     <div
+      ref={setPanelElement}
       {...{ [PROMPT_SCOPE_ATTR]: sessionId }}
       className="flex h-full min-w-0 flex-col bg-background"
       /*
@@ -1766,6 +1792,13 @@ export function SessionPanel({
           bottom of the window, which meant the eye had to leave the conversation to find out whether
           anything was happening at all.
         */}
+        {/*
+          The transcript and the Summary card over its top-right corner (#1031). The wrapper is the
+          card's containing block, so "top right, below the header" is this box's corner whatever
+          standing notes sit above it; its style is what narrows the text column while the card is
+          pinned beside it, so the two never overlap.
+        */}
+        <div className="relative flex min-h-0 flex-1 flex-col bg-inherit" style={summaryReserveStyle(summary)}>
         <TranscriptThread
           seam={seam}
           pending={transcriptPending}
@@ -1780,6 +1813,15 @@ export function SessionPanel({
           settled={roundSettled}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
+        <SummaryCard
+          id={summaryId}
+          sessionId={sessionId}
+          content={summaryContent}
+          state={summary}
+          toggle={summaryToggle}
+          onOpenMcp={() => void openMcpPane()}
+        />
+        </div>
         {/*
           The question card, above the permission bar for the same reason the bar sits here at all:
           it is the thing being waited on, and it must not scroll away. Both can be present — an
@@ -1850,17 +1892,10 @@ export function SessionPanel({
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
         {/*
-          The board, then the composer's own notice: the slower-moving thing first. The one-line
-          activity status used to sit between them and is now the transcript's last row instead, for
-          the reason given where it is passed in. Both render `null` when they have nothing to say,
-          so a session with no plan and nothing failed to send looks exactly as it did before either
-          existed.
-        */}
-        {/*
-          Above the board, which is above the composer: slowest-moving thing first. A loop outlives
-          any number of plans -- it is a standing instruction to the session, where the plan is the
-          model's own checklist for the work in front of it -- so it belongs further from the thing
-          you are typing into. Both render `null` when they have nothing to say.
+          Above the composer: slowest-moving thing first. A loop is a standing instruction to the
+          session and outlives any number of plans. The plan and the agents that used to sit between
+          this and the composer - the agent board and the running strip - live in the Summary card
+          now (#1031). Renders `null` when there is no loop.
         */}
         <AutomationStrip
           events={events}
@@ -1868,24 +1903,6 @@ export function SessionPanel({
           onResume={() => controller.setLoopStatus(sessionId, "active")}
           onStop={() => controller.setLoopStatus(sessionId, "cleared")}
         />
-        <AgentBoard sessionId={sessionId} events={events} />
-        {/*
-          Below the board, and **disjoint from it**: the board is the history of what this session
-          delegated, the strip is what is running right now, each row openable beside this chat.
-          They used to overlap -- a running child drew a row on both, one line above the other, and
-          each surface counted it in its own summary -- so `stripOwnsSubagentRow`/`stripOwnsShellRow`
-          in `transcript/board.ts` draw the boundary and the board filters by its negation.
-
-          Needs both inputs: the transcript says what was delegated and whether it is still running,
-          the roster supplies the child session behind the row. A running delegation the roster has
-          not adopted yet therefore stays on the *board* until discovery catches up, rather than
-          falling out of both.
-
-          Both surfaces render inside a **subagent's** pane as well, and must: a subagent of a
-          subagent is real work, and so is its background shell. Suppressing the strip there is what
-          would make the pair leaky, since everything it owns the board no longer draws.
-        */}
-        <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
@@ -2143,5 +2160,6 @@ export function SessionPanel({
         )}
       </TranscriptRuntimeProvider>
     </div>
+    </SummaryPopoverRoot>
   );
 }

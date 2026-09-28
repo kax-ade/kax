@@ -513,11 +513,11 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * A plan is scanned, not read, so it is a checklist with the marks aligned rather than the
-   * JSON disclosure a long status detail gets. An unrecognised status draws `[?]`: `PlanEntryStatus`
-   * is an open enum on the wire, and coercing an unknown state to `pending` would be a guess.
+   * The plan's checklist lives in the Summary card (#1031); the scrollback keeps one line saying the
+   * plan moved and how far along it was, and not the entries, which would put the same list on
+   * screen twice.
    */
-  it("draws a plan as an aligned checklist, marking a status it does not recognise", () => {
+  it("records a plan as one progress line, leaving the checklist to the Summary card", () => {
     mount([
       evt(0, "plan", {
         entries: [
@@ -528,10 +528,8 @@ describe("transcript rendering", () => {
       }),
     ]);
     expect(screen.getByText("[plan] 1/3")).toBeDefined();
-    expect(screen.getByText("[x] read the spec")).toBeDefined();
-    // High priority is the one thing pulled out of an entry; medium and low say nothing.
-    expect(screen.getByText("[~] write the code (high)")).toBeDefined();
-    expect(screen.getByText("[?] ship it")).toBeDefined();
+    expect(screen.queryByText(/read the spec/)).toBeNull();
+    expect(screen.queryByText(/write the code/)).toBeNull();
   });
 
   it("says a plan was cleared rather than drawing an empty checklist", () => {

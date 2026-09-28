@@ -84,6 +84,12 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
+- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1100px) wide,
+  with no other chat panel on screen, pins the Summary card (18rem, `w-72`) beside the text column.
+  The transcript's scroll box then reserves `SUMMARY_CARD_RESERVE_REM` on the right, through the
+  `--summary-card-reserve` property, so the text never runs under the card. Any narrower panel shows
+  the card as a popover instead. The width is measured on the panel with a `ResizeObserver`, never on
+  the window. The constants are in `components/summary/summaryModel.ts`.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.

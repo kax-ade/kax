@@ -168,6 +168,21 @@ anything: close the conversation there first, then take over.
 Observers cannot take over. If your role on the machine is observer, the app says so, and an owner
 can make you a collaborator.
 
+### The Summary card
+
+Each chat has a **Summary** card at the top right, under the chat's header. It shows the agent's
+current plan, with the task it is on highlighted and finished tasks struck through. It also lists
+the subagents it started (running, done or failed, and how long each took), any commands it left
+running in the background, the files and images it wrote or edited, and the MCP servers the
+session has. A section appears only when there is something to show. Click a subagent, a command
+or a file to open it in the right-hand panel. Click a server to open the MCP servers panel.
+
+When the chat panel is wide (1100 px or more) and is the only chat on screen, the card is pinned
+beside the conversation and is open by default; close it with its **×**. In a narrower panel, or
+when two chats are side by side, it is hidden: the list icon in the header opens it over the
+conversation, and **Esc**, the icon or a click elsewhere closes it again. The app remembers your
+choice for each of the two cases, on this computer, for every chat.
+
 ### Sessions that have exited
 
 When the agent process behind a session exits, the session stays in the list with its transcript.
