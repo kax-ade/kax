@@ -5,7 +5,7 @@
 #   deploy/restore.sh deploy/backups/20260814T101500Z
 #   deploy/restore.sh --yes /srv/cadre-backups/20260814T101500Z
 #
-# **This destroys the current contents of the Postgres database and the MinIO volume.**
+# **This destroys the current contents of the Postgres database and Garage's two volumes.**
 # It is the recovery path, not a merge: the database is dropped and recreated, and the
 # object store is emptied before the tarball is unpacked. Anything written since the
 # backup is gone. The prompt is the only guard; `--yes` removes it for scripted drills.
@@ -18,7 +18,7 @@
 # exactly the moment nobody is in a state to improvise.
 #
 # Then: stop the writers (`cadre-relay`, `cadre-api`, caddy), restore Postgres, restore
-# MinIO, start everything. Nothing is writing while the two stores are replaced, so the
+# Garage, start everything. Nothing is writing while the two stores are replaced, so the
 # snapshot-skew argument in backup.sh does not apply in this direction.
 #
 # The writers are named below, but every name is **checked against `docker compose config
@@ -33,6 +33,10 @@
 # - **The matching `.env`.** The manifest records its sha256 and a mismatch is reported
 #   below, because a rotated S3 credential or Postgres password produces a stack that
 #   comes up and then cannot reach its own data - which reads as "the restore failed".
+# - **A backup from this store.** Garage replaced MinIO in #997 and cannot read MinIO's
+#   volume, so a backup carrying `minio-data.tar.gz` is refused before anything is touched,
+#   with the way out: restore it onto a stack still on MinIO, then migrate (deploy/README.md,
+#   "Migrating from MinIO to Garage"), or drop the tarball to restore the database alone.
 # - **A service image no older than the dump.** `cadre-api` owns the schema and applies
 #   its embedded goose migrations on boot, so restoring an older database under a newer
 #   image migrates forward on its own. The reverse does not work: a dump from a schema the
@@ -85,9 +89,19 @@ recorded_sha() {
 # ---------------------------------------------------------------------------
 # 0. Verify, before touching anything.
 # ---------------------------------------------------------------------------
-have_minio_tar=0
+# A MinIO-era backup (#997), refused first: its object tarball is MinIO's on-disk format, which
+# Garage cannot read, and pouring it into garage-data would leave Garage unable to start while
+# the database had already been replaced. The manifest entry is checked as well as the file, so
+# a backup whose tarball was lost in transit is refused for the right reason rather than for a
+# missing file.
+if [ -n "$(recorded_sha minio-data.tar.gz)" ] || [ -f "$src/minio-data.tar.gz" ]; then
+  die "$src is a MinIO-era backup (it carries minio-data.tar.gz), and this stack's object store is Garage since #997, which cannot read MinIO's volume. Either restore it onto a stack still running MinIO and then migrate the objects (deploy/README.md, \"Migrating from MinIO to Garage\"), or delete minio-data.tar.gz and its manifest entry to restore the database alone - archived transcripts would then point at objects that do not exist."
+fi
+
+have_garage_meta=0
+have_garage_data=0
 have_caddy_tar=0
-for f in postgres.dump minio-data.tar.gz caddy-data.tar.gz; do
+for f in postgres.dump garage-meta.tar.gz garage-data.tar.gz caddy-data.tar.gz; do
   want="$(recorded_sha "$f")"
   if [ -z "$want" ]; then
     [ -f "$src/$f" ] && die "$f is present but absent from the manifest"
@@ -101,9 +115,16 @@ for f in postgres.dump minio-data.tar.gz caddy-data.tar.gz; do
   # whose status is the failed test's, which is exactly the shape that turns "this file is
   # not the caddy tarball" into a silent early exit if the loop is ever moved into a
   # function.
-  if [ "$f" = "minio-data.tar.gz" ]; then have_minio_tar=1; fi
+  if [ "$f" = "garage-meta.tar.gz" ]; then have_garage_meta=1; fi
+  if [ "$f" = "garage-data.tar.gz" ]; then have_garage_data=1; fi
   if [ "$f" = "caddy-data.tar.gz" ]; then have_caddy_tar=1; fi
 done
+# The two halves of one store: the index without the blocks is objects that 404, the blocks
+# without the index are bytes nothing can name. backup.sh always writes both.
+if [ "$have_garage_meta" -ne "$have_garage_data" ]; then
+  die "the backup has only one of garage-meta.tar.gz and garage-data.tar.gz; they are one object store and are restored together or not at all"
+fi
+have_garage=$have_garage_meta
 
 # A checksum proves the file arrived intact. It does not prove it is *restorable*, and the
 # difference matters because everything after the prompt is destructive: `pg_restore -l`
@@ -116,10 +137,12 @@ log "reading the dump's table of contents"
 docker_run --rm -i "$HELPER_IMAGE" pg_restore --list < "$src/postgres.dump" >/dev/null \
   || die "postgres.dump is not a pg_dump custom-format archive this Postgres can read"
 
-if [ "$have_minio_tar" -eq 1 ]; then
-  log "walking the object-store tarball"
-  docker_run --rm -i "$HELPER_IMAGE" tar -tzf - < "$src/minio-data.tar.gz" >/dev/null \
-    || die "minio-data.tar.gz is not a readable gzip tarball"
+if [ "$have_garage" -eq 1 ]; then
+  for f in garage-meta.tar.gz garage-data.tar.gz; do
+    log "walking $f"
+    docker_run --rm -i "$HELPER_IMAGE" tar -tzf - < "$src/$f" >/dev/null \
+      || die "$f is not a readable gzip tarball"
+  done
 fi
 
 want_env="$(sed -n 's/.*"envSha256": "\([0-9a-f]*\)".*/\1/p' "$manifest")"
@@ -127,6 +150,7 @@ got_env="$(sha256sum "$ENV_FILE" | cut -d' ' -f1)"
 if [ -n "$want_env" ] && [ "$want_env" != "$got_env" ]; then
   echo "restore: WARNING - $ENV_FILE differs from the one this backup was taken with." >&2
   echo "restore:   If POSTGRES_PASSWORD, S3_ACCESS_KEY_ID or S3_SECRET_ACCESS_KEY changed," >&2
+  echo "restore:   (garage-init names a key whose stored secret differs; the rest do not)" >&2
   echo "restore:   the stack will come up and then fail to reach its own data." >&2
 fi
 
@@ -155,13 +179,13 @@ for writer in $postgres_writers; do
     || die "'$writer' is not a service in this compose project ('docker compose config --services' lists: $(printf '%s' "$services" | tr '\n' ' ')). It writes to Postgres, so restoring without stopping it is exactly what this check exists to prevent. If it was renamed, update postgres_writers in restore.sh; otherwise check CADRE_COMPOSE_FILES."
 done
 
-# A backup that holds objects needs a project that can take them back. MinIO sits behind the
-# `minio` profile since #782, so a backup taken on an archiving stack and restored onto a
-# stack with the profile off would otherwise die later, on compose's bare "no such service"
-# from `up -d minio`. Checked here, with the writers, so it fails before the prompt and before
+# A backup that holds objects needs a project that can take them back. Garage sits behind the
+# `s3` profile, so a backup taken on an archiving stack and restored onto a stack with the
+# profile off would otherwise die later, on compose's bare "no such service" from
+# `up -d garage`. Checked here, with the writers, so it fails before the prompt and before
 # anything is dropped.
-if [ "$have_minio_tar" -eq 1 ] && ! printf '%s\n' "$services" | grep -qx minio; then
-  die "the backup has objects (minio-data.tar.gz) but this compose project has no minio service. MinIO is opt-in since #782: set COMPOSE_PROFILES=minio and CADRE_MINIO=true in $ENV_FILE to restore them, or remove minio-data.tar.gz from the backup (and its manifest entry) to restore the database alone."
+if [ "$have_garage" -eq 1 ] && ! printf '%s\n' "$services" | grep -qx garage; then
+  die "the backup has objects (garage-meta.tar.gz, garage-data.tar.gz) but this compose project has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and CADRE_S3=true (with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN) in $ENV_FILE to restore them, or remove both garage tarballs from the backup (and their manifest entries) to restore the database alone."
 fi
 
 if [ "$ASSUME_YES" -ne 1 ]; then
@@ -204,6 +228,17 @@ for svc in caddy $postgres_writers; do
 done
 [ -z "$stop_failed" ] || log "not services in this project, skipped:$stop_failed"
 
+# Garage too, when its volumes are about to be replaced - here, before the database is dropped,
+# so a Garage that will not stop is refused while nothing has been touched. Refused rather than
+# swallowed: replacing a SQLite database and its blocks under a Garage that is still up is the
+# corruption the swap below is written to avoid.
+if [ "$have_garage" -eq 1 ]; then
+  compose stop garage >/dev/null || die "compose stop garage failed; refusing to restore under a running Garage"
+  garage_up="$(compose ps --status running --status restarting -q garage)" \
+    || die "could not query whether garage is running; refusing to restore blind"
+  [ -z "$garage_up" ] || die "garage is still up after 'compose stop garage'; it would write into the volumes this restore replaces, so stop it (or fix why it cannot stop) before restoring"
+fi
+
 # The assertion, and the one that matters. `--status` and not a bare `ps -q`: every value
 # passed to `--status` implies `--all`, so this filters the project's containers by state
 # instead of depending on the plain command's default (compose v2 shows running containers
@@ -244,18 +279,22 @@ if [ -n "$want_pg" ] && [ "$want_pg" != "$got_pg" ]; then
   echo "restore:   A dump from a newer Postgres cannot be read by an older one." >&2
 fi
 
-# The MinIO target is resolved *before* the drop for the same reason the artifacts were
-# checked before it: finding out that this project has no minio container once the old
+# The Garage targets are resolved *before* the drop for the same reason the artifacts were
+# checked before it: finding out that this project has no garage container once the old
 # database is gone leaves restored rows beside whatever objects happened to be there, and
-# nothing to go back to.
-minio_volume=""
-if [ "$have_minio_tar" -eq 1 ]; then
-  log "resolving the minio volume"
-  compose up -d minio >/dev/null
-  cid="$(compose ps -aq minio)"
-  [ -n "$cid" ] || die "no minio container in this project, but the backup has objects"
-  minio_volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$cid")"
-  [ -n "$minio_volume" ] || die "minio container has no volume mounted at /data"
+# nothing to go back to. `create`, not `up`: the container (and so its volumes) must exist,
+# but a Garage started now would only have to be stopped again for the swap.
+garage_meta_volume=""
+garage_data_volume=""
+if [ "$have_garage" -eq 1 ]; then
+  log "resolving the garage volumes"
+  compose create garage >/dev/null
+  cid="$(compose ps -aq garage)"
+  [ -n "$cid" ] || die "no garage container in this project, but the backup has objects"
+  garage_meta_volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/garage/meta"}}{{.Name}}{{end}}{{end}}' "$cid")"
+  garage_data_volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/garage/data"}}{{.Name}}{{end}}{{end}}' "$cid")"
+  [ -n "$garage_meta_volume" ] && [ -n "$garage_data_volume" ] \
+    || die "garage container does not mount named volumes at /var/lib/garage/meta and /var/lib/garage/data"
 fi
 
 # DROP/CREATE rather than `pg_restore --clean`: --clean drops objects the dump knows
@@ -274,18 +313,22 @@ compose exec -T postgres pg_restore -U cadre -d cadre --no-owner --no-privileges
   || die "pg_restore failed"
 
 # ---------------------------------------------------------------------------
-# 3. MinIO.
+# 3. Garage: both volumes, with the service stopped.
 # ---------------------------------------------------------------------------
-if [ "$have_minio_tar" -eq 1 ]; then
-  # Stopped for the swap. MinIO caches nothing that survives a restart, but replacing
-  # .minio.sys under a live server is asking for it to write back what it had in memory.
-  log "stopping minio and replacing $minio_volume"
-  compose stop minio >/dev/null
-  docker_run --rm -i -v "$minio_volume":/data "$HELPER_IMAGE" \
+# Garage was stopped in step 1, with the writers, and asserted stopped there. Not started again
+# here - step 5's `up -d` starts it, and garage-init with it, which finds the restored layout,
+# key and buckets and changes nothing.
+if [ "$have_garage" -eq 1 ]; then
+  log "replacing $garage_meta_volume"
+  docker_run --rm -i -v "$garage_meta_volume":/data "$HELPER_IMAGE" \
     sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' \
-    < "$src/minio-data.tar.gz" \
-    || die "minio volume restore failed"
-  compose start minio >/dev/null
+    < "$src/garage-meta.tar.gz" \
+    || die "garage metadata volume restore failed"
+  log "replacing $garage_data_volume"
+  docker_run --rm -i -v "$garage_data_volume":/data "$HELPER_IMAGE" \
+    sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' \
+    < "$src/garage-data.tar.gz" \
+    || die "garage data volume restore failed"
 fi
 
 # ---------------------------------------------------------------------------

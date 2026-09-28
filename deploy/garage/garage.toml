@@ -1,0 +1,45 @@
+# Garage, the stack's S3-compatible object store (#997). Mounted read-only at /etc/garage.toml,
+# which is where the image's `/garage server` looks.
+#
+# **No secret is in this file.** Garage reads them from the environment, which compose fills
+# from .env: GARAGE_RPC_SECRET (rpc_secret) and GARAGE_ADMIN_TOKEN (admin_token). Keeping them
+# out means the file can be committed verbatim and reviewed like any other config.
+#
+# One node, one copy. The layout (which node stores what) is applied by the `garage-init`
+# one-shot in docker-compose.yml, together with the key and the buckets.
+
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+
+# SQLite, not the default LMDB. Garage documents LMDB as prone to corruption after an unclean
+# shutdown, recoverable from other replicas - and with replication_factor = 1 there are none.
+# LMDB's files are also not portable between CPU architectures, so a backup taken on an x86-64
+# host could not be restored onto an ARM one. SQLite has neither limit; it is slower, which is
+# irrelevant at this stack's size.
+db_engine = "sqlite"
+
+# A clean copy of the metadata DB, kept beside it (Garage keeps the two most recent). This is
+# the recovery path Garage recommends for a corrupted metadata DB; backup.sh stops the service
+# instead, so its tarball does not depend on these.
+metadata_auto_snapshot_interval = "6h"
+
+replication_factor = 1
+
+# RPC is how the `garage` CLI (the healthcheck) talks to this node. Bound on every interface
+# of the container, which compose publishes nowhere.
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+
+[s3_api]
+# Must equal the S3_REGION the relay and the registry sign with (docker-compose.yml fixes both
+# to us-east-1 for this store). Garage refuses a request signed for any other region with
+# AuthorizationHeaderMalformed.
+s3_region = "us-east-1"
+api_bind_addr = "[::]:3900"
+# No root_domain: path-style (`/<bucket>/<key>`) is always enabled and matches any Host, which
+# is what the relay's presigner and Caddy's @registry_objects route both use. root_domain only
+# adds vhost-style buckets, which would need wildcard DNS.
+
+[admin]
+# Reached only by garage-init on the compose network; never published.
+api_bind_addr = "[::]:3903"

@@ -49,12 +49,13 @@ http://:8799 {
 	# signature verify there. GET and HEAD only -- the registry writes its objects itself, over the
 	# compose network, so nothing a client may do here needs a write method -- and only this one
 	# bucket: transcript archives are not reachable through this origin at all. The bucket is
-	# private, so an unsigned request, a bucket listing included, is MinIO's 403.
+	# private, so an unsigned request, a bucket listing included, is Garage's 403 (verified
+	# against Garage v2.4.1: listing, object GET, ListBuckets and PUT all answer 403 unsigned).
 	#
 	# `{$S3_REGISTRY_BUCKET:cadre-plugins}` is Caddyfile environment substitution, resolved when the
-	# file is parsed, and compose passes caddy the same variable the registry and MinIO read.
+	# file is parsed, and compose passes caddy the same variable the registry and garage-init read.
 	#
-	# With the minio profile off there is no `minio` host to dial. That is a 502 on this path at
+	# With the s3 profile off there is no `garage` host to dial. That is a 502 on this path at
 	# request time, not a config error: reverse_proxy resolves its upstream per request.
 	@registry_objects {
 		method GET HEAD
@@ -100,7 +101,7 @@ http://:8799 {
 			Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 			X-Content-Type-Options nosniff
 		}
-		reverse_proxy minio:9000
+		reverse_proxy garage:3900
 	}
 
 	# `/health` is in neither matcher for the reason the production file gives: both binaries

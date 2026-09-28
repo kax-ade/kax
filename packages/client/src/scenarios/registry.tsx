@@ -5111,7 +5111,7 @@ function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   const sessionKey = generateSymmetricKey();
   const jsonl = rawJsonl ?? `${JSON.stringify({
     type: "assistant",
-    message: { content: [{ type: "text", text: "Archived transcript restored from MinIO." }] },
+    message: { content: [{ type: "text", text: "Archived transcript restored from the object store." }] },
   })}\n`;
   const deltaBytes = new TextEncoder().encode(jsonl);
   const sealedChunk = secretboxSeal(b64(deltaBytes), sessionKey);
@@ -5120,7 +5120,7 @@ function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   const recipientCurve = convertPublicKey(server.recoveryPublicKey);
   if (recipientCurve === null) throw new Error("invalid scenario recovery public key");
   const sealedKey = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
-  const getUrl = "https://minio.test/archive/session-archived/0.bin";
+  const getUrl = "https://objects.test/archive/session-archived/0.bin";
   const now = Date.parse("2026-06-26T00:00:00.000Z");
 
   return {
@@ -5185,7 +5185,7 @@ function chunkedArchiveFixture(rawJsonl: string, tailRecords: number) {
         keyId: 0,
         nonce: chunk.nonce,
         size: bytes.byteLength,
-        getUrl: `https://minio.test/archive/${sessionId}/${index}.bin`,
+        getUrl: `https://objects.test/archive/${sessionId}/${index}.bin`,
       },
       cipherBytes: b64decode(chunk.ciphertext),
     };
@@ -9242,7 +9242,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "archived-session",
     title: "Archived Session",
-    description: "Daemon-independent archive reader with relay manifest and MinIO bytes.",
+    description: "Daemon-independent archive reader with relay manifest and object-store bytes.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const fixture = archivedScenarioFixture();

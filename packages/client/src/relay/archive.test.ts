@@ -59,7 +59,7 @@ describe("relay archive REST", () => {
     let request: { auth?: string; method?: string } = {};
     const contents = {
       archive,
-      chunks: [{ index: 0, keyId: 0, nonce: "chunk-nonce", size: 25, getUrl: "https://minio.test/chunk-0" }],
+      chunks: [{ index: 0, keyId: 0, nonce: "chunk-nonce", size: 25, getUrl: "https://objects.test/chunk-0" }],
       unwraps: [{ kind: "owner", boxed: "boxed", nonce: "wrap-nonce", senderPublicKey: "SPK", keyId: 0 }],
       urlTtlSeconds: 60,
     };

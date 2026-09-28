@@ -323,7 +323,7 @@ func openAuth(ctx context.Context, logger *log.Logger, cfg *registry.ServiceConf
 //
 // The consequence to know about: this service cannot start before its bucket exists. That is
 // intended -- the deployment provisions `cadre-plugins` beside `cadre-archives` -- and it is why
-// the compose service depends on minio being `service_healthy`.
+// the compose service depends on garage-init having completed (layout, key and bucket in place).
 func probeObjectStore(ctx context.Context, storage *relay.S3ArchiveStorage) error {
 	if err := registry.ObjectStoreProbe(storage)(ctx); err != nil {
 		// The error is relay.S3ArchiveStorage's, which already strips `X-Amz-Credential` and

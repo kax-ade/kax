@@ -26,7 +26,7 @@ import (
 //   - **A re-claimed slot.** claimChunkSlot overwrites `keyId` and `objectKey` on a row that is
 //     still unconfirmed, so anything the previous claim uploaded loses its only reference. A key
 //     rotation orphans one the same way.
-//   - **A restore.** deploy/backup.sh dumps Postgres before it tars MinIO, so an object whose row
+//   - **A restore.** deploy/backup.sh dumps Postgres before it tars the object store, so an object whose row
 //     was claimed after the dump and whose upload landed before the tar comes back with no row.
 //
 // # This reports. It does not delete, and that is the decision rather than an unfinished edge

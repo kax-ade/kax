@@ -700,9 +700,11 @@ jobs:
           # exactly the edit this guard should not be talked out of by. Adding a fifth is
           # then a deliberate act with a diff to argue for, which is the point.
           #
-          #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST (see below on MinIO)
+          #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST: it needs a live object store,
+          #     which this job does not start (services-image.yml boots Garage, and both tests pass
+          #     against Garage v2.4.1 when pointed at one)
           #   - its plugin-registry twin, behind the same variable for the same reason: the registry's
-          #     object store is the relay's S3 adapter, and no S3 image is pullable until #997
+          #     object store is the relay's S3 adapter
           #   - the `-update` rewriter for the password contract golden file
           #   - the Prisma reference freshness fence, whose second schema was deleted with
           #     the TypeScript relay, so it has nothing left to compare against

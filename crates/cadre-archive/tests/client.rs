@@ -262,7 +262,7 @@ async fn put_uploads_object_bytes_verbatim_without_the_relay_token() {
         Arc::new(FixedToken("T", Mutex::new(0))),
     );
 
-    c.put_object("http://minio/presigned", &[1, 2, 3])
+    c.put_object("http://objects/presigned", &[1, 2, 3])
         .await
         .expect("put");
 

@@ -17,7 +17,7 @@ import (
 // # Liveness, not readiness
 //
 // 200 whenever the process can still serve HTTP; the dependencies' state goes in the body. Answering
-// 503 while Postgres or MinIO is unreachable hands a supervisor the authority to kill a service for
+// 503 while Postgres or the object store is unreachable hands a supervisor the authority to kill a service for
 // a fault a restart cannot fix.
 //
 // # Two keys, and neither may be `disabled` on a real deployment
