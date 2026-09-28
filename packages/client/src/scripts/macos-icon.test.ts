@@ -10,16 +10,22 @@
  * the old raster master was never replaced when the other platforms moved to the Gear mark; the
  * palette and hash checks below fail on it.
  *
- * Regenerate everything with `node scripts/make-icons.mjs`.
+ * Regenerate everything with `pnpm icons` (from packages/client).
  *
  * Tested from `src/` because the vitest include glob stops there. The `.icns` and PNG parsing is
  * done here with `node:zlib` alone so that the check needs no image dependency.
  */
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+// @ts-expect-error plain ESM build helper, without a declaration file (as pnpm-command.test.ts).
+import { tauriIcon as untypedTauriIcon } from "../../scripts/make-icons.mjs";
+
+/** `tauri icon app-icon.svg ...args`, as `scripts/make-icons.mjs` runs it. */
+const tauriIcon = untypedTauriIcon as (args: string[]) => void;
 
 const TAURI = join(__dirname, "..", "..", "src-tauri");
 const ICNS = join(TAURI, "icons", "icon.icns");
@@ -173,18 +179,18 @@ describe("macOS app icon", () => {
   });
 });
 
-/** The largest PNG frame of an `.ico`. */
-function icoLargestPng(file: Buffer): Buffer {
+/** Every frame of an `.ico`; `tauri icon` writes each one as a PNG, and anything else fails. */
+function icoPngs(file: Buffer): Buffer[] {
   expect(file.readUInt16LE(2), "not an .ico").toBe(1);
-  let best: { size: number; png: Buffer } | undefined;
+  const frames: Buffer[] = [];
   for (let i = 0; i < file.readUInt16LE(4); i++) {
     const entry = 6 + 16 * i;
-    const size = file[entry] || 256;
-    const png = file.subarray(file.readUInt32LE(entry + 12), file.readUInt32LE(entry + 12) + file.readUInt32LE(entry + 8));
-    if (png.subarray(0, 8).equals(PNG_SIGNATURE) && (best === undefined || size > best.size)) best = { size, png };
+    const offset = file.readUInt32LE(entry + 12);
+    const png = file.subarray(offset, offset + file.readUInt32LE(entry + 8));
+    expect(png.subarray(0, 8).equals(PNG_SIGNATURE), `.ico frame ${i} is not a PNG`).toBe(true);
+    frames.push(png);
   }
-  if (best === undefined) throw new Error("no PNG frame in the .ico");
-  return best.png;
+  return frames;
 }
 
 /** A square region `[from, to)` on each axis, as a fraction of the image's side. */
@@ -220,11 +226,11 @@ function palette(image: Rgba, region: Region) {
 }
 
 /**
- * A 16x16 average hash of `region`, composited on white: each cell is set when it is darker than
- * the mean. Two renders of the same artwork at any size agree on nearly every bit.
+ * A `cells` x `cells` average hash of `region`, composited on white: each cell is set when it is
+ * darker than the mean. At 8x8, two renders of the same artwork agree on nearly every bit down to
+ * 32 px, and unrelated artwork (the deprecated tile) disagrees on about half of them.
  */
-function averageHash(image: Rgba, region: Region): boolean[] {
-  const cells = 16;
+function averageHash(image: Rgba, region: Region, cells = 8): boolean[] {
   const sums = new Float64Array(cells * cells);
   const counts = new Float64Array(cells * cells);
   const lo = region.from * image.width;
@@ -245,29 +251,78 @@ function averageHash(image: Rgba, region: Region): boolean[] {
   return means.map((m) => m < mean);
 }
 
+const hashHex = (hash: boolean[]) =>
+  hash.map((bit) => (bit ? "1" : "0")).join("").replace(/.{4}/g, (nibble) => parseInt(nibble, 2).toString(16));
+const differing = (a: boolean[], b: boolean[]) => a.filter((bit, i) => bit !== b[i]).length;
+
+/**
+ * The average hash of `app-icon.svg` as approved in #1030. A different master, however it got
+ * there, changes it; if the artwork is being changed on purpose, update this with the new value
+ * that the failing test prints.
+ */
+const APPROVED_MASTER_HASH = "00000000018001800180118033c03fec067c066c07e01fc01800180000000000";
+
 describe("app icon artwork (#1030)", () => {
   const read = (...path: string[]) => pngRgba(readFileSync(join(TAURI, ...path)));
-  // The macOS body: 100..924 of 1024. The palette is read a little inside it, clear of the
+
+  // The master rasterised the way the scripts rasterise it, so the checks below compare what is
+  // committed with what `pnpm icons` would write now.
+  const work = mkdtempSync(join(tmpdir(), "cadre-icon-test-"));
+  let master: Rgba;
+  try {
+    tauriIcon(["--png", "256", "-o", work]);
+    master = pngRgba(readFileSync(join(work, "256x256.png")));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  const masterHash = averageHash(master, WHOLE);
+
+  it("the master is the approved Gear mark, brand blue on white", () => {
+    // 16x16 here: the finer hash is what pins this one master, where 8x8 compares sizes.
+    const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
+    expect(svg).toMatch(/<rect width="1024" height="1024" fill="#FFFFFF"\/>/);
+    expect(svg).toContain('fill="#0156F7" stroke="#0156F7"');
+    const shares = palette(master, WHOLE);
+    expect(shares.white).toBeGreaterThan(0.5);
+    expect(shares.blue).toBeGreaterThan(0.05);
+    expect(shares.blend).toBeGreaterThan(0.98);
+    expect(hashHex(averageHash(master, WHOLE, 16)), "app-icon.svg is not the artwork approved in #1030").toBe(APPROVED_MASTER_HASH);
+  });
+
+  // The macOS body is 100..924 of 1024. The palette is read a little inside it, clear of the
   // squircle's anti-aliased edge and the shadow; the hash covers the whole body, which is where
   // the full-bleed master was drawn.
   const macBody: Region = { from: 100 / 1024, to: 924 / 1024 };
   const macInner: Region = { from: 140 / 1024, to: 884 / 1024 };
+  const ico = readFileSync(join(TAURI, "icons", "icon.ico"));
+  // Every frame of every icon that ships. The `.icns` 16 and 32 px non-retina entries (ic04, ic05)
+  // are packed ARGB rather than PNG and are not decoded; iconutil writes them in the same pass as
+  // the PNG entries checked here.
   const assets: { name: string; image: Rgba; palette: Region; hash: Region }[] = [
-    { name: "icon.icns (1024)", image: pngRgba(icnsPngs(readFileSync(ICNS)).get("ic10")!), palette: macInner, hash: macBody },
-    { name: "icon.ico (largest)", image: pngRgba(icoLargestPng(readFileSync(join(TAURI, "icons", "icon.ico")))), palette: WHOLE, hash: WHOLE },
-    { name: "icon.png", image: read("icons", "icon.png"), palette: WHOLE, hash: WHOLE },
-    { name: "128x128@2x.png", image: read("icons", "128x128@2x.png"), palette: WHOLE, hash: WHOLE },
-    { name: "Square310x310Logo.png", image: read("icons", "Square310x310Logo.png"), palette: WHOLE, hash: WHOLE },
+    ...[...icnsPngs(readFileSync(ICNS))].map(([type, png]) => ({
+      name: `icon.icns ${type}`,
+      image: pngRgba(png),
+      palette: macInner,
+      hash: macBody,
+    })),
+    ...icoPngs(ico).map((png) => {
+      const image = pngRgba(png);
+      return { name: `icon.ico ${image.width}px`, image, palette: WHOLE, hash: WHOLE };
+    }),
+    ...["32x32.png", "64x64.png", "128x128.png", "128x128@2x.png", "icon.png", "Square310x310Logo.png", "Square44x44Logo.png", "StoreLogo.png"].map(
+      (name) => ({ name, image: read("icons", name), palette: WHOLE, hash: WHOLE }),
+    ),
     { name: "favicon.png", image: pngRgba(readFileSync(join(TAURI, "..", "public", "favicon.png"))), palette: WHOLE, hash: WHOLE },
   ];
+  // The palette needs enough pixels to be a palette; below 32 px the blue is all edge.
+  const paletteSized = assets.filter((a) => a.image.width >= 32);
 
-  it("the master is the Gear mark in brand blue on white", () => {
-    const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    expect(svg).toMatch(/<rect width="1024" height="1024" fill="#FFFFFF"\/>/);
-    expect(svg).toContain('fill="#0156F7" stroke="#0156F7"');
+  it("covers every .icns PNG entry and every .ico frame", () => {
+    expect(assets.filter((a) => a.name.startsWith("icon.icns")).length).toBe(8);
+    expect(assets.filter((a) => a.name.startsWith("icon.ico")).length).toBeGreaterThanOrEqual(6);
   });
 
-  it.each(assets.map((a) => [a.name, a] as const))("%s is white and brand blue, nothing else", (_, asset) => {
+  it.each(paletteSized.map((a) => [a.name, a] as const))("%s is white and brand blue, nothing else", (_, asset) => {
     const shares = palette(asset.image, asset.palette);
     // Mostly white background, a real amount of blue, and no third colour: the deprecated tile
     // was near-black with green and grey, which fails all three.
@@ -276,10 +331,7 @@ describe("app icon artwork (#1030)", () => {
     expect(shares.blend).toBeGreaterThan(0.98);
   });
 
-  it.each(assets.map((a) => [a.name, a] as const))("%s shows the same artwork as icon.png", (_, asset) => {
-    const reference = averageHash(read("icons", "icon.png"), WHOLE);
-    const hash = averageHash(asset.image, asset.hash);
-    const differing = hash.filter((bit, i) => bit !== reference[i]).length;
-    expect(differing).toBeLessThanOrEqual(20);
+  it.each(assets.map((a) => [a.name, a] as const))("%s shows the master's artwork", (_, asset) => {
+    expect(differing(averageHash(asset.image, asset.hash), masterHash)).toBeLessThanOrEqual(asset.image.width >= 32 ? 6 : 12);
   });
 });

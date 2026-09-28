@@ -23,6 +23,7 @@
     "test:loader-proof": "playwright test --config playwright.loader.config.ts",
     "scenarios": "vite --port 3100 --strictPort",
     "tauri": "node scripts/tauri.mjs",
+    "icons": "node scripts/make-icons.mjs",
     "bundle:size": "node scripts/installer-size.mjs"
   },
   "dependencies": {

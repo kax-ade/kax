@@ -13,23 +13,28 @@
  * `src/scripts/macos-icon.test.ts` fails if any of these stops being the white-and-blue Gear art,
  * or if the `.icns` loses the grid.
  *
- * Usage (from packages/client): node scripts/make-icons.mjs
+ * Usage (from packages/client): pnpm icons   (or: node scripts/make-icons.mjs)
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnPnpmSync } from "./pnpm-command.mjs";
+import { createRequire } from "node:module";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageDir = join(here, "..");
 const tauri = join(packageDir, "src-tauri");
 export const MASTER = join(tauri, "app-icon.svg");
 
-/** Run `tauri icon <MASTER> ...args`, failing loudly. */
-export function tauriIcon(args) {
-  const result = spawnPnpmSync(["exec", "tauri", "icon", MASTER, ...args], {
+/**
+ * Run `tauri icon <master> ...args`, failing loudly. The CLI's JavaScript entry is run with this
+ * very Node, so neither pnpm nor a shell has to be found (see `pnpm-command.mjs` for why that is
+ * not a given on Windows).
+ */
+export function tauriIcon(args, master = MASTER) {
+  const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
+  const result = spawnSync(process.execPath, [cli, "icon", master, ...args], {
     cwd: packageDir,
     stdio: ["ignore", "ignore", "inherit"],
   });

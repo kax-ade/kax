@@ -8,7 +8,7 @@
     width and centred, which leaves the padding the macOS icon grid needs inside its 824 px body.
 
     Every platform icon and the favicon are generated from this file:
-      node scripts/make-icons.mjs        (from packages/client)
+      pnpm icons        (from packages/client)
   -->
   <rect width="1024" height="1024" fill="#FFFFFF"/>
   <g transform="translate(85.925 111.1) scale(1.9)" fill="#0156F7" stroke="#0156F7">
