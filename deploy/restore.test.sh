@@ -172,8 +172,8 @@ case "$sub" in
     echo "PostgreSQL 17.0"
     exit "${STUB_EXEC_STATUS:-0}"
     ;;
-  up|down|restart|logs)
-    # `up -d postgres` / `up -d minio` must leave something for the later `ps -aq`.
+  up|down|restart|logs|create)
+    # `up -d postgres` / `create garage` must leave something for the later `ps -aq`.
     for svc in "$@"; do
       case "$svc" in -*) continue ;; esac
       services | grep -qx "$svc" || continue
@@ -206,7 +206,9 @@ make_backup() {
 {
   "createdAt": "2026-08-14T02:47:15Z",
   "postgresVersion": "PostgreSQL 17.0",
-  "minioVolume": "",
+  "objectStore": "",
+  "garageMetaVolume": "",
+  "garageDataVolume": "",
   "caddyVolume": "",
   "envSha256": "$env_sha",
   "files": {
@@ -277,7 +279,7 @@ log_has() { grep -q "$1" "$work/log"; }
 # All three writers are running. caddy is in the service list here, so the "absent caddy"
 # tolerance below is exercised separately.
 STUB_REFUSE_STOP="" STUB_UNSTOPPABLE=""
-run_restore happy "caddy cadre-api cadre-relay postgres redis minio"
+run_restore happy "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "happy path exits 0" test "$(cat "$work/status")" -eq 0
 check "stops cadre-relay, the name the compose file actually has" grep_log "stop cadre-relay"
 check "stops cadre-api too, which the old script never stopped" grep_log "stop cadre-api"
@@ -300,21 +302,21 @@ check "logs that it stopped the writers by the derived names" out_has "stopping 
 # cadre-api answers `stop` successfully and stays up: the exact shape of the original
 # defect, where the guard could not tell a running container from a stopped one.
 STUB_UNSTOPPABLE="cadre-api"
-run_restore unstoppable "caddy cadre-api cadre-relay postgres redis minio"
+run_restore unstoppable "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when a writer survives 'compose stop' (non-zero exit)" test "$(cat "$work/status")" -ne 0
 check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop cadre-relay cadre-api': cadre-api"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 
 # Same, but the survivor is crash-looping: `restarting`, not `running`, between attempts.
 STUB_UNSTOPPABLE_STATE="restarting"
-run_restore restarting "caddy cadre-api cadre-relay postgres redis minio"
+run_restore restarting "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when a writer is left restarting rather than running" test "$(cat "$work/status")" -ne 0
 check "never reaches the database drop with a restarting writer" bash -c "! grep -q 'recreating the database' '$work/out'"
 STUB_UNSTOPPABLE="" STUB_UNSTOPPABLE_STATE=""
 
 # --- 3. A stop that fails while the service exists is not swallowed --------
 STUB_REFUSE_STOP="cadre-relay"
-run_restore refuse "caddy cadre-api cadre-relay postgres redis minio"
+run_restore refuse "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when 'compose stop cadre-relay' itself fails" test "$(cat "$work/status")" -ne 0
 check "reports the stop failure instead of swallowing it" out_has "compose stop cadre-relay failed"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
@@ -325,7 +327,7 @@ STUB_REFUSE_STOP=""
 # benign case the original `|| true` was there for. It must not abort the restore.
 no_caddy="$(printf '%s\n' $services_list | grep -vx caddy | tr '\n' ' ')"
 saved="$services_list"; services_list="$no_caddy"
-run_restore no-caddy "cadre-api cadre-relay postgres redis minio"
+run_restore no-caddy "cadre-api cadre-relay postgres redis garage garage-init"
 check "restores with no caddy service in the project" test "$(cat "$work/status")" -eq 0
 check "says caddy was skipped rather than silently ignoring the failure" out_has "not services in this project, skipped: caddy"
 services_list="$saved"
@@ -333,57 +335,89 @@ services_list="$saved"
 # --- 5. A rename fails loudly, before anything is stopped ------------------
 renamed="$(printf '%s\n' $services_list | sed 's/^cadre-relay$/cadre-relayd/' | tr '\n' ' ')"
 services_list="$renamed"
-run_restore rename "caddy cadre-api cadre-relayd postgres redis minio"
+run_restore rename "caddy cadre-api cadre-relayd postgres redis garage garage-init"
 check "refuses when a writer is not a service in this project" test "$(cat "$work/status")" -ne 0
 check "names the missing service and points at the list to update" out_has "'cadre-relay' is not a service in this compose project"
 check "stops nothing at all when the name is wrong" bash -c "! grep -Eq 'stop ' '$work/log'"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 # Without --yes: the rename is refused before the operator is asked to confirm, so nobody
 # types 'restore' into a script that was never going to be able to do it safely.
-RESTORE_FLAGS="" run_restore rename-prompt "caddy cadre-api cadre-relayd postgres redis minio"
+RESTORE_FLAGS="" run_restore rename-prompt "caddy cadre-api cadre-relayd postgres redis garage garage-init"
 check "refuses a renamed writer before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out' && grep -q \"'cadre-relay' is not a service\" '$work/out'"
 services_list="$saved"
 
 # --- 5b. Docker itself failing is a refusal, never a pass --------------------
 STUB_CONFIG_STATUS=1
-run_restore config-fails "caddy cadre-api cadre-relay postgres redis minio"
+run_restore config-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when 'compose config --services' fails" test "$(cat "$work/status")" -ne 0
 check "says it could not read the service list" out_has "could not read the service list"
 check "stops nothing when the service list is unreadable" bash -c "! grep -Eq ' stop ' '$work/log'"
 STUB_CONFIG_STATUS=0
 
 STUB_PS_STATUS=1
-run_restore ps-fails "caddy cadre-api cadre-relay postgres redis minio"
+run_restore ps-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when the running-writers query itself fails" test "$(cat "$work/status")" -ne 0
 check "says it could not query the writers" out_has "could not query whether the writers are running"
 check "never reaches the database drop when ps fails" bash -c "! grep -q 'recreating the database' '$work/out'"
 STUB_PS_STATUS=0
 
-# --- 5c. Objects in the backup, no minio service in the project (#782) -----
-# minio is behind a profile now, so a backup taken on an archiving stack can meet a project
-# with the profile off. That must be refused before the prompt and before the drop, by name,
-# not on compose's bare "no such service" from `up -d minio` after the database is gone.
-printf 'not really a tarball' > "$work/backup/minio-data.tar.gz"
-minio_sha="$(sha "$work/backup/minio-data.tar.gz")"
+# --- 5c. Objects in the backup (#782, #997) ---------------------------------
+# add_to_manifest <file...>: put each file beside postgres.dump in the manifest, checksummed.
+add_to_manifest() {
+  cp "$work/manifest.saved" "$work/backup/manifest.json"
+  local f fsha
+  for f in "$@"; do
+    fsha="$(sha "$work/backup/$f")"
+    sed -i.bak "s|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\([0-9a-f]*\)\" }|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\\1\" },\\
+    \"$f\": { \"bytes\": 20, \"sha256\": \"$fsha\" }|" "$work/backup/manifest.json"
+  done
+  rm -f "$work/backup/manifest.json.bak"
+}
 cp "$work/backup/manifest.json" "$work/manifest.saved"
-sed "s|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\([0-9a-f]*\)\" }|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\\1\" },\\
-    \"minio-data.tar.gz\": { \"bytes\": 20, \"sha256\": \"$minio_sha\" }|" \
-  "$work/manifest.saved" > "$work/backup/manifest.json"
-no_minio="$(printf '%s\n' $services_list | grep -vx minio | tr '\n' ' ')"
-services_list="$no_minio"
-RESTORE_FLAGS="" run_restore objects-no-minio "caddy cadre-api cadre-relay postgres redis"
-check "refuses a backup with objects when the project has no minio service" test "$(cat "$work/status")" -ne 0
-check "says why, and names the profile that fixes it" out_has "has no minio service. MinIO is opt-in since #782: set COMPOSE_PROFILES=minio"
+no_garage="$(printf '%s\n' $services_list | grep -vx garage | grep -vx garage-init | tr '\n' ' ')"
+
+# A MinIO-era backup: refused first - before the prompt, before any stop - because its tarball
+# is a format Garage cannot read. Pouring it into garage-data after the drop would leave a
+# restored database and an object store that does not start.
+printf 'not really a tarball' > "$work/backup/minio-data.tar.gz"
+add_to_manifest minio-data.tar.gz
+RESTORE_FLAGS="" run_restore minio-era "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a MinIO-era backup" test "$(cat "$work/status")" -ne 0
+check "says the store changed and points at the migration" out_has "is a MinIO-era backup (it carries minio-data.tar.gz), and this stack's object store is Garage since #997"
 check "refuses before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
-check "stops nothing when it refuses for want of minio" bash -c "! grep -Eq ' stop ' '$work/log'"
-services_list="$saved"
-# The same backup with minio in the project gets past that check to the minio step. (It goes
-# no further here: the stub has no `docker inspect`, so the volume never resolves.)
-run_restore objects-with-minio "caddy cadre-api cadre-relay postgres redis minio"
-check "a backup with objects gets past the check when the project has minio" out_has "resolving the minio volume"
-check "and is not refused for want of a minio service" bash -c "! grep -q 'has no minio service' '$work/out'"
-cp "$work/manifest.saved" "$work/backup/manifest.json"
+check "stops nothing when it refuses a MinIO-era backup" bash -c "! grep -Eq ' stop ' '$work/log'"
+# The manifest entry alone is enough: a backup whose minio tarball got lost is still MinIO-era.
 rm -f "$work/backup/minio-data.tar.gz"
+run_restore minio-era-manifest-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses on the manifest entry even with the tarball missing" out_has "is a MinIO-era backup"
+cp "$work/manifest.saved" "$work/backup/manifest.json"
+
+# Garage's two tarballs, no garage service in the project: refused by name, before the prompt,
+# not on compose's bare "no such service" from `create garage` after the database is gone.
+printf 'not really a tarball' > "$work/backup/garage-meta.tar.gz"
+printf 'not really a tarball' > "$work/backup/garage-data.tar.gz"
+add_to_manifest garage-meta.tar.gz garage-data.tar.gz
+services_list="$no_garage"
+RESTORE_FLAGS="" run_restore objects-no-garage "caddy cadre-api cadre-relay postgres redis"
+check "refuses a backup with objects when the project has no garage service" test "$(cat "$work/status")" -ne 0
+check "says why, and names the profile that fixes it" out_has "has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and CADRE_S3=true"
+check "refuses before the confirmation prompt, here too" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
+check "stops nothing when it refuses for want of garage" bash -c "! grep -Eq ' stop ' '$work/log'"
+services_list="$saved"
+
+# The same backup with garage in the project gets past that check to the garage step. (It goes
+# no further here: the stub has no `docker inspect`, so the volumes never resolve.)
+run_restore objects-with-garage "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "a backup with objects gets past the check when the project has garage" out_has "resolving the garage volumes"
+check "and is not refused for want of a garage service" bash -c "! grep -q 'has no garage service' '$work/out'"
+
+# Half a store is refused: the index without its blocks, or the reverse.
+add_to_manifest garage-meta.tar.gz
+rm -f "$work/backup/garage-data.tar.gz"
+run_restore half-garage "caddy cadre-api cadre-relay postgres redis garage garage-init"
+check "refuses a backup with only one of the two garage tarballs" out_has "they are one object store and are restored together or not at all"
+cp "$work/manifest.saved" "$work/backup/manifest.json"
+rm -f "$work/backup/garage-meta.tar.gz" "$work/backup/garage-data.tar.gz"
 
 # --- 6. The real compose file still has the writers ------------------------
 # The list above is derived from deploy/docker-compose.yml, so this is the assertion that

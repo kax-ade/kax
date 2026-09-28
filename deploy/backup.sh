@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
 #
-# Backs up the two stateful volumes of the CADRE stack: the Postgres database and the
-# MinIO object store (issue #6). Caddy's certificate volume is included when it exists,
-# because losing it is a rate-limit problem rather than a data-loss one - see below.
+# Backs up the stateful volumes of the CADRE stack: the Postgres database and the Garage
+# object store's two volumes (issue #6; Garage replaced MinIO in #997). Caddy's certificate
+# volume is included when it exists, because losing it is a rate-limit problem rather than a
+# data-loss one - see below.
 #
-# Run it against a *running* stack; nothing here needs downtime.
+# Run it against a *running* stack. Postgres needs no downtime; Garage is stopped for the few
+# seconds its two volumes take to tar and started again (see "Why Garage is stopped" below).
 #
 #   deploy/backup.sh                       # -> deploy/backups/<UTC timestamp>/
 #   CADRE_BACKUP_DIR=/srv/cadre-backups deploy/backup.sh
 #   CADRE_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.dev.yml" deploy/backup.sh
 #
-# ## Why Postgres is dumped *before* MinIO, and why that is not arbitrary
+# ## Why Postgres is dumped *before* the object store, and why that is not arbitrary
 #
-# The two stores are not independent: `ArchiveChunk` rows in Postgres point at objects in
-# MinIO by `objectKey`, and `ArchiveKeyWrap` rows hold the only copy of the key that opens
-# them. A backup is two snapshots taken at different instants, so one of the two possible
+# The two stores are not independent: `ArchiveChunk` rows in Postgres point at objects in the
+# object store by `objectKey`, and `ArchiveKeyWrap` rows hold the only copy of the key that
+# opens them. (The registry's `plugin_asset` rows point at its bucket the same way, and are
+# written the same way round: bytes first, row second.) A backup is two snapshots taken at different instants, so one of the two possible
 # skews has to be chosen deliberately.
 #
 # The relay writes a chunk in three steps: register the row
 # (`POST /archives/{sessionId}/chunks`), PUT the ciphertext to the presigned URL, then
 # confirm the row (`PUT /archives/{sessionId}/chunks/{index}`). So `confirmed = true`
-# implies the object already exists. Dumping Postgres at T1 and MinIO at T2 > T1 therefore
+# implies the object already exists. Dumping Postgres at T1 and the store at T2 > T1 therefore
 # gives: every *confirmed* chunk in the dump has its ciphertext in the tarball, and the
 # skew shows up only as (a) unconfirmed rows whose upload had not landed by T1 - which the
 # relay's GC sweeps anyway - and (b) objects with no row, which are invisible orphans.
@@ -38,26 +41,29 @@
 # decided to forget). There is no archive-delete route. A bucket lifecycle rule *you*
 # configure is outside that argument, so do not put one on this bucket.
 #
-# ## Why a tarball of the volume rather than `mc mirror`
+# ## Why a tarball of the volumes, and why Garage is stopped for it
 #
-# `mc mirror` would produce a storage-implementation-independent copy, which is the better
-# artifact if you ever migrate to real S3. It also means pinning a third image
-# (`minio/mc`), and the pin currently in docker-compose.yml does not resolve (issue #25).
-# The volume tar needs no image the stack does not already run and is exact, including
-# `.minio.sys`.
+# A storage-independent copy (`rclone sync` against the S3 API) would be the better artefact for
+# moving to another store, and deploy/README.md's migration section uses exactly that. For a
+# *backup* the volume tar wins: it needs no image the stack does not already run, and it restores
+# the store as it was - layout, key, buckets and all - rather than objects that then need a store
+# provisioned around them.
 #
-# The honest limit of a *live* tar: chunk objects are immutable once written - the relay
-# never rewrites a confirmed chunk - so their bytes cannot be caught half-updated. MinIO's
-# own metadata tree under `.minio.sys` can be, and this tar would preserve that state
-# faithfully while it never existed as a whole. That has not been observed here and is
-# unlikely on a store this stack only ever appends to, but if you want a strictly
-# quiesced copy, `docker compose stop minio` before running this and start it after; the
-# only cost is that in-flight uploads retry.
-#
+# Garage keeps its metadata (buckets, keys, the object index) in a SQLite database under
+# garage-meta, and the object bytes as content-addressed blocks under garage-data. Garage's own
+# documentation warns that a filesystem copy taken while writes are in flight can be corrupt, and
+# a live tar of the two volumes is also two copies taken at different instants: an index that
+# names a block the data tar missed, or the reverse. So the service is **stopped** for the tar and
+# started again, which makes both volumes one consistent point in time. The cost is a few seconds
+# in which uploads and downloads fail and retry; a trap starts Garage again even if a tar fails.
+# (garage.toml also takes Garage's own metadata snapshots every 6h, the recovery path its docs
+# recommend for a corrupted metadata DB; they ride along inside garage-meta.)
+
 # ## What this does NOT capture
 #
 # `.env`, which is a file on the host and not in any volume. It holds POSTGRES_PASSWORD,
-# CADRE_API_SIGNING_KEY and the S3 credentials, and a restore without it is a restore of data
+# CADRE_API_SIGNING_KEY, the S3 credentials and Garage's two secrets, and a restore without it
+# is a restore of data
 # nothing can be pointed at. It is deliberately not copied into the backup - it would
 # replicate every secret into whatever off-host store these get synced to - so its sha256
 # goes into the manifest instead, and restore.sh checks it. Keep `.env` in a password
@@ -188,33 +194,52 @@ compose exec -T postgres pg_dump -U cadre -d cadre -Fc --no-owner --no-privilege
 [ -s "$partial/postgres.dump" ] || die "pg_dump produced an empty file"
 
 # ---------------------------------------------------------------------------
-# 2. MinIO, second.
+# 2. Garage, second: stopped, both volumes tarred, started again.
 # ---------------------------------------------------------------------------
-minio_volume="$(volume_of minio /data || true)"
-if [ -n "${minio_volume:-}" ]; then
-  log "archiving minio volume $minio_volume"
-  docker_run --rm -v "$minio_volume":/data:ro "$HELPER_IMAGE" \
-    tar -czf - -C /data . > "$partial/minio-data.tar.gz" \
-    || die "minio volume tar failed"
-elif has_service minio; then
-  # The service is in the compose file but its volume could not be resolved: the container
-  # was never created, or it binds a host path instead of a named volume, or `docker
-  # inspect` failed. Refusing is the point - carrying on would produce a manifest that
-  # looks complete, holds every key wrap, and holds no ciphertext at all, and nothing
-  # would notice until a restore came back with unreadable archives.
-  die "minio is a service in this project but its /data volume could not be resolved; refusing to write a backup with no object store"
+garage_meta_volume="$(volume_of garage /var/lib/garage/meta || true)"
+garage_data_volume="$(volume_of garage /var/lib/garage/data || true)"
+if [ -n "${garage_meta_volume:-}" ] && [ -n "${garage_data_volume:-}" ]; then
+  # Started again on the way out whatever happens below, and only if this script stopped it:
+  # a Garage an operator had stopped on purpose stays stopped.
+  garage_was_running="$(compose ps -q --status running garage 2>/dev/null || true)"
+  restart_garage() {
+    if [ -n "${garage_was_running:-}" ]; then
+      compose start garage >/dev/null 2>&1 || echo "backup: WARNING: could not start garage again; run: docker compose start garage" >&2
+    fi
+  }
+  trap restart_garage EXIT
+  if [ -n "$garage_was_running" ]; then
+    log "stopping garage for a consistent copy of its two volumes"
+    compose stop garage >/dev/null || die "could not stop garage"
+  fi
+  log "archiving garage volumes $garage_meta_volume and $garage_data_volume"
+  docker_run --rm -v "$garage_meta_volume":/data:ro "$HELPER_IMAGE" \
+    tar -czf - -C /data . > "$partial/garage-meta.tar.gz" \
+    || die "garage metadata volume tar failed"
+  docker_run --rm -v "$garage_data_volume":/data:ro "$HELPER_IMAGE" \
+    tar -czf - -C /data . > "$partial/garage-data.tar.gz" \
+    || die "garage data volume tar failed"
+  restart_garage
+  trap - EXIT
+  [ -z "$garage_was_running" ] || log "garage started again"
+elif has_service garage; then
+  # The service is in the compose file but its volumes could not be resolved: the container
+  # was never created, or it binds a host path instead of a named volume, or `docker inspect`
+  # failed. Refusing is the point - carrying on would produce a manifest that looks complete,
+  # holds every key wrap, and holds no ciphertext at all, and nothing would notice until a
+  # restore came back with unreadable archives.
+  die "garage is a service in this project but its volumes could not be resolved; refusing to write a backup with no object store"
 elif s3_var="$(s3_configured_by)" && [ -n "$s3_var" ]; then
-  # No minio service, and S3 is configured anyway: the `minio` profile is off (#782) or an
-  # override removed the service, while the relay is still set up to archive. The service
-  # list alone used to decide "no object store", which made this the silent case: a backup
-  # with every key wrap and no ciphertext. The compose file refuses the upgrade version of
-  # this state (S3 set, CADRE_MINIO unset), so this is the one it cannot see: CADRE_MINIO=false
-  # with S3 still set, or a compose file of your own.
-  die "$s3_var is set, so this deployment is configured to store archives, but this project has no minio service (is COMPOSE_PROFILES=minio missing from $ENV_FILE?). Refusing to write a backup with no object store. Enable the minio profile, or unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET if archives are really off."
+  # No garage service, and S3 is configured anyway: the `s3` profile is off or an override
+  # removed the service, while the relay is still set up to archive. The compose file refuses
+  # the plain version of this state (S3 set, CADRE_S3 unset), so this is the one it cannot see:
+  # CADRE_S3=false with S3 still set - an external store, whose backups are that store's
+  # business - or a compose file of your own.
+  die "$s3_var is set, so this deployment is configured to store archives, but this project has no garage service (is COMPOSE_PROFILES=s3 missing from $ENV_FILE?). Refusing to write a backup with no object store. Enable the s3 profile, or unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET if archives are really off. An external S3 store is backed up by its own provider, not by this script."
 else
-  # A supported deployment and the default since #782: every S3_* unset, which both Go
-  # services read as "no object store", so there are no objects to keep.
-  log "no minio service in this project and no S3_* set - skipping object store (archives are off)"
+  # A supported deployment and the default: every S3_* unset, which both Go services read as
+  # "no object store", so there are no objects to keep.
+  log "no garage service in this project and no S3_* set - skipping object store (archives are off)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -241,8 +266,9 @@ fi
 #
 # The `.env` digest is not paranoia. The commonest quiet restore failure is bringing the
 # data back under credentials that no longer match it - a rotated S3_SECRET_ACCESS_KEY
-# leaves MinIO refusing the relay, a changed POSTGRES_PASSWORD leaves it unable to
-# connect - and both look like "the restore did not work" rather than "the .env is wrong".
+# leaves Garage refusing the relay's signatures (and garage-init refusing, by name, to accept a
+# key whose stored secret differs), a changed POSTGRES_PASSWORD leaves the relay unable to
+# connect - and all look like "the restore did not work" rather than "the .env is wrong".
 env_sha="$(sha256sum "$ENV_FILE" | cut -d' ' -f1)"
 pg_version="$(compose exec -T postgres postgres --version | tr -d '\r')"
 
@@ -250,12 +276,16 @@ pg_version="$(compose exec -T postgres postgres --version | tr -d '\r')"
   printf '{\n'
   printf '  "createdAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '  "postgresVersion": "%s",\n' "$pg_version"
-  printf '  "minioVolume": "%s",\n' "${minio_volume:-}"
+  # `objectStore` names what the tarballs are, so restore.sh can refuse a MinIO-era backup
+  # (minio-data.tar.gz, no objectStore field) rather than pour it into the wrong volume.
+  printf '  "objectStore": "%s",\n' "$( [ -n "${garage_meta_volume:-}" ] && echo garage )"
+  printf '  "garageMetaVolume": "%s",\n' "${garage_meta_volume:-}"
+  printf '  "garageDataVolume": "%s",\n' "${garage_data_volume:-}"
   printf '  "caddyVolume": "%s",\n' "${caddy_volume:-}"
   printf '  "envSha256": "%s",\n' "$env_sha"
   printf '  "files": {\n'
   first=1
-  for f in postgres.dump minio-data.tar.gz caddy-data.tar.gz; do
+  for f in postgres.dump garage-meta.tar.gz garage-data.tar.gz caddy-data.tar.gz; do
     [ -f "$partial/$f" ] || continue
     [ $first -eq 1 ] || printf ',\n'
     first=0
