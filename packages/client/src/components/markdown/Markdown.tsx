@@ -286,6 +286,33 @@ interface MarkdownDocument {
   loadImage?: MarkdownImageLoader;
 }
 
+/**
+ * The inline `code` chip (#1025), one recipe for both variants.
+ *
+ * - **Fill: `muted`**, the token the design system names for chips. Not `codeSurface`: that picks
+ *   `background` in a chat, which is the page itself - an agent turn no longer sits in a bubble, so
+ *   the chip vanished there, and inside the reader's `bg-primary` bubble it became a solid white
+ *   (or black) box. In that bubble the chip is instead an inset hairline of the bubble's own ink,
+ *   in the bubble's own text colour, over the bubble's fill. A *fill* cannot work there: the ink
+ *   is light in every theme and `--primary` is only just AA against it (about 4.6:1 in the
+ *   default theme), so any lightening wash drops the chip's text below 4.5:1 - a 15% wash measured
+ *   3.5:1. The ring is a box-shadow, so it adds nothing to the line box either.
+ *   `:not(pre) >` keeps that wash off a fence's `<code>` - see `pre` below.
+ * - **Size relative, weight inherited.** `0.9em` of whatever it sits in - body, heading, table
+ *   cell - and the context's weight rather than prose's `600`, so a chip is bold in a heading and
+ *   regular in a sentence, like the words around it.
+ * - **On the baseline, without moving the line.** `align-baseline` explicitly, horizontal padding
+ *   only (vertical padding on an inline box paints past it and can collide with the line above),
+ *   and `leading-none` so a monospace face with taller metrics cannot make its line box taller than
+ *   its neighbours'. The strut of the surrounding text still sets the line height.
+ */
+const INLINE_CODE = [
+  "rounded bg-muted px-[0.3em] py-0 align-baseline font-mono text-[0.9em] leading-none text-foreground",
+  "[font-weight:inherit]",
+  "[.bg-primary_:not(pre)>&]:bg-transparent [.bg-primary_:not(pre)>&]:text-inherit",
+  "[.bg-primary_:not(pre)>&]:ring-1 [.bg-primary_:not(pre)>&]:ring-inset [.bg-primary_:not(pre)>&]:ring-primary-foreground/40",
+].join(" ");
+
 const DocumentContext = createContext<MarkdownDocument>({});
 
 /** The chip that stands in for an image that is not (yet) painted. */
@@ -581,7 +608,8 @@ function componentsFor(variant: MarkdownVariant): Components {
     };
   };
   /**
-   * Code has to sit on the *other* surface from whatever is behind it, and the two variants have
+   * A **fence** has to sit on the *other* surface from whatever is behind it (inline code has its
+   * own recipe, `INLINE_CODE`), and the two variants have
    * opposite backgrounds: a chat bubble is filled `muted` (or `primary`), a document page is
    * `background`. The runtime themes collapse muted/accent/card/secondary onto one surface value,
    * so these two are the only distinct fills there are - picking the wrong one makes a fenced
@@ -695,8 +723,7 @@ function componentsFor(variant: MarkdownVariant): Components {
       return (
         <code
           className={cn(
-            "rounded px-1 py-0.5 font-mono text-[0.9em] text-foreground",
-            codeSurface,
+            INLINE_CODE,
             className,
           )}
           {...stamp}

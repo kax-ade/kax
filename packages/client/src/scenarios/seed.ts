@@ -928,6 +928,35 @@ export function markdownTranscriptSample(): SeedTranscriptEvent[] {
   ];
 }
 
+/**
+ * Inline `code` in every context the chat renders it in (#1025): running prose, a heading, list
+ * items, a link label, a table cell, a blockquote, and the reader's own filled bubble - plus one
+ * fence, so a change to the inline chip is seen beside the block it must not restyle.
+ */
+export function inlineCodeTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "Can you run `pnpm test` in `packages/client` and tell me what fails?\n\n```\npnpm test\n```" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Run `pnpm test` in `packages/client` and the `Markdown` suite fails on `inline code` alignment.\n\n"
+          + "### Fixing `Markdown.tsx`\n\n"
+          + "- the chip reads `bg-background`, which is the page itself\n"
+          + "- `vertical-align` must stay `baseline` so lines do not jump\n\n"
+          + "See [the `prose` docs](https://example.test/prose) for the defaults it inherits.\n\n"
+          + "| file | token |\n| --- | --- |\n| `Markdown.tsx` | `--muted` |\n\n"
+          + "> Quoted: `codeSurface` decides the fill.\n\n"
+          + "```ts\nconst codeSurface = compact ? \"bg-background\" : \"bg-muted\";\n```",
+      },
+    },
+  ];
+}
+
 /** The cwd every editor scenario seeds its session with. */
 export const EDITOR_CWD = "C:/work/cadre";
 /** The file the editor scenarios open, absolute and under EDITOR_CWD. */
