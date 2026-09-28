@@ -101,6 +101,49 @@ function joinRuns(
   });
 }
 
+/*
+  **Shared per parent, not per caller.** A long chat mounts one per-turn list per delegating round and
+  one Open per delegation row, and each used to re-parse the whole parent transcript for itself. The
+  parse depends on the transcript array alone - which the store replaces only when that transcript
+  changes - so it is cached on the array; the join is cached per parent on its three inputs. Every
+  surface reading the same parent then gets the same array back.
+*/
+const runsCache = new WeakMap<readonly SessionEventMsg[], SubagentRun[]>();
+
+function runsOf(events: readonly SessionEventMsg[]): SubagentRun[] {
+  let runs = runsCache.get(events);
+  if (runs === undefined) {
+    runs = sessionSubagents(events);
+    runsCache.set(events, runs);
+  }
+  return runs;
+}
+
+type JoinInputs = {
+  runs: readonly SubagentRun[];
+  sessions: ReadonlyMap<string, SessionSummary>;
+  transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>;
+  value: SessionSubagent[];
+};
+const joinCache = new Map<string, JoinInputs>();
+/** Bounded: one entry per parent that has been read, and a reader rarely holds more than a few. */
+const JOIN_CACHE_LIMIT = 32;
+
+function sharedJoin(
+  parentSessionId: string,
+  runs: readonly SubagentRun[],
+  sessions: ReadonlyMap<string, SessionSummary>,
+  transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>,
+): SessionSubagent[] {
+  const hit = joinCache.get(parentSessionId);
+  if (hit && hit.runs === runs && hit.sessions === sessions && hit.transcripts === transcripts) return hit.value;
+  const value = joinRuns(parentSessionId, runs, sessions.values(), transcripts);
+  joinCache.delete(parentSessionId);
+  if (joinCache.size >= JOIN_CACHE_LIMIT) joinCache.delete(joinCache.keys().next().value!);
+  joinCache.set(parentSessionId, { runs, sessions, transcripts, value });
+  return value;
+}
+
 /** Every subagent `parentSessionId` started, oldest first. `[]` with no store or no transcript. */
 export function useSessionSubagents(parentSessionId: string): SessionSubagent[] {
   const events = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
@@ -109,14 +152,26 @@ export function useSessionSubagents(parentSessionId: string): SessionSubagent[] 
     (s) => s.transcripts,
     EMPTY_TRANSCRIPTS,
   );
-  // Two memos: the parse walks the parent's whole transcript and depends on nothing else, so it runs
-  // only when that transcript changes; the join is small and re-runs when the roster or a child's
-  // transcript does.
-  const runs = useMemo(() => sessionSubagents(events), [events]);
   return useMemo(
-    () => joinRuns(parentSessionId, runs, sessions.values(), transcripts),
-    [parentSessionId, runs, sessions, transcripts],
+    () => sharedJoin(parentSessionId, runsOf(events), sessions, transcripts),
+    [parentSessionId, events, sessions, transcripts],
   );
+}
+
+/**
+ * The spawn calls and turn stamps of a parent's delegations, from its transcript alone - the cheap
+ * gate a per-turn section checks before it subscribes to the roster and every child's transcript.
+ * Re-renders only when the parent's own transcript changes.
+ */
+export function useSubagentTurnIndex(parentSessionId: string): { calls: ReadonlySet<string>; turns: ReadonlySet<string> } {
+  const events = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
+  return useMemo(() => {
+    const runs = runsOf(events);
+    return {
+      calls: new Set(runs.map((run) => run.toolCallId)),
+      turns: new Set(runs.flatMap((run) => (run.turnStartedAt === undefined ? [] : [run.turnStartedAt]))),
+    };
+  }, [events]);
 }
 
 /**

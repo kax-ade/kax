@@ -14,7 +14,7 @@ import { useId, useState } from "react";
 import { Bot, ChevronDown, ChevronUp } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { useClock } from "../../hooks/useClock.js";
-import { useOpenSubagentInPanel, useSessionSubagents, type SessionSubagent } from "../../hooks/useSessionSubagents.js";
+import { useOpenSubagentInPanel, useSessionSubagents, useSubagentTurnIndex, type SessionSubagent } from "../../hooks/useSessionSubagents.js";
 import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";
 import { FOCUS_RING_INSET, FOCUS_RING_ROW } from "../ui/focus.js";
@@ -22,22 +22,34 @@ import { formatElapsed } from "./elapsed.js";
 import { subagentDurationMs, type SubagentRunStatus } from "./subagents.js";
 import type { TurnSummarySectionProps } from "./TurnSummary.js";
 
-/** The subagents whose spawn call is one of this round's own calls. */
-export function roundSubagents(all: readonly SessionSubagent[], toolCallIds: readonly string[]): SessionSubagent[] {
-  if (toolCallIds.length === 0 || all.length === 0) return [];
-  const ids = new Set(toolCallIds);
-  return all.filter((run) => ids.has(run.toolCallId));
+/**
+ * The subagents this round ran: those whose spawn call is one of the round's own calls, **or** whose
+ * turn began when the round's prompt was sent. The second half is what keeps a long turn's list
+ * whole when its early spawn calls have scrolled out of the transcript window.
+ */
+export function roundSubagents(
+  all: readonly SessionSubagent[],
+  round: { subagentCallIds: readonly string[]; startedAt: string | undefined; promptId: string | undefined },
+): SessionSubagent[] {
+  if (all.length === 0) return [];
+  const ids = new Set(round.subagentCallIds);
+  const stamp = round.promptId === undefined ? undefined : round.startedAt;
+  return all.filter((run) => ids.has(run.toolCallId) || (stamp !== undefined && run.turnStartedAt === stamp));
 }
 
 export function TurnSubagentsSection({ round, sessionId }: TurnSummarySectionProps) {
-  // Nearly every round delegated nothing; skip it before subscribing to anything.
-  if (round.subagentCallIds.length === 0) return null;
-  return <TurnSubagents sessionId={sessionId} callIds={round.subagentCallIds} />;
+  // Nearly every round delegated nothing. Decide that from the parent's transcript alone, before
+  // subscribing to the roster and every child's transcript.
+  const index = useSubagentTurnIndex(sessionId);
+  const stamp = round.promptId === undefined ? undefined : round.startedAt;
+  const delegated = round.subagentCallIds.some((id) => index.calls.has(id)) || (stamp !== undefined && index.turns.has(stamp));
+  if (!delegated) return null;
+  return <TurnSubagents sessionId={sessionId} round={round} />;
 }
 
-function TurnSubagents({ sessionId, callIds }: { sessionId: string; callIds: readonly string[] }) {
+function TurnSubagents({ sessionId, round }: { sessionId: string; round: TurnSummarySectionProps["round"] }) {
   const all = useSessionSubagents(sessionId);
-  const runs = roundSubagents(all, callIds);
+  const runs = roundSubagents(all, round);
   if (runs.length === 0) return null;
   return <SubagentList parentSessionId={sessionId} runs={runs} />;
 }
@@ -140,7 +152,9 @@ function StatusDot({ status }: { status: SubagentRunStatus }) {
 
 /** A running row's elapsed time ticks; a finished one's is fixed and needs no clock. */
 function Duration({ run }: { run: SessionSubagent }) {
-  return run.endedAt === undefined ? <LiveDuration run={run} /> : <FixedDuration run={run} />;
+  if (run.endedAt !== undefined) return <FixedDuration run={run} />;
+  // Over, with no end the data can name: no duration rather than a clock that never stops.
+  return run.status === "running" ? <LiveDuration run={run} /> : null;
 }
 
 function FixedDuration({ run }: { run: SessionSubagent }) {

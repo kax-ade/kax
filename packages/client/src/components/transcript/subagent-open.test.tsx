@@ -12,6 +12,7 @@ import { createSessionStore } from "../../store/store.js";
 import { topLevelSessions } from "../../store/subagents.js";
 import { joinSessionSubagents, useOpenSubagentInPanel } from "../../hooks/useSessionSubagents.js";
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
+import { roundSubagents } from "./TurnSubagents.js";
 
 /**
  * #1035: a subagent opens in its own tab from its tool row and from the per-turn list, the list
@@ -170,5 +171,18 @@ describe("useOpenSubagentInPanel", () => {
     expect(opened).not.toHaveBeenCalled();
     expect(result.current("agent-aaa")).toBe(true);
     expect(opened).toHaveBeenCalledWith("agent-aaa");
+  });
+});
+
+describe("roundSubagents", () => {
+  it("claims a run by its turn when the spawn call itself is outside the window", () => {
+    const events = parentEvents();
+    const all = joinSessionSubagents(PARENT, events, [], new Map());
+    const startedAt = events[0]!.ts;
+    // The round as a window that no longer holds the first two spawn calls sees it.
+    const windowed = roundSubagents(all, { subagentCallIds: ["toolu_stray"], startedAt, promptId: "p" });
+    expect(windowed.map((run) => run.toolCallId)).toEqual(["toolu_done", "toolu_fail", "toolu_stray"]);
+    // A headless round has no prompt to go by, and claims only its own calls.
+    expect(roundSubagents(all, { subagentCallIds: ["toolu_stray"], startedAt, promptId: undefined }).map((run) => run.toolCallId)).toEqual(["toolu_stray"]);
   });
 });

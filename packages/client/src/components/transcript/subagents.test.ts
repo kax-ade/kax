@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { sessionSubagents, subagentDurationMs, subagentName } from "./subagents.js";
+import { sessionSubagents, subagentDurationMs, subagentName, withSubagentSessions } from "./subagents.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "p", seq, ts: `2026-09-28T10:00:${String(seq).padStart(2, "0")}Z`, event: { kind, data } };
@@ -89,5 +89,51 @@ describe("sessionSubagents", () => {
       agent(5, "t1", { description: "second turn" }),
     ]);
     expect(runs.map((run) => [run.toolCallId, run.turn])).toEqual([["headless", -1], ["t0", 0], ["t1", 1]]);
+  });
+
+  it("keeps a live SDK background launch running: its result carries no `async`, only the sentence", () => {
+    const [run] = sessionSubagents([
+      prompt(0),
+      agent(1, "a", { description: "bg" }),
+      result(2, "a", { output: "Async agent launched successfully.\nagentId: x1 (internal ID)" }),
+    ]);
+    expect(run).toMatchObject({ status: "running", detached: true });
+    // No notification the client can parse on that path: the child's own session ending closes it.
+    const child = { sessionId: "agent-x1", parentToolCallId: "a" };
+    expect(withSubagentSessions([run!], [{ ...child, status: "running" }])[0]!.status).toBe("running");
+    expect(withSubagentSessions([run!], [{ ...child, status: "ended" }])[0]).toMatchObject({ status: "completed" });
+    expect(withSubagentSessions([run!], [{ ...child, status: "ended" }])[0]!.endedAt).toBeUndefined();
+    // The child's last write, when the daemon reports it, is the end the duration stops at.
+    expect(withSubagentSessions([run!], [{ ...child, status: "ended", modifiedAt: "2026-09-28T10:05:00Z" }])[0]!.endedAt).toBe("2026-09-28T10:05:00Z");
+  });
+
+  it("reopens a Codex child whose close_agent failed", () => {
+    const [run] = sessionSubagents([
+      prompt(0),
+      evt(1, "tool_call", { toolCallId: "c1", name: "spawn_agent", input: { message: "work" } }),
+      evt(2, "tool_result", { toolCallId: "c1", output: '{"agent_id":"019e"}' }),
+      evt(3, "tool_call", { toolCallId: "close1", name: "close_agent", input: { target: "019e" } }),
+      evt(4, "tool_result", { toolCallId: "close1", output: "no such agent", isError: true }),
+    ]);
+    expect(run!.status).toBe("running");
+    expect(run!.endedAt).toBeUndefined();
+  });
+
+  it("does not reopen a finished Codex child when a second close of it fails", () => {
+    const [run] = sessionSubagents([
+      prompt(0),
+      evt(1, "tool_call", { toolCallId: "c1", name: "spawn_agent", input: { message: "work" } }),
+      evt(2, "tool_result", { toolCallId: "c1", output: '{"agent_id":"019e"}' }),
+      evt(3, "tool_call", { toolCallId: "close1", name: "close_agent", input: { target: "019e" } }),
+      evt(4, "tool_result", { toolCallId: "close1", output: "closed" }),
+      evt(5, "tool_call", { toolCallId: "close2", name: "close_agent", input: { target: "019e" } }),
+      evt(6, "tool_result", { toolCallId: "close2", output: "no such agent", isError: true }),
+    ]);
+    expect(run).toMatchObject({ status: "completed", endedAt: "2026-09-28T10:00:03Z" });
+  });
+
+  it("stamps each run with its turn's start, so a round can find it by its prompt", () => {
+    const runs = sessionSubagents([prompt(0), agent(1, "a", { description: "x" }), prompt(2), agent(3, "b", { description: "y" })]);
+    expect(runs.map((run) => run.turnStartedAt)).toEqual(["2026-09-28T10:00:00Z", "2026-09-28T10:00:02Z"]);
   });
 });

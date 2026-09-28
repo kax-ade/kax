@@ -58,6 +58,13 @@ export interface SubagentRun {
    * a call made before any (a mirror opening mid-reply).
    */
   turn: number;
+  /** When that turn's prompt was sent: the round's `startedAt`, which is how a round finds its runs. */
+  turnStartedAt?: string;
+  /**
+   * The child outlives the spawn's result: Claude's async launch, every Codex spawn. Such a run ends
+   * on a later event (a notification, `close_agent`), or - failing one - when its child session does.
+   */
+  detached?: boolean;
 }
 
 /** The statuses Claude's notification uses for a task somebody stopped, rather than one that broke. */
@@ -65,6 +72,13 @@ const STOPPED = new Set(["killed", "stopped", "cancelled", "canceled"]);
 
 /** Claude's text for a tool call the human interrupted with Escape. */
 const INTERRUPTED = /\binterrupted by user\b/iu;
+
+/**
+ * Claude's answer to an `Agent` call it launched in the background. The mirror path also says
+ * `async: true` on the event; the live SDK stream does not forward that flag, and this sentence is
+ * then the only sign the child is still running.
+ */
+const ASYNC_LAUNCH = /^\s*async agent launched\b/iu;
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
   const data = event.event.data;
@@ -113,7 +127,10 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
   const byCall = new Map<string, SubagentRun>();
   /** Calls whose child outlives the result: Claude async launches and every Codex spawn. */
   const detached = new Set<string>();
+  /** Codex `close_agent` calls in flight: call id -> the run it would close. */
+  const closing = new Map<string, SubagentRun>();
   let turn = -1;
+  let turnStartedAt: string | undefined;
 
   const close = (run: SubagentRun, status: SubagentRunStatus, ts: string) => {
     if (run.status !== "running") return;
@@ -125,6 +142,7 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
     const kind = event.event.kind;
     if (kind === "user_message") {
       turn += 1;
+      turnStartedAt = event.ts;
       continue;
     }
 
@@ -157,7 +175,13 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
       if (data.name === CLOSE_TOOL) {
         const target = str(input.target);
         const run = target === undefined ? undefined : runs.find((candidate) => candidate.agentId === target);
-        if (run) close(run, "completed", event.ts);
+        // Only the close that actually ended the run can undo it: a second close of a child that is
+        // already over changes nothing, so its failure must not reopen the run either.
+        if (run && run.status === "running") {
+          close(run, "completed", event.ts);
+          const closeId = idOf(data);
+          if (closeId !== undefined) closing.set(closeId, run);
+        }
         continue;
       }
       if (typeof data.name !== "string" || !SPAWN_TOOLS.has(data.name)) continue;
@@ -172,6 +196,7 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
         status: "running",
         startedAt: event.ts,
         turn,
+        ...(turnStartedAt === undefined ? {} : { turnStartedAt }),
         ...(agentType === undefined ? {} : { agentType }),
         ...(prompt === undefined ? {} : { prompt }),
       };
@@ -183,6 +208,15 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
     if (kind === "tool_result") {
       const data = dataOf(event);
       const toolCallId = idOf(data);
+      const closed = toolCallId === undefined ? undefined : closing.get(toolCallId);
+      if (closed) {
+        // The close itself failed: the child was not closed, so it is not over.
+        if (data.isError === true && closed.status === "completed") {
+          closed.status = "running";
+          delete closed.endedAt;
+        }
+        continue;
+      }
       const run = toolCallId === undefined ? undefined : byCall.get(toolCallId);
       if (!run) continue;
       const agentId = childIdOf(data);
@@ -192,8 +226,13 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
       if (data.isError === true) {
         const output = typeof data.output === "string" ? data.output : "";
         close(run, INTERRUPTED.test(output) ? "cancelled" : "failed", event.ts);
-      } else if (codexSpawnOutput(data) !== undefined || data.async === true) {
+      } else if (
+        codexSpawnOutput(data) !== undefined
+        || data.async === true
+        || (typeof data.output === "string" && ASYNC_LAUNCH.test(data.output))
+      ) {
         detached.add(run.toolCallId);
+        run.detached = true;
       } else {
         close(run, "completed", event.ts);
       }
@@ -202,9 +241,30 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
   return runs;
 }
 
-/** Join each run to its child session, as the board does. See `attachSubagentSessions`. */
-export function withSubagentSessions(runs: readonly SubagentRun[], children: readonly ChildRef[]): SubagentRun[] {
-  return attachSubagentSessions(runs, children);
+/** A child as the join reads it: `ChildRef`, plus whether its own session has ended. */
+export interface ChildSession extends ChildRef {
+  status?: string;
+  /** When the child's transcript last changed, which for an ended child is when it finished. */
+  modifiedAt?: string | undefined;
+}
+
+/**
+ * Join each run to its child session, as the board does (`attachSubagentSessions`).
+ *
+ * A **detached** Claude run still running whose child session has ended is read as completed at the
+ * join: the live SDK stream carries no `<task-notification>` a client can parse, so without this a
+ * background agent launched from CADRE would read "running" for ever. Codex's children are closed by
+ * `close_agent`, which the parent always calls, so this fallback is Claude's only.
+ */
+export function withSubagentSessions(runs: readonly SubagentRun[], children: readonly ChildSession[]): SubagentRun[] {
+  const ended = new Map(children.filter((child) => child.status === "ended").map((child) => [child.sessionId, child]));
+  return attachSubagentSessions(runs, children).map((run) => {
+    const child = run.sessionId === undefined ? undefined : ended.get(run.sessionId);
+    if (run.status !== "running" || run.detached !== true || run.tool === "spawn_agent" || child === undefined) return run;
+    // The end is the child's last write, when the daemon reports it; without one the duration is
+    // unknown and drawn as nothing, never as a clock still running.
+    return { ...run, status: "completed" as const, ...(child.modifiedAt === undefined ? {} : { endedAt: child.modifiedAt }) };
+  });
 }
 
 /** How long a run took, or has taken so far against `now`. `undefined` for an unreadable stamp. */

@@ -85,7 +85,7 @@ export function SubagentHeader({
       {status !== undefined ? (
         <span data-testid="subagent-header-status" className={cn("shrink-0", run?.status === "failed" && "text-destructive")}>
           {status}
-          {run === undefined ? null : run.endedAt === undefined ? <LiveElapsed startedAt={run.startedAt} /> : <Elapsed run={run} />}
+          {run === undefined ? null : run.endedAt !== undefined ? <Elapsed run={run} /> : run.status === "running" ? <LiveElapsed startedAt={run.startedAt} /> : null}
         </span>
       ) : null}
       <button
