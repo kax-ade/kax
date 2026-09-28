@@ -45,6 +45,11 @@ async function box(locator: Locator): Promise<{ x: number; y: number; width: num
 test.describe("transcript rounds", () => {
   test("gives the message column a margin on both sides, and both speakers the same one", async ({ page }) => {
     await gotoScenario(page, "session-rounds");
+    // A pinned Summary card (#1031) widens the right margin on purpose, to keep the text off it:
+    // the symmetric margin this asserts is the column's own, with nothing pinned beside it.
+    const close = page.locator("[data-testid='summary-close']");
+    if (await close.isVisible()) await close.click();
+    await expect(page.locator("[data-testid='summary-card']")).toHaveCount(0);
     const scroll = await box(viewport(page));
 
     // The margin is `padding-inline`, so it is measured off the scroll box rather than off the pane:

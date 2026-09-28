@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
@@ -60,10 +60,16 @@ const CLOSE_BUTTON = cn(
   "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
 );
 
-export function SessionHeader({ session, onClose }: {
+export function SessionHeader({ session, onClose, summaryToggle }: {
   session: SessionSummary;
   /** Close this chat's tab. Absent where there is no tab to close, and then there is no button. */
   onClose?: (() => void) | undefined;
+  /**
+   * The Summary card's list-icon toggle (#1031), built by `SessionPanel`, which owns the card's
+   * state. A slot rather than state passed down: the header only decides where it sits. Absent
+   * outside the chat view, where there is no card to show.
+   */
+  summaryToggle?: ReactNode;
 }) {
   const t = useT();
   const closeCombo = useSessionState((s) => s.keybindings.closeSession);
@@ -291,6 +297,11 @@ export function SessionHeader({ session, onClose }: {
         immediately left of that group's own Split Editor and overflow actions. It self-hides at zero
         viewers, so there is nothing to guard here -- a solo session gets no gap.
       */}
+      {/*
+        The Summary card's toggle, at the right end with the other window-level controls, as in
+        Codex. Before the presence faces so those stay last, for the title-bar reason just given.
+      */}
+      {summaryToggle}
       <PresenceAvatars sessionId={session.sessionId} />
       {/*
         Close, after everything else, where a tab's own close button sits (#975). It closes the view

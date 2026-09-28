@@ -87,6 +87,12 @@ import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { keptFolderAdditions } from "../components/keptFolders.js";
+import {
+  DEFAULT_SUMMARY_CARD_PREFS,
+  loadSummaryCardPrefs,
+  type SummaryCardMode,
+  type SummaryCardPrefs,
+} from "../components/summary/summaryModel.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
@@ -731,6 +737,14 @@ export interface SessionState {
    */
   showAutomatedSessions: boolean;
   /**
+   * Whether a chat's Summary card starts open, per mode (#1031): `wide` — pinned beside the text
+   * column in a panel of its own at or above the breakpoint — and `narrow`, a popover behind the
+   * header's toggle. **Global**, not per workspace: it describes how a person likes to read a chat,
+   * and a card that reopened in every workspace after being closed in one would be re-closed forever.
+   * Each explicit open or close rewrites its mode's default; see `useSummaryCard`.
+   */
+  summaryCard: SummaryCardPrefs;
+  /**
    * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
    * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
    * who chose it. In memory only: a restart forgets the choice, which returns the list to its
@@ -1040,6 +1054,8 @@ export interface SessionState {
   setTurnLockExperiment(on: boolean): void;
   /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
   setShowAutomatedSessions(on: boolean): void;
+  /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
+  setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -1197,6 +1213,7 @@ interface PersistedSettings {
   autoInstallUpdates: boolean;
   turnLockExperiment: boolean;
   showAutomatedSessions: boolean;
+  summaryCard: SummaryCardPrefs;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -1304,6 +1321,8 @@ function defaultSettings(): PersistedSettings {
     turnLockExperiment: false,
     // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
     showAutomatedSessions: false,
+    // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
+    summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1770,6 +1789,8 @@ function parseSettings(raw: string | null | undefined): {
       turnLockExperiment: persistedFields.turnLockExperiment === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
+      // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
+      summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -2243,6 +2264,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     autoInstallUpdates: s.autoInstallUpdates,
     turnLockExperiment: s.turnLockExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
+    summaryCard: s.summaryCard,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -2619,6 +2641,7 @@ export function createSessionStore(options: {
     autoInstallUpdates: initial.autoInstallUpdates,
     turnLockExperiment: initial.turnLockExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
+    summaryCard: initial.summaryCard,
     revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
@@ -3714,6 +3737,11 @@ export function createSessionStore(options: {
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
+    setSummaryCardDefault: (mode, open) => {
+      if (get().summaryCard[mode] === open) return;
+      set((s) => ({ summaryCard: { ...s.summaryCard, [mode]: open } }));
+      saveSettings(currentSettings(get));
+    },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);

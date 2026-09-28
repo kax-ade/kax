@@ -5,7 +5,7 @@ import { useT } from "../i18n/index.js";
 import { useController, useSessionState } from "../react/context.js";
 import { relativeTime, sessionTitle } from "./session-list.js";
 import { agentBoard, type ShellRow } from "./transcript/board.js";
-import { shellStatusLabel } from "./transcript/AgentBoard.js";
+import { shellStatusLabel } from "./transcript/shellStatus.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 
 /** Product names, untranslated - see `SessionPanel`'s copy of the same table. */

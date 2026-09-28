@@ -11,8 +11,8 @@ import { mcpStatusOf, summarize } from "./mcp.js";
  * only the small plug glyph beside Attach, matching the rest of the composer's icon-only chrome.
  *
  * Renders `null` when the session has said nothing about MCP (`mcpStatusOf` is `undefined`) **and**
- * when it has said it has none: a session with no servers gains no chrome, exactly as `AgentBoard`
- * draws nothing for a session with no plan. The column is still reachable from the palette for
+ * when it has said it has none: a session with no servers gains no chrome, exactly as the Summary card
+ * lists no section for a session with no plan. The column is still reachable from the palette for
  * either, and says which of the two it is.
  *
  * The list is the column's job. Same memo bargain as the board: `insertBySeq` returns the same array

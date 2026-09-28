@@ -4,7 +4,7 @@
  * The claims that need a real workbench: a child opens as a **reference** (§2.4), so it lands in the
  * right group with the parent still in the left group and still the active session; and the child's
  * pane is **read-only** (§2.1) - no composer, a note naming the parent. Everything a jsdom test can say
- * about the board, the strip and the previewer's list is said in their own unit tests; this file is
+ * about the Summary card and the previewer's list is said in their own unit tests; this file is
  * about where things land and what a child's pane ends in.
  *
  * `serial`, because every case here opens editors into one persisted layout and the enforcement loop
@@ -14,6 +14,7 @@
 
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { openSummaryCard } from "./_summary.js";
 
 const CHILD = "agent-a1d1f8561a527f516";
 const FINISHED = "019ed048-1212-75e2-b6b0-7417d7c26b7f";
@@ -129,14 +130,16 @@ test.describe.serial("native subagents in buddy mode", () => {
     await expect(speakers.filter({ hasText: /^\s*Scenario\s+User\s*$/ })).toHaveCount(0);
   });
 
-  test("clicking a strip row opens that subagent beside the chat", async ({ page }) => {
+  test("clicking a Summary card row opens that subagent beside the chat", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(page.locator(".part.editor > .content .editor-group-container")).toHaveCount(1);
-    // The strip lists the running child only; the closed Codex child is not a row here.
-    await expect(page.locator("[data-testid='subagent-row']")).toHaveCount(1);
+    await openSummaryCard(page);
+    // Every delegation is listed, running and finished; each child the roster holds is a button.
+    const rows = page.locator("[data-testid='summary-card'] button[data-testid='summary-subagent']");
+    await expect(rows.filter({ hasText: "Write the migration" })).toHaveCount(1);
 
-    await page.locator(`[data-testid='subagent-row'][data-session-id='${CHILD}']`).click();
+    await page.locator(`[data-testid='summary-subagent'][data-session-id='${CHILD}']`).click();
 
     const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`);
     await expect(pane).toBeVisible();
@@ -147,20 +150,13 @@ test.describe.serial("native subagents in buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
-  test("the board's own row opens the child too", async ({ page }) => {
+  test("a finished subagent's row opens the child too", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-
-    // Expand the board, then click the delegation whose child the roster holds. Exactly one row:
-    // the board and the strip are disjoint (`stripOwnsSubagentRow`), so the running child above is
-    // the strip's and this surface keeps the one that has ended.
-    await page.locator("[data-testid='agent-board'] > button").click();
-    const rows = page.locator("[data-testid='agent-board-subagent']");
-    await expect(rows).toHaveCount(1);
-    await expect(page.locator("[data-testid='subagent-row']")).toHaveCount(1);
-    await expect(rows).toContainText("Write the migration");
-    await rows.click();
-
+    await openSummaryCard(page);
+    const finished = page.locator(`[data-testid='summary-subagent'][data-session-id='${FINISHED}']`);
+    await expect(finished).toHaveAttribute("data-status", "done");
+    await finished.click();
     await expect(page.locator(`[data-cadre-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
   });
 

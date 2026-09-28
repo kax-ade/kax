@@ -812,3 +812,45 @@ describe("the local workspace's kept folders", () => {
     expect(resolved.settings.localKeptBefore).toBeDefined();
   });
 });
+
+/**
+ * The Summary card's remembered defaults (#1031): global, one per mode, in the machine's config
+ * document like the other GUI settings, so a card closed in wide mode stays closed after a relaunch.
+ */
+describe("the Summary card's defaults", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  it("starts pinned in wide mode and closed in narrow mode", () => {
+    expect(settingsFromDocument(undefined).summaryCard).toEqual({ wide: true, narrow: false });
+    expect(createSessionStore().getState().summaryCard).toEqual({ wide: true, narrow: false });
+  });
+
+  it("keeps each mode's choice in the machine's config document", async () => {
+    const { store, documents } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setSummaryCardDefault("wide", false);
+    session.getState().setSummaryCardDefault("narrow", true);
+    await flushConfigWritesForTests();
+
+    expect(settingsIn(documents).summaryCard).toEqual({ wide: false, narrow: true });
+    expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
+      .getState().summaryCard).toEqual({ wide: false, narrow: true });
+  });
+
+  it("reads a hand-edited value per mode, keeping the other mode's good one", () => {
+    expect(settingsFromDocument(JSON.stringify({ summaryCard: { wide: "no", narrow: true } })).summaryCard)
+      .toEqual({ wide: true, narrow: true });
+    expect(settingsFromDocument(JSON.stringify({ summaryCard: 7 })).summaryCard).toEqual({ wide: true, narrow: false });
+  });
+});

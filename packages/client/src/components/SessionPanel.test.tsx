@@ -2251,7 +2251,11 @@ describe("SessionPanel - agent activity", () => {
     expect(controller.interrupt).not.toHaveBeenCalled();
   });
 
-  it("summarises the plan in one line, and opens to the checklist", () => {
+  /**
+   * The plan lives in the Summary card now (#1031), not in a board above the composer. jsdom lays
+   * nothing out, so the panel measures as narrow and the card waits behind the header's toggle.
+   */
+  it("keeps the plan in the Summary card, behind the header's toggle in a narrow panel", () => {
     const store = createSessionStore(); seed(store, "alive");
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
@@ -2261,17 +2265,19 @@ describe("SessionPanel - agent activity", () => {
       ] } },
     });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    // Collapsed: the count, and not the entries.
-    expect(screen.getByText("Plan 1/2")).toBeDefined();
     expect(screen.queryByText("mount the strip")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show the plan and sub-agents" }));
-    expect(screen.getByText("mount the strip")).toBeDefined();
+    const toggle = screen.getByRole("button", { name: "Show the chat summary" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("summary-card").textContent).toContain("mount the strip");
+    expect(screen.getByRole("button", { name: "Hide the chat summary" }).getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("draws no board for a session that has no plan and delegated nothing", () => {
+  it("draws no plan or agent frame above the composer", () => {
     const store = createSessionStore(); seed(store, "alive"); working(store);
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.queryByLabelText("plan and sub-agents")).toBeNull();
+    expect(document.querySelector("[data-testid='agent-board'], [data-testid='subagent-strip']")).toBeNull();
   });
 });
 

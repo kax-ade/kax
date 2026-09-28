@@ -1,0 +1,376 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { useRef, useState } from "react";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { AppProvider } from "../../react/context.js";
+import { createSessionStore } from "../../store/store.js";
+import type { Controller } from "../../store/controller.js";
+import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
+import type { GalleryImage } from "../chatImages/source.js";
+import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle, useSummaryContent } from "./SummaryCard.js";
+import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
+
+const controller = {} as unknown as Controller;
+
+function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
+  return { type: "session.event", sessionId: "s", seq, ts: `2026-09-28T10:00:${String(seq).padStart(2, "0")}Z`, event: { kind, data } };
+}
+
+function summary(sessionId: string, extra: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    sessionId, machineId: "m-1", vendor: "claude", cwd: "/repo", name: sessionId, status: "running",
+    startedAt: "2026-09-28T09:00:00Z", lastSeq: -1, state: "dead", ...extra,
+  };
+}
+
+const PLAN = evt(2, "plan", {
+  entries: [
+    { content: "Read the spec", status: "completed", priority: "medium" },
+    { content: "Write the card", status: "in_progress", priority: "high" },
+    { content: "Ship it", status: "pending", priority: "medium" },
+  ],
+});
+
+/** Everything the card can list: a plan, two delegations, a background shell, a file and a server. */
+const FULL: SessionEventMsg[] = [
+  evt(1, "user_message", { text: "go" }),
+  PLAN,
+  evt(3, "tool_call", { toolCallId: "toolu_a", name: "Agent", input: { description: "Refactor the tests" } }),
+  evt(4, "tool_call", { toolCallId: "toolu_b", name: "Agent", input: { description: "Write the migration" } }),
+  evt(5, "tool_result", { toolCallId: "toolu_b", output: "done", agentId: "bbb" }),
+  evt(6, "tool_call", { toolCallId: "toolu_sh", name: "Bash", input: { command: "pnpm test", description: "Run the suite" } }),
+  evt(7, "tool_result", { toolCallId: "toolu_sh", output: "", backgroundTaskId: "task-1" }),
+  evt(8, "tool_call", { toolCallId: "toolu_w", name: "Write", input: { file_path: "src/card.tsx", content: "x" } }),
+  evt(9, "tool_result", { toolCallId: "toolu_w", output: "ok" }),
+  evt(11, "tool_call", { toolCallId: "toolu_i", name: "Write", input: { file_path: "out/chart.png", content: "" } }),
+  evt(12, "tool_result", { toolCallId: "toolu_i", output: "ok" }),
+  evt(10, "mcp_status", { servers: [{ name: "github", status: "connected", tools: 12 }] }),
+];
+
+const SESSIONS = [
+  summary("s"),
+  summary("agent-bbb", { parentSessionId: "s", name: "Write the migration" }),
+];
+
+/** One chat panel as `SessionPanel` wires it: toggle in the header, card over the transcript. */
+function Panel({
+  events,
+  onOpenMcp = () => {},
+  onOpenSubagent,
+  onOpenShell,
+  onOpenDiff = () => {},
+  onOpenImage = () => {},
+}: {
+  events: readonly SessionEventMsg[];
+  onOpenMcp?: () => void;
+  onOpenSubagent?: (id: string) => void;
+  onOpenShell?: (id: string, task: string) => void;
+  onOpenDiff?: (id: string, path: string) => void;
+  onOpenImage?: (image: GalleryImage) => void;
+}) {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const content = useSummaryContent("s", events);
+  const state = useSummaryCard(element, !content.empty);
+  const toggle = useRef<HTMLButtonElement>(null);
+  return (
+    <SummaryPopoverRoot state={state}>
+      <div ref={setElement} data-testid="panel">
+        <header>
+          <SummaryToggle ref={toggle} state={state} controls="card" />
+        </header>
+        <div data-testid="transcript-area" style={summaryReserveStyle(state)}>
+          <p data-testid="outside">the conversation</p>
+          <input data-testid="outside-field" aria-label="composer" />
+          <SummaryCard
+            id="card"
+            sessionId="s"
+            content={content}
+            state={state}
+            toggle={toggle}
+            onOpenMcp={onOpenMcp}
+            onOpenDiff={onOpenDiff}
+            onOpenImage={onOpenImage}
+            {...(onOpenSubagent ? { onOpenSubagent } : {})}
+            {...(onOpenShell ? { onOpenShell } : {})}
+          />
+        </div>
+      </div>
+    </SummaryPopoverRoot>
+  );
+}
+
+const host: FileLinkHost = {
+  machineId: "m-1",
+  machineName: "m-1",
+  scope: { cwd: "/repo", roots: [] },
+  open: vi.fn(async () => {}),
+  stat: vi.fn(async () => true),
+};
+
+let width = 1200;
+
+/** Radix arms its outside-press listener, and returns focus on close, a task after the change. */
+const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+function mount(
+  opts: {
+    events?: readonly SessionEventMsg[];
+    sessions?: SessionSummary[];
+    panels?: number;
+    store?: ReturnType<typeof createSessionStore>;
+  } & Omit<Parameters<typeof Panel>[0], "events"> = {},
+) {
+  const store = opts.store ?? createSessionStore();
+  store.getState().applyEvent({ type: "session.list.result", sessions: opts.sessions ?? SESSIONS });
+  const panels = opts.panels ?? 1;
+  const { events = FULL, panels: _p, store: _s, sessions: _ss, ...rest } = opts;
+  const view = render(
+    <AppProvider value={{ store, controller }}>
+      <FileLinkProvider sessionId="s" host={host}>
+        {Array.from({ length: panels }, (_, index) => (
+          <Panel key={index} events={events} {...rest} />
+        ))}
+      </FileLinkProvider>
+    </AppProvider>,
+  );
+  return { store, ...view };
+}
+
+beforeEach(() => {
+  width = 1200;
+  resetChatPanelRegistry();
+  // jsdom lays nothing out: every panel is as wide as the test says.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => ({ width, height: 800, top: 0, left: 0, right: width, bottom: 800, x: 0, y: 0, toJSON() {} }) as DOMRect,
+  );
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  resetChatPanelRegistry();
+});
+
+const card = () => screen.queryByTestId("summary-card");
+const toggle = () => screen.getByTestId("summary-toggle");
+
+describe("the Summary card's modes", () => {
+  it("is pinned open by default in a wide panel of its own", () => {
+    mount();
+    expect(card()?.getAttribute("data-mode")).toBe("wide");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().getAttribute("aria-controls")).toBe("card");
+    // The transcript area makes room for it.
+    expect(screen.getByTestId("transcript-area").style.getPropertyValue("--summary-card-reserve")).toBe("20.25rem");
+  });
+
+  it("is hidden by default below the breakpoint, and the toggle opens it as a popover", () => {
+    width = 900;
+    mount();
+    expect(card()).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-controls")).toBeNull();
+    expect(screen.getByTestId("transcript-area").style.getPropertyValue("--summary-card-reserve")).toBe("");
+
+    fireEvent.click(toggle());
+    expect(card()?.getAttribute("data-mode")).toBe("narrow");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    // Opened by the reader, so focus moves into it.
+    expect(card()!.contains(document.activeElement)).toBe(true);
+
+    fireEvent.click(toggle());
+    expect(card()).toBeNull();
+  });
+
+  it("closes the popover on Escape and returns focus to the toggle", async () => {
+    width = 900;
+    mount();
+    fireEvent.click(toggle());
+    await tick();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await tick();
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("closes the popover on a press outside it, leaving focus where the reader went", async () => {
+    width = 900;
+    mount();
+    fireEvent.click(toggle());
+    await tick();
+    const outside = screen.getByTestId("outside-field");
+    fireEvent.pointerDown(outside);
+    outside.focus();
+    await tick();
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("hides the card by default in every pane of a multi-panel layout, however wide", () => {
+    mount({ panels: 2 });
+    expect(screen.queryAllByTestId("summary-card")).toHaveLength(0);
+    const toggles = screen.getAllByTestId("summary-toggle");
+    expect(toggles.map((button) => button.getAttribute("data-mode"))).toEqual(["narrow", "narrow"]);
+    // Opening one pane's card leaves the other pane's alone.
+    fireEvent.click(toggles[0]!);
+    expect(toggles.map((button) => button.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+  });
+});
+
+describe("what the Summary card remembers", () => {
+  /**
+   * Driven through `hasContent`, the one mode input a jsdom test can move (it lays nothing out, so
+   * the width is whatever the first measurement said): an empty summary is narrow, a full one wide.
+   */
+  it("starts a mode over from its default each time the pane enters it, with no stale focus request", () => {
+    const store = createSessionStore();
+    const element = document.createElement("div");
+    const { result, rerender } = renderHook(({ content }) => useSummaryCard(element, content), {
+      initialProps: { content: true },
+      wrapper: ({ children }) => <AppProvider value={{ store, controller }}>{children}</AppProvider>,
+    });
+    expect([result.current.mode, result.current.open]).toEqual(["wide", true]);
+
+    act(() => result.current.setOpen(false));
+    expect(result.current.open).toBe(false);
+    act(() => result.current.setOpen(true));
+
+    rerender({ content: false });
+    expect(result.current.mode).toBe("narrow");
+    // A pinned card opening asked for no focus; nothing carries over into the popover.
+    expect(result.current.takeFocusRequest()).toBe(false);
+
+    // While this pane is narrow, the wide default changes elsewhere; re-entering wide honours it.
+    act(() => store.getState().setSummaryCardDefault("wide", false));
+    rerender({ content: true });
+    expect([result.current.mode, result.current.open]).toEqual(["wide", false]);
+  });
+
+  it("remembers closing it in wide mode, for the next chat", () => {
+    const { store, unmount } = mount();
+    fireEvent.click(within(card()!).getByTestId("summary-close"));
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(toggle());
+    expect(store.getState().summaryCard.wide).toBe(false);
+    unmount();
+
+    mount({ store });
+    expect(card()).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("remembers opening it in narrow mode, without taking focus when it opens by itself", () => {
+    width = 900;
+    const { store, unmount } = mount();
+    fireEvent.click(toggle());
+    expect(store.getState().summaryCard.narrow).toBe(true);
+    unmount();
+
+    mount({ store });
+    expect(card()?.getAttribute("data-mode")).toBe("narrow");
+    expect(card()!.contains(document.activeElement)).toBe(false);
+  });
+});
+
+describe("the Summary card's sections", () => {
+  it("lists the plan, the subagents, the background commands, the outputs and the sources", () => {
+    mount();
+    const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
+    expect(sections).toEqual(["plan", "subagents", "shells", "outputs", "sources"]);
+
+    const items = screen.getAllByTestId("summary-plan-item");
+    expect(items.map((item) => item.getAttribute("data-status"))).toEqual(["completed", "in_progress", "pending"]);
+    // The task the agent is on is the one highlighted, and says so without the colour.
+    expect(items[1]!.getAttribute("aria-current")).toBe("step");
+    expect(items[1]!.textContent).toContain("in progress:");
+    expect(items[0]!.className).toContain("line-through");
+    expect(within(card()!).getByText("1/3")).toBeDefined();
+
+    const agents = screen.getAllByTestId("summary-subagent");
+    expect(agents.map((row) => [row.textContent?.includes("Refactor the tests") || row.textContent?.includes("Write the migration"), row.getAttribute("data-status")]))
+      .toEqual([[true, "running"], [true, "done"]]);
+    const outputs = screen.getAllByTestId("summary-output");
+    expect(outputs.map((row) => row.getAttribute("data-kind"))).toEqual(["image", "file"]);
+    expect(outputs[1]!.getAttribute("data-path")).toBe("src/card.tsx");
+    expect(screen.getByTestId("summary-source").textContent).toContain("github");
+  });
+
+  it("says a plan status this build does not know is unknown, rather than guessing one", () => {
+    mount({
+      events: [evt(1, "plan", { entries: [{ content: "ship it", status: "from-a-newer-daemon", priority: "low" }] })],
+      sessions: [summary("s")],
+    });
+    const item = screen.getByTestId("summary-plan-item");
+    expect(item.textContent).toContain("status unknown:");
+    expect(item.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("does not count a cleared plan as something to show", () => {
+    mount({ events: [evt(1, "plan", { entries: [] })], sessions: [summary("s")] });
+    expect(card()).toBeNull();
+    fireEvent.click(toggle());
+    expect(screen.getByTestId("summary-empty")).toBeDefined();
+  });
+
+  it("draws only the sections that have something in them, and says so when none do", () => {
+    mount({ events: [evt(1, "user_message", { text: "hi" }), PLAN], sessions: [summary("s")] });
+    const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
+    expect(sections).toEqual(["plan"]);
+    cleanup();
+
+    mount({ events: [evt(1, "user_message", { text: "hi" })], sessions: [summary("s")] });
+    // Nothing to summarise: not pinned even in a wide panel, so the column keeps its full width.
+    expect(card()).toBeNull();
+    expect(toggle().getAttribute("data-mode")).toBe("narrow");
+    fireEvent.click(toggle());
+    expect(card()!.querySelectorAll("[data-summary-section]")).toHaveLength(0);
+    expect(screen.getByTestId("summary-empty")).toBeDefined();
+  });
+
+  it("folds a long list behind ↓ N more", () => {
+    const many = Array.from({ length: 7 }, (_, index) => [
+      evt(index * 2 + 1, "tool_call", { toolCallId: `w${index}`, name: "Write", input: { file_path: `/repo/f${index}.ts` } }),
+      evt(index * 2 + 2, "tool_result", { toolCallId: `w${index}`, output: "ok" }),
+    ]).flat();
+    mount({ events: many });
+    expect(screen.getAllByTestId("summary-output")).toHaveLength(5);
+    const more = screen.getByTestId("summary-more");
+    expect(more.textContent).toContain("2 more");
+    fireEvent.click(more);
+    expect(screen.getAllByTestId("summary-output")).toHaveLength(7);
+  });
+});
+
+describe("opening what the Summary card lists", () => {
+  it("opens a subagent, a background command, a file's diff, an image and the MCP servers in the right panel", async () => {
+    const onOpenSubagent = vi.fn();
+    const onOpenShell = vi.fn();
+    const onOpenMcp = vi.fn();
+    const onOpenDiff = vi.fn();
+    const onOpenImage = vi.fn();
+    mount({ onOpenSubagent, onOpenShell, onOpenMcp, onOpenDiff, onOpenImage });
+
+    // Only the delegation whose child the roster holds is a button.
+    const agents = screen.getAllByTestId("summary-subagent");
+    expect(agents[0]!.tagName).toBe("LI");
+    fireEvent.click(agents[1]!);
+    expect(onOpenSubagent).toHaveBeenCalledWith("agent-bbb");
+
+    fireEvent.click(screen.getByTestId("summary-shell"));
+    expect(onOpenShell).toHaveBeenCalledWith("s", "task-1");
+
+    const [image, file] = screen.getAllByTestId("summary-output");
+    // A file opens at its diff in the Review tab; an image opens as itself.
+    fireEvent.click(file!);
+    expect(onOpenDiff).toHaveBeenCalledWith("s", "src/card.tsx");
+    fireEvent.click(image!);
+    expect(onOpenImage).toHaveBeenCalledWith(expect.objectContaining({
+      name: "chart.png",
+      source: { kind: "file", machineId: "m-1", path: "/repo/out/chart.png", mime: "image/png" },
+    }));
+
+    fireEvent.click(screen.getByTestId("summary-source"));
+    expect(onOpenMcp).toHaveBeenCalled();
+  });
+});

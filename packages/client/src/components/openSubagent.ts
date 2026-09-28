@@ -1,14 +1,14 @@
 /**
  * Open a subagent's tab beside the chat - the workbench half, imported lazily.
  *
- * Lazily for two reasons. A jsdom test of `SubagentStrip` or `PreviewEmpty` must not load the
+ * Lazily for two reasons. A jsdom test of `SummaryCard` or `PreviewEmpty` must not load the
  * workbench, which is the rule `PreviewEmpty`'s `workbenchOpen` already follows. And the pane module
- * renders `SessionPanel`, which renders `SubagentStrip`, which opens a subagent - so a static import
+ * renders `SessionPanel`, which renders `SummaryCard`, which opens a subagent - so a static import
  * from either surface would close that loop at module load.
  *
  * ## Why the failures are reported here and not by the callers
  *
- * All three surfaces that open a subagent - `SubagentStrip`, `AgentBoard`, `PreviewEmpty` - are
+ * Both surfaces that open a subagent - `SummaryCard` and `PreviewEmpty` - are
  * click handlers, so they can only discard the promise (`onClick={() => void onOpen(id)}`). That
  * made *every* way this can fail completely silent: the lazy `import()` losing its chunk, the
  * workbench not having started, `openEditor` rejecting. On screen it read as a click that did

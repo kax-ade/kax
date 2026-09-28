@@ -93,22 +93,10 @@ export interface AgentBoard {
 }
 
 /**
- * The mark in front of a plan entry, by `PlanEntryStatus`.
- *
- * A pending entry gets a space rather than a dot, so the three states differ by what is *inside*
- * the brackets and the brackets themselves line up — the list is scanned, not read. An open enum on
- * the wire, so an unrecognised status gets `?` rather than being coerced into one of the three.
- *
- * Here rather than in `parts.tsx` because the board and the scrollback draw the same checklist, and
- * two copies of a three-entry table is exactly how they come to disagree.
- */
-export const PLAN_MARK: Record<string, string> = { completed: "x", in_progress: "~", pending: " " };
-
-/**
  * How far along a plan is, as completed-over-total.
  *
- * One function because the summary appears twice — collapsed on the board and at the head of the
- * scrollback's `PlanPart` — and "how much is left?" must not have two answers.
+ * One function because the count appears twice — on the Summary card's Plan section and on the
+ * scrollback's `PlanPart` line — and "how much is left?" must not have two answers.
  */
 export function planProgress(entries: readonly { status: string }[]): { done: number; total: number } {
   return { done: entries.filter((entry) => entry.status === "completed").length, total: entries.length };
@@ -432,11 +420,6 @@ export function attachSubagentSessions(rows: readonly SubagentRow[], children: r
  */
 export function stripOwnsSubagentRow(row: SubagentRow): boolean {
   return row.status === "running" && row.sessionId !== undefined;
-}
-
-/** The same boundary for a background shell, which needs no roster entry to be drawn. */
-export function stripOwnsShellRow(row: ShellRow): boolean {
-  return row.status === "running";
 }
 
 /**
