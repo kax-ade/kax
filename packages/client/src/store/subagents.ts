@@ -8,7 +8,46 @@
  * they cannot disagree about which rows are children.
  */
 
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+
+/**
+ * The `data` key an adapter tags a **subagent's** events with — its id (a Codex child thread, a
+ * Claude agent). Mirrors `SUBAGENT_ID_KEY` in `crates/cadre-protocol/src/lifecycle.rs`.
+ *
+ * A live session's subagents stream on the parent's connection, so their commands and messages
+ * arrive in the parent's event log. Tagged, they are the subagent's: the parent's transcript, its
+ * agent board and its activity strip skip them, and a subagent panel reads exactly them.
+ */
+export const SUBAGENT_ID_KEY = "subagentId";
+
+/** The subagent id this event belongs to, or `undefined` for the session's own events. */
+export function subagentIdOf(event: SessionEventMsg): string | undefined {
+  const data = event.event.data;
+  if (typeof data !== "object" || data === null) return undefined;
+  const id = (data as Record<string, unknown>)[SUBAGENT_ID_KEY];
+  return typeof id === "string" ? id : undefined;
+}
+
+/**
+ * The kinds a person answers. Tagged or not they stay the session's: whichever agent asked, the
+ * session waits on the answer, so hiding one would leave a question nobody can see. The lifecycle
+ * makes the same exception (`crates/cadre-protocol/src/lifecycle.rs`).
+ */
+const ANSWERABLE_KINDS: ReadonlySet<string> = new Set([
+  "permission_request",
+  "approval_resolved",
+  "permission_withdrawn",
+  "agent_question",
+  "question_answered",
+]);
+
+/**
+ * Whether this event is a subagent's work rather than the session's own — what the parent's
+ * transcript, board and activity strip skip. A tagged approval is not: see {@link ANSWERABLE_KINDS}.
+ */
+export function isSubagentEvent(event: SessionEventMsg): boolean {
+  return subagentIdOf(event) !== undefined && !ANSWERABLE_KINDS.has(event.event.kind);
+}
 
 /** Whether this session was started from another one. */
 export function isSubagent(session: SessionSummary): boolean {

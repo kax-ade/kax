@@ -405,6 +405,23 @@ const SETTLED_PHASES: &[&str] = &["result", "turn/completed"];
 /// The `status` phase that means the agent process is gone. `pty/adapter.rs`'s exit watcher.
 const EXITED_PHASE: &str = "exited";
 
+/// The `data` key that marks an event as a **subagent's**, not the session's own: its value is the
+/// subagent's id (a Codex child `threadId`, a Claude `agentId`).
+///
+/// An adapter tags every event a subagent produced — its messages, its tool calls, its own turn
+/// boundaries — so that nothing it does renders as the parent's, and so that none of it moves the
+/// parent's lifecycle: a child's `turn/completed` is not the parent's turn ending, and a background
+/// child's tool call after the parent went idle is not the parent working. Approval prompts are
+/// never tagged, because whoever raised one, the session is blocked on a person until it is
+/// answered.
+pub const SUBAGENT_ID_KEY: &str = "subagentId";
+
+/// Whether `data` carries [`SUBAGENT_ID_KEY`].
+#[must_use]
+pub fn is_subagent_event(data: &Value) -> bool {
+    data.get(SUBAGENT_ID_KEY).and_then(Value::as_str).is_some()
+}
+
 /// The `status` phase that means a turn began. Codex only; Claude announces no such thing, which
 /// is why a `send` operation is an input in its own right.
 const STARTED_PHASE: &str = "turn/started";
@@ -415,6 +432,16 @@ pub struct Lifecycle {
     state: SessionActivityState,
     pending: BTreeSet<String>,
     observations: u64,
+    /// Set when a **subagent's** question blocked a session that was idle, and cleared by any sign
+    /// of the session's own work. Answering that question then returns the session to `idle`
+    /// rather than `running`: nothing of the session's was running before it was asked, and the
+    /// subagent's later output is ignored here (see [`SUBAGENT_ID_KEY`]), so `running` would have
+    /// nothing left to end it. A question of the session's own keeps the table's rule.
+    unblock_to_idle: bool,
+    /// The reason of the last edge into `idle`, which is what [`Self::unblock_to_idle`] returns
+    /// to. Not a fresh `end_turn`: that is a completed turn to the daemon's queue, and a session
+    /// idle because somebody pressed Stop must stay the `cancelled` that holds its queue.
+    idle_reason: Option<StopReason>,
 }
 
 impl Default for Lifecycle {
@@ -437,6 +464,8 @@ impl Lifecycle {
             state: SessionActivityState::Idle,
             pending: BTreeSet::new(),
             observations: 0,
+            unblock_to_idle: false,
+            idle_reason: None,
         }
     }
 
@@ -482,7 +511,20 @@ impl Lifecycle {
         {
             self.observations = self.observations.saturating_add(1);
         }
-        let (trigger, reason) = self.classify(input);
+        let from_subagent =
+            matches!(input, LifecycleInput::Observed { data, .. } if is_subagent_event(data));
+        let (trigger, mut reason) = self.classify(input);
+        match (trigger, &self.state) {
+            (Trigger::Block, SessionActivityState::Idle) => self.unblock_to_idle = from_subagent,
+            // Any sign of the session's own work — including a question of its own asked while a
+            // subagent's is open — means the answer resumes that work.
+            (Trigger::Block, _) if !from_subagent => self.unblock_to_idle = false,
+            (Trigger::Block, SessionActivityState::Running)
+            | (Trigger::Start | Trigger::Settle, _) => {
+                self.unblock_to_idle = false;
+            }
+            _ => {}
+        }
         if trigger == Trigger::Settle {
             // **Foreground work ending retires its questions**, whether or not each one was
             // withdrawn individually. Leaving them would strand the *next* block: the session
@@ -505,6 +547,13 @@ impl Lifecycle {
             (_, Trigger::Block) => SessionActivityState::RequiresAction,
             // The last question went away. From `requires_action` that is a resumption; from
             // anywhere else the set was already empty and this cannot have been reached.
+            (SessionActivityState::RequiresAction, Trigger::Unblock) if self.unblock_to_idle => {
+                // The subagent's question, asked while the session was idle, is answered: the
+                // session goes back to where it was, **with the reason it was there for**.
+                self.unblock_to_idle = false;
+                reason = self.idle_reason.clone();
+                SessionActivityState::Idle
+            }
             (SessionActivityState::RequiresAction, Trigger::Unblock) => {
                 SessionActivityState::Running
             }
@@ -516,10 +565,15 @@ impl Lifecycle {
         }
         self.state = next.clone();
         let settled = next == SessionActivityState::Idle;
+        if settled {
+            self.idle_reason.clone_from(&reason);
+        }
         Some(StateUpdateData {
             state: next,
-            // A reason belongs to a stop and to nothing else, and every idle edge here has one:
-            // the only route to `Idle` is `Trigger::Settle`, which always carries it.
+            // A reason belongs to a stop and to nothing else. Every idle edge but one arrives by
+            // `Trigger::Settle`, which always carries it; the one that does not — a subagent's
+            // question answered from idle — repeats the reason of the edge it returns to, which a
+            // session that has never run does not have.
             stop_reason: if settled { reason } else { None },
         })
     }
@@ -544,6 +598,21 @@ impl Lifecycle {
     // not a start and a `transcript_line` is not a second copy of one.
     #[allow(clippy::match_same_arms)]
     fn classify_event(&mut self, kind: EventKind, data: &Value) -> (Trigger, Option<StopReason>) {
+        // A subagent's work is not the session's turn. See [`SUBAGENT_ID_KEY`]; the approval kinds
+        // are excluded defensively, because a tagged prompt ignored here would be a question the
+        // session is blocked on that its lifecycle cannot see.
+        if is_subagent_event(data)
+            && !matches!(
+                kind,
+                EventKind::PermissionRequest
+                    | EventKind::ApprovalResolved
+                    | EventKind::PermissionWithdrawn
+                    | EventKind::AgentQuestion
+                    | EventKind::QuestionAnswered
+            )
+        {
+            return (Trigger::Ignore, None);
+        }
         match kind {
             // **A turn addressed to a colleague is not work.** It carries `mentions`, which means
             // the daemon logged it and deliberately did not hand it to any agent, so nothing is
@@ -1301,6 +1370,148 @@ mod tests {
             ))
             .expect("post-idle output resumes rather than being ignored");
         assert_eq!(resumed.state, SessionActivityState::Running);
+    }
+
+    /// #1033: a subagent's work is not the session's turn. Its turn ending settles nothing, its
+    /// output after the parent went idle resumes nothing — but a prompt it raised still blocks.
+    #[test]
+    fn a_subagents_events_move_nothing_but_its_prompts_still_block() {
+        let mut machine = at(&SessionActivityState::Running);
+        for (kind, data) in [
+            (
+                EventKind::Status,
+                json!({ "phase": "turn/completed", "subagentId": "c-1" }),
+            ),
+            (
+                EventKind::Error,
+                json!({ "message": "boom", "subagentId": "c-1" }),
+            ),
+        ] {
+            assert_eq!(machine.apply(observed(kind, &data)), None, "{data}");
+        }
+        let mut machine = at(&SessionActivityState::Idle);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::ToolCall,
+                &json!({ "toolCallId": "x", "name": "Bash", "subagentId": "a-1" }),
+            )),
+            None
+        );
+        assert!(machine
+            .apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-1", "tool": "Bash", "subagentId": "a-1" }),
+            ))
+            .is_some());
+        assert_eq!(machine.pending(), 1);
+        // Answered: back to idle, not `running` — the subagent's completion that follows is
+        // ignored, so `running` would never end (review finding on #1033). The fixture never ran
+        // a turn, so there is no reason to return to.
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+            )),
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: None,
+            })
+        );
+    }
+
+    /// Back to idle **with the reason it was idle for**: a session somebody stopped stays
+    /// `cancelled`, which is what keeps the daemon from flushing a queue that Stop held. A fresh
+    /// `end_turn` would release it (second review of #1033).
+    #[test]
+    fn a_subagents_question_answered_after_a_stop_stays_cancelled() {
+        let mut machine = at(&SessionActivityState::Running);
+        machine.apply(operation(Operation::Interrupt));
+        machine.apply(observed(
+            EventKind::PermissionRequest,
+            &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+        ));
+        let update = machine
+            .apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1" }),
+            ))
+            .expect("an edge");
+        assert_eq!(update.state, SessionActivityState::Idle);
+        assert_eq!(update.stop_reason, Some(StopReason::Cancelled));
+    }
+
+    /// A question of the session's own, asked while a subagent's is open, means the last answer
+    /// resumes the session's work — in either answer order.
+    #[test]
+    fn the_sessions_own_question_beside_a_subagents_resumes_running_either_way() {
+        for order in [["r-c", "r-p"], ["r-p", "r-c"]] {
+            let mut machine = Lifecycle::new();
+            machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-c", "subagentId": "a-1" }),
+            ));
+            machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-p" }),
+            ));
+            machine.apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": order[0] }),
+            ));
+            let update = machine
+                .apply(observed(
+                    EventKind::ApprovalResolved,
+                    &json!({ "requestId": order[1] }),
+                ))
+                .expect("an edge");
+            assert_eq!(update.state, SessionActivityState::Running, "{order:?}");
+        }
+    }
+
+    /// Two of a subagent's questions from idle: the first answer holds the block, the last
+    /// returns to idle.
+    #[test]
+    fn two_subagent_questions_from_idle_return_to_idle_on_the_last_answer() {
+        let mut machine = Lifecycle::new();
+        for id in ["r-1", "r-2"] {
+            machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": id, "subagentId": "a-1" }),
+            ));
+        }
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1" })
+            )),
+            None
+        );
+        let update = machine
+            .apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-2" }),
+            ))
+            .expect("an edge");
+        assert_eq!(update.state, SessionActivityState::Idle);
+    }
+
+    /// The session's own work starting while a subagent's question is open means the answer
+    /// resumes that work, as the table says for any question.
+    #[test]
+    fn a_subagents_question_answered_after_the_session_started_resumes_running() {
+        let mut machine = Lifecycle::new();
+        machine.apply(observed(
+            EventKind::PermissionRequest,
+            &json!({ "requestId": "r-1", "subagentId": "a-1" }),
+        ));
+        machine.apply(operation(Operation::Send));
+        let update = machine
+            .apply(observed(
+                EventKind::ApprovalResolved,
+                &json!({ "requestId": "r-1" }),
+            ))
+            .expect("an edge");
+        assert_eq!(update.state, SessionActivityState::Running);
     }
 
     /// **Concurrent sends.** Two in flight, one settle signal: the session settles, and the stated

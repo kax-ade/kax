@@ -14,6 +14,7 @@
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
+import { isSubagentEvent } from "../../store/subagents.js";
 import { isThinkingHeartbeat, thinkingPiece } from "./convert.js";
 
 /**
@@ -263,6 +264,8 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
 
   for (let i = start; i < events.length; i += 1) {
     const event = events[i]!;
+    // What a subagent is doing is not what this session is doing (#1033).
+    if (isSubagentEvent(event)) continue;
     const kind = event.event.kind;
     const data = dataOf(event);
 
