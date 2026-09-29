@@ -2999,7 +2999,10 @@ async fn the_spawned_handshake_asks_for_summaries_only_when_the_option_says_so()
         let script = dir.join("claude");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\nhead -n 1 > '{}'\ncat > /dev/null\n", out.display()),
+            format!(
+                "#!/bin/sh\nhead -n 1 > '{}'\ncat > /dev/null\n",
+                out.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
