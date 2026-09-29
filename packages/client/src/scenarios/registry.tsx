@@ -3619,6 +3619,9 @@ function workbenchScenario(
             { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_stop", name: "Agent", input: { description: "Profile the transcript renderer", subagent_type: "general-purpose" } } },
             { kind: "tool_result" as const, data: { toolCallId: "toolu_sub_stop", output: "[Request interrupted by user for tool use]", isError: true } },
             { kind: "assistant_text" as const, data: { text: "The parser map is back. The e2e shard timed out, and I stopped the profiling run." } },
+            // The adapter's live report for the Claude child still running (#1054): what its tab's
+            // Stop and "Send to background" are offered from, and the card's activity and tokens.
+            { kind: "subagent" as const, data: { subagentId: "a1d1f8561a527f516", toolCallId: "toolu_sub_a", status: "running", totalTokens: 48200, lastToolName: "Edit", canStop: true, canBackground: true } },
           ]
         : []),
       ...(options.shells
@@ -13216,6 +13219,28 @@ export const SCENARIOS: Scenario[] = [
       + "transcript in the right group. The delegation's own tool row carries the same Open (#1035).",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, subagentOutcomes: true });
+    },
+  },
+  {
+    id: "buddy-subagent-running-open",
+    title: "Buddy - a running subagent open beside its parent, with Stop (light)",
+    description:
+      "The running Claude child opened from its row. The adapter's live report says it can be stopped "
+      + "and backgrounded, so its header offers Stop and \"Send to background\" beside its status and "
+      + "running time; an observer of the parent would see neither.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: "agent-a1d1f8561a527f516" });
+    },
+  },
+  {
+    id: "buddy-subagent-running-open-dark",
+    title: "Buddy - a running subagent open beside its parent, with Stop (dark)",
+    description:
+      "The running Claude child opened from its row. The adapter's live report says it can be stopped "
+      + "and backgrounded, so its header offers Stop and \"Send to background\" beside its status and "
+      + "running time; an observer of the parent would see neither.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: "agent-a1d1f8561a527f516" });
     },
   },
   {

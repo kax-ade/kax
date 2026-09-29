@@ -45,6 +45,16 @@ export interface SessionSubagent extends SubagentRun {
    * without a change to any reader.
    */
   tokens?: number;
+  /**
+   * `activity` came from the adapter's live report (`subagent` events), which is current. Otherwise
+   * it was read off the child's transcript, which can lag.
+   */
+  reported?: boolean;
+  /** The adapter's id for this agent (`subagent.subagentId`): what a Stop addresses. */
+  subagentId?: string;
+  /** The live report says it can be stopped / sent to the background right now. */
+  canStop?: boolean;
+  canBackground?: boolean;
 }
 
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
@@ -101,9 +111,9 @@ function joinRuns(
     // The adapter's live report first (#1034): it is current where a child transcript lags, and it
     // is the only source of a token count. The child's own transcript fills in when there is none.
     const report = live.byCall.get(run.toolCallId);
+    const reportedActivity = report === undefined ? undefined : liveActivity(report);
     const activity =
-      (report === undefined ? undefined : liveActivity(report)) ??
-      (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
+      reportedActivity ?? (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
     const vendor = run.sessionId === undefined ? undefined : vendorOf.get(run.sessionId);
     const tokens = report?.totalTokens;
     const { endedAt, ...rest } = run;
@@ -117,6 +127,10 @@ function joinRuns(
       ...(vendor === undefined ? {} : { vendor }),
       ...(activity === undefined ? {} : { activity }),
       ...(tokens === undefined ? {} : { tokens }),
+      ...(report === undefined ? {} : { subagentId: report.subagentId }),
+      ...(reportedActivity === undefined ? {} : { reported: true }),
+      ...(report?.canStop === undefined ? {} : { canStop: report.canStop }),
+      ...(report?.canBackground === undefined ? {} : { canBackground: report.canBackground }),
     };
   });
 }
@@ -172,17 +186,23 @@ function sharedJoin(
   return value;
 }
 
-/** Every subagent `parentSessionId` started, oldest first. `[]` with no store or no transcript. */
-export function useSessionSubagents(parentSessionId: string): SessionSubagent[] {
-  const events = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
+/**
+ * Every subagent `parentSessionId` started, oldest first. `[]` with no store or no transcript.
+ *
+ * `events` overrides the parent's transcript as the store holds it, for a caller that already has
+ * the array (the Summary card is handed its session's events) - the same derivation either way.
+ */
+export function useSessionSubagents(parentSessionId: string, events?: readonly SessionEventMsg[]): SessionSubagent[] {
+  const stored = useOptionalSessionState((s) => s.transcripts.get(parentSessionId) ?? EMPTY_EVENTS, EMPTY_EVENTS);
+  const source = events ?? stored;
   const sessions = useOptionalSessionState<ReadonlyMap<string, SessionSummary>>((s) => s.sessions, EMPTY_SESSIONS);
   const transcripts = useOptionalSessionState<ReadonlyMap<string, readonly SessionEventMsg[]>>(
     (s) => s.transcripts,
     EMPTY_TRANSCRIPTS,
   );
   return useMemo(
-    () => sharedJoin(parentSessionId, runsOf(events), sessions, transcripts),
-    [parentSessionId, events, sessions, transcripts],
+    () => sharedJoin(parentSessionId, runsOf(source), sessions, transcripts),
+    [parentSessionId, source, sessions, transcripts],
   );
 }
 

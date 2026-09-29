@@ -136,4 +136,13 @@ describe("sessionSubagents", () => {
     const runs = sessionSubagents([prompt(0), agent(1, "a", { description: "x" }), prompt(2), agent(3, "b", { description: "y" })]);
     expect(runs.map((run) => run.turnStartedAt)).toEqual(["2026-09-28T10:00:00Z", "2026-09-28T10:00:02Z"]);
   });
+
+  it("skips a subagent's own delegation, tagged into the parent's stream: its child is not ours", () => {
+    const runs = sessionSubagents([
+      prompt(0),
+      agent(1, "mine", { description: "direct child" }),
+      evt(2, "tool_call", { toolCallId: "nested", name: "Agent", input: { description: "grandchild" }, subagentId: "abc" }),
+    ]);
+    expect(runs.map((run) => run.toolCallId)).toEqual(["mine"]);
+  });
 });

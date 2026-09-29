@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+
+const openedSubagent = vi.hoisted(() => vi.fn(async (_id: string) => {}));
+vi.mock("../openSubagent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../openSubagent.js")>()),
+  openSubagent: openedSubagent,
+}));
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -343,6 +349,16 @@ describe("the Summary card's sections", () => {
 });
 
 describe("opening what the Summary card lists", () => {
+  it("opens a subagent through the guarded panel open when nothing is injected (#1035)", () => {
+    openedSubagent.mockClear();
+    mount();
+    const agents = screen.getAllByTestId("summary-subagent");
+    fireEvent.click(agents[1]!);
+    // `useOpenSubagentInPanel("s")`: a child of this session, so it reaches the workbench open.
+    expect(openedSubagent).toHaveBeenCalledWith("agent-bbb");
+  });
+
+
   it("opens a subagent, a background command, a file's diff, an image and the MCP servers in the right panel", async () => {
     const onOpenSubagent = vi.fn();
     const onOpenShell = vi.fn();

@@ -554,6 +554,14 @@ export interface Controller {
    */
   refreshMcp(sessionId: string): void;
   /**
+   * Stop one subagent of a session (`session.subagent.stop`) - the Stop in a subagent tab's header.
+   * Not optimistic: the agent's next `subagent` event saying `cancelled` is the answer, and a
+   * refusal (an observer, a vendor that cannot) comes back as the session's error.
+   */
+  stopSubagent(sessionId: string, subagentId: string): void;
+  /** Move a foreground subagent to the background (`session.subagent.background`), by its spawn call. */
+  backgroundSubagent(sessionId: string, toolCallId: string): void;
+  /**
    * Restart the agent process on the binding it already has, resuming the conversation — what the
    * MCP column offers where a re-query is impossible, because starting the CLI again is the only
    * thing that reconnects a failed MCP server.
@@ -5354,6 +5362,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { type: "session.interrupt", sessionId, userId },
         // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
         // next thing the user does about that is press it again — or give up and kill the session.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    stopSubagent(sessionId, subagentId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.subagent.stop", sessionId, userId, subagentId },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    backgroundSubagent(sessionId, toolCallId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.subagent.background", sessionId, userId, toolCallId },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
       );
     },
