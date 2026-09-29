@@ -210,6 +210,7 @@ pub mod plugins;
 pub mod projects;
 pub mod prompt_enhance;
 pub mod provider_probe;
+pub mod provider_settings;
 pub mod providers;
 pub mod search;
 pub mod shell;

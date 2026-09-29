@@ -1225,6 +1225,9 @@
           "$ref": "#/$defs/MachineProviderExecutableWriteCmd"
         },
         {
+          "$ref": "#/$defs/MachineProviderProgressSummariesWriteCmd"
+        },
+        {
           "$ref": "#/$defs/MachineProviderModelsDiscoverCmd"
         },
         {
@@ -4703,6 +4706,9 @@
         },
         "probe": {
           "$ref": "#/$defs/ProviderProbe"
+        },
+        "progressSummaries": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -4815,6 +4821,34 @@
         "endpoint",
         "modelIds",
         "reported"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderProgressSummariesWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providers.progressSummaries.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "vendor",
+        "enabled"
       ],
       "additionalProperties": false
     },

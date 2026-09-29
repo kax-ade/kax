@@ -967,6 +967,25 @@ export const MachineProviderExecutableWriteCmd = z.object({
 export type MachineProviderExecutableWriteCmdMsg = z.infer<typeof MachineProviderExecutableWriteCmd>;
 
 /**
+ * **Turn one vendor's live subagent progress summaries on or off on a machine** — see
+ * {@link MachineProvider.progressSummaries}. Claude only; any other vendor is refused.
+ *
+ * Its own command for {@link MachineProviderExecutableWriteCmd}'s reason: it is not a credential,
+ * and tying it to that list's compare-and-swap would let one refuse the other. No version token:
+ * the write is a whole value, so two racing writes leave whichever came last, which is what each
+ * person asked for. Answered with an ordinary `machine.providers.result`. Owner only, like every
+ * provider write.
+ */
+export const MachineProviderProgressSummariesWriteCmd = z.object({
+  type: z.literal("machine.providers.progressSummaries.write"),
+  machineId: MachineId,
+  vendor: Vendor,
+  enabled: z.boolean(),
+  requestId: RequestId.optional(),
+});
+export type MachineProviderProgressSummariesWriteCmdMsg = z.infer<typeof MachineProviderProgressSummariesWriteCmd>;
+
+/**
  * **Ask one profile's endpoint which model ids it serves** — the `GET {baseUrl}/v1/models` behind
  * the Providers page's "Ask the endpoint" button.
  *
@@ -1074,6 +1093,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineProvidersWriteCmd,
   // Additive: an older daemon answers nothing and the client's timeout says so, as for the pair above.
   MachineProviderExecutableWriteCmd,
+  // Additive, as the executable write is: an older daemon answers nothing and the client's timeout
+  // says so, and no session is started with summaries it did not ask for.
+  MachineProviderProgressSummariesWriteCmd,
   // Additive again, and here the older daemon's silence is *safe* rather than merely legible: a
   // daemon that cannot discover simply never asks an endpoint anything, and the client's timeout
   // says so.
