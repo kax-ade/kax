@@ -147,8 +147,10 @@ export function summarySubagents(runs: readonly SessionSubagent[], children: rea
       sessionId: run.sessionId,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
-      // No `activity` from the hook: the card's own live readout of the child's transcript
-      // (`sessionActivity`, which knows thinking and a returned call) is the better one.
+      // The adapter's live report, when there is one, is current. Without one, the card's own live
+      // readout of the child's transcript (`sessionActivity`, which knows thinking and a returned
+      // call) beats the hook's simpler transcript reading, so that is left to the card.
+      ...(run.reported === true && run.activity !== undefined ? { activity: run.activity } : {}),
       tokens: run.tokens,
     });
   }

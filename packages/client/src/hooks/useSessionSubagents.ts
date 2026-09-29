@@ -45,6 +45,16 @@ export interface SessionSubagent extends SubagentRun {
    * without a change to any reader.
    */
   tokens?: number;
+  /**
+   * The adapter sent a live report for this agent (`subagent` events). Its `activity` is then the
+   * report's, which is current; without one it is read off the child's transcript, which can lag.
+   */
+  reported?: boolean;
+  /** The adapter's id for this agent (`subagent.subagentId`): what a Stop addresses. */
+  subagentId?: string;
+  /** The live report says it can be stopped / sent to the background right now. */
+  canStop?: boolean;
+  canBackground?: boolean;
 }
 
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
@@ -117,6 +127,9 @@ function joinRuns(
       ...(vendor === undefined ? {} : { vendor }),
       ...(activity === undefined ? {} : { activity }),
       ...(tokens === undefined ? {} : { tokens }),
+      ...(report === undefined ? {} : { reported: true, subagentId: report.subagentId }),
+      ...(report?.canStop === undefined ? {} : { canStop: report.canStop }),
+      ...(report?.canBackground === undefined ? {} : { canBackground: report.canBackground }),
     };
   });
 }

@@ -947,6 +947,10 @@ export const session = {
     turnCollapse: "Collapse",
     turnExpand_one: "Show {{count}} subagent",
     turnExpand_other: "Show {{count}} subagents",
+    stop: "Stop",
+    stopAria: "Stop this subagent",
+    background: "Send to background",
+    backgroundAria: "Move this subagent to the background, so the parent's turn carries on without waiting",
     statusCompleted: "completed",
     statusCancelled: "cancelled",
     /** The action on a subagent's row, on its tool row, and in the list: opens its tab beside the chat. */

@@ -12,7 +12,8 @@
  * file). Refresh re-sends the attach, for a reader who suspects the tail has stalled.
  */
 
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Square, SquareArrowDown } from "lucide-react";
+import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { useSessionSubagents } from "../hooks/useSessionSubagents.js";
 import { useClock } from "../hooks/useClock.js";
@@ -38,6 +39,13 @@ export function SubagentHeader({
 }) {
   const t = useT();
   const run = useSessionSubagents(parentSessionId).find((candidate) => candidate.sessionId === sessionId);
+  const controller = useController();
+  // The commands address the *parent* session, so it is the reader's role there that decides; an
+  // observer is refused by the daemon and is not offered the controls.
+  const observer = useSessionState((s) =>
+    (s.presence.get(parentSessionId) ?? []).some((viewer) => viewer.userId === s.userId && viewer.role === "observer"),
+  );
+  const controls = subagentControls(run, observer);
   const status =
     run === undefined
       ? undefined
@@ -53,9 +61,9 @@ export function SubagentHeader({
       data-testid="subagent-header"
       role="group"
       aria-label={t("session.subagents.headerAria")}
-      className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground"
+      className="flex min-w-0 flex-col gap-0.5 px-3 py-1.5 text-xs text-muted-foreground"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
         <span className="shrink-0">{t("session.subagents.headerOf")}</span>
         <button
           type="button"
@@ -82,11 +90,38 @@ export function SubagentHeader({
           </>
         ) : null}
       </div>
+      <div className="flex min-w-0 items-center gap-3">
       {status !== undefined ? (
-        <span data-testid="subagent-header-status" className={cn("shrink-0", run?.status === "failed" && "text-destructive")}>
+        <span data-testid="subagent-header-status" className={cn("min-w-0 flex-1 truncate", run?.status === "failed" && "text-destructive")}>
           {status}
           {run === undefined ? null : run.endedAt !== undefined ? <Elapsed run={run} /> : run.status === "running" ? <LiveElapsed startedAt={run.startedAt} /> : null}
         </span>
+      ) : null}
+      {controls.stop ? (
+        <button
+          type="button"
+          data-testid="subagent-stop"
+          aria-label={t("session.subagents.stopAria")}
+          title={t("session.subagents.stopAria")}
+          onClick={() => controller.stopSubagent(parentSessionId, run!.subagentId!)}
+          className={`flex shrink-0 items-center gap-1 rounded-sm text-destructive hover:underline ${FOCUS_RING}`}
+        >
+          <Square aria-hidden className="size-3" />
+          {t("session.subagents.stop")}
+        </button>
+      ) : null}
+      {controls.background ? (
+        <button
+          type="button"
+          data-testid="subagent-background"
+          aria-label={t("session.subagents.backgroundAria")}
+          title={t("session.subagents.backgroundAria")}
+          onClick={() => controller.backgroundSubagent(parentSessionId, run!.toolCallId)}
+          className={`flex shrink-0 items-center gap-1 rounded-sm hover:text-foreground ${FOCUS_RING}`}
+        >
+          <SquareArrowDown aria-hidden className="size-3.5" />
+          {t("session.subagents.background")}
+        </button>
       ) : null}
       <button
         type="button"
@@ -98,6 +133,7 @@ export function SubagentHeader({
       >
         <RefreshCw aria-hidden className="size-3.5" />
       </button>
+      </div>
     </div>
   );
 }
@@ -112,4 +148,16 @@ function Elapsed({ run, now }: { run: { startedAt: string; endedAt?: string }; n
 function LiveElapsed({ startedAt }: { startedAt: string }) {
   const now = useClock(1_000);
   return <Elapsed run={{ startedAt }} now={now} />;
+}
+
+/**
+ * Which per-agent controls a header offers: only what the adapter's live report says is possible now
+ * (`canStop`, `canBackground`), only while the agent runs, and never to an observer.
+ */
+export function subagentControls(
+  run: { status: string; subagentId?: string; canStop?: boolean; canBackground?: boolean } | undefined,
+  observer: boolean,
+): { stop: boolean; background: boolean } {
+  if (run === undefined || observer || run.status !== "running") return { stop: false, background: false };
+  return { stop: run.canStop === true && run.subagentId !== undefined, background: run.canBackground === true };
 }

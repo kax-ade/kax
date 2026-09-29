@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { liveSubagents } from "../../store/subagents.js";
-import { sessionBoard, summarySubagents } from "./summaryModel.js";
+import { joinSessionSubagents } from "../../hooks/useSessionSubagents.js";
+import { summarySubagents } from "./summaryModel.js";
+
+/** The rows as the card builds them: `useSessionSubagents`' list, which folds the live reports. */
+const rowsOf = (events: readonly SessionEventMsg[]) => summarySubagents(joinSessionSubagents("s-1", events, [], new Map()), []);
 
 /** #1034: the Summary card's activity and token columns, and a background agent's live status. */
 
@@ -23,16 +26,16 @@ describe("summarySubagents with live reports", () => {
         lastToolName: "Bash",
       }),
     ];
-    const [row] = summarySubagents(sessionBoard(events), [], liveSubagents(events));
+    const [row] = rowsOf(events);
     expect(row).toMatchObject({ name: "Count the files", status: "running", activity: "Bash", tokens: 4200 });
     expect(row!.endedAt, "the launch's result is not its end").toBeUndefined();
   });
 
-  it("draws a stopped agent as failed, as the board draws a killed task", () => {
+  it("draws a stopped agent as cancelled, from its live report", () => {
     const events = [
       evt(1, "tool_call", { toolCallId: "toolu_1", name: "Agent", input: { description: "d" } }),
       evt(2, "subagent", { subagentId: "aaa", toolCallId: "toolu_1", status: "cancelled" }),
     ];
-    expect(summarySubagents(sessionBoard(events), [], liveSubagents(events))[0]!.status).toBe("failed");
+    expect(rowsOf(events)[0]!.status).toBe("cancelled");
   });
 });
