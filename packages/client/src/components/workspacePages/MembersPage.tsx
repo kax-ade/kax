@@ -68,7 +68,8 @@ const ASSIGNABLE: WorkspaceRole[] = ["admin", "member", "viewer"];
 /** One machine a person can reach, and how. */
 interface MachineReach {
   readonly machineName: string;
-  readonly effective: MachinePermission;
+  /** Never `none`: a machine somebody cannot reach is not a place they reach. */
+  readonly effective: Exclude<MachinePermission, "none">;
 }
 
 interface AccessReport {
@@ -239,7 +240,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   if (!workspaceId) {
     return (
       <div className="p-4">
-        <p className="text-sm text-muted-foreground">The local workspace has no members.</p>
+        <p className="text-sm text-muted-foreground">{t("workspace.members.localNone")}</p>
       </div>
     );
   }
@@ -255,12 +256,10 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
             {t("workspace.members.title", { workspace: workspace.name })}
           </h2>
           {canManage ? null : (
-            <p className="text-xs text-muted-foreground">
-              Only the workspace owner and admins can change roles or remove people.
-            </p>
+            <p className="text-xs text-muted-foreground">{t("workspace.members.readOnlyNote")}</p>
           )}
           {access && access.notOwned > 0 ? (
-            <p aria-label="machines not shown" className="text-xs text-muted-foreground">
+            <p aria-label={t("workspace.members.machinesNotShownAria")} className="text-xs text-muted-foreground">
               {t("workspace.members.machinesUnknown", { count: access.notOwned })}
             </p>
           ) : null}
@@ -272,17 +271,17 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
         </div>
 
         {error ? (
-          <p aria-label="members error" className="text-xs text-destructive">
+          <p aria-label={t("workspace.members.errorAria")} className="text-xs text-destructive">
             {error}
           </p>
         ) : null}
 
         {members === undefined ? (
-          <p className="text-sm text-muted-foreground">Loading members…</p>
+          <p className="text-sm text-muted-foreground">{t("workspace.members.loading")}</p>
         ) : members.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nobody else is in this workspace yet.</p>
+          <p className="text-sm text-muted-foreground">{t("workspace.members.empty")}</p>
         ) : (
-          <ul aria-label="workspace members" className="grid gap-1">
+          <ul aria-label={t("workspace.members.listAria")} className="grid gap-1">
             {members.map((member) => (
               <li
                 key={member.userId}
@@ -293,13 +292,15 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                       names somebody opens - see `UserCard`. */}
                   <UserCard
                     userId={member.userId}
-                    label={`about ${member.displayName}`}
+                    label={t("workspace.members.aboutAria", { name: member.displayName })}
                     className="block min-w-0 max-w-full"
                   >
                     <span className="block truncate text-sm" title={member.userId}>
                       {member.displayName}
                       {member.userId === server?.userId ? (
-                        <span className="ml-1 text-2xs text-muted-foreground">you</span>
+                        <span className="ml-1 text-2xs text-muted-foreground">
+                          {t("workspace.members.you")}
+                        </span>
                       ) : null}
                     </span>
                   </UserCard>
@@ -309,7 +310,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     className="block truncate text-2xs text-muted-foreground"
                     title={member.createdAt}
                   >
-                    joined {member.createdAt.slice(0, 10)}
+                    {t("workspace.members.joined", { date: member.createdAt.slice(0, 10) })}
                   </span>
                   <Capabilities role={member.role} />
                   {/* Absent, not empty, when nothing could be read - see the header. */}
@@ -320,7 +321,9 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 {member.role === "owner" ? (
                   // Not a disabled select: the owner's role is not assignable by anything on this
                   // page, and a control that can never change is more misleading than the word.
-                  <span className="shrink-0 text-xs text-muted-foreground">owner</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t("workspace.members.role.owner")}
+                  </span>
                 ) : (
                   <Select
                     value={member.role}
@@ -338,15 +341,13 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     <SelectTrigger
                       size="xs"
                       className="shrink-0 disabled:opacity-60"
-                      aria-label={`role for ${member.displayName}`}
+                      aria-label={t("workspace.members.roleAria", { name: member.displayName })}
                       /*
                         The role refusal outranks the outage: it is the one that will still be true
                         when the relay comes back, so it is the more useful thing to have read.
                       */
                       title={
-                        !canManage
-                          ? "Only the workspace owner and admins can change roles."
-                          : lockTitle
+                        !canManage ? t("workspace.members.roleRefused") : lockTitle
                       }
                     >
                       <SelectValue />
@@ -354,7 +355,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     <SelectContent>
                       {ASSIGNABLE.map((role) => (
                         <SelectItem key={role} value={role}>
-                          {role}
+                          {t(`workspace.members.role.${role}`)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -365,20 +366,18 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     type="button"
                     size="xs"
                     variant="ghost"
-                    aria-label={`remove ${member.displayName}`}
+                    aria-label={t("workspace.members.removeAria", { name: member.displayName })}
                     className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
                     disabled={locked || !canManage}
                     // The role refusal outranks the outage - see the role picker above.
                     title={
-                      !canManage
-                        ? "Only the workspace owner and admins can remove people."
-                        : lockTitle
+                      !canManage ? t("workspace.members.removeRefused") : lockTitle
                     }
                     onClick={() =>
                       void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
                     }
                   >
-                    Remove
+                    {t("workspace.members.remove")}
                   </Button>
                 )}
               </li>
@@ -398,11 +397,9 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               });
             }}
           >
-            <span className="text-xs font-medium">Add someone already on this server</span>
+            <span className="text-xs font-medium">{t("workspace.members.addHeading")}</span>
             {addable.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                There is nobody on this server to add. Use Invite to bring someone new in.
-              </p>
+              <p className="text-xs text-muted-foreground">{t("workspace.members.addNobody")}</p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 {/*
@@ -416,8 +413,8 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   {/* The default height, not the inline `sm` one: these two sit beside a
                       default-size Add button, and three controls in a row at two heights read as a
                       mistake rather than as a hierarchy. */}
-                  <SelectTrigger className="w-auto" aria-label="member to add">
-                    <SelectValue placeholder="Choose someone…" />
+                  <SelectTrigger className="w-auto" aria-label={t("workspace.members.addWhoAria")}>
+                    <SelectValue placeholder={t("workspace.members.addWhoPlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
                     {addable.map((user) => (
@@ -428,13 +425,13 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   </SelectContent>
                 </Select>
                 <Select value={addRole} onValueChange={(next) => setAddRole(next as WorkspaceRole)}>
-                  <SelectTrigger className="w-auto" aria-label="role to add with">
+                  <SelectTrigger className="w-auto" aria-label={t("workspace.members.addRoleAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {ASSIGNABLE.map((role) => (
                       <SelectItem key={role} value={role}>
-                        {role}
+                        {t(`workspace.members.role.${role}`)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -442,11 +439,11 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 <Button
                   type="submit"
                   variant="outline"
-                  aria-label="add member"
+                  aria-label={t("workspace.members.addAria")}
                   disabled={locked || !addUserId}
                   title={lockTitle}
                 >
-                  Add
+                  {t("workspace.members.add")}
                 </Button>
               </div>
             )}
@@ -478,7 +475,12 @@ function Reach({ reach }: { reach?: readonly MachineReach[] }) {
       {t("workspace.members.machines")}:{" "}
       {reach === undefined || reach.length === 0
         ? t("workspace.members.machinesNone")
-        : reach.map((entry) => `${entry.machineName} (${entry.effective})`).join(" · ")}
+        : reach
+            .map(
+              (entry) =>
+                `${entry.machineName} (${t(`workspace.members.permission.${entry.effective}`)})`,
+            )
+            .join(" · ")}
     </span>
   );
 }

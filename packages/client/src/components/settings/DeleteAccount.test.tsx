@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -154,6 +156,28 @@ describe("DeleteAccount", () => {
     confirmWith("hunter2-Long-enough");
     await screen.findByText("relay unreachable");
     expect(store.getState().servers).toHaveLength(1);
+  });
+});
+
+/** In Chinese (#998): the one irreversible action in settings must be readable before it is taken. */
+describe("DeleteAccount in zh-CN", () => {
+  afterEach(async () => {
+    await act(async () => {
+      await changeLocale(DEFAULT_LOCALE);
+    });
+  });
+
+  it("warns, confirms and explains a refusal in Chinese", async () => {
+    await changeLocale("zh-CN");
+    setup({ kind: "workspace-in-use", workspaces: [{ id: "w1", name: "Team", reason: "sole owner" }] });
+    fireEvent.click(screen.getByRole("button", { name: "删除账户..." }));
+    expect(screen.getByText(/这将删除你在 relay\.test 上的账户/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("你的账户密码"), { target: { value: "hunter2-Long-enough" } });
+    fireEvent.click(screen.getByRole("button", { name: "永久删除账户" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("没有删除任何内容");
+    expect(alert.textContent).toContain("Team：其他人在使用它，而你是它唯一的所有者");
   });
 });
 

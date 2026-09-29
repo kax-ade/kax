@@ -1,7 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
@@ -441,5 +443,46 @@ describe("MembersPage across a server switch", () => {
 
     expect(within(await roster()).getByText("Dex")).toBeDefined();
     expect(screen.queryByText("Bea")).toBeNull();
+  });
+});
+
+/**
+ * The page in Chinese (#998). Asserted in another language because an untranslated literal is a
+ * fault no English run can see - and the role picker is the one place a translation could reach the
+ * wire, so the write below checks it did not.
+ */
+describe("MembersPage in zh-CN", () => {
+  afterEach(async () => {
+    await act(async () => {
+      await changeLocale(DEFAULT_LOCALE);
+    });
+  });
+
+  it("translates the roster, its controls and its machine line, and still writes the wire role", async () => {
+    await changeLocale("zh-CN");
+    const seeded = seed("owner", { machines: ["m-studio"] });
+    mount(seeded, {
+      "m-studio": {
+        status: 200,
+        users: [
+          { userId: "u-bea", displayName: "Bea", workspaceRole: "member", grant: "write", effective: "write" },
+        ],
+      },
+    });
+
+    const list = await screen.findByLabelText("工作区成员");
+    const rows = within(list).getAllByRole("listitem");
+    expect(within(list).getByText("所有者")).toBeDefined();
+    expect(rows[1]!.textContent).toContain("2026-07-02 加入");
+    await waitFor(() => expect(rows[1]!.textContent).toContain("Studio (可写)"));
+    expect(screen.getByLabelText("移除 Bea").textContent).toBe("移除");
+    expect(screen.getByText("添加已在此服务器上的人")).toBeDefined();
+    expect(screen.queryByText("Remove")).toBeNull();
+
+    const user = userEvent.setup();
+    await pickOption(user, await screen.findByLabelText("要添加的成员"), "Cal");
+    await pickOption(user, select("添加时使用的角色"), "查看者");
+    await user.click(button("添加成员"));
+    expect(seeded.stubs.addWorkspaceMember).toHaveBeenCalledWith("ws-core", "u-cal", "viewer");
   });
 });

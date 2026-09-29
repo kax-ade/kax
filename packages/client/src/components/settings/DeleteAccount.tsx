@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import type { TFunction } from "i18next";
+import { useT } from "../../i18n/index.js";
 import { deleteAccount, type BlockingWorkspace, type DeleteAccountOutcome } from "../../relay/accounts.js";
 import { useController, useSessionState } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
@@ -43,6 +45,7 @@ export interface DeleteAccountProps {
 type Stage = { kind: "idle" } | { kind: "confirm" } | { kind: "blocked"; workspaces: BlockingWorkspace[] };
 
 export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAccount, onDeleted }: DeleteAccountProps) {
+  const t = useT();
   const controller = useController();
   const removeServer = useSessionState((s) => s.removeServer);
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
@@ -88,19 +91,19 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
         await Promise.resolve(controller.forgetRelayCache?.(server.serverId)).catch(() => undefined);
         return;
       case "password-required":
-        setProblem("Enter your account password to delete the account.");
+        setProblem(t("settings.deleteAccount.passwordRequired"));
         return;
       case "password-incorrect":
-        setProblem("That password is not right. Nothing was deleted.");
+        setProblem(t("settings.deleteAccount.passwordIncorrect"));
         return;
       case "signed-out":
-        setProblem("Your sign-in on this server has expired. Sign in again, then delete the account.");
+        setProblem(t("settings.deleteAccount.signedOut"));
         return;
       case "workspace-in-use":
         setStage({ kind: "blocked", workspaces: outcome.workspaces });
         return;
       case "administrator":
-        setProblem("Administrator accounts cannot delete themselves here. Ask the relay's operator.");
+        setProblem(t("settings.deleteAccount.administrator"));
         return;
     }
   }
@@ -121,10 +124,10 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
             size="sm"
             variant="outline"
             className="text-destructive"
-            aria-label="Delete account..."
+            aria-label={t("settings.deleteAccount.openAria")}
             onClick={() => setStage({ kind: "confirm" })}
           >
-            Delete account...
+            {t("settings.deleteAccount.open")}
           </Button>
         </div>
       )}
@@ -138,13 +141,10 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
           }}
         >
           <p className="text-xs">
-            This deletes your account on {hostOf(server.relayUrl)}, and it cannot be undone. Your devices
-            and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace
-            only you use are deleted. Other people lose access to your machines. You are removed from
-            workspaces you share.
+            {t("settings.deleteAccount.warning", { host: hostOf(server.relayUrl) })}
           </p>
           <label className="grid gap-1 text-xs">
-            <span>Your account password</span>
+            <span>{t("settings.deleteAccount.passwordLabel")}</span>
             <Input
               type="password"
               value={password}
@@ -160,12 +160,12 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
               variant="destructive"
               disabled={busy || password === ""}
               // A stable accessible name while the request is in flight -- SecurityTier's reason.
-              aria-label="Delete account permanently"
+              aria-label={t("settings.deleteAccount.confirmAria")}
             >
-              {busy ? "Deleting..." : "Delete account permanently"}
+              {busy ? t("settings.deleteAccount.deleting") : t("settings.deleteAccount.confirm")}
             </Button>
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>
-              Cancel
+              {t("settings.deleteAccount.cancel")}
             </Button>
           </div>
         </form>
@@ -173,20 +173,21 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
 
       {stage.kind === "blocked" && (
         <div className="grid gap-1 rounded-md border border-border p-2 text-xs" role="alert">
-          <p>Nothing was deleted. These workspaces would be orphaned or destroyed with your account:</p>
+          <p>{t("settings.deleteAccount.blocked")}</p>
           <ul className="list-disc pl-4">
             {stage.workspaces.map((workspace) => (
               <li key={workspace.id}>
-                {workspace.name}: {blockedReason(workspace.reason)}
+                {t("settings.deleteAccount.blockedItem", {
+                  workspace: workspace.name,
+                  reason: blockedReason(t, workspace.reason),
+                })}
               </li>
             ))}
           </ul>
-          <p className="text-muted-foreground">
-            Remove the other members and what they left there, or ask the relay's operator.
-          </p>
+          <p className="text-muted-foreground">{t("settings.deleteAccount.blockedRemedy")}</p>
           <div>
             <Button size="sm" variant="ghost" onClick={cancel}>
-              Close
+              {t("settings.deleteAccount.close")}
             </Button>
           </div>
         </div>
@@ -202,14 +203,14 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
 }
 
 /** The route's two reasons by name; anything else is described without claiming which it is. */
-function blockedReason(reason: string): string {
+function blockedReason(t: TFunction, reason: string): string {
   switch (reason) {
     case "sole owner":
-      return "other people use it and you are its only owner";
+      return t("settings.deleteAccount.blockedSoleOwner");
     case "in use":
-      return "it still holds another person's machine or archive";
+      return t("settings.deleteAccount.blockedInUse");
     default:
-      return "deleting your account would affect other people's data in it";
+      return t("settings.deleteAccount.blockedOther");
   }
 }
 
