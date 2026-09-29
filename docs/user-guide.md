@@ -112,7 +112,7 @@ When the agent hands work to a **subagent** (Claude's `Agent` tool, Codex's `spa
 has an open icon at the right. Click it to open that subagent's own conversation in a tab beside the
 chat: the instructions it was given, the tools it used and its answer. The tab's header names the
 chat that started it, with a link back, and says whether the subagent is running, completed, failed
-or was cancelled, and for how long. A subagent is read-only; steer it from the parent chat. After
+or was cancelled, and for how long. A subagent is read-only; steer it from the parent chat. While a subagent runs, its header offers **Stop** and, when the agent supports it, **Send to background** (so the parent's turn carries on without waiting). Observers of the chat do not get either. After
 every turn that used subagents, a **Subagents (N)** list under the answer names each one with its
 status and time, and an **Open** for each. Subagents never appear as chats of their own in the
 sidebar. Anyone who can read a chat can read its subagents.

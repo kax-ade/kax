@@ -24,6 +24,7 @@
 
 import type { SessionEventMsg } from "@cadre/protocol";
 import { roundOutcomeOf } from "./convert.js";
+import { isSubagentEvent } from "../../store/subagents.js";
 import { CLOSE_TOOL, SPAWN_TOOLS, attachSubagentSessions, childIdOf, codexSpawnOutput, taskNotificationOf, type ChildRef } from "./board.js";
 
 /** How a subagent ended, or that it has not. */
@@ -139,6 +140,9 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
   };
 
   for (const event of events) {
+    // A subagent's own events, tagged into the parent's stream (#1033): its delegations are its
+    // children, not this session's, and the board skips them for the same reason.
+    if (isSubagentEvent(event)) continue;
     const kind = event.event.kind;
     if (kind === "user_message") {
       turn += 1;
