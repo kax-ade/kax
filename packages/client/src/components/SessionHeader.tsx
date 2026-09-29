@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AlertTriangle, MoreHorizontal, Split, X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
@@ -85,7 +85,27 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
     return s.worktrees.get(session.projectId)?.find((w) => w.worktreeId === session.worktreeId);
   }));
   const [name, setName] = useState(session.name);
-  useEffect(() => setName(session.name), [session.name]);
+  /**
+   * The field's value and the store's name when the field took focus, and the session they belong
+   * to; undefined while it is not being edited.
+   *
+   * The store's name only replaces the field's while nobody is typing in it. Syncing on every
+   * `session.name` change would let a rename arriving from elsewhere (another client, the daemon's
+   * echo) overwrite a half-typed draft and throw the caret to the end. The base is also what stops a
+   * blur on an *untouched* field from committing the stale name over that rename. "Nobody is typing"
+   * is read from the DOM's focus rather than trusted to the ref, so a pane that swaps sessions under
+   * a focused field re-arms the guard for the new one instead of leaving it off.
+   */
+  const inputRef = useRef<HTMLInputElement>(null);
+  const editing = useRef<{ sessionId: string; base: string; stored: string } | undefined>(undefined);
+  useEffect(() => {
+    const focused = inputRef.current !== null && inputRef.current === document.activeElement;
+    if (focused && editing.current?.sessionId === session.sessionId) return;
+    editing.current = focused
+      ? { sessionId: session.sessionId, base: session.name, stored: session.name }
+      : undefined;
+    setName(session.name);
+  }, [session.sessionId, session.name]);
 
   // The reader's role on *this* session; see `useIsSessionObserver` for why it defaults to
   // `collaborator` rather than to the safer-sounding `observer`.
@@ -143,7 +163,20 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
   }
 
   function commitRename() {
+    const edit = editing.current;
+    editing.current = undefined;
     const next = name.trim();
+    if (edit !== undefined && edit.sessionId !== session.sessionId) {
+      // A draft typed for another conversation is never sent to this one.
+      setName(session.name);
+      return;
+    }
+    if (edit !== undefined && next === edit.base.trim()) {
+      // Untouched (bar whitespace): pick up a rename that arrived meanwhile, and otherwise leave the
+      // field alone, so a refocus before this client's own rename has echoed does not flash the old name.
+      if (session.name !== edit.stored) setName(session.name);
+      return;
+    }
     if (next.length === 0 || next === session.name) {
       setName(session.name);
       return;
@@ -185,6 +218,10 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         spellCheck={false}
         className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
+        ref={inputRef}
+        onFocus={(e) => {
+          editing.current = { sessionId: session.sessionId, base: e.currentTarget.value, stored: session.name };
+        }}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}
         onKeyDown={(e) => {

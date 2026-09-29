@@ -169,6 +169,88 @@ describe("SessionHeader", () => {
   });
 
   /*
+    The store's name does not overwrite the field while it is being edited.
+
+    It used to be synced on every `session.name` change, so a rename arriving from another client (or
+    any daemon echo) mid-edit replaced the half-typed draft and threw the caret to the end.
+  */
+  describe("while the name is being edited", () => {
+    const base: SessionSummary = {
+      sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/tmp", name: "session-second",
+      status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const,
+    };
+    function mount() {
+      const store = createSessionStore();
+      const controller = makeController();
+      const view = render(<AppProvider value={{ store, controller }}><SessionHeader session={base} /></AppProvider>);
+      const rerender = (session: SessionSummary) =>
+        view.rerender(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
+      return { controller, rerender, input: screen.getByLabelText(/session name/i) as HTMLInputElement };
+    }
+
+    it("keeps a mid-string draft and its caret when the name changes underneath it", async () => {
+      const user = userEvent.setup();
+      const { controller, rerender, input } = mount();
+      await user.click(input);
+      await user.keyboard("{End}{ArrowLeft>7/}-new");
+      expect(input.value).toBe("session-new-second");
+      expect(input.selectionStart).toBe("session-new".length);
+
+      rerender({ ...base, name: "renamed-elsewhere" });
+      expect(input.value).toBe("session-new-second");
+      expect(input.selectionStart).toBe("session-new".length);
+
+      // Committed the way people commit: Enter blurs the field.
+      await user.keyboard("er{Enter}");
+      expect(input.value).toBe("session-newer-second");
+      expect(controller.renameSession).toHaveBeenCalledWith("s-1", "session-newer-second");
+    });
+
+    // An untouched field's blur used to compare the stale name against the new one and send it back.
+    it("does not commit the stale name over a rename that arrived while it was focused", async () => {
+      const user = userEvent.setup();
+      const { controller, rerender, input } = mount();
+      await user.click(input);
+      rerender({ ...base, name: "renamed-elsewhere" });
+      expect(input.value).toBe("session-second");
+      fireEvent.blur(input);
+      expect(controller.renameSession).not.toHaveBeenCalled();
+      expect(input.value).toBe("renamed-elsewhere");
+    });
+
+    // The same, when the only edit was whitespace the commit would have trimmed away.
+    it("treats a whitespace-only edit as untouched", async () => {
+      const user = userEvent.setup();
+      const { controller, rerender, input } = mount();
+      await user.click(input);
+      await user.keyboard("{End}  ");
+      rerender({ ...base, name: "renamed-elsewhere" });
+      fireEvent.blur(input);
+      expect(controller.renameSession).not.toHaveBeenCalled();
+      expect(input.value).toBe("renamed-elsewhere");
+    });
+
+    // The guard is per session: a draft does not follow the header into another conversation, and a
+    // field that stays focused across the switch is guarded for the new one.
+    it("drops the draft on a switch to another session, and guards the new one while focused", async () => {
+      const user = userEvent.setup();
+      const { controller, rerender, input } = mount();
+      await user.click(input);
+      await user.keyboard("-draft");
+      rerender({ ...base, sessionId: "s-2", name: "other-session" });
+      expect(input.value).toBe("other-session");
+      expect(document.activeElement).toBe(input);
+
+      await user.keyboard("{End}-2");
+      rerender({ ...base, sessionId: "s-2", name: "renamed-elsewhere" });
+      expect(input.value).toBe("other-session-2");
+      fireEvent.blur(input);
+      expect(controller.renameSession).toHaveBeenCalledTimes(1);
+      expect(controller.renameSession).toHaveBeenCalledWith("s-2", "other-session-2");
+    });
+  });
+
+  /*
     The vendor is not restated here, and that is a deletion worth pinning.
 
     This row is the session's *title bar* in buddy mode - portaled into the strip the editor tabs used
