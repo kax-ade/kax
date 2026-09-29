@@ -966,6 +966,18 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     _ => {}
                 }
             }
+            // A caller with no role on this machine is refused out loud rather than left to its
+            // deadline, as the prompt-enhancement settings are.
+            if let (None, ClientCommand::MachineProviderProgressSummariesWriteCmd(cmd)) =
+                (role, &command)
+            {
+                caller.reply(refusal(
+                    "this machine is not shared with you",
+                    cmd.request_id.clone(),
+                    &*self.now,
+                ));
+                return;
+            }
             if role.is_some() {
                 let advertised = Arc::clone(&self.advertised);
                 if let Some(event) = answer(
@@ -1022,6 +1034,25 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         },
                     )
                 };
+                // The progress-summaries switch (#1034), under the same rule, answered with the same
+                // result.
+                let answered_executable = answered_executable.or_else(|| {
+                    let advertised = Arc::clone(&advertised);
+                    crate::provider_settings::answer(
+                        &providers,
+                        may_write,
+                        &*self.now,
+                        &command,
+                        &|request_id| {
+                            crate::providers::result(
+                                &providers,
+                                &|| advertised(),
+                                &read_executables(),
+                                request_id,
+                            )
+                        },
+                    )
+                });
                 if let Some(event) = answered_executable {
                     caller.reply(event);
                     return;

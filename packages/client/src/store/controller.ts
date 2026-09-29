@@ -901,6 +901,16 @@ export interface Controller {
     expectedVersion?: string,
   ): Promise<MachineProvidersSnapshot>;
   /**
+   * Turn a vendor's live subagent progress summaries on or off on a machine (#1034). Claude only;
+   * answered with the page's ordinary snapshot. Optional so a controller that predates it simply
+   * offers no switch.
+   */
+  writeMachineProviderProgressSummaries?(
+    machineId: string,
+    vendor: Vendor,
+    enabled: boolean,
+  ): Promise<MachineProvidersSnapshot>;
+  /**
    * **Ask one profile's endpoint which models it serves** (#450).
    *
    * The reason this exists: CADRE otherwise learns a machine's ids from a built-in floor (the
@@ -5741,6 +5751,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // **Including the nested `models`**, which a spread does not reach — an independent review
         // caught the shallow version promising a stability it did not have.
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
+        requestId,
+      }));
+    },
+    writeMachineProviderProgressSummaries(machineId, vendor, enabled) {
+      return askProviders(machineId, `machine.providers.progressSummaries.write ${machineId}`, (requestId) => ({
+        type: "machine.providers.progressSummaries.write",
+        machineId,
+        vendor,
+        enabled,
         requestId,
       }));
     },

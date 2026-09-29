@@ -153,6 +153,10 @@ pub struct ClaudeOptions {
     /// and the account info, and it is answered *before* `system/init` is emitted, so it does not
     /// delay anything. Turn it off only to test what a session without a handshake does.
     pub initialize: bool,
+    /// Ask the CLI for a model-written progress summary per running subagent, about every 30 s
+    /// (`agentProgressSummaries` on the `initialize` request). **Off by default**: each summary is a
+    /// small extra model call per running subagent, so it is a cost the person opts into.
+    pub agent_progress_summaries: bool,
     /// How long [`crate::Session::close`] waits for the child to exit after stdin is closed,
     /// before killing it.
     ///
@@ -213,6 +217,7 @@ impl ClaudeOptions {
             env: BTreeMap::new(),
             extra_args: Vec::new(),
             initialize: true,
+            agent_progress_summaries: false,
             close_grace: std::time::Duration::from_secs(5),
             control_timeout: crate::DEFAULT_CONTROL_TIMEOUT,
         }

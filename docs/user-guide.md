@@ -167,6 +167,11 @@ CADRE tracks each subagent's status, token count, tool calls and running time as
 one subagent on its own, or move a foreground Claude subagent to the background, for anyone who
 may stop the session. Observers can do neither.
 
+**Subagent progress summaries** (machine settings, **Providers**, Claude) add a short live line
+about what each running Claude subagent is doing. They are **off by default**, because each
+summary is a small extra model call per running subagent, about every 30 seconds. Only the
+machine's owner can turn them on, and the change applies to sessions started afterwards.
+
 ### Two kinds of session
 
 | | |
