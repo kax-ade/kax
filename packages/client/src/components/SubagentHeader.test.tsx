@@ -22,11 +22,16 @@ function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown)
   return { type: "session.event", sessionId: PARENT, seq, ts: `2026-09-28T10:00:0${seq}Z`, event: { kind, data } };
 }
 
-function mount(report: Record<string, unknown>, role: "collaborator" | "observer" = "collaborator") {
+function mount(
+  report: Record<string, unknown>,
+  role: "collaborator" | "observer" = "collaborator",
+  parentState: SessionSummary["state"] = "alive",
+  viewerId?: string,
+) {
   const store = createSessionStore();
   store.getState().applyEvent({
     type: "session.list.result",
-    sessions: [summary(PARENT), summary(CHILD, { parentSessionId: PARENT, parentToolCallId: "toolu_a" })],
+    sessions: [summary(PARENT, { state: parentState }), summary(CHILD, { parentSessionId: PARENT, parentToolCallId: "toolu_a" })],
   });
   for (const event of [
     evt(1, "user_message", { text: "go" }),
@@ -35,7 +40,7 @@ function mount(report: Record<string, unknown>, role: "collaborator" | "observer
   ]) store.getState().applyEvent(event);
   store.getState().applyEvent({
     type: "presence", sessionId: PARENT,
-    viewers: [{ userId: store.getState().userId, name: "Me", role, verified: true }],
+    viewers: [{ userId: viewerId ?? store.getState().userId, name: "Me", role, verified: true }],
   } as never);
   const controller = { stopSubagent: vi.fn(), backgroundSubagent: vi.fn() } as unknown as Controller;
   render(
@@ -57,6 +62,12 @@ describe("SubagentHeader controls", () => {
 
   it("offers neither to an observer of the parent, nor what the report says cannot be done", () => {
     mount({ canStop: true, canBackground: true }, "observer");
+    expect(screen.queryByTestId("subagent-stop")).toBeNull();
+    expect(screen.queryByTestId("subagent-background")).toBeNull();
+  });
+
+  it("offers nothing once the parent is no longer alive: the daemon would refuse", () => {
+    mount({ canStop: true, canBackground: true }, "collaborator", "dead");
     expect(screen.queryByTestId("subagent-stop")).toBeNull();
     expect(screen.queryByTestId("subagent-background")).toBeNull();
   });

@@ -38,4 +38,16 @@ describe("summarySubagents with live reports", () => {
     ];
     expect(rowsOf(events)[0]!.status).toBe("cancelled");
   });
+
+  it("leaves activity to the card's own readout when the report names none", () => {
+    const events = [
+      evt(1, "tool_call", { toolCallId: "toolu_1", name: "Agent", input: { description: "d" } }),
+      evt(2, "subagent", { subagentId: "aaa", toolCallId: "toolu_1", status: "running", totalTokens: 10 }),
+    ];
+    const roster = [{ sessionId: "agent-aaa", machineId: "m", vendor: "claude", cwd: "/r", name: "", status: "running", startedAt: "2026-09-28T10:00:00Z", lastSeq: -1, state: "dead", parentSessionId: "s-1", parentToolCallId: "toolu_1" }] as never[];
+    const child = [evt(1, "tool_call", { toolCallId: "x", name: "Read", input: { file_path: "/r/a.ts" } })];
+    const [row] = summarySubagents(joinSessionSubagents("s-1", events, roster, new Map([["agent-aaa", child]])), []);
+    expect(row!.activity).toBeUndefined();
+    expect(row!.tokens).toBe(10);
+  });
 });

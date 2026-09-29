@@ -14,6 +14,7 @@
 
 import { RefreshCw, Square, SquareArrowDown } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
+import { selectViewerUserId } from "../store/context.js";
 import { useT } from "../i18n/index.js";
 import { useSessionSubagents } from "../hooks/useSessionSubagents.js";
 import { useClock } from "../hooks/useClock.js";
@@ -42,10 +43,16 @@ export function SubagentHeader({
   const controller = useController();
   // The commands address the *parent* session, so it is the reader's role there that decides; an
   // observer is refused by the daemon and is not offered the controls.
+  // `selectViewerUserId`, as `SessionPanel` reads it: over the relay the roster names the reader by
+  // the server's identity, not this install's.
+  const viewerId = useSessionState(selectViewerUserId);
   const observer = useSessionState((s) =>
-    (s.presence.get(parentSessionId) ?? []).some((viewer) => viewer.userId === s.userId && viewer.role === "observer"),
+    (s.presence.get(parentSessionId) ?? []).some((viewer) => viewer.userId === viewerId && viewer.role === "observer"),
   );
-  const controls = subagentControls(run, observer);
+  // The daemon refuses both commands unless the parent is alive, so a stale `running` report left
+  // by a parent that exited offers nothing.
+  const parentAlive = useSessionState((s) => s.sessions.get(parentSessionId)?.state === "alive");
+  const controls = subagentControls(run, observer || !parentAlive);
   const status =
     run === undefined
       ? undefined

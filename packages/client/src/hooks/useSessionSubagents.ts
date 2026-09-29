@@ -46,8 +46,8 @@ export interface SessionSubagent extends SubagentRun {
    */
   tokens?: number;
   /**
-   * The adapter sent a live report for this agent (`subagent` events). Its `activity` is then the
-   * report's, which is current; without one it is read off the child's transcript, which can lag.
+   * `activity` came from the adapter's live report (`subagent` events), which is current. Otherwise
+   * it was read off the child's transcript, which can lag.
    */
   reported?: boolean;
   /** The adapter's id for this agent (`subagent.subagentId`): what a Stop addresses. */
@@ -111,9 +111,9 @@ function joinRuns(
     // The adapter's live report first (#1034): it is current where a child transcript lags, and it
     // is the only source of a token count. The child's own transcript fills in when there is none.
     const report = live.byCall.get(run.toolCallId);
+    const reportedActivity = report === undefined ? undefined : liveActivity(report);
     const activity =
-      (report === undefined ? undefined : liveActivity(report)) ??
-      (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
+      reportedActivity ?? (run.sessionId === undefined ? undefined : subagentActivity(transcripts.get(run.sessionId)));
     const vendor = run.sessionId === undefined ? undefined : vendorOf.get(run.sessionId);
     const tokens = report?.totalTokens;
     const { endedAt, ...rest } = run;
@@ -127,7 +127,8 @@ function joinRuns(
       ...(vendor === undefined ? {} : { vendor }),
       ...(activity === undefined ? {} : { activity }),
       ...(tokens === undefined ? {} : { tokens }),
-      ...(report === undefined ? {} : { reported: true, subagentId: report.subagentId }),
+      ...(report === undefined ? {} : { subagentId: report.subagentId }),
+      ...(reportedActivity === undefined ? {} : { reported: true }),
       ...(report?.canStop === undefined ? {} : { canStop: report.canStop }),
       ...(report?.canBackground === undefined ? {} : { canBackground: report.canBackground }),
     };
