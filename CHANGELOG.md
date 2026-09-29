@@ -34,41 +34,50 @@ _Written by hand when 0.3.0 is cut._
 
 ## [0.2.19] — 2026-09-30
 
-**Contains a security fix for remote commands. Update.** No new minimum version: 0.2.18 still signs
-in to the hosted relay.
+**Contains a security fix for remote commands. Update every machine that runs Gear Cadre or the
+`cadre` CLI**, not only the one you use the app on: the fix is in the machine's daemon. There is no
+new minimum version, so 0.2.18 still signs in to the hosted relay.
 
 Security:
 
-- **Remote commands.** A machine now serves a command that arrives over a relay only when the relay
-  itself identifies who sent it, and checks permissions against that identity alone. The relays in
-  current use, hosted and self-hosted from recent source, already do; if a relay does not,
-  `cadre daemon status` says so and remote commands are refused.
+- **Remote commands.** A machine now checks a command that arrives over a relay against the
+  sender identity the relay stamps on it, and does not serve a command without that stamp. The
+  hosted relay stamps every command, and so does any relay built from 0.2.18 source or later. If a
+  relay does not, `cadre daemon status` says so.
 
 Chat:
 
 - Tool calls are grouped into rows whose output wraps instead of overflowing, with the latest
-  thinking shown in the group's header, for Claude and Codex.
-- Diffs everywhere: an edit call draws its diff inline, each turn that edited files ends with an
-  "Edited N files" card, and the right panel has a Review tab with that turn's diff.
+  thinking in the group's header, for Claude and Codex. Codex rows show exit codes and durations.
+- Diffs: an edit call draws its diff inline, each turn that edited files ends with an "Edited N
+  files" card, and the right panel has a Review tab for any turn or the whole session.
 - Images in chat, with a lightbox and a right-panel view.
 - Branch a chat into a new one from any message, choosing the machine, provider (Claude or
-  Codex), model and folder for the branch.
-- Subagents: open one in a panel, stop one from its own tab, and see the list of a turn's
-  subagents. Subagent progress summaries can be turned on per machine.
-- A session Summary card holds the plan and the agents.
+  Codex), model and folder. A branch shows where it came from. Answers gain a Copy action.
+- Subagents: open one in a panel, stop it or send it to the background from its own tab, and see
+  a turn's subagents in a list. Stop says which agents it could not reach. Subagent progress
+  summaries can be turned on per machine by its owner; each is a model call about every 30 seconds
+  per running subagent.
+- A session Summary card holds the plan and the agents. It replaces the agent board and the
+  running strip above the composer.
 - Inline code gets a subtle chip, and fenced code blocks get a visible surface that scrolls inside
-  itself.
+  itself and can be reached with the keyboard.
 
 Features:
 
 - Prompt enhancement: a button in the composer (Cmd/Ctrl+Shift+E) rewrites the draft on the chat's
-  machine and puts it back for review. It is never sent on its own. Settings are per machine.
+  machine and puts it back for review. It is never sent on its own. The button appears once the
+  machine's owner turns it on and picks a provider under Machine settings > Prompt enhancement;
+  observers never see it.
 - Sessions started by scripts and agents (`claude -p`, the Agent SDK, `codex exec`) are hidden by
-  default. The hover on a session shows what started it and when.
-- Close an open chat back to the start page, from its header or with Cmd/Ctrl+W. The chat keeps
-  running in the sidebar. On macOS, closing the window moves to Cmd+Shift+W.
+  default. A Settings switch and an "N hidden" line at the foot of the list bring them back. The
+  hover on a session shows what started it and when.
+- Close an open chat back to the start page with Cmd/Ctrl+W, or the chat's close button where its
+  tab is hidden. The chat keeps running in the sidebar. On macOS, closing the window moves to
+  Cmd+Shift+W.
 - Plugins are packages: the Plugin Store can add one from a file or a URL, shows where each plugin
-  came from, and says what failed to load.
+  came from, and says what failed to load. The `cadre` CLI can pack, install and list plugin
+  packages.
 - The About box links to the alpha's known issues.
 - Workspace settings show the workspace's trust mode, once the relay reports one.
 
@@ -78,8 +87,9 @@ Fixes:
   icon grid on macOS.
 - Very long session titles are clamped in the hover, and a long title no longer floods the tab
   strip.
-- Stopping one subagent, or a queued message interrupting a turn, no longer stops the session's
-  other background agents.
+- A queued message interrupting a turn, or changing the model mid-session, no longer stops a Claude
+  session's background agents.
+- Codex sessions started from the app show their thinking, as mirrored ones already did.
 - Codex subagent events no longer leak into the parent session.
 - A session name being edited is no longer replaced, and its caret moved, by a rename arriving
   mid-edit.
@@ -87,15 +97,19 @@ Fixes:
 Known limitations:
 
 - Undo for file edits is not available yet: review a turn's diff, then revert with your own tools.
+- On the hosted relay, the About box's known-issues link opens the relay's sign-in page until the
+  relay is updated. The trust mode is not shown there yet either.
 - Every build is unsigned by Apple and Microsoft: follow the Gatekeeper / SmartScreen steps in the
   source repository's `docs/install.md`.
 
 Relay-side changes are in the source too, and apply to a relay only once it is rebuilt from this
 release's source and redeployed. They include a plugin registry that a mapped GitHub Actions
-workflow can publish to, a trust mode on every workspace (`trusted` for now), and **the bundled
-object store changing from MinIO to Garage**. An existing self-hosted relay has to move its object
-data before it is rebuilt from this source: MinIO-era backups are refused by the new restore. See
-the source repository's `deploy/README.md`.
+workflow can publish to (with a new public-endpoint setting for its bucket), a trust mode on every
+workspace (`trusted` for now), the known-issues page, and **the bundled object store changing from
+MinIO to Garage**. An existing self-hosted relay has to move its object data before it is rebuilt
+from this source, and MinIO-era backups are refused by the new restore. The steps are under
+"Migrating from MinIO to Garage" in the source repository's `deploy/README.md` at commit `f1eb0ee2`
+(#1023); later revisions of that file no longer carry them.
 
 ## [0.2.18] — 2026-09-26
 
