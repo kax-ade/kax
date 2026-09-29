@@ -966,6 +966,18 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     _ => {}
                 }
             }
+            // A caller with no role on this machine is refused out loud rather than left to its
+            // deadline, as the prompt-enhancement settings are.
+            if let (None, ClientCommand::MachineProviderProgressSummariesWriteCmd(cmd)) =
+                (role, &command)
+            {
+                caller.reply(refusal(
+                    "this machine is not shared with you",
+                    cmd.request_id.clone(),
+                    &*self.now,
+                ));
+                return;
+            }
             if role.is_some() {
                 let advertised = Arc::clone(&self.advertised);
                 if let Some(event) = answer(

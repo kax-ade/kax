@@ -2978,3 +2978,49 @@ async fn background_tasks_targets_one_tool_call_and_reads_the_answer() {
         );
     }
 }
+
+/// The handshake `spawn` sends itself carries the option, and leaves it out by default (#1034).
+/// A fake CLI records the first line it is sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_spawned_handshake_asks_for_summaries_only_when_the_option_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    for on in [true, false] {
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-sdk-summaries-{on}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("first-line");
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nhead -n 1 > '{}'\ncat > /dev/null\n", out.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = cadre_claude_sdk::ClaudeOptions::new(&script).cwd(&dir);
+        options.agent_progress_summaries = on;
+        let (session, _events) = Session::spawn(options).await.expect("spawned");
+        let mut line = String::new();
+        for _ in 0..200 {
+            line = std::fs::read_to_string(&out).unwrap_or_default();
+            if line.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let frame: Value = serde_json::from_str(line.trim()).expect("the handshake frame");
+        assert_eq!(frame["request"]["subtype"], "initialize");
+        assert_eq!(
+            frame["request"].get("agentProgressSummaries").is_some(),
+            on,
+            "{frame}"
+        );
+        let _ = session.close().await;
+    }
+}

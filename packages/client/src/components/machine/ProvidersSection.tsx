@@ -717,12 +717,15 @@ export function ProvidersSection({
               message: err instanceof Error ? err.message : String(err),
             }),
           );
+          // A write whose answer never came may still have landed: re-read rather than leave the
+          // switch saying off while the machine pays for summaries.
+          read();
         }
       } finally {
         setBusy(false);
       }
     },
-    [writable, controller, machineId, vendor, t],
+    [writable, controller, machineId, vendor, t, read],
   );
   const progressSummaries = snapshot?.providers.find((entry) => entry.vendor === vendor)?.progressSummaries;
 

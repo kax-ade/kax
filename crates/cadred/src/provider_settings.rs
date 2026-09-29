@@ -74,9 +74,18 @@ pub fn write_progress_summaries(
     crate::paths::patch_config(state_dir, SECTION, move |section| {
         if enabled {
             let entry = section.entry(name).or_insert_with(|| json!({}));
-            if let Some(entry) = entry.as_object_mut() {
-                entry.insert(PROGRESS_SUMMARIES.into(), Value::Bool(true));
-            }
+            // A hand-edited entry that is not an object is refused, as `patch_config` refuses a
+            // malformed section: reporting success for a write that changed nothing would leave
+            // the switch off with no explanation.
+            let Some(entry) = entry.as_object_mut() else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "providerSettings.{name} in config.json is not an object; fix it by hand"
+                    ),
+                ));
+            };
+            entry.insert(PROGRESS_SUMMARIES.into(), Value::Bool(true));
         } else if let Some(entry) = section.get_mut(name).and_then(Value::as_object_mut) {
             entry.remove(PROGRESS_SUMMARIES);
             if entry.is_empty() {
@@ -153,6 +162,48 @@ mod tests {
         assert!(write_progress_summaries(&dir, Vendor::Codex, true).is_err());
         assert_eq!(describe(&dir, Vendor::Codex), None);
         assert!(!progress_summaries(&dir, Vendor::Codex));
+    }
+
+    #[test]
+    fn a_malformed_entry_is_refused_rather_than_ignored() {
+        let dir = temp_dir("malformed");
+        std::fs::write(
+            crate::paths::config_path(&dir),
+            r#"{"providerSettings":{"claude":null}}"#,
+        )
+        .unwrap();
+        assert!(write_progress_summaries(&dir, Vendor::Claude, true).is_err());
+    }
+
+    fn store(tag: &str) -> ProvidersStore {
+        let dir = temp_dir(tag);
+        ProvidersStore::with_home(dir.join("state"), dir.join("home"))
+    }
+
+    fn write_cmd(enabled: bool) -> ClientCommand {
+        ClientCommand::MachineProviderProgressSummariesWriteCmd(
+            cadre_protocol::generated::MachineProviderProgressSummariesWriteCmd {
+                r#type: cadre_protocol::generated::MachineProviderProgressSummariesWriteCmd::TYPE
+                    .to_string(),
+                machine_id: "m-1".into(),
+                vendor: Vendor::Claude,
+                enabled,
+                request_id: Some("r-1".into()),
+            },
+        )
+    }
+
+    #[test]
+    fn only_the_owner_may_turn_it_on() {
+        let store = store("roles");
+        std::fs::create_dir_all(store.state_dir()).unwrap();
+        let now = || "2026-09-28T00:00:00Z".to_string();
+        let answered = |_: Option<String>| crate::models::refusal("RESULT", None, &now);
+        let refused = answer(&store, false, &now, &write_cmd(true), &answered).expect("answered");
+        assert!(format!("{refused:?}").contains("owner"), "{refused:?}");
+        assert!(!progress_summaries(store.state_dir(), Vendor::Claude));
+        answer(&store, true, &now, &write_cmd(true), &answered).expect("answered");
+        assert!(progress_summaries(store.state_dir(), Vendor::Claude));
     }
 
     #[test]
