@@ -817,7 +817,8 @@ impl SessionHost for DaemonHost {
             // second chance for the two to name different ones.
             ClientCommand::MachineProvidersReadCmd(_)
             | ClientCommand::MachineProvidersWriteCmd(_)
-            | ClientCommand::MachineProviderExecutableWriteCmd(_) => {
+            | ClientCommand::MachineProviderExecutableWriteCmd(_)
+            | ClientCommand::MachineProviderProgressSummariesWriteCmd(_) => {
                 if let Some(store) = &self.models {
                     let advertised = Arc::clone(&self.advertised_models);
                     let providers = crate::providers::ProvidersStore::new(store.state_dir());
@@ -851,6 +852,25 @@ impl SessionHost for DaemonHost {
                             },
                         )
                     };
+                    // The progress-summaries switch (#1034), under the same rule, answered with the same
+                    // result.
+                    let answered_executable = answered_executable.or_else(|| {
+                        let advertised = Arc::clone(&advertised);
+                        crate::provider_settings::answer(
+                            &providers,
+                            true,
+                            &*self.now,
+                            &command,
+                            &|request_id| {
+                                crate::providers::result(
+                                    &providers,
+                                    &|| advertised(),
+                                    &read_executables(),
+                                    request_id,
+                                )
+                            },
+                        )
+                    });
                     if let Some(event) = answered_executable {
                         ctx.reply(&event);
                         return;

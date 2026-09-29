@@ -1056,6 +1056,8 @@ pub enum ClientCommand {
     MachineProvidersWriteCmd(MachineProvidersWriteCmd),
     /// `type`: `machine.providers.executable.write`
     MachineProviderExecutableWriteCmd(MachineProviderExecutableWriteCmd),
+    /// `type`: `machine.providers.progressSummaries.write`
+    MachineProviderProgressSummariesWriteCmd(MachineProviderProgressSummariesWriteCmd),
     /// `type`: `machine.providers.discover`
     MachineProviderModelsDiscoverCmd(MachineProviderModelsDiscoverCmd),
     /// `type`: `machine.providers.probe`
@@ -1268,6 +1270,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.providers.executable.write") => serde_json::from_value(value)
                 .map(Self::MachineProviderExecutableWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providers.progressSummaries.write") => serde_json::from_value(value)
+                .map(Self::MachineProviderProgressSummariesWriteCmd)
                 .map_err(D::Error::custom),
             Some("machine.providers.discover") => serde_json::from_value(value)
                 .map(Self::MachineProviderModelsDiscoverCmd)
@@ -4261,6 +4266,8 @@ pub struct MachineProvider {
     pub probe: Option<ProviderProbe>,
     #[serde(default = "default_machine_provider_profiles")]
     pub profiles: Vec<ProviderProfile>,
+    #[serde(rename = "progressSummaries", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub progress_summaries: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reference: Option<ProviderReference>,
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -4331,6 +4338,25 @@ pub struct MachineProviderModelsDiscovered {
 impl MachineProviderModelsDiscovered {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.providers.discovered";
+}
+
+/// `#/$defs/MachineProviderProgressSummariesWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderProgressSummariesWriteCmd {
+    pub enabled: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderProgressSummariesWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.progressSummaries.write";
 }
 
 /// `#/$defs/MachineProviderVersion`

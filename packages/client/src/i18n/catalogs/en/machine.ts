@@ -413,6 +413,12 @@ export const machine = {
      * updates itself in place, which makes this the question a reader asks immediately after the
      * upgrade that changed their model list.
      */
+    progressSummaries: {
+      label: "Subagent progress summaries",
+      aria: "Subagent progress summaries",
+      hint: "Show a short live summary of what each running subagent is doing. Each summary is a small extra model call per running subagent, about every 30 seconds. Applies to sessions started after you change it.",
+      saveFailed: "Progress summaries could not be changed: {message}",
+    },
     executable: {
       /** Not "Command": the section chooses a *program*, and names the path of the one it found. */
       heading: "Executable / CLI",

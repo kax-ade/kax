@@ -556,6 +556,10 @@ struct Inner {
     /// The tasks the CLI reports as running, fed by the reader. See [`crate::tasks`] for why a
     /// session that declares `perTaskStopAffordance` has to be able to name them.
     tasks: Mutex<crate::tasks::TaskTable>,
+    /// [`ClaudeOptions::agent_progress_summaries`], kept so a repeated [`Session::initialize`]
+    /// sends the handshake `spawn` sent. The CLI keeps the first one's declarations anyway; this
+    /// keeps the two frames from disagreeing about what was asked.
+    progress_summaries: AtomicBool,
     child: Mutex<Option<tokio::process::Child>>,
     close_grace: std::time::Duration,
     /// The bound on one outbound control round trip. See [`SessionTuning::control_timeout`].
@@ -760,6 +764,10 @@ impl Session {
         let (session, events) =
             Session::over_streams(stdin, stdout, Some(child), stderr_tail, options.tuning());
 
+        session
+            .inner
+            .progress_summaries
+            .store(options.agent_progress_summaries, Ordering::SeqCst);
         if options.initialize {
             // Fired without waiting: the handshake's *response* is useful (models, commands,
             // account) but a session whose handshake is slow is not a session that failed to
@@ -779,7 +787,7 @@ impl Session {
                 .expect("init id poisoned") = Some(request_id.clone());
             session.write_frame(&Outbound::ControlRequest {
                 request_id,
-                request: initialize_request(),
+                request: initialize_request(options.agent_progress_summaries),
             })?;
         }
         Ok((session, events))
@@ -825,6 +833,7 @@ impl Session {
             initialize_arrived: Notify::new(),
             auto_initialize_id: Mutex::new(None),
             tasks: Mutex::new(crate::tasks::TaskTable::default()),
+            progress_summaries: AtomicBool::new(false),
             child: Mutex::new(child),
             close_grace,
             control_timeout,
@@ -1049,7 +1058,10 @@ impl Session {
     /// Calling it again re-runs the handshake, which the CLI permits.
     pub async fn initialize(&self) -> Result<Value> {
         let response = self
-            .control_request("initialize", initialize_request())
+            .control_request(
+                "initialize",
+                initialize_request(self.inner.progress_summaries.load(Ordering::SeqCst)),
+            )
             .await?;
         let value = response.unwrap_or(Value::Null);
         *self
@@ -1059,6 +1071,14 @@ impl Session {
             .expect("init lock poisoned") = Some(value.clone());
         self.inner.initialize_arrived.notify_waiters();
         Ok(value)
+    }
+
+    /// Ask for subagent progress summaries on the next [`Session::initialize`] — what
+    /// [`ClaudeOptions::agent_progress_summaries`] does for the handshake `spawn` sends, for a
+    /// session built with [`Session::over_streams`]. The CLI honours the first handshake's
+    /// declarations, so this matters only before one has been sent.
+    pub fn request_progress_summaries(&self, on: bool) {
+        self.inner.progress_summaries.store(on, Ordering::SeqCst);
     }
 
     /// The stored `initialize` response, if it has arrived.
@@ -2213,12 +2233,21 @@ mod child_env_tests {
 /// frame with the agent's id, so none of it reaches the parent's transcript. An `initialize`
 /// field rather than the `--forward-subagent-text` flag because a CLI that predates a field
 /// ignores it, and one that predates a flag exits before its first line.
-pub(crate) fn initialize_request() -> Value {
-    json!({
+///
+/// **`agentProgressSummaries`**, only when the caller asked ([`ClaudeOptions::agent_progress_summaries`]):
+/// a model-written one-line summary per running subagent, on its `task_progress` frames about every
+/// 30 s. Each one is a small forked model call against the subagent's cache, so it costs money the
+/// person did not otherwise spend — which is why it is opt-in and absent by default.
+pub(crate) fn initialize_request(progress_summaries: bool) -> Value {
+    let mut request = json!({
         "subtype": "initialize",
         "perTaskStopAffordance": true,
         "forwardSubagentText": true,
-    })
+    });
+    if progress_summaries {
+        request["agentProgressSummaries"] = Value::Bool(true);
+    }
+    request
 }
 
 /// How many times [`Session::stop_all_tasks`] looks again for tasks started while it was stopping.

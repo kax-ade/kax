@@ -1024,6 +1024,15 @@ export const MachineProvider = z.object({
    * instead of this object being dropped.
    */
   probe: ProviderProbe.optional(),
+  /**
+   * **Claude only: live progress summaries for running subagents** (#1034). When on, each running
+   * subagent gets a short model-written line about what it is doing, refreshed about every 30
+   * seconds — the activity column of the Summary card. It costs a small extra model call per
+   * running subagent each time, which is why it is **off unless the owner turns it on**. Absent
+   * means off, and a vendor it does not apply to never carries it. Applies to sessions started
+   * after the change.
+   */
+  progressSummaries: z.boolean().optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 

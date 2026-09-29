@@ -333,6 +333,21 @@ impl dm::AgentAdapter for BridgedAdapter {
             // `displaces_profile` for why "over" is all-or-nothing rather than per key.
             env.extend(opts.env);
             opts.env = env;
+            // **The machine owner's progress-summaries switch, and only theirs** (#1034). Written
+            // over whatever the request carried, set or removed, because each summary is a model
+            // call this machine pays for: a collaborator's spawn must not turn it on, and the owner
+            // turning it on applies to every session started here. Read per spawn, like the rest.
+            if self.inner.vendor() == cadre_protocol::generated::Vendor::Claude {
+                let key = crate::provider_settings::PROGRESS_SUMMARIES_ARG.to_string();
+                if crate::provider_settings::progress_summaries(
+                    providers.state_dir(),
+                    cadre_protocol::generated::Vendor::Claude,
+                ) {
+                    opts.args.insert(key, serde_json::Value::Bool(true));
+                } else {
+                    opts.args.remove(&key);
+                }
+            }
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
         Ok(dm::StartedAgent {
@@ -961,6 +976,51 @@ mod tests {
             .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
+    }
+
+    /// #1034: the owner's progress-summaries switch reaches every Claude spawn, and a request
+    /// cannot turn it on by itself — the machine pays for each summary.
+    #[tokio::test]
+    async fn progress_summaries_follow_the_machine_switch_whatever_the_request_says() {
+        let store = store_with_default_model("progress-summaries", "claude-sonnet-5");
+        let state = store.state_dir().to_path_buf();
+        let bridged_with = |store: crate::providers::ProvidersStore| {
+            let inner = Arc::new(RecordingAdapter::default());
+            let bridged =
+                BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+                    .with_providers(Arc::new(store));
+            (inner, bridged)
+        };
+        let asking = || {
+            let mut opts = dm::SpawnOptions::default();
+            opts.args
+                .insert("agentProgressSummaries".into(), serde_json::json!(true));
+            opts
+        };
+
+        // Off: a request that asks is overruled.
+        let (inner, bridged) = bridged_with(store);
+        dm::AgentAdapter::start(&bridged, asking())
+            .await
+            .expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert!(
+            !seen[0].args.contains_key("agentProgressSummaries"),
+            "{:?}",
+            seen[0].args
+        );
+
+        // On: every spawn gets it.
+        crate::provider_settings::write_progress_summaries(&state, Vendor::Claude, true).unwrap();
+        let (inner, bridged) = bridged_with(crate::providers::ProvidersStore::new(&state));
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(
+            seen[0].args.get("agentProgressSummaries"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     /// **An explicit pick always wins.** A machine default that could override one would be a

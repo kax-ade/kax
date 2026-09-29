@@ -26,6 +26,7 @@ import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../mo
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import {
   itemForValue,
   NOTHING_ITEM,
@@ -698,6 +699,33 @@ export function ProvidersSection({
     [writable, controller, machineId, t, loaded.snapshot, read],
   );
 
+  /** The owner's progress-summaries switch (#1034): Claude only, off unless turned on. */
+  const writeProgressSummaries = useCallback(
+    async (enabled: boolean) => {
+      const write = controller.writeMachineProviderProgressSummaries;
+      if (!writable || write === undefined) return;
+      setNotice(undefined);
+      setBusy(true);
+      const mine = ++generation.current;
+      try {
+        const next = await write.call(controller, machineId, vendor, enabled);
+        if (generation.current === mine) setLoaded({ snapshot: next });
+      } catch (err) {
+        if (generation.current === mine) {
+          setNotice(
+            t("machine.providers.progressSummaries.saveFailed", {
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [writable, controller, machineId, vendor, t],
+  );
+  const progressSummaries = snapshot?.providers.find((entry) => entry.vendor === vendor)?.progressSummaries;
+
   const executable = snapshot?.providers.find((entry) => entry.vendor === vendor)?.executable;
   /*
     **Re-read while the machine is still dating what it found.** The daemon answers this page
@@ -808,6 +836,20 @@ export function ProvidersSection({
             readOnly={!writable}
             onWrite={writeExecutable}
           />
+          {progressSummaries !== undefined && controller.writeMachineProviderProgressSummaries !== undefined ? (
+            <div className="flex flex-col gap-1">
+              <label className="flex items-center gap-3 text-xs">
+                <Switch
+                  checked={progressSummaries}
+                  disabled={busy || !writable}
+                  aria-label={t("machine.providers.progressSummaries.aria")}
+                  onCheckedChange={(enabled) => void writeProgressSummaries(enabled)}
+                />
+                <span className="font-medium">{t("machine.providers.progressSummaries.label")}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t("machine.providers.progressSummaries.hint")}</p>
+            </div>
+          ) : null}
           {/*
             **Nothing below is shown until there is a program to describe.** Auth and models are
             properties of the CLI this machine launches, so with none found they would be settings

@@ -152,6 +152,12 @@ export const machine: Catalog["machine"] = {
     retry: "重试",
     offline: "{{machine}} 处于离线状态，无法读取或修改它的供应方配置。",
 
+    progressSummaries: {
+      label: "子代理进度摘要",
+      aria: "子代理进度摘要",
+      hint: "实时显示每个运行中的子代理正在做什么的简短摘要。每个运行中的子代理大约每 30 秒会额外进行一次小型模型调用。更改后对新启动的会话生效。",
+      saveFailed: "无法更改进度摘要设置：{message}",
+    },
     executable: {
       heading: "可执行文件 / CLI",
       notFound: "CADRE 在这台机器上找不到 {{vendor}}。",

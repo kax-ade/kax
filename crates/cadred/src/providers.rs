@@ -176,6 +176,8 @@ impl ProvidersStore {
                     // is ever forgotten: an absent `probe` is the wire's "this daemon predates
                     // probing", which a client reads as *leave the picker enabled*.
                     probe: None,
+                    // Filled by `result`, from `config.json` (`crate::provider_settings`).
+                    progress_summaries: None,
                     mode: entry
                         .and_then(|e| e.mode.clone())
                         .map_or(ProviderAuthMode::Cli, ProviderAuthMode::from),
@@ -1633,6 +1635,8 @@ pub(crate) fn result(
             crate::executables::describe(store.state_dir(), provider.vendor, &mut report);
             provider.executable = Some(report);
         }
+        provider.progress_summaries =
+            crate::provider_settings::describe(store.state_dir(), provider.vendor);
         if let Some((_, probe)) = probes.iter().find(|(vendor, _)| *vendor == provider.vendor) {
             provider.probe = Some(probe.clone());
         }

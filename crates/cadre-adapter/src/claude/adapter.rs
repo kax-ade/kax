@@ -1293,6 +1293,10 @@ fn claude_options(
     if opts.args.get("persistSession") == Some(&json!(false)) {
         options = options.extra_arg("--no-session-persistence");
     }
+    // The machine owner's progress-summaries switch, which the daemon writes into every Claude
+    // spawn from `config.json` (#1034). Anything but a literal `true` is off: it costs money.
+    options.agent_progress_summaries =
+        opts.args.get("agentProgressSummaries") == Some(&json!(true));
     // **Which conversation this is**, and the three daemon-owned args that say so. Read here rather
     // than left to `cliArgs`, because they are refused *in* `cliArgs`
     // (`cadre_protocol::binding::reserved_cli_flags`): the daemon mints the id and derives the
@@ -1372,6 +1376,20 @@ mod tests {
 
     /// #893: a self-approving flag in `cliArgs` is named in the session, including the
     /// `--allowedTools` the resolved-mode report cannot see; an ordinary spawn says nothing.
+    /// Progress summaries are on only when the daemon says so, and anything but `true` is off.
+    #[test]
+    fn progress_summaries_follow_the_spawn_arg_and_default_off() {
+        let ambient = serde_json::Map::new();
+        let mut opts = SpawnOptions::new(".");
+        assert!(!claude_options("claude".into(), &opts, &ambient).agent_progress_summaries);
+        opts.args
+            .insert("agentProgressSummaries".into(), json!("yes"));
+        assert!(!claude_options("claude".into(), &opts, &ambient).agent_progress_summaries);
+        opts.args
+            .insert("agentProgressSummaries".into(), json!(true));
+        assert!(claude_options("claude".into(), &opts, &ambient).agent_progress_summaries);
+    }
+
     #[test]
     fn self_approving_cli_args_are_reported() {
         let with = |args: serde_json::Value| {

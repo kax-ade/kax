@@ -2818,6 +2818,24 @@ async fn initialize_declares_the_per_task_stop_affordance() {
     settled(pending).await.expect("task").expect("initialize");
 }
 
+/// Progress summaries are asked for only when requested: each one is a model call (#1034).
+#[tokio::test]
+async fn initialize_asks_for_progress_summaries_only_when_requested() {
+    let (session, _events, mut cli) = scripted();
+    session.request_progress_summaries(true);
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.initialize().await }
+    });
+    let frame = cli.next_frame().await;
+    assert_eq!(frame["request"]["agentProgressSummaries"], true);
+    let id = frame["request_id"].as_str().unwrap().to_string();
+    cli.send(&json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": {} } }))
+        .await;
+    settled(pending).await.expect("task").expect("initialize");
+}
+
 /// Stopping the whole session names every running agent and workflow — and leaves a background
 /// shell alone, as the CLI's own fail-closed interrupt did (measured on 2.1.280).
 #[tokio::test]
