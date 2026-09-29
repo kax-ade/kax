@@ -2439,6 +2439,14 @@ test.describe("buddy mode", () => {
     Both halves are asserted because either alone passes for the wrong reason: focus can land on the
     input and be stolen on the next tick, and a value can change from a `fill()` that never went near
     the DOM's focus at all. So this clicks like a person, then types like one.
+
+    **Past the end of the name**, which is where a person clicks to append, and not the box's centre,
+    which is `click()`'s default. The input is `flex-1`, so its centre is wherever the row's other
+    controls leave it: once #1053's More-actions trigger joined the row, the centre sat on the name's
+    last glyph (0.18px past its end on macOS), and on the CI runners whose fallback sans-serif renders
+    wider it fell before the final "d" -- typing then produced "session-secon-renamedd" on those hosts
+    only, which read as a caret jumping mid-edit and was not.
+    The caret is asserted before a key is pressed so a click that misses reads as a click that missed.
   */
   test("the hoisted name still takes the caret and the keystrokes", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
@@ -2446,11 +2454,24 @@ test.describe("buddy mode", () => {
 
     const name = page.locator(".cadre-session-titlebar input");
     await expect(name).toHaveValue("session-second");
-    await name.click();
+    const box = (await name.boundingBox())!;
+    await name.click({ position: { x: box.width - 4, y: box.height / 2 } });
+    const caret = () => name.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]);
+    const end = "session-second".length;
+    expect(await caret()).toEqual([end, end]);
     await page.keyboard.type("-renamed");
 
     await expect(name).toHaveValue("session-second-renamed");
     await expect(name).toBeFocused();
+
+    // A regression floor for mid-string edits in the real webview: keys typed after moving the caret
+    // go in there, and the caret is left after them. (A rename arriving *during* the edit is the unit
+    // suite's case -- `SessionHeader.test.tsx` -- since this scenario has nothing that renames.)
+    for (let i = 0; i < "-renamed".length; i += 1) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("-v2");
+    await expect(name).toHaveValue("session-second-v2-renamed");
+    const mid = "session-second-v2".length;
+    expect(await caret()).toEqual([mid, mid]);
   });
 
   /*
