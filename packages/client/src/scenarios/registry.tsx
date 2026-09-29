@@ -12997,6 +12997,27 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * A worktree session in buddy mode, so the header in the title strip carries Merge / Discard /
+     * Open review. `e2e/session-header-overflow.spec.ts` narrows the window and watches them fold
+     * into the "…" menu (#998): the strip is 40px and cannot wrap.
+     */
+    id: "buddy-worktree-session",
+    title: "Buddy - a worktree session",
+    description:
+      "Buddy mode with a session in the feat/sidebar worktree in front: its header, hoisted into "
+      + "the title strip, carries the worktree actions. Narrow the window and they fold into the "
+      + "\"…\" menu.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        secondRoot: true,
+        activeSession: "session-worktree",
+      });
+    },
+  },
+  {
+    /**
      * The session alone, with a roster to show, so `e2e/mcp-column.spec.ts` can press the strip and
      * watch the column appear in a right group that did not exist — I2's "exists iff a reference is
      * open", exercised by a reference that is not a file.

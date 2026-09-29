@@ -281,6 +281,10 @@ A session in a **git worktree** — `<repo>/.claude/worktrees/<name>`, or one ma
 `git worktree add` anywhere else on disk — is listed under the repository it was cut from, not as a
 folder of its own. Adding a worktree folder adds its repository.
 
+The header of a chat in a worktree has **Merge**, **Discard** (not on the repository's main
+checkout) and **Open Review**. When the chat is too narrow to fit them beside its title, they move
+into the header's **⋯** menu.
+
 ## 3. Working with other people
 
 ### Inviting somebody to your workspace
