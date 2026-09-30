@@ -6262,6 +6262,14 @@ pub enum PluginPermission {
     Storage,
     #[serde(rename = "downloads")]
     Downloads,
+    #[serde(rename = "panel")]
+    Panel,
+    #[serde(rename = "data:sessions")]
+    DataSessions,
+    #[serde(rename = "data:git")]
+    DataGit,
+    #[serde(rename = "data:files")]
+    DataFiles,
 }
 
 /// `#/$defs/PluginPlatform`

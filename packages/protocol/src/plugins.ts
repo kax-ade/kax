@@ -42,8 +42,41 @@ export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
  * not recognise must be refused rather than carried through — the opposite tradeoff from a
  * cosmetic field like `InjectedSpan.kind`. `downloads` lets an editor frame save files from its
  * own document; it is the one permission that changes the frame's `sandbox` attribute.
+ *
+ * **The `data:*` and `panel` values are declared and shown, but not yet enforced — that is a
+ * deliberate deferral, and this comment is where it is recorded.** What stands in for the
+ * enforcement today is stated in the plugin-panel-and-data design (§5.3) and is not a second
+ * kind of permission: the scope chain decides whether a contribution may stand at a level, a
+ * `plugin.data.*` call is routed to the machine its identity names and never to one the payload
+ * names, and the daemon applies the caller's share role on every call it forwards. A plugin that
+ * declares no `data:*` value still gets the answer; the list is an install-screen disclosure
+ * today and a scheduling commitment afterwards. `downloads` remains the only value this client
+ * acts on mechanically, because it is the only one with a sandbox attribute to change.
  */
-export const PluginPermission = z.enum(["network", "storage", "downloads"]);
+export const PluginPermission = z.enum([
+  "network", "storage", "downloads",
+  /**
+   * May contribute a `panelSection` or a `panelView` — a surface inside a host panel. Carries no
+   * data reach of its own: what a section may read is the `data:*` values below.
+   */
+  "panel",
+  /** May read sessions, transcripts, subagents and presence — the `plugin.data.sessions.*` family. */
+  "data:sessions",
+  /** May read a session's version-control state — the `plugin.data.vcs.*` family. */
+  "data:git",
+  /**
+   * May read file content.
+   *
+   * **Reserved, and no method consumes it yet.** The rule it is declared under is narrow on purpose:
+   * a plugin-named path is never forwarded raw to `fs.readFile`, because for an owner the daemon
+   * does not enforce path containment (`crates/cadred/src/fs.rs`, `.with_unscoped_owner_reads`), so
+   * "the root" would be the whole readable disk. A file read must therefore resolve its root from
+   * the plugin's own anchors and refuse anything outside it, before any `fs.*` command is built.
+   * Until that lands, `plugin.data.files.read` is refused by name rather than served under a weaker
+   * rule.
+   */
+  "data:files",
+]);
 export type PluginPermission = z.infer<typeof PluginPermission>;
 
 /**

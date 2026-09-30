@@ -95,6 +95,10 @@ const PERMISSION_KEYS = {
   network: "workspace.pluginStore.permissionNetwork",
   storage: "workspace.pluginStore.permissionStorage",
   downloads: "workspace.pluginStore.permissionDownloads",
+  panel: "workspace.pluginStore.permissionPanel",
+  "data:sessions": "workspace.pluginStore.permissionDataSessions",
+  "data:git": "workspace.pluginStore.permissionDataGit",
+  "data:files": "workspace.pluginStore.permissionDataFiles",
 } as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
 
 function contributionName(contribution: Contribution): string {

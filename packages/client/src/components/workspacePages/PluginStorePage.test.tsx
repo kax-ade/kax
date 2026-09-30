@@ -1103,7 +1103,7 @@ describe("PluginStorePage", () => {
   describe("packages", () => {
     /** The confirmation's own wording, checked here as well as in the dialog's test: the page must route through it. */
     const PERMISSION_SENTENCE =
-      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.";
+      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them; a service runs with the same access as the daemon.";
 
     /**
      * A roster the daemon would answer an install with: the plugin that was already there, plus the
