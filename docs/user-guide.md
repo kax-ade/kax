@@ -227,12 +227,33 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It shows the agent's
-current plan, with the task it is on highlighted and finished tasks struck through. It also lists
-the subagents it started (running, done or failed, and how long each took), any commands it left
-running in the background, the files and images it wrote or edited, and the MCP servers the
-session has. A section appears only when there is something to show. Click a subagent, a command
-or a file to open it in the right-hand panel. Click a server to open the MCP servers panel.
+Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
+chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+tasks struck through - and the subagents it started (running, done or failed, and how long each
+took). Then, when the chat's folder is a git repository, it adds:
+
+- **Branch** - the branch the chat is working on, the repository and, for a linked worktree, the
+  checkout it belongs to, plus how far ahead of or behind its upstream it is.
+- **Commits** - the branch's recent commits, newest first. Click one to open its diff in the
+  right-hand panel.
+- **Uncommitted changes** - the files the working tree has changed, with their added and removed
+  line counts. Click one to open its diff in the right-hand panel.
+- **Pull requests** - the open pull requests for the current branch, when the machine has the
+  GitHub CLI (`gh`) installed and signed in. It is left out otherwise, rather than shown empty.
+
+Background commands, the files and images the agent wrote, and the MCP servers in use round it out.
+Click a subagent, a command, a file, a commit or a changed file to open it in the right-hand panel;
+click a server to open the MCP servers panel.
+
+**The card is there from the first message.** Goals, Subagents and Outputs are always present, with
+a quiet line each - "No plan yet", "No subagents", "No files written yet" - in a chat where nothing
+has happened yet, so the card is in the same place at every point in the conversation. Background
+commands and Sources appear only when the session has them, and so does git: a folder that is not a
+repository has no branch or history to show, and the card says nothing about it.
+
+The card never changes the width of the conversation. The chat's text column is a fixed measure,
+centred, and the card opens into a gutter reserved beside it: opening or closing the card moves no
+line of text.
 
 When the chat panel is wide (1100 px or more) and is the only chat on screen, the card is pinned
 beside the conversation and is open by default; close it with its **×**. In a narrower panel, or

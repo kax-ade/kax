@@ -123,7 +123,7 @@ export default {
       borderRadius: { lg: "var(--radius-lg)", md: "var(--radius)", sm: "var(--radius-sm)" },
       fontFamily: { display: "var(--font-display)", sans: "var(--font-body)", mono: "var(--font-mono)" },
       height: { control: "var(--control-h)" },
-      maxWidth: { tab: "var(--tab-max-width)" },
+      maxWidth: { tab: "var(--tab-max-width)", chat: "var(--chat-measure)" },
       /*
         **The one size below Tailwind's scale, and the floor.** Before this the app wrote its small
         text as five arbitrary pixel sizes - `text-[8px]` through `text-[12px]`, 184 call sites - so

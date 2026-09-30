@@ -193,6 +193,7 @@ pub mod fs;
 mod gear_zero_api;
 pub mod gear_zero_assets;
 pub mod gear_zero_sync;
+pub mod git_view;
 pub mod godot_play;
 pub mod harden;
 pub mod history;

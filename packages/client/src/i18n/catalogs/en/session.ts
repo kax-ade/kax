@@ -1486,6 +1486,9 @@ export const session = {
     turn: "Turn {{number}}",
     wholeSession: "Whole session",
     toolCall: "One tool call",
+    /** A git scope (#1063): the file's uncommitted changes, or one commit. */
+    uncommitted: "Uncommitted changes",
+    commit: "Commit",
     fileCount_one: "{{count}} file",
     fileCount_other: "{{count}} files",
     countsAria: "{{added}} lines added, {{removed}} removed",

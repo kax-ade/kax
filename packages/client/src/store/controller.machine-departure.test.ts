@@ -119,6 +119,30 @@ async function fanoutWithMachine() {
   return { controller, departs, engine, store };
 }
 
+describe("a git read of a machine that leaves the pool", () => {
+  /**
+   * `vcs.summary` is parked in its own map (#1063), so it is swept by the same departure rather than
+   * left to its deadline. Asserted separately from the history read because the failure it guards
+   * against is a *map that was not added to `failPendingForMachine`*: the type checker cannot see
+   * that list, and a read that hangs until the timeout is a card stuck on "Reading git…" for ten
+   * seconds after the machine is already gone.
+   */
+  it("gives up on the git read immediately, naming the machine", async () => {
+    const { controller, departs, engine } = await fanoutWithMachine();
+
+    const inFlight = controller.readVcsSummary("s-1");
+    const cmd = engine.sent.at(-1) as unknown as { type: string; requestId: string };
+    expect(cmd.type).toBe("vcs.summary");
+
+    await departs();
+    await expect(inFlight).rejects.toThrow(/m-1 left the machine pool/);
+
+    // And its answer cannot land afterwards: the entry is gone, so the reply finds nothing to settle.
+    engine.fire({ type: "vcs.summary.result", requestId: cmd.requestId, sessionId: "s-1", notRepo: true } as never);
+    await expect(inFlight).rejects.toThrow(/left the machine pool/);
+  });
+});
+
 describe("a machine that leaves the pool mid-request", () => {
   /**
    * **The request gives up immediately, and its answer cannot land afterwards.**

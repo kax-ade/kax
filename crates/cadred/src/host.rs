@@ -1126,6 +1126,44 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // A session's git info, from the same service for the same reason the two above use
+            // it: the first question is where this session *is*, and that answer already lives
+            // there. Spawned as well, and less for the disk read than for the process: these run
+            // `git`, up to three times each, with a five-second ceiling on every one.
+            //
+            // **All three, and each returns rather than falling through.** `SessionManager::handle`
+            // ends in `_ => {}`, so an unwired command here is not an error the client can see — it
+            // is a request nobody answers, which the client reports as this machine timing out.
+            if let Some(cmd) = crate::history::vcs_summary_command(&command) {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_summary(&cmd).await;
+                    ctx.reply(&DaemonEvent::VcsSummaryResult(result));
+                });
+                return;
+            }
+            if let Some(cmd) = crate::history::vcs_diff_command(&command) {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_diff(&cmd).await;
+                    ctx.reply(&DaemonEvent::VcsDiffResult(result));
+                });
+                return;
+            }
+            if let Some(cmd) = crate::history::vcs_remote_command(&command) {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_remote(&cmd).await;
+                    ctx.reply(&DaemonEvent::VcsRemoteResult(result));
+                });
+                return;
+            }
         }
         // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this

@@ -553,6 +553,31 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-a")!.sent.some((c) => c.type === "binary.frame")).toBe(false);
   });
 
+  it("routes the session git reads by the machine that owns the session", async () => {
+    // The three `vcs.*` commands carry a top-level `sessionId` and nothing else that names a
+    // machine, so they must reach the `default:` arm — which looks the owning machine up from
+    // `sessionMachine`. A command that fell to an arm of its own, or that grew a required
+    // `machineId`, would silently go somewhere else or nowhere.
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    clients.get("m-b")!.emit({ type: "session.list.result", sessions: [summary("s-b", "m-b")] });
+
+    for (const command of [
+      { type: "vcs.summary" as const, requestId: "r-1", sessionId: "s-b" },
+      { type: "vcs.diff" as const, requestId: "r-2", sessionId: "s-b", target: "worktree:a.ts" },
+      { type: "vcs.remote" as const, requestId: "r-3", sessionId: "s-b" },
+    ]) {
+      expect(transport.send(command)).toBe(true);
+    }
+
+    // The pool's own handshake commands are on the same wire, so the assertion is on what the
+    // three produced rather than on the whole array.
+    const sent = clients.get("m-b")!.sent.map((c) => c.type).filter((type) => type.startsWith("vcs."));
+    expect(sent).toEqual(["vcs.summary", "vcs.diff", "vcs.remote"]);
+    expect(clients.get("m-a")!.sent.filter((c) => c.type.startsWith("vcs."))).toEqual([]);
+  });
+
   it("refuses a binary frame for an unknown, unaddressed, or just-removed machine", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("m-a");

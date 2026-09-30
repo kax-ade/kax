@@ -22,7 +22,7 @@
  * did, running and finished, with each row still opening the child or the command beside the chat.
  */
 
-import { forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Circle,
@@ -39,7 +39,6 @@ import {
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { truncateForTooltip } from "../../lib/tooltip.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
 import { openShell } from "../openSubagent.js";
@@ -51,8 +50,9 @@ import type { GalleryImage } from "../chatImages/source.js";
 import { imageMimeType } from "../markdown/images.js";
 import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
-import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
+import { FOCUS_RING } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
+import { Overflow, Row, Section } from "./SectionKit.js";
 import { planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
 import { describeActivity } from "../transcript/ActivityLine.js";
 import { sessionActivity } from "../transcript/activity.js";
@@ -71,19 +71,17 @@ import {
 } from "./summaryModel.js";
 import type { SummaryCardState } from "./useSummaryCard.js";
 
-/** Rows a list shows before the Claude CLI's `↓ N more`. */
-const LIST_LIMIT = 5;
-
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
 export const SUMMARY_CARD_TESTID = "summary-card";
 
 /**
- * The style the transcript area takes while the card is pinned beside it: a custom property the
- * scroll box's right padding reads (`Transcript.tsx`). `undefined` when nothing is pinned, so the
- * text column is exactly as wide as it was before the card existed.
+ * The style the transcript area takes in wide mode: a custom property the scroll box's padding reads
+ * (`Transcript.tsx`). Set whether the card is open **or closed** (#1063): the gutter is the card's
+ * whenever the panel is wide enough to pin it, so toggling the card never changes the text column's
+ * width or left edge. `undefined` in narrow mode, where the card is a popover over the transcript.
  */
 export function summaryReserveStyle(state: SummaryCardState): CSSProperties | undefined {
-  if (state.mode !== "wide" || !state.open) return undefined;
+  if (state.mode !== "wide") return undefined;
   return { ["--summary-card-reserve" as string]: `${SUMMARY_CARD_RESERVE_REM}rem` };
 }
 
@@ -155,6 +153,12 @@ export interface SummaryCardProps {
   readonly onOpenDiff?: (sessionId: string, path: string) => void | Promise<void>;
   /** Open an image in a right-panel tab (#1045). */
   readonly onOpenImage?: (image: GalleryImage) => void | Promise<void>;
+  /**
+   * The git sections (#1063), rendered by the caller - `<GitSections sessionId=… />` in the app. A
+   * slot rather than an import so the card does not depend on the git boundary, which is meant to be
+   * movable into a plugin wholesale (`docs/design-system.md`, "Summary card").
+   */
+  readonly git?: ReactNode;
 }
 
 /** The whole session's edits, scrolled to the file: the card lists files across every turn. */
@@ -250,20 +254,20 @@ function hasPlan(board: AgentBoardData): boolean {
   return board.plan !== undefined && board.plan.length > 0;
 }
 
-/** Everything the card lists, derived once per panel and shared by the mode rule and the card. */
+/** Everything the card lists, derived once per panel. */
 export interface SummaryContent {
   readonly board: AgentBoardData;
   readonly subagents: readonly SummarySubagent[];
   readonly outputs: readonly SummaryOutput[];
   readonly servers: readonly McpServerRow[];
-  /** No section has anything in it. */
-  readonly empty: boolean;
 }
 
 /**
- * The card's contents for one session. Called by `SessionPanel` rather than inside the card, because
- * whether there is anything to show is also an input to the card's *mode*: an empty summary is never
- * pinned (see `summaryCardMode`), so a new chat keeps its whole column until the agent starts work.
+ * The card's contents for one session.
+ *
+ * Derived once per panel rather than inside the card, so the sections the card draws and anything
+ * else that needs the same lists agree by construction. It is no longer an input to the card's
+ * *mode*: #1063 removed that, and the card now pins whether or not it has anything to show.
  */
 export function useSummaryContent(sessionId: string, events: readonly SessionEventMsg[]): SummaryContent {
   // Same memo bargain as the board had: `insertBySeq` returns the same array when nothing changed.
@@ -282,13 +286,10 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
       ),
     [runs, roster, transcripts],
   );
-  return useMemo(() => {
-    const servers = mcp === undefined ? [] : sortForDisplay(mcp.servers);
-    // A cleared plan (`entries: []`) is not something to show: the scrollback already says so.
-    const empty =
-      !hasPlan(board) && subagents.length === 0 && board.shells.length === 0 && outputs.length === 0 && servers.length === 0;
-    return { board, subagents, outputs, servers, empty };
-  }, [board, subagents, outputs, mcp]);
+  return useMemo(
+    () => ({ board, subagents, outputs, servers: mcp === undefined ? [] : sortForDisplay(mcp.servers) }),
+    [board, subagents, outputs, mcp],
+  );
 }
 
 function SummaryBody({
@@ -299,6 +300,7 @@ function SummaryBody({
   onOpenShell = openShell,
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
+  git,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -307,17 +309,36 @@ function SummaryBody({
   const openChild = useOpenSubagentInPanel(sessionId);
   const openSubagentRow = onOpenSubagent ?? ((childId: string) => void openChild(childId));
 
-  const sections: ReactNode[] = [];
-  if (hasPlan(board)) sections.push(<PlanSection key="plan" plan={board.plan!} />);
-  if (subagents.length > 0) {
-    sections.push(<SubagentsSection key="subagents" rows={subagents} onOpen={openSubagentRow} />);
-  }
+  /*
+    Always present (#1063): Goals, Subagents and Outputs, each with a quiet line saying what it is
+    waiting for - the owner asked for the card to show even in a chat where nothing has happened yet,
+    and an honest "No plan yet" is what that card says. Background commands and Sources have no
+    useful empty state (most chats never start either) and keep appearing only when they have rows.
+    The git sections sit between the session's own work and its tools.
+  */
+  const sections: ReactNode[] = [
+    hasPlan(board) ? (
+      <PlanSection key="plan" plan={board.plan!} />
+    ) : (
+      <EmptySection key="plan" id="plan" title={t("summary.plan.title")} line={t("summary.plan.empty")} />
+    ),
+    subagents.length > 0 ? (
+      <SubagentsSection key="subagents" rows={subagents} onOpen={openSubagentRow} />
+    ) : (
+      <EmptySection key="subagents" id="subagents" title={t("summary.subagents.title")} line={t("summary.subagents.empty")} />
+    ),
+  ];
   if (board.shells.length > 0) {
     sections.push(<ShellsSection key="shells" sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} />);
   }
-  if (outputs.length > 0) {
-    sections.push(<OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />);
-  }
+  sections.push(
+    outputs.length > 0 ? (
+      <OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />
+    ) : (
+      <EmptySection key="outputs" id="outputs" title={t("summary.outputs.title")} line={t("summary.outputs.empty")} />
+    ),
+  );
+  if (git !== undefined) sections.push(<Fragment key="git">{git}</Fragment>);
   if (servers.length > 0) sections.push(<SourcesSection key="sources" servers={servers} onOpen={onOpenMcp} />);
 
   return (
@@ -336,13 +357,7 @@ function SummaryBody({
       >
         <X aria-hidden />
       </button>
-      {sections.length === 0 ? (
-        <p data-testid="summary-empty" className="px-3 py-2 pr-9 text-xs text-muted-foreground">
-          {t("summary.card.empty")}
-        </p>
-      ) : (
-        sections
-      )}
+      {sections}
     </div>
   );
 }
@@ -351,94 +366,14 @@ function SummaryBody({
 // Sections
 // ---------------------------------------------------------------------------------------------
 
-function Section({
-  id,
-  title,
-  aside,
-  children,
-}: {
-  id: string;
-  title: string;
-  aside?: ReactNode;
-  children: ReactNode;
-}) {
+/** A section with nothing in it yet: its title and one muted line saying so. Never invents a row. */
+function EmptySection({ id, title, line }: { id: string; title: string; line: string }) {
   return (
-    // Hairline seams between sections, inset like Codex's; none above the first.
-    <section
-      data-summary-section={id}
-      aria-label={title}
-      className="mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t"
-    >
-      {/* `pr-7` keeps the first section's title clear of the close button in the corner. */}
-      <h3 className="flex items-baseline gap-2 py-1 pr-7 text-xs font-medium text-muted-foreground">
-        <span>{title}</span>
-        {aside}
-      </h3>
-      {children}
-    </section>
-  );
-}
-
-/** A row that is a button when it opens something and a plain line when it does not. */
-function Row({
-  testId,
-  data,
-  title,
-  onOpen,
-  children,
-}: {
-  testId: string;
-  data?: Record<string, string>;
-  title?: string;
-  onOpen?: (() => void) | undefined;
-  children: ReactNode;
-}) {
-  const body = "flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left";
-  const attrs = Object.fromEntries(Object.entries(data ?? {}).map(([key, value]) => [`data-${key}`, value]));
-  if (onOpen === undefined) {
-    return (
-      <li data-testid={testId} {...attrs} className={body}>
-        {children}
-      </li>
-    );
-  }
-  return (
-    <li>
-      <button
-        type="button"
-        data-testid={testId}
-        {...attrs}
-        title={title === undefined ? undefined : truncateForTooltip(title)}
-        onClick={onOpen}
-        className={cn(body, "hover:bg-accent", FOCUS_RING_ROW)}
-      >
-        {children}
-      </button>
-    </li>
-  );
-}
-
-/** The first {@link LIST_LIMIT} rows, then `↓ N more` — the Claude CLI's overflow. */
-function Overflow<T>({ items, render }: { items: readonly T[]; render: (item: T) => ReactNode }) {
-  const t = useT();
-  const [all, setAll] = useState(false);
-  const shown = all ? items : items.slice(0, LIST_LIMIT);
-  const hidden = items.length - shown.length;
-  return (
-    <>
-      <ul role="list">{shown.map(render)}</ul>
-      {items.length > LIST_LIMIT ? (
-        <button
-          type="button"
-          data-testid="summary-more"
-          aria-expanded={all}
-          onClick={() => setAll((was) => !was)}
-          className={cn("mt-0.5 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}
-        >
-          {all ? t("summary.card.less") : `↓ ${t("summary.card.more", { count: hidden })}`}
-        </button>
-      ) : null}
-    </>
+    <Section id={id} title={title}>
+      <p data-testid="summary-section-empty" className="px-1 pb-1 text-xs text-muted-foreground">
+        {line}
+      </p>
+    </Section>
   );
 }
 
