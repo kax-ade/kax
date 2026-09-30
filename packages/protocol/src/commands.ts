@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
@@ -285,6 +286,30 @@ export const SessionInput = z.object({
    * `docs/superpowers/specs/2026-09-01-message-queueing-design.md`.
    */
   queueWhenBusy: z.boolean().default(false),
+  /**
+   * **The plugin that asked for this turn, when one did.**
+   *
+   * A plugin acts over the signed-in person's own connection, so at the daemon this command is
+   * indistinguishable from that person typing: the claim cannot be inferred from the socket and has
+   * to be made by the client that dispatched it. It is then written into the `user_message` this
+   * command produces ({@link UserMessageData.pluginOrigin}), which is what makes the attribution
+   * survive reaching another viewer and a restart — the point of paying for a protocol change
+   * rather than decorating the sender's own view.
+   *
+   * # What the daemon does and does not do with it
+   *
+   * It **carries** it, and it is deliberately not a permission: nothing here decides whether the
+   * plugin was allowed to send. That decision is the client's delegation rule (a gesture in
+   * host-owned UI) and the daemon's own share-role gate, both of which have already run by the time
+   * this field exists. Treating it as an authorization would put a *claim* where a *check* belongs.
+   *
+   * It is also not verified, and cannot be: any client may put a plugin id here. What it buys is
+   * honesty about a turn the user *did* consent to, not a defence against a client that lies —
+   * which is why a reader renders it as attribution rather than treating it as provenance.
+   *
+   * Optional, so every client built before this field keeps sending exactly what it sent.
+   */
+  pluginOrigin: PluginTurnOrigin.optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 

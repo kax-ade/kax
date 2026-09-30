@@ -473,7 +473,7 @@ export interface Controller {
    * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
    * `ops@example.com` can never silently withhold somebody's message.
    */
-  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[]): void;
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
   /**
    * Withdraw one of **your own** queued messages. Silent when it has already gone — a `remove`
    * races the flush that would have delivered it, and the loser of that race is asking for
@@ -1733,7 +1733,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * exactly this route, not a second one. Two paths into `session.input` would mean two answers to
    * "what happens when it does not go", and this one already has one.
    */
-  function sendInput(sessionId: string, text: string, mentions: readonly MentionRef[] = []): void {
+  function sendInput(
+    sessionId: string,
+    text: string,
+    mentions: readonly MentionRef[] = [],
+    /**
+     * The plugin that asked for this turn, when one did.
+     *
+     * Threaded to the wire rather than kept client-side, so the attribution reaches every viewer and
+     * survives a restart — see `SessionInput.pluginOrigin`. The daemon carries it into the
+     * `user_message`, which is what makes it an attribution rather than a badge the sender's own
+     * window draws for itself.
+     */
+    pluginOrigin?: { pluginId: string; contributionId?: string; name?: string },
+  ): void {
     const { userId } = store.getState();
     /**
      * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
@@ -1764,6 +1777,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * predates the field ignores it and behaves exactly as it does today.
          */
         queueWhenBusy: true,
+        ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
       },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );

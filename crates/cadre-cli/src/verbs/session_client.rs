@@ -318,6 +318,7 @@ impl Session {
             user_id: self.user_id.clone(),
             mentions: vec![],
             queue_when_busy: false,
+            plugin_origin: None,
         }));
     }
 

@@ -1117,6 +1117,11 @@ export const session = {
     unknownDetail: "This session is in a mode this version of CADRE does not know about.",
   },
   transcript: {
+    composedByPlugin: "Reported by the plugin {{plugin}}",
+    composedByPluginUnnamed: "Reported by a plugin (it did not give an id)",
+    composedByGoal: "Composed automatically to continue a goal",
+    composedByLoop: "Composed automatically by a loop",
+    composedAutomatically: "Composed automatically",
     /**
      * The header on a run of the model's reasoning. Deliberately *not* `agent.thinking`, which is
      * the live strip's present-tense `Thinking…` above the composer: this labels a run that has

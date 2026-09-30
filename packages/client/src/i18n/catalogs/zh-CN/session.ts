@@ -539,6 +539,11 @@ export const session = {
     unknownDetail: "此会话处于当前版本 CADRE 无法识别的模式。",
   },
   transcript: {
+    composedByPlugin: "由插件 {{plugin}} 报告发送",
+    composedByPluginUnnamed: "由某个插件报告发送（未提供 id）",
+    composedByGoal: "为继续目标而自动生成",
+    composedByLoop: "由循环自动生成",
+    composedAutomatically: "自动生成",
     thinking: "思考过程",
     loading: "正在加载该会话……",
     toolOk: "已完成",

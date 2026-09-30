@@ -168,6 +168,7 @@ fn a_command() -> ClientCommand {
         client_msg_id: "c-tls".to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        plugin_origin: None,
     })
 }
 

@@ -23,7 +23,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
-import { FileText, Image as ImageIcon, Paperclip, SendHorizontal, X } from "lucide-react";
+import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import type { SessionEventMsg, Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
@@ -39,7 +39,7 @@ import {
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
-import { AssistantPart, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { AssistantPart, USER_PART_COMPONENTS, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
@@ -805,15 +805,68 @@ function UserMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { name, userId, mine, grouped } = useUserTurn();
+  const { name, userId, mine, grouped, plugin, automation } = useUserTurn();
   return (
     <MessagePrimitive.Root
       className={cn("group/message flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
     >
       <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
+      <ComposedBy plugin={plugin} automation={automation} />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
       <MessageActions messageId={id} side="user" text={messageText(content)} align="end" />
     </MessagePrimitive.Root>
+  );
+}
+
+/**
+ * **Who composed this turn, when it was not the person whose name is above it.**
+ *
+ * The reason the attribution is a protocol field rather than a sender-side badge: a turn a plugin
+ * typed arrives looking exactly like a turn the human typed — same role, same bubble — and the only
+ * thing that separates them is this line. It draws in every viewer and after a restart, because what
+ * it reads came with the event.
+ *
+ * # It reports; it does not attest
+ *
+ * `SessionInput.pluginOrigin` is a **claim by the sending client**, and the daemon cannot check it:
+ * a plugin calls over the signed-in person's own socket, so the daemon has nothing to compare
+ * against. Any signed-in client can put any plugin id there, and doing so implicates an installed
+ * plugin in a turn the person did not see. Two consequences, both deliberate:
+ *
+ * - the label says **"reported by"**, not "verified" or "from" — a reader should not read this as
+ *   provenance, because a claim rendered as a fact is a lie the UI told on someone else's behalf;
+ * - the **id** is shown beside the name, unlike an author's, because a manifest's display name is
+ *   the plugin's own claim about itself and the id is the half a reader can check against their own
+ *   installed list.
+ *
+ * What it is genuinely for is the ordinary case: a turn the user *did* consent to, said honestly,
+ * to every viewer. It is not a defence against a client that lies, and no rendering can make it one.
+ */
+function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automation?: string }) {
+  const tr = useT();
+  if (plugin === undefined && automation === undefined) return null;
+  // One line, no markup: a manifest name is attacker-influenced and this is the host document.
+  const label = plugin !== undefined
+    ? tr("session.transcript.composedByPlugin", { plugin: plugin.name ?? plugin.pluginId })
+    // A `"plugin"` event whose identity could not be read — an older peer, or a field the daemon
+    // dropped. The class still says a machine composed it, which is the honest reading; naming no
+    // plugin is better than inventing one.
+    : automation === "plugin"
+      ? tr("session.transcript.composedByPluginUnnamed")
+      : automation === "goal_continuation"
+        ? tr("session.transcript.composedByGoal")
+        : automation === "loop_fire"
+          ? tr("session.transcript.composedByLoop")
+          // An `AutomationOrigin` this build has never heard of. Said as "automatically" rather than
+          // named, which is what an open enum is for — a newer daemon's class still reads as *not a
+          // person* here, which is the one thing this line must never get wrong.
+          : tr("session.transcript.composedAutomatically");
+  return (
+    <p className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-cadre-composed-by={plugin?.pluginId ?? automation}>
+      <Plug className="h-3 w-3" aria-hidden />
+      <span>{label}</span>
+      {plugin === undefined ? null : <code className="font-mono">{plugin.pluginId}</code>}
+    </p>
   );
 }
 
