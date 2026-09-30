@@ -48,7 +48,7 @@ export type { TranscriptNormalizeOptions };
  *   file-history-snapshot,
  *     file-history-delta      -> dropped: checkpoint/undo bookkeeping
  *   worktree-state, relocated -> dropped: cwd/worktree bookkeeping
- *   pr-link                   -> dropped: metadata about a PR the session opened
+ *   pr-link                   -> pr: a PR this session opened (number, url, repository)
  *   summary                   -> dropped: resume-list title (pre-2.1 transcripts)
  *   result                    -> delegated to normalizeClaude (SDK-only in practice)
  */
@@ -103,10 +103,58 @@ function classifyRecord(
       // Not written to transcript files by any observed version; kept so a line
       // that is an SDK message still normalizes the way the live adapter does.
       return normalizeClaude(rec);
+    // Named before the DROPPED_TYPES check below, which is the whole point: this
+    // one used to be *in* that set.
+    case "pr-link":
+      return prLinkRecord(rec);
     default:
       if (typeof rec.type === "string" && DROPPED_TYPES.has(rec.type)) return [];
       return unclassified(line, String(rec.type), opts, rec);
   }
+}
+
+/**
+ * A `pr-link` record — a pull request this session opened
+ * `{sessionId, prNumber, prUrl, prRepository}` — as a `pr` event.
+ *
+ * **Every field is read defensively, and that is not boilerplate.** The record
+ * is vendor-written text off a disk, so a field may be missing, of the wrong
+ * type, or a number where a string was expected, and the line must still
+ * normalize rather than being thrown away whole. Each field is therefore read on
+ * its own and dropped on its own; an event with only a number, which no real
+ * transcript produces but a truncated one could, is worth more than nothing.
+ *
+ * A record carrying **none** of the four becomes an empty `data` object rather
+ * than being silently dropped, matching how every other arm here treats a thin
+ * record: the event is a fact ("a pr-link line was here"), and a consumer
+ * checking for `number` finds it absent. Dropping it would make an unreadable PR
+ * indistinguishable from no PR, which is the defect this change undoes.
+ *
+ * The URL is copied **verbatim**, including a scheme `PrData` would refuse.
+ * Deliberate: this layer normalizes what the vendor wrote and the schema is what
+ * validates, so a hostile URL is rejected at the parse rather than being
+ * rewritten here into something that merely looks checked.
+ */
+function prLinkRecord(rec: Record<string, any>): NormalizedEvent[] {
+  const data: Record<string, unknown> = {};
+  // `Number.isSafeInteger` rather than a bare `typeof === "number"`, and it enforces the
+  // **whole** range in one call: fractional and non-finite values would fail the schema's
+  // `int().positive()`, and anything above `Number.MAX_SAFE_INTEGER` is a value the Rust
+  // side holds exactly and a JS consumer rounds. `PrData.number` caps at the same number,
+  // so the two agree by construction rather than by coincidence.
+  if (Number.isSafeInteger(rec.prNumber) && rec.prNumber > 0) data.number = rec.prNumber;
+  if (typeof rec.prUrl === "string" && rec.prUrl.length > 0) data.url = rec.prUrl;
+  if (typeof rec.prRepository === "string" && rec.prRepository.length > 0) {
+    data.repository = rec.prRepository;
+  }
+  // **`vendorSessionId`, not `sessionId`.** The vendor's field is `sessionId`; CADRE has a
+  // `sessionId` of its own meaning its live handle, and the two are both plain strings, so the
+  // wrong name here would read as CADRE's and typecheck. `crates/cadred/src/transcripts.rs`
+  // spells the same idea `vendor_session_id`.
+  if (typeof rec.sessionId === "string" && rec.sessionId.length > 0) {
+    data.vendorSessionId = rec.sessionId;
+  }
+  return [{ kind: "pr", data }];
 }
 
 /** Known, deliberately silent: session bookkeeping a human never wanted in a transcript. */
@@ -123,7 +171,11 @@ const DROPPED_TYPES = new Set([
   "file-history-delta",
   "worktree-state",
   "relocated",
-  "pr-link",
+  // **`pr-link` is deliberately absent.** It was dropped here for the same reason
+  // the entries around it are, and that was wrong for this one: the record is the
+  // only GitHub datum the product has, and dropping it made a session that opened
+  // three PRs indistinguishable from one that opened none. It is classified by
+  // `prLinkRecord` instead. See `EventKind`'s `pr` member.
   "summary",
 ]);
 

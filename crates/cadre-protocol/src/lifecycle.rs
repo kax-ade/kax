@@ -803,6 +803,13 @@ impl Lifecycle {
             // About an agent, not the session's work — and tagged with `subagentId` anyway, so the
             // arm above has already returned. Kept so the rule does not rest on the tag alone.
             EventKind::Subagent => (Trigger::Ignore, None),
+            // A report that a pull request was opened, read out of the vendor's transcript. The
+            // work it describes was a `Bash` call that ran `gh`, and that `tool_call` is what
+            // started the turn and what settles it. A `Start` here would be a second beginning for
+            // a turn already accounted for — and, because the record is written when the vendor
+            // notices the PR rather than when the command ran, one that can arrive long after the
+            // machine has settled.
+            EventKind::Pr => (Trigger::Ignore, None),
         }
     }
 

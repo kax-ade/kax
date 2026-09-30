@@ -309,6 +309,15 @@ pub fn domain(kind: EventKind) -> Domain {
                   normalisation. It is the input to the vocabulary rather than a member of it; \
                   whatever it says arrives again as a normalised event.",
         },
+        EventKind::Pr => Domain::Excluded {
+            reason: ExclusionReason::NoV1Equivalent,
+            why: "A pull request the session opened, read out of the vendor's own transcript. \
+                  ACP v1 models no forge, no repository and no pull request — there is no \
+                  `SessionUpdate` it could land in, and a 1:1 peer that did receive it would \
+                  learn a fact about GitHub rather than about the session. Excluded for the \
+                  same reason a `tool_call` that happens to run `gh` is not projected as one: \
+                  the tool call is projected, what it *meant* to a forge is not.",
+        },
     }
 }
 
@@ -653,6 +662,7 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         | EventKind::Loop
         | EventKind::McpStatus
         | EventKind::Subagent
+        | EventKind::Pr
         | EventKind::BindingChanged => None,
     }
 }
@@ -736,10 +746,11 @@ mod tests {
         // 20 since `agent_question` and `question_answered`, both classified `Excluded` above: a
         // question is a *request*, so the argument that keeps `permission_request` out of a
         // notification-shaped projection keeps this out too. 21 with `subagent` (#1034), excluded:
-        // ACP v1 has one agent per session and no update for a child's status.
+        // ACP v1 has one agent per session and no update for a child's status. 22 with `pr`,
+        // excluded: ACP models no forge, and no `SessionUpdate` could carry one.
         assert_eq!(
             members.len(),
-            21,
+            22,
             "the vocabulary changed; classify the new kinds"
         );
 
@@ -803,6 +814,10 @@ mod tests {
                 "loop",
                 "mcp_status",
                 "subagent",
+                // Last, because it is last in the vocabulary: an event added *before* it would go
+                // above, and this list is compared as a whole rather than as a set, which is what
+                // makes a kind silently moving between the two halves a failure here.
+                "pr",
             ]
         );
     }
