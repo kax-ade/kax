@@ -126,13 +126,12 @@ export interface SummaryCardState {
 
 /**
  * `panel` is the chat panel's root element, from a callback ref; `null` while it is not mounted.
- * `hasContent` is whether the card has any section to show (see `summaryCardMode`).
  */
-export function useSummaryCard(panel: HTMLElement | null, hasContent = true): SummaryCardState {
+export function useSummaryCard(panel: HTMLElement | null): SummaryCardState {
   const store = useStoreApi();
   const width = usePanelWidth(panel);
   const panels = useVisibleChatPanels();
-  const mode = summaryCardMode(width, panels, hasContent);
+  const mode = summaryCardMode(width, panels);
   /*
     This pane's own choice, tagged with the mode it was made in. A choice made in narrow mode says
     nothing about wide mode, so resizing across the breakpoint falls back to that mode's default

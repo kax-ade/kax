@@ -22,7 +22,10 @@ import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
-import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
+import {
+  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
+  WorktreeInfo, WorktreeStatus,
+} from "./vcs.js";
 
 /**
  * The event vocabulary now lives in `event-kind.js`, and is re-exported here so that every
@@ -2198,6 +2201,12 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionBranchExportResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
+  // Additive, and by the same argument: a git summary, a diff or a remote nobody asked for is
+  // dropped, and a client that asked and got nothing learns from its own deadline that this
+  // machine cannot read git info — which only matters if the machine's daemon predates it.
+  VcsSummaryResult,
+  VcsDiffResult,
+  VcsRemoteResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked

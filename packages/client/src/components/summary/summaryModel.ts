@@ -25,10 +25,10 @@ import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
  * The panel width at and above which the card is pinned beside the text column by default.
  *
  * The one breakpoint of the card, and a design token (`docs/design-system.md`, "Shape and density").
- * Chosen so that the text column still has a comfortable measure with the card beside it: at
- * 1100px the scroll box keeps ~5% on the left and gives up {@link SUMMARY_CARD_RESERVE_REM} on the
- * right, which leaves a column of roughly 720px — wider than the composer's own comfortable line.
- * Below it, the card would squeeze the conversation to a strip, so it becomes a popover instead.
+ * Kept at 1100px with the fixed chat measure (#1063): `--chat-measure` (46rem, 736px) plus
+ * {@link SUMMARY_CARD_RESERVE_REM} (324px) plus the 1rem margin either side is 1092px, so at the
+ * breakpoint the column is still its full measure beside the card. Below it the card would squeeze
+ * the conversation, so it becomes a popover over it instead.
  */
 export const SUMMARY_CARD_BREAKPOINT_PX = 1100;
 
@@ -49,12 +49,13 @@ export type SummaryCardMode = "wide" | "narrow";
  * every pane is somebody's neighbour, and a card pinned open in each of them would put the same
  * chrome on screen once per pane. `visiblePanels` counts this one.
  *
- * And it needs something to summarise. A chat with no plan, no agents, no outputs and no servers
- * would otherwise give up a fifth of its column to a card saying so; until it has content its card
- * stays behind the toggle, and it pins itself (by default) the moment the agent starts work.
+ * Content is **not** an input (#1063, the owner: "if no plan / sub agent, the empty panel should
+ * still be shown"). A brand-new chat pins its card like any other; each section says what it is
+ * waiting for. The gutter is reserved whether the card is open or not, so an empty card costs the
+ * column nothing it would not have given up anyway.
  */
-export function summaryCardMode(width: number, visiblePanels: number, hasContent = true): SummaryCardMode {
-  return hasContent && width >= SUMMARY_CARD_BREAKPOINT_PX && visiblePanels <= 1 ? "wide" : "narrow";
+export function summaryCardMode(width: number, visiblePanels: number): SummaryCardMode {
+  return width >= SUMMARY_CARD_BREAKPOINT_PX && visiblePanels <= 1 ? "wide" : "narrow";
 }
 
 /** The persisted default for each mode. See `SessionState.summaryCard`. */

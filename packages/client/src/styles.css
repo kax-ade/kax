@@ -45,6 +45,10 @@
     --control-h: 2.25rem;
     /* The widest an editor tab grows to fit its label (#985). In rem, so it follows the type size. */
     --tab-max-width: 15rem;
+    /* The chat's text column (#1063): the widest a transcript line runs, centred in the pane. In rem so
+       it follows the type size. The Summary card's gutter is reserved outside it, so opening or
+       closing the card never changes this width. */
+    --chat-measure: 46rem;
     --row-py: 0.45rem;
     /* Flat by default: no border and Tailwind's own "no shadow". A theme with a `surface` block
        (the Zero theme) overrides both at runtime; see `resolveSurface` in theme/resolve.ts. */

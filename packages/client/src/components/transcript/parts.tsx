@@ -29,7 +29,6 @@ import {
 } from "./convert.js";
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
-import { planProgress } from "./board.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
@@ -1020,33 +1019,20 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
 };
 
 /**
- * Where the agent's plan changed, as one line: `[plan] 2/5`.
+ * The agent's plan draws **nothing** in the transcript (#1063).
  *
- * **The checklist itself lives in the Summary card now** (#1031), pinned beside the conversation or
- * behind the header's toggle, so drawing it here as well would put the same list on screen twice —
- * and the scrollback's copy was always the stale one, frozen at whatever the turn last sent. What
- * stays is the record that the plan moved, and how far along it was, in the place it happened. The
- * converter still folds a turn's re-sent plans onto one row, so a turn that flips ten statuses
- * leaves one line, not ten.
+ * The goals live in the Summary card only — the owner's words were "remove the frame of subagents
+ * and goals and put everything in the right-top small panel". An earlier version kept a one-line
+ * `[plan] 2/5` here as a record that the plan moved; that line is the frame the owner meant, and in
+ * multi-panel mode (card hidden by default) it was the only plan on screen, reading as the plan
+ * itself rather than as a pointer to it.
  *
- * `1/3` rather than a phase word: the question a plan row answers at a glance is how far along the
- * agent is. An empty `entries` means the plan *is* now empty (protocol `PlanData`), so it says so.
+ * Still **registered** in `DATA_COMPONENTS`, deliberately: an unregistered `data-*` part falls
+ * through to `DataFallback`, which draws a loud `[data-cadre-plan]` row — the opposite of the ask.
+ * The converter keeps emitting the part (and keeps hiding the `TodoWrite` it replaces), so the
+ * transcript model is unchanged and the card reads the same events it always did.
  */
-const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
-  // Annotated on the way in, because the library's generic is inert: `DataMessagePartProps<T>` is
-  // `MessagePartState & DataMessagePart<T>`, and `MessagePartState` already contains
-  // `DataMessagePart` at its default `any`, so `props.data` widens back to `any` otherwise.
-  const { entries }: CadrePlanData = props.data;
-  // `planProgress` comes from `board.ts` because the Summary card counts the same checklist from the
-  // same events; two copies of "how far along is it" is two answers waiting to disagree.
-  const { done, total } = planProgress(entries);
-  const summary = total === 0 ? "[plan] cleared" : `[plan] ${done}/${total}`;
-  return (
-    <MachineryRow kind="plan">
-      <div data-testid="plan-part" className="font-medium">{summary}</div>
-    </MachineryRow>
-  );
-};
+const PlanPart: DataMessagePartComponent<CadrePlanData> = () => null;
 
 /** The band, in whole days, inside which a weekday name still locates a day for a reader. */
 const WEEKDAY_BAND_DAYS = 7;
