@@ -30,6 +30,7 @@ import {
 } from "./summary/SummaryCard.js";
 import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { SubagentHeader } from "./SubagentHeader.js";
+import { WaitingAgents } from "./transcript/WaitingAgents.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { GitSections } from "./git/GitSections.js";
 import { McpStrip } from "./transcript/McpStrip.js";
@@ -1874,7 +1875,12 @@ export function SessionPanel({
           */
           running={roundOpen}
           settled={roundSettled}
-          activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
+          activity={
+            <>
+              <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
+              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
+            </>
+          }
         />
         <SummaryCard
           id={summaryId}
