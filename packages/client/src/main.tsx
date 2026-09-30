@@ -237,6 +237,21 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    /*
+      The `plugin.data.*` family's machine-side half.
+
+      Every reader here is the controller's own, so a plugin's git read travels the same path the git
+      panel's does -- and that path resolves the machine from the *session's own store row*
+      (`askVcs`), which is what keeps a relay workspace from serving one machine's data over
+      another's connection. A plugin that names a session it cannot read never reaches these: the
+      family refuses it first, out of the caller's own scope.
+    */
+    data: {
+      readVcsSummary: (sessionId) => controller.readVcsSummary(sessionId),
+      readVcsDiff: (sessionId, target) => controller.readVcsDiff(sessionId, target),
+      readVcsRemote: (sessionId) => controller.readVcsRemote(sessionId),
+      readSessionHistory: (sessionId, before, maxBytes) => controller.readSessionHistory(sessionId, before, maxBytes),
+    },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
     async chooseSyncFolder(identity, flow, environment, signal) {
       if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");

@@ -55,6 +55,23 @@ export const workspace = {
     cancel: "Cancel",
     send: "Send",
   },
+  /**
+   The delegation rule's own copy (D4). Four clauses, and the last is the one a reader would
+   otherwise have to infer: this answer is about *this call*, a plugin can ask again, and a person
+   who wants to stop being asked at all can say so in Settings — which is the honest place to say it,
+   because the alternative is an exemption nobody can find.
+  */
+  pluginConfirm: {
+    title: "{{plugin}} wants to act",
+    effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
+    effectWriteFile: "Write files on \u2039{{machine}}\u203a.",
+    effectOffMachine: "Read from the plugin and act on \u2039{{machine}}\u203a.",
+    /** Always shown: what this answer does *not* do. */
+    limit: "This allows one action. The plugin can ask again, and Settings can turn these confirmations off entirely.",
+    allow: "Allow once",
+    deny: "Don't allow",
+    allowForChat: "Allow for this chat",
+  },
   /** The page behind the nav's `Archived` row. */
   archivedPage: {
     empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
@@ -460,8 +477,19 @@ export const workspace = {
       mention is a disclosure that did not happen, and a sentence that implied enforcement would be
       worse than either.
     */
+    /*
+      **The release's whole security disclosure**, by the comment above — so every clause here is one
+      a person needs in order to decide, and the list is what the owner's answers on 2026-10-01 added:
+
+      - the grant, and that it is a *disclosure* rather than a check (the owner's deferral);
+      - that a gesture rule exists for a plugin's actions on a session, and that it has a **limit** —
+        a `node` service runs as the daemon's user and is not covered by it (§6.1), which is a
+        sentence a reader cannot be expected to infer from "a service runs with the same access";
+      - that the gestures can be **turned off** by the person, which is a capability the install
+        screen owes them a way to know about before they install rather than after (§11 answer 2).
+    */
     packageConfirmPermissions:
-      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them; a service runs with the same access as the daemon.",
+      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon.",
     packageConfirmAdd: "Add",
     packageConfirmCancel: "Cancel",
     /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */

@@ -101,6 +101,14 @@ export const settings = {
     turnLock: "Turn lock",
     turnLockAria: "turn lock experiment",
     turnLockHint: "By default everyone in a shared session types into one queue, and turns run in order. With this on, one person holds the keyboard at a time: a row above the message box says who, and anyone else can take it after confirming.",
+    /*
+      Named for what it does rather than what it is: "plugin confirmations" would leave a reader to
+      guess which direction the switch moves. This is the bypass, so the label says bypass and the
+      hint says both halves — what it covers, and the one thing it was never able to cover.
+    */
+    pluginConfirmationsOff: "Let plugins act without asking",
+    pluginConfirmationsOffAria: "let plugins act without asking",
+    pluginConfirmationsOffHint: "Normally CADRE asks before a plugin types into a chat, writes files on a machine, or sends anything off it, and shows you exactly what it is about to do. With this on, every installed plugin does those things without asking. It cannot cover a plugin that runs a background service: such a service runs with the same access as CADRE's own engine and was never gated either way.",
   },
   /**
    * Still `connection`, although the page is called Engine now.

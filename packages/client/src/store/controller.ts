@@ -1069,6 +1069,17 @@ export interface Controller {
   readVcsDiff(sessionId: string, target: string): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
+  /**
+   * One **byte-bounded** page of a session's transcript, for the plugin data family.
+   *
+   * Separate from {@link loadOlderHistory} rather than reusing it, for three reasons that are all
+   * about what the caller is: it takes a `maxBytes` the caller chooses (the plugin path clamps to
+   * the bridge's envelope, which is smaller than any transcript window), it returns the raw events
+   * instead of applying them to the store — a plugin's read must not move the reader's scrollback —
+   * and it does not consume the store's own cursor, because a plugin paging does not advance where
+   * the person is reading.
+   */
+  readSessionHistory(sessionId: string, before: string | undefined, maxBytes: number): Promise<SessionHistoryResultMsg>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -6100,6 +6111,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         `vcs.remote ${sessionId}`,
         (requestId, machineId) => ({ type: "vcs.remote", machineId, requestId, sessionId }),
         pendingVcsRemote,
+      );
+    },
+    readSessionHistory(sessionId, before, maxBytes) {
+      return askVcs<SessionHistoryResultMsg>(
+        sessionId,
+        `session.history ${sessionId}`,
+        (requestId, machineId) => ({
+          type: "session.history",
+          machineId,
+          requestId,
+          sessionId,
+          maxBytes,
+          ...(before === undefined ? {} : { before }),
+        }),
+        pendingHistory,
       );
     },
     async createWorkspace(name) {

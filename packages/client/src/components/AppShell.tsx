@@ -1,6 +1,7 @@
 import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
+import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
@@ -763,6 +764,8 @@ export function AppShell() {
           */}
           <WorkspaceNav />
           <PluginAgentTargetDialog />
+          {/* The delegation rule's gesture (D4). Host-rendered, mounted once, beside the target picker. */}
+          <PluginConfirmDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
