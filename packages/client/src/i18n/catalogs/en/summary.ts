@@ -84,4 +84,9 @@ export const summary = {
     title: "Sources",
     open: "Show {{name}} in the MCP servers panel",
   },
+  /** The collapse control a plugin section's host-drawn title row carries. */
+  section: {
+    collapse: "Collapse this section",
+    expand: "Expand this section",
+  },
 };

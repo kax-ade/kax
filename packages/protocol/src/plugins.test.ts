@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { z } from "zod";
 import {
   MachinePluginState,
   MachinePluginsAssetReadCmd,
@@ -29,6 +30,25 @@ const editorContribution = {
   title: "Asset Studio",
   entry: "frame/asset-studio.editor.html",
   scope: { min: "project", max: "session" },
+};
+
+const sectionContribution = {
+  kind: "panelSection",
+  panel: "summary",
+  id: "cadre.git.commits",
+  title: "Commits",
+  icon: { glyph: "sync", tone: "emerald" },
+  sizeHint: "compact",
+  scope: { min: "app", max: "session" },
+  entry: "frame/git.commits.html",
+};
+
+const viewContribution = {
+  kind: "panelView",
+  id: "cadre.git.commit",
+  title: "Commit",
+  scope: { min: "app", max: "session" },
+  entry: "frame/git.commit.html",
 };
 
 const serviceContribution = {
@@ -78,6 +98,73 @@ describe("PluginContribution", () => {
     expect(PluginContribution.parse(editorContribution)).toEqual(editorContribution);
     expect(PluginContribution.parse(serviceContribution)).toEqual(serviceContribution);
     expect(PluginContribution.parse(themeContribution)).toEqual(themeContribution);
+    expect(PluginContribution.parse(sectionContribution)).toEqual(sectionContribution);
+    expect(PluginContribution.parse(viewContribution)).toEqual(viewContribution);
+  });
+
+  it("requires a panel section to name a panel this build draws", () => {
+    // Closed on purpose: a section names a panel the host already has, so a name it does not
+    // recognise is a manifest this build cannot honour and refuses rather than half-renders.
+    expect(PluginContribution.safeParse({ ...sectionContribution, panel: "timeline" }).success).toBe(false);
+    expect(PluginContribution.safeParse({ ...sectionContribution, panel: undefined }).success).toBe(false);
+  });
+
+  it("requires a panel section's icon, when it has one, to be the same named pair as every other", () => {
+    expect(PluginContribution.safeParse({ ...sectionContribution, icon: { glyph: "nope", tone: "emerald" } }).success).toBe(false);
+    expect(PluginContribution.safeParse({ ...sectionContribution, icon: { glyph: "sync", tone: "nope" } }).success).toBe(false);
+    // Never a URL: a manifest is data, and data must not pick which bytes the host loads.
+    expect(PluginContribution.safeParse({ ...sectionContribution, icon: "icon.svg" }).success).toBe(false);
+  });
+
+  it("bounds a section's size hint to the two layouts that exist", () => {
+    expect(PluginContribution.safeParse({ ...sectionContribution, sizeHint: "huge" }).success).toBe(false);
+    const { sizeHint: _dropped, icon: _icon, ...minimal } = sectionContribution;
+    expect(PluginContribution.parse(minimal)).toEqual(minimal);
+  });
+
+  it("holds both panel arms to the entry and scope grammar every other frame-bearing kind uses", () => {
+    for (const contribution of [sectionContribution, viewContribution]) {
+      // `frame/<name>.html`, never a URL and never a path out of the package.
+      expect(PluginContribution.safeParse({ ...contribution, entry: "https://example.test/x.html" }).success).toBe(false);
+      expect(PluginContribution.safeParse({ ...contribution, entry: "../escape.html" }).success).toBe(false);
+      // A broken scope chain is refused, as it is everywhere.
+      expect(PluginContribution.safeParse({ ...contribution, scope: { min: "session", max: "project" } }).success).toBe(false);
+    }
+  });
+
+  /**
+   * The forward-compatibility wall, pinned rather than assumed.
+   *
+   * `PluginContribution` is a `z.discriminatedUnion` on `kind`, so an arm this build does not have
+   * is a **hard parse failure**, not an inert object -- and because it sits inside
+   * `PluginManifest.contributions` inside `MachinePluginState[]`, one unreadable arm takes the whole
+   * `machine.plugins.result` with it. `decodeDaemonFrame` then returns `null` and the transport
+   * drops the frame in silence (`packages/transport/src/client.ts`), so every plugin on that
+   * machine disappears from the Store rather than one section failing to render.
+   *
+   * That is a *deliberate* consequence of the closed-union policy, not an accident: `version.ts`
+   * refuses a differing minor at the handshake while the protocol is 0.x precisely because zod
+   * failures are silent drops. What the policy does not do is cover a manifest that reaches an
+   * older client by some other route -- a relay hop, a cached roster, an installed package whose
+   * `engines.cadre` range admits this build. This case exists so the day the two arms are *used*,
+   * someone reading this file sees the trade rather than rediscovering it from a Store that is
+   * quietly empty. Lifting it means either a minor bump with the daemon withholding the arms from
+   * a peer that cannot read them, or making the arms tolerant of each other.
+   */
+  it("voids the surrounding roster array, not just one entry, when a build does not know an arm", () => {
+    const roster = [
+      { manifest: { contributions: [editorContribution] }, enabled: true },
+      { manifest: { contributions: [{ ...sectionContribution, kind: "panelSectionFromTheFuture" }] }, enabled: true },
+    ];
+    expect(z.array(z.object({ manifest: z.object({ contributions: z.array(PluginContribution) }) })).safeParse(roster).success).toBe(false);
+    // The same roster without the arm a newer build sent parses: the wall is the unknown *kind*.
+    expect(z.array(z.object({ manifest: z.object({ contributions: z.array(PluginContribution) }) }))
+      .safeParse([roster[0]]).success).toBe(true);
+  });
+
+  it("carries `frame: native` on a panel view, as an editor may", () => {
+    expect(PluginContribution.parse({ ...viewContribution, frame: "native" })).toMatchObject({ frame: "native" });
+    expect(PluginContribution.safeParse({ ...viewContribution, frame: "webview" }).success).toBe(false);
   });
 
   it("rejects an unknown kind", () => {

@@ -22,6 +22,8 @@ const plugin: MachinePluginStateMsg = {
       { kind: "widget", id: "studio.widget", title: "Pet", entry: "frame/studio.widget.html", scope: { min: "app", max: "app" } },
       { kind: "service", id: "studio.service", name: "Studio service", runtime: "daemon", scope: { min: "project", max: "session" } },
       { kind: "theme", id: "studio.theme", name: "Dark", radius: "4px", density: "compact", light: PALETTE, dark: PALETTE },
+      { kind: "panelSection", id: "studio.section", panel: "summary", title: "Commits", entry: "frame/studio.section.html", scope: { min: "session", max: "session" } },
+      { kind: "panelView", id: "studio.view", title: "Commit", entry: "frame/studio.view.html", scope: { min: "project", max: "session" } },
     ],
   },
 };
@@ -42,6 +44,16 @@ describe("pluginFrameEntry", () => {
 
   it("finds a widget's document", () => {
     expect(pluginFrameEntry(plugin, "studio.widget")).toEqual({ kind: "widget", entry: "frame/studio.widget.html", permissions: ["network"] });
+  });
+
+  it("finds a panel section's document, which is what puts one in the Summary card", () => {
+    // The client half of `readable_paths`: without this the daemon would serve the bytes and the
+    // card would have nothing to mount them in.
+    expect(pluginFrameEntry(plugin, "studio.section")).toEqual({ kind: "panelSection", entry: "frame/studio.section.html", permissions: ["network"] });
+  });
+
+  it("finds a panel view's document, which is what opens it as a right-panel tab", () => {
+    expect(pluginFrameEntry(plugin, "studio.view")).toEqual({ kind: "panelView", entry: "frame/studio.view.html", permissions: ["network"] });
   });
 
   it("has no document for a service or a theme, nor for a contribution the manifest does not declare", () => {
