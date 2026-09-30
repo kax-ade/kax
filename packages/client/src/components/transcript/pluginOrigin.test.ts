@@ -30,7 +30,7 @@ function userMessage(data: Record<string, unknown>, seq = 0): SessionEventMsg {
 
 /** The `custom` metadata of the one user message a conversion produced. */
 function customOf(events: readonly SessionEventMsg[]): Record<string, unknown> {
-  const messages = eventsToMessages([...events], { sessionId: "s-1" });
+  const messages = eventsToMessages([...events], "s-1");
   const user = messages.find((message) => message.role === "user");
   expect(user, "one user message").toBeDefined();
   return (user as { metadata: { custom: Record<string, unknown> } }).metadata.custom;
