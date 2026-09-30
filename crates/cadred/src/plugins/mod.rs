@@ -1856,7 +1856,9 @@ pub(crate) mod test_support {
                     PluginContribution::PluginContributionPanelSection(section) => {
                         Some(section.entry.clone())
                     }
-                    PluginContribution::PluginContributionPanelView(view) => Some(view.entry.clone()),
+                    PluginContribution::PluginContributionPanelView(view) => {
+                        Some(view.entry.clone())
+                    }
                     PluginContribution::PluginContributionTheme(_) => None,
                 };
                 if let Some(entry) = entry {

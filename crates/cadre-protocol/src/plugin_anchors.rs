@@ -75,9 +75,7 @@ pub fn contribution_scope(manifest: &PluginManifest, contribution_id: &str) -> O
             {
                 Some(section.scope.clone())
             }
-            PluginContribution::PluginContributionPanelView(view)
-                if view.id == contribution_id =>
-            {
+            PluginContribution::PluginContributionPanelView(view) if view.id == contribution_id => {
                 Some(view.scope.clone())
             }
             _ => None,
