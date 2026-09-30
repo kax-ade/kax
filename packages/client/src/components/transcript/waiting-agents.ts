@@ -110,7 +110,9 @@ export function backgroundAgents(events: readonly SessionEventMsg[]): Background
     byId.set(data.subagentId, agentOf(data));
   }
   if (byId.size === 0) return EMPTY;
-  const all = [...byId.values()];
+  const all = [...byId.values()].sort((a, b) => Number(b.status === "running") - Number(a.status === "running"));
   const running = all.filter((agent) => agent.status === "running");
+  // Nothing running means nothing to wait for, and the row goes: an expansion under a line that is
+  // not there is not a thing this can draw.
   return running.length === 0 ? EMPTY : { running, all };
 }

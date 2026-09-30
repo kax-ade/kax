@@ -18,7 +18,9 @@ import { backgroundAgents } from "./waiting-agents.js";
 import type { SubagentStatus } from "./board.js";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useController } from "../../react/context.js";
-import { useOpenSubagentInPanel, useSessionSubagents } from "../../hooks/useSessionSubagents.js";
+import { useOpenSubagentInPanel } from "../../hooks/useSessionSubagents.js";
+import { useSessionState } from "../../react/context.js";
+import { subagentsOf } from "../../store/subagents.js";
 
 /** The indented measure the tool rows use, borrowed so the two line up in the same column. */
 const INDENTED_MEASURE = "w-full max-w-[calc(100%-0.5rem)]";
@@ -37,16 +39,19 @@ export function WaitingAgents({
   const controller = useController();
   // The transcript array's identity is what the store guarantees, so this recomputes only on a change.
   const agents = useMemo(() => backgroundAgents(events), [events]);
-  // The roster join, for the one thing the reports do not carry: the child's own *session* id, which
-  // is what a tab opens by. `useSessionSubagents` is the same list the card and the tab header read.
-  const known = useSessionSubagents(sessionId);
+  // The roster join, for the one thing a report does not carry: the child's own *session* id, which
+  // is what a tab opens by. Discovery names a Claude child `agent-<subagentId>` and records the
+  // spawning call as its `parentToolCallId`, so either half of what the report already names finds
+  // it - the same two matches `attachSubagentSessions` makes for the board.
+  const children = useSessionState((s) => subagentsOf(s.sessions.values(), sessionId));
   const open = useOpenSubagentInPanel(sessionId);
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   if (agents.running.length === 0) return null;
-  const childSessionOf = (subagentId: string): string | undefined =>
-    known.find((run) => run.subagentId === subagentId)?.sessionId;
+  const childSessionOf = (subagentId: string, toolCallId: string | undefined): string | undefined =>
+    children.find((child) => child.sessionId === `agent-${subagentId}` || (toolCallId !== undefined && child.parentToolCallId === toolCallId))
+      ?.sessionId;
 
   const count = agents.running.length;
   return (
@@ -79,7 +84,7 @@ export function WaitingAgents({
       {expanded ? (
         <div id={bodyId} className="mt-0.5">
           <ul role="list" className="text-muted-foreground">
-            {agents.running.map((agent) => (
+            {agents.all.map((agent) => (
               <li
                 key={agent.subagentId}
                 data-waiting-agent={agent.subagentId}
@@ -123,7 +128,7 @@ export function WaitingAgents({
                   </button>
                 ) : null}
                 {(() => {
-                  const childId = childSessionOf(agent.subagentId);
+                  const childId = childSessionOf(agent.subagentId, agent.toolCallId);
                   return childId === undefined ? null : (
                     <button
                       type="button"

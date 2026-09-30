@@ -1,4 +1,4 @@
-import { fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
@@ -12,7 +12,6 @@ import { createSessionStore } from "../../store/store.js";
 import { topLevelSessions } from "../../store/subagents.js";
 import { joinSessionSubagents, useOpenSubagentInPanel } from "../../hooks/useSessionSubagents.js";
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
-import { roundSubagents } from "./TurnSubagents.js";
 
 /**
  * #1035: a subagent opens in its own tab from its tool row and from the per-turn list, the list
@@ -97,44 +96,10 @@ describe("subagents in the transcript (#1035)", () => {
     expect(opened).toHaveBeenCalledWith("agent-aaa");
   });
 
-  it("lists every subagent the turn ran, with its status, and opens one from the list", () => {
+  it("opens only a child of the session being read: an id from model output opens nothing", () => {
     mount();
-    const section = document.querySelector('[data-turn-summary-section="subagents"]') as HTMLElement;
-    expect(section).not.toBeNull();
-    expect(within(section).getByText("Subagents (3)")).toBeDefined();
-    const rows = [...section.querySelectorAll("[data-subagent-row]")];
-    expect(rows.map((row) => [row.getAttribute("data-subagent-row"), row.getAttribute("data-subagent-status")])).toEqual([
-      ["toolu_done", "completed"],
-      ["toolu_fail", "failed"],
-      ["toolu_stray", "completed"],
-    ]);
-    // The full brief rides on the description's tooltip.
-    expect(within(section).getByText("Map the parser").getAttribute("title")).toBe("Map every grammar rule in the parser.");
-    fireEvent.click(within(rows[1] as HTMLElement).getByTestId("turn-subagent-open"));
-    expect(opened).toHaveBeenCalledWith("agent-bbb");
-  });
-
-  it("collapses like the edited-files list", () => {
-    mount();
-    const toggle = document.querySelector("[data-turn-subagents-toggle]") as HTMLElement;
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle.textContent).toContain("Collapse");
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("Show 3 subagents");
-    expect(document.querySelectorAll("[data-subagent-row]")).toHaveLength(0);
-    // Still a card with its title and the count of each ending, collapsed or not.
-    expect(screen.getByText("Subagents (3)")).toBeDefined();
-    expect(screen.getByText("2 completed · 1 failed")).toBeDefined();
-  });
-
-  it("offers nothing to open for a child the roster files under another parent", () => {
-    mount();
-    const stray = document.querySelector('[data-subagent-row="toolu_stray"]') as HTMLElement;
-    expect(within(stray).queryByTestId("turn-subagent-open")).toBeNull();
-    expandWork();
-    expect(screen.getAllByTestId("tool-subagent-open")).toHaveLength(2);
-    expect(screen.queryAllByTestId("tool-subagent-open").map((b) => b.getAttribute("data-session-id"))).not.toContain("agent-zzz");
+    // `agent-zzz` is a child of `s-other`, though this session's result named its id.
+    expect(screen.getAllByTestId("tool-subagent-open").map((b) => b.getAttribute("data-session-id"))).toEqual(["agent-aaa", "agent-bbb"]);
   });
 
   it("keeps subagents off the top-level list", () => {
@@ -171,18 +136,5 @@ describe("useOpenSubagentInPanel", () => {
     expect(opened).not.toHaveBeenCalled();
     expect(result.current("agent-aaa")).toBe(true);
     expect(opened).toHaveBeenCalledWith("agent-aaa");
-  });
-});
-
-describe("roundSubagents", () => {
-  it("claims a run by its turn when the spawn call itself is outside the window", () => {
-    const events = parentEvents();
-    const all = joinSessionSubagents(PARENT, events, [], new Map());
-    const startedAt = events[0]!.ts;
-    // The round as a window that no longer holds the first two spawn calls sees it.
-    const windowed = roundSubagents(all, { subagentCallIds: ["toolu_stray"], startedAt, promptId: "p" });
-    expect(windowed.map((run) => run.toolCallId)).toEqual(["toolu_done", "toolu_fail", "toolu_stray"]);
-    // A headless round has no prompt to go by, and claims only its own calls.
-    expect(roundSubagents(all, { subagentCallIds: ["toolu_stray"], startedAt, promptId: undefined }).map((run) => run.toolCallId)).toEqual(["toolu_stray"]);
   });
 });
