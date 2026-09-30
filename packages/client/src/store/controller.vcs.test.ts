@@ -101,6 +101,24 @@ describe("controller vcs reads", () => {
     await expect(read).resolves.toMatchObject({ target: "worktree:src/a b.ts" });
   });
 
+  it("puts a byte budget on the wire only when one was asked for", async () => {
+    // **Two callers, two shapes, and the difference is the point.** The desktop's Review tab reads a
+    // diff with no budget — the daemon's own 512 KiB default, which its transport carries. A plugin
+    // reads through the frame bridge, which refuses a result over 64 KiB outright, so it always
+    // names one. Neither may accidentally get the other's behaviour: omitting the field is what
+    // keeps the desktop's command byte-for-byte what it was before the field existed, so an older
+    // daemon and a newer client still agree.
+    const bare = harness();
+    seedSession(bare.store, "s-1");
+    void bare.controller.readVcsDiff("s-1", "worktree:a.ts");
+    expect(bare.sent()).not.toHaveProperty("maxBytes");
+
+    const bounded = harness();
+    seedSession(bounded.store, "s-2");
+    void bounded.controller.readVcsDiff("s-2", "worktree:a.ts", 16 * 1024);
+    expect(bounded.sent()).toMatchObject({ type: "vcs.diff", maxBytes: 16 * 1024 });
+  });
+
   /**
    * A refusal is a normal result carrying `error` - the daemon's contract for every session-scoped
    * read - so the client must reject rather than treat it as "a repository with nothing in it".

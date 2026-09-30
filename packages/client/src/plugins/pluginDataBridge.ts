@@ -143,7 +143,16 @@ export interface PluginDataDeps {
    * — is what getting it wrong looks like.
    */
   readVcsSummary(sessionId: string): Promise<unknown>;
-  readVcsDiff(sessionId: string, target: string): Promise<unknown>;
+  /**
+   * One diff, **bounded in bytes**, because the answer crosses the frame bridge.
+   *
+   * `maxBytes` is required here where the controller's own method has it optional, and that is the
+   * point: a caller reaching this interface is a plugin, and a plugin's reply is refused outright
+   * when it exceeds {@link PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES}. A default of `undefined` would mean the
+   * daemon's own 512 KiB, which the bridge then throws away — a full round trip across the relay for
+   * an answer the caller never sees. See {@link PLUGIN_DATA_VCS_DIFF_MAX_BYTES}.
+   */
+  readVcsDiff(sessionId: string, target: string, maxBytes: number): Promise<unknown>;
   readVcsRemote(sessionId: string): Promise<unknown>;
   /** One page of a session's transcript, by the daemon's own opaque cursor. */
   readSessionHistory?(sessionId: string, before: string | undefined, maxBytes: number): Promise<unknown>;
@@ -277,7 +286,23 @@ async function forwardData(
       // is the one implementation of the rule. A second check here would be a second opinion.
       const target = typeof params.target === "string" ? params.target : undefined;
       if (target === undefined || target.length === 0) throw new Error(`${method} needs a target`);
-      return await deps.readVcsDiff(sessionId, target);
+      // **The budget, clamped here rather than trusted.** The daemon bounds its reply too, but a
+      // plugin that asked for the daemon's full ceiling would have its answer refused by the bridge
+      // *after* the round trip — the daemon has no way to know which transport is asking. So the
+      // question is asked in the caller's own terms, exactly as `sessionsEvents` above does it.
+      //
+      // **A value that cannot be a budget is treated as absent, not floored to one byte.** Zero,
+      // a negative and a non-finite number all reach here from a frame, and none of them is a
+      // request for the smallest possible diff: flooring them yields a reply of one byte, which
+      // reads as "this file did not change" rather than as "you asked a nonsense question". The
+      // default is the honest answer to a question that was not asked.
+      const asked = typeof params.maxBytes === "number" && Number.isFinite(params.maxBytes) && params.maxBytes > 0
+        ? params.maxBytes
+        : undefined;
+      const maxBytes = asked === undefined
+        ? PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES
+        : Math.min(asked, PLUGIN_DATA_VCS_DIFF_MAX_BYTES);
+      return await deps.readVcsDiff(sessionId, target, maxBytes);
     }
     case PLUGIN_DATA_METHODS.sessionsEvents: {
       /*
@@ -401,6 +426,23 @@ export const PLUGIN_DATA_ENVELOPE_BYTES = 56 * 1024;
  */
 export const PLUGIN_DATA_EVENTS_MAX_BYTES = 48 * 1024;
 export const PLUGIN_DATA_EVENTS_DEFAULT_BYTES = 16 * 1024;
+
+/**
+ * The most patch a plugin may ask a diff for, and what it gets when it does not say.
+ *
+ * **Well under the bridge's own 64 KiB result bound, and that is not timidity.** Two things sit
+ * outside the patch budget and both count against the same envelope: the reply's own fields (the
+ * echoed `target`, the ids, every file's path, a rename's old path), and the fact that the bridge
+ * measures the **serialised** result — so every quote and newline inside a patch is escaped and
+ * costs two bytes on the wire rather than one. A budget of exactly the bridge's bound would be
+ * refused by the bridge for a diff made of quotes.
+ *
+ * So this is a heuristic with a recovery path rather than a guarantee: a plugin refused for size
+ * retries smaller. `PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES` is deliberately much smaller than the
+ * ceiling, because the ordinary diff is a few lines and a plugin that wants more can ask.
+ */
+export const PLUGIN_DATA_VCS_DIFF_MAX_BYTES = 32 * 1024;
+export const PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES = 16 * 1024;
 
 /** Apply a method's redaction to a projection, where it declared one. */
 function project(value: unknown, method: string, params: Record<string, unknown>): unknown {

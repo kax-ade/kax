@@ -1066,7 +1066,13 @@ export interface Controller {
    */
   readVcsSummary(sessionId: string): Promise<VcsSummaryResultMsg>;
   /** One unified diff: `worktree:<path>` for a file's uncommitted changes, `commit:<sha>` for a commit. */
-  readVcsDiff(sessionId: string, target: string): Promise<VcsDiffResultMsg>;
+  /**
+   * One diff. `maxBytes` bounds the patch bytes the daemon assembles, and **absent means the
+   * daemon's own default** (512 KiB) — which is right for the desktop client, whose transport
+   * carries it, and wrong for a plugin, whose reply the frame bridge refuses above 64 KiB. The
+   * plugin path therefore always names one (`plugins/pluginDataBridge.ts`).
+   */
+  readVcsDiff(sessionId: string, target: string, maxBytes?: number): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
   /**
@@ -6097,11 +6103,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsSummary,
       );
     },
-    readVcsDiff(sessionId, target) {
+    readVcsDiff(sessionId, target, maxBytes) {
       return askVcs<VcsDiffResultMsg>(
         sessionId,
         `vcs.diff ${sessionId} ${target}`,
-        (requestId, machineId) => ({ type: "vcs.diff", machineId, requestId, sessionId, target }),
+        (requestId, machineId) => ({
+          type: "vcs.diff",
+          machineId,
+          requestId,
+          sessionId,
+          target,
+          // **Omitted rather than sent as `undefined`.** The field is optional on the wire and an
+          // older daemon ignores it either way, but a command carrying an explicit `undefined` is a
+          // different object from one that does not carry it — and this is the shape a test
+          // compares. Only a caller that named a budget puts one on the wire.
+          ...(maxBytes === undefined ? {} : { maxBytes }),
+        }),
         pendingVcsDiff,
       );
     },

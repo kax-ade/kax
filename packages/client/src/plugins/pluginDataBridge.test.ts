@@ -18,6 +18,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
 import {
   PLUGIN_DATA_EVENTS_MAX_BYTES,
+  PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES,
+  PLUGIN_DATA_VCS_DIFF_MAX_BYTES,
   PLUGIN_DATA_METHODS,
   PLUGIN_DATA_SOURCES,
   isPluginDataMethod,
@@ -72,7 +74,10 @@ function deps(over: Partial<PluginDataDeps> = {}, overState: Partial<SessionStat
     calls,
     getState: () => store(overState) as unknown as ReturnType<PluginDataDeps["getState"]>,
     readVcsSummary: vi.fn(async (sessionId: string) => { calls.push(`summary:${sessionId}`); return { from: "summary" }; }),
-    readVcsDiff: vi.fn(async (sessionId: string, target: string) => { calls.push(`diff:${sessionId}:${target}`); return { from: "diff" }; }),
+    readVcsDiff: vi.fn(async (sessionId: string, target: string, maxBytes: number) => {
+      calls.push(`diff:${sessionId}:${target}:${maxBytes}`);
+      return { from: "diff" };
+    }),
     readVcsRemote: vi.fn(async (sessionId: string) => { calls.push(`remote:${sessionId}`); return { from: "remote" }; }),
     readSessionHistory: vi.fn(async (sessionId: string, before: string | undefined, maxBytes: number) => {
       calls.push(`history:${sessionId}:${before ?? "-"}:${maxBytes}`);
@@ -259,7 +264,39 @@ describe("routing", () => {
   it("passes a diff target through verbatim, because the daemon owns that grammar", async () => {
     const dependencies = deps();
     await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "worktree:src/a b.ts" }, dependencies);
-    expect(dependencies.calls).toEqual([`diff:${SESSION}:worktree:src/a b.ts`]);
+    expect(dependencies.calls).toEqual([
+      `diff:${SESSION}:worktree:src/a b.ts:${PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES}`,
+    ]);
+  });
+
+  it("bounds a diff's patch bytes, because the bridge refuses an oversized result", async () => {
+    // **The gap this closes.** The handler used to call `readVcsDiff(sessionId, target)` with no
+    // budget, so a plugin got the daemon's own 512 KiB default — a reply the frame bridge refuses
+    // outright above 64 KiB, after a full round trip across the relay. The budget was added to the
+    // protocol for exactly this caller and this caller was not passing it.
+    const big = deps();
+    await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee", maxBytes: 10 * 1024 * 1024 }, big);
+    expect(big.calls).toEqual([`diff:${SESSION}:commit:deadbee:${PLUGIN_DATA_VCS_DIFF_MAX_BYTES}`]);
+
+    const small = deps();
+    await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee", maxBytes: 512 }, small);
+    expect(small.calls).toEqual([`diff:${SESSION}:commit:deadbee:512`]);
+
+    // Absent means the family's own default, which is well under the bridge's bound rather than
+    // the daemon's — the daemon cannot know which transport is asking.
+    const absent = deps();
+    await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee" }, absent);
+    expect(absent.calls).toEqual([`diff:${SESSION}:commit:deadbee:${PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES}`]);
+    expect(PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES).toBeLessThanOrEqual(PLUGIN_DATA_VCS_DIFF_MAX_BYTES);
+    expect(PLUGIN_DATA_VCS_DIFF_MAX_BYTES).toBeLessThan(64 * 1024);
+
+    // Nonsense is treated as absent rather than floored to one byte: a reply of one byte reads as
+    // "this file did not change" rather than as "you asked a question that was not one".
+    for (const nonsense of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const floored = deps();
+      await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee", maxBytes: nonsense }, floored);
+      expect(floored.calls).toEqual([`diff:${SESSION}:commit:deadbee:${PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES}`]);
+    }
   });
 
   it("clamps a page's byte bound to the family's ceiling, and defaults it below that", async () => {
