@@ -1340,6 +1340,8 @@ mod tests {
 
     fn diff_cmd(session_id: &str, target: &str) -> VcsDiffCmd {
         VcsDiffCmd {
+            file_offset: None,
+            max_bytes: None,
             request_id: "r1".to_owned(),
             session_id: session_id.to_owned(),
             target: target.to_owned(),

@@ -84,7 +84,19 @@ pub const VCS_COMMIT_LIMIT: usize = 20;
 pub const VCS_CHANGE_LIMIT: usize = 50;
 /// Files one diff reply may carry.
 pub const VCS_DIFF_FILE_LIMIT: usize = 50;
-/// Total patch bytes one diff reply may carry, across every file.
+/// Total **patch** bytes one diff reply may carry when the caller names no budget.
+///
+/// The desktop client's number. `vcs.diff` also serves the plugin bridge, whose result bound is
+/// 64 KiB and a hard refusal rather than a chunk, so a caller may name a smaller one — see
+/// `VCS_DIFF_MAX_BYTES_MAX` in `packages/protocol/src/vcs.ts`. This is the ceiling, not the only
+/// answer.
+///
+/// **Patch bytes, and only patch bytes.** The reply's own fields — the echoed `target`, the ids,
+/// every file's path and a rename's old path, and on a failure the whole of git's diagnostic output
+/// — are outside this budget, so a reply can exceed it without a single patch being cut. Bounding
+/// the *serialised* reply is the frame bridge's job (`PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES`, a hard
+/// refusal) and not something this number can promise; a caller that needs the whole reply to fit
+/// has to size for the metadata too, which is why the bridge figure is a heuristic.
 pub const VCS_DIFF_PATCH_LIMIT: usize = 512 * 1024;
 /// How long one `git` may take before it is abandoned.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -184,16 +196,46 @@ impl GitView {
             Ok(target) => target,
             Err(reason) => return diff_failed(cmd, &reason),
         };
-        let (files, truncated) = match self.diff_read(&cwd, &target).await {
-            Ok(read) => read,
-            Err(Failed(reason)) => return diff_failed(cmd, &reason),
-        };
+        // **Clamped at both ends here, and the upper end is not belt-and-braces.** The Zod schema
+        // bounds this field to `VCS_DIFF_MAX_BYTES_MAX`, but that schema is the *client's* copy:
+        // the daemon decodes into the generated Rust types, whose `Option<i64>` carries no range,
+        // so a caller that sends `maxBytes: 9e18` reaches this line unclamped. Without the upper
+        // bound that is a reply of arbitrary size assembled and pushed across the relay — a
+        // self-inflicted denial of service from one field.
+        //
+        // The lower bound is the other half: `0` or a negative would cast to a huge `usize` (or cut
+        // every patch to nothing), and neither is a budget any caller can mean.
+        //
+        // **What this bounds, exactly.** The cap is applied to the *reply*, after `git` has run and
+        // its output is already in memory: `GitRunner::run` collects complete stdout, and
+        // `diff_commit` assembles up to `VCS_DIFF_FILE_LIMIT` whole patches before `cap_patch` sees
+        // them. So this is a bound on what crosses the wire, not on what the daemon allocates — a
+        // `maxBytes: 1` still reads the whole file. Bounding the read needs a bounded
+        // process-output collector in `cadre-vcs::run`, which is a larger change than this one and
+        // is not made here. Saying so is the point: a reply budget presented as a memory bound
+        // would be wrong in the direction that matters when it is trusted.
+        let budget = cmd
+            .max_bytes
+            .unwrap_or(VCS_DIFF_PATCH_LIMIT as i64)
+            .clamp(1, VCS_DIFF_PATCH_LIMIT as i64) as usize;
+        // Optional on the wire, and **absent means zero** — the first page, which is what an older
+        // caller and an older daemon both mean by sending nothing.
+        let offset = cmd.file_offset.unwrap_or(0).max(0) as usize;
+        let (files, truncated, omitted, total) =
+            match self.diff_read(&cwd, &target, budget, offset).await {
+                Ok(read) => read,
+                Err(Failed(reason)) => return diff_failed(cmd, &reason),
+            };
         VcsDiffResult {
             error: None,
             files,
+            // `Some` only when bytes actually cut something, so a caller reads "nothing was lost by
+            // the budget" as an absence rather than as a zero to compare against.
+            patch_truncated_files: (omitted > 0).then_some(omitted as i64),
             request_id: cmd.request_id.clone(),
             session_id: cmd.session_id.clone(),
             target: cmd.target.clone(),
+            total_files: Some(total as i64),
             truncated: truncated.then_some(true),
             r#type: VcsDiffResult::TYPE.to_owned(),
         }
@@ -585,7 +627,9 @@ impl GitView {
         &self,
         cwd: &str,
         target: &Target,
-    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        budget: usize,
+        offset: usize,
+    ) -> Result<(Vec<VcsDiffFile>, bool, usize, usize), Failed> {
         let dir = Path::new(cwd);
         // The same root resolution the summary makes, and for the same reason: the paths in a
         // status record and the pathspecs the diff calls take are in different bases unless both
@@ -596,8 +640,8 @@ impl GitView {
         let root = strip_terminator(&root);
         let at_root = Path::new(if root.is_empty() { cwd } else { root });
         match target {
-            Target::Worktree(path) => self.diff_worktree(at_root, path).await,
-            Target::Commit(sha) => self.diff_commit(at_root, sha).await,
+            Target::Worktree(path) => self.diff_worktree(at_root, path, budget).await,
+            Target::Commit(sha) => self.diff_commit(at_root, sha, budget, offset).await,
         }
     }
 
@@ -612,7 +656,8 @@ impl GitView {
         &self,
         root: &Path,
         path: &str,
-    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        budget: usize,
+    ) -> Result<(Vec<VcsDiffFile>, bool, usize, usize), Failed> {
         // This path's status, and a rename's other half, from the same parser the summary uses.
         // **Unrestricted, then filtered here.** A pathspec-limited `git status` does not report a
         // rename's *pair* — asked about the new name alone it answers `A  new.txt` with no source,
@@ -746,8 +791,12 @@ impl GitView {
         };
         // One file, so the cap can only bite on the bytes — and when it does, the patch is cut
         // rather than the reply being a failure. A webview handed a forty-megabyte patch is a
-        // webview that stops responding, and the first 512 KB of it is more use than nothing.
-        Ok(cap_patch(vec![file]))
+        // webview that stops responding, and the first slice of it is more use than nothing.
+        let (files, cut, omitted) = cap_patch(vec![file], budget);
+        // `total` is 1 because a worktree target *is* one file. The request's `fileOffset` is
+        // ignored rather than refused — see `VcsDiffCmd.fileOffset` — so a caller that sends one
+        // gets the file it named, which is the thing it asked about.
+        Ok((files, cut, omitted, 1))
     }
 
     /// Every file one commit touched.
@@ -766,7 +815,9 @@ impl GitView {
         &self,
         root: &Path,
         sha: &str,
-    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        budget: usize,
+        offset: usize,
+    ) -> Result<(Vec<VcsDiffFile>, bool, usize, usize), Failed> {
         let listing = self
             .checked(root, &["show", "--format=", "--name-status", "-z", sha])
             .await?;
@@ -775,9 +826,15 @@ impl GitView {
             .await?
             .map_or_else(Vec::new, |out| parse_numstat_z(&out));
 
+        // **The offset is applied to the listing, not to the reply.** Skipping after the fact would
+        // read and patch every file before the window, which is the work this field exists to avoid
+        // — a caller paging a 5,000-file commit would pay for all of it on every page.
+        let listing = parse_name_status_z(&listing);
+        let total = listing.len();
+        let window = listing.into_iter().skip(offset);
         let mut files: Vec<VcsDiffFile> = Vec::new();
         let mut truncated = false;
-        for (path, status, old_path) in parse_name_status_z(&listing) {
+        for (path, status, old_path) in window {
             if files.len() >= VCS_DIFF_FILE_LIMIT {
                 truncated = true;
                 break;
@@ -819,8 +876,8 @@ impl GitView {
                 status,
             });
         }
-        let (files, cut) = cap_patch(files);
-        Ok((files, truncated || cut))
+        let (files, cut, omitted) = cap_patch(files, budget);
+        Ok((files, truncated || cut, omitted, total))
     }
 
     /// Whether an untracked file is binary, and its line counts.
@@ -1005,6 +1062,10 @@ fn diff_failed(cmd: &VcsDiffCmd, reason: &str) -> VcsDiffResult {
     VcsDiffResult {
         error: Some(reason.to_owned()),
         files: Vec::new(),
+        // Nothing was read, so nothing was cut: a failure is not a truncation, and reporting
+        // `omittedFiles` here would tell a caller to narrow a question that never ran.
+        patch_truncated_files: None,
+        total_files: None,
         request_id: cmd.request_id.clone(),
         session_id: cmd.session_id.clone(),
         target: cmd.target.clone(),
@@ -1517,21 +1578,28 @@ fn counts_for(unstaged: &[NumStat], staged: &[NumStat], path: &str) -> Option<Co
     })
 }
 
-/// Apply the total-patch-byte cap.
+/// Apply the total-patch-byte cap, against a caller-supplied budget.
 ///
-/// Returns the files and whether anything was cut. A file whose patch would cross the cap keeps the
-/// bytes that fit, and the whole reply is marked truncated: a client can render a short patch and
-/// cannot render a reply that never arrives.
-fn cap_patch(mut files: Vec<VcsDiffFile>) -> (Vec<VcsDiffFile>, bool) {
+/// Returns the files, whether anything was cut, and how many files the byte budget cut. The budget
+/// is a parameter rather than the constant because `vcs.diff` serves two transports whose ceilings
+/// are an order of magnitude apart — see `VCS_DIFF_MAX_BYTES_MAX` in `packages/protocol/src/vcs.ts`
+/// for the two numbers and why one constant cannot be right for both.
+///
+/// The count is of **files whose patch the budget cut into or emptied** — both, because both mean
+/// "this row is incomplete" to a caller, and counting only the emptied ones would report zero for a
+/// single file cut in half. A caller distinguishes that from the *other* way a reply is cut: rows
+/// absent past the file limit mean more files exist, and they call for a different next question.
+fn cap_patch(mut files: Vec<VcsDiffFile>, budget: usize) -> (Vec<VcsDiffFile>, bool, usize) {
     let mut total = 0usize;
     let mut truncated = false;
+    let mut omitted = 0usize;
     // **No `break` once the budget is spent.** An earlier version cut the file that crossed the
     // limit and stopped, which left every *later* file's patch untouched — so a commit touching
     // fifty files returned the cap plus the whole tail of it. The budget is exhausted for the rest
     // of the list instead, and each remaining file keeps its metadata (path, status, counts) with
     // an empty patch, which is what a client can still render. (Raised by an independent review.)
     for file in &mut files {
-        let room = VCS_DIFF_PATCH_LIMIT.saturating_sub(total);
+        let room = budget.saturating_sub(total);
         if file.patch.len() <= room {
             total += file.patch.len();
             continue;
@@ -1545,8 +1613,9 @@ fn cap_patch(mut files: Vec<VcsDiffFile>) -> (Vec<VcsDiffFile>, bool) {
         file.patch.truncate(end);
         total += end;
         truncated = true;
+        omitted += 1;
     }
-    (files, truncated)
+    (files, truncated, omitted)
 }
 
 /* ------------------------------------------------------------------ *
@@ -2045,23 +2114,44 @@ mod tests {
             status: VcsChangeStatus::Modified,
         };
         let big = || "x".repeat(VCS_DIFF_PATCH_LIMIT / 2);
-        let (files, truncated) = cap_patch(vec![
-            file("a.txt", big()),
-            file("b.txt", big()),
-            file("c.txt", big()),
-        ]);
+        let (files, truncated, omitted) = cap_patch(
+            vec![
+                file("a.txt", big()),
+                file("b.txt", big()),
+                file("c.txt", big()),
+                // **A fourth, and it is what makes this test able to fail.** With three files of
+                // exactly half the budget the first cut lands on the *last* one, so restoring the
+                // historical "cut and stop" bug changes nothing and this test passed either way.
+                // With a fourth, the bug leaves `d`'s patch intact and the total over budget.
+                file("d.txt", big()),
+            ],
+            VCS_DIFF_PATCH_LIMIT,
+        );
         assert!(truncated);
+        // **The arithmetic, spelled out.** Four files of exactly `LIMIT / 2` against a budget of
+        // `LIMIT`: `a` consumes half, `b` fits the remaining half *exactly* and is kept whole, and
+        // `c` and `d` find no room. So two are affected — and `b`'s exact fit is the off-by-one
+        // this test exists to notice rather than to enshrine.
+        assert_eq!(
+            omitted, 2,
+            "c is cut and d is emptied; a `break` after the first cut leaves d whole"
+        );
+        assert_eq!(files.len(), 4, "every file keeps its row");
         let total: usize = files.iter().map(|f| f.patch.len()).sum();
         assert!(
             total <= VCS_DIFF_PATCH_LIMIT,
             "the whole reply must fit the budget, not only the first file over it: {total}"
         );
-        assert_eq!(files.len(), 3, "a file past the budget keeps its row");
+        assert_eq!(
+            total, VCS_DIFF_PATCH_LIMIT,
+            "and it must be used, not abandoned"
+        );
         assert_eq!(
             files[2].patch, "",
             "a file past the budget carries no patch"
         );
         assert_eq!(files[2].path, "c.txt", "…but keeps its metadata");
+        assert_eq!(files[3].patch, "", "and so does the one after it");
     }
 
     /// The patch cap cuts on a character boundary, and says so. A cut inside a multi-byte character
@@ -2077,16 +2167,23 @@ mod tests {
             removed: None,
             status: VcsChangeStatus::Modified,
         };
-        // Under the cap: untouched, nothing truncated.
-        let (files, truncated) = cap_patch(vec![file("small".to_owned())]);
+        // Under the cap: untouched, nothing truncated, nothing omitted.
+        let (files, truncated, omitted) =
+            cap_patch(vec![file("small".to_owned())], VCS_DIFF_PATCH_LIMIT);
         assert_eq!(files[0].patch, "small");
         assert!(!truncated);
+        assert_eq!(omitted, 0, "an absent count means nothing was lost");
 
-        // Over it, in multi-byte characters: the cut lands on a boundary and the string stays valid.
+        // Over it, in multi-byte characters, with an **odd** budget: `é` is two bytes, so an even
+        // budget already lands on a boundary and the adjustment can be deleted without this failing.
+        // An odd one puts the naive cut one byte *inside* a character, which is the case that would
+        // emit an unserialisable string.
+        let odd_budget = VCS_DIFF_PATCH_LIMIT - 1;
         let wide = "é".repeat(VCS_DIFF_PATCH_LIMIT);
-        let (files, truncated) = cap_patch(vec![file(wide)]);
+        let (files, truncated, omitted) = cap_patch(vec![file(wide)], odd_budget);
         assert!(truncated);
-        assert!(files[0].patch.len() <= VCS_DIFF_PATCH_LIMIT);
+        assert_eq!(omitted, 1);
+        assert!(files[0].patch.len() <= odd_budget);
         assert!(
             files[0].patch.is_char_boundary(files[0].patch.len()),
             "the cut must not land inside a character"
@@ -2117,6 +2214,8 @@ mod tests {
 
     fn diff_cmd(target: &str) -> VcsDiffCmd {
         VcsDiffCmd {
+            file_offset: None,
+            max_bytes: None,
             request_id: "r1".to_owned(),
             session_id: "s1".to_owned(),
             target: target.to_owned(),
@@ -2137,6 +2236,233 @@ mod tests {
         GitView::new()
             .diff(&diff_cmd(target), Some(dir.display().to_string()))
             .await
+    }
+
+    /// {@link diff_of} with a caller-declared byte budget — the plugin bridge's case.
+    async fn diff_within(dir: &Path, target: &str, max_bytes: i64) -> VcsDiffResult {
+        GitView::new()
+            .diff(
+                &VcsDiffCmd {
+                    max_bytes: Some(max_bytes),
+                    ..diff_cmd(target)
+                },
+                Some(dir.display().to_string()),
+            )
+            .await
+    }
+
+    /// **The plugin bridge's case, end to end against a real repository.** A budget far below the
+    /// daemon's default must actually clamp the reply, and the reply must say so.
+    ///
+    /// `vcs.diff` is read by two transports whose ceilings are an order of magnitude apart: the
+    /// desktop client renders up to `VCS_DIFF_PATCH_LIMIT` (512 KiB), and a plugin reads through the
+    /// bridge, whose result bound is 64 KiB and a hard refusal rather than a chunk. Before the budget
+    /// was a field, a plugin asking for a large file got a full-size reply that crossed the relay and
+    /// was then thrown away by the bridge — a round trip for an answer that could not be delivered.
+    #[tokio::test]
+    async fn a_smaller_budget_clamps_the_reply_and_says_so() {
+        if !git_available() {
+            eprintln!("SKIPPED a_smaller_budget_clamps_the_reply_and_says_so: no git");
+            return;
+        }
+        let dir = dirty_repo("budget");
+        // A file whose diff is comfortably larger than the budget below, so the clamp has to bite.
+        let big: String = (0..400).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.path().join("big.txt"), &big).expect("write");
+
+        // Generous: the whole patch, nothing cut.
+        let roomy = diff_within(dir.path(), "worktree:big.txt", VCS_DIFF_PATCH_LIMIT as i64).await;
+        assert!(roomy.error.is_none(), "{roomy:?}");
+        assert_eq!(roomy.files.len(), 1);
+        assert!(
+            !roomy.files[0].patch.is_empty(),
+            "a roomy budget returns the patch"
+        );
+        assert_eq!(
+            roomy.truncated, None,
+            "nothing was cut, so nothing is claimed"
+        );
+        assert_eq!(
+            roomy.patch_truncated_files, None,
+            "…and no patch was dropped"
+        );
+
+        // Tight: a budget a plugin would ask for. The reply is clamped, flagged, and counted.
+        let tight = diff_within(dir.path(), "worktree:big.txt", 512).await;
+        assert!(tight.error.is_none(), "{tight:?}");
+        assert_eq!(
+            tight.files.len(),
+            1,
+            "the file keeps its row and its metadata"
+        );
+        assert!(
+            tight.files[0].patch.len() <= 512,
+            "the patch must fit the budget it was given: {}",
+            tight.files[0].patch.len()
+        );
+        assert_eq!(
+            tight.truncated,
+            Some(true),
+            "a caller must be told it was cut"
+        );
+        assert_eq!(
+            tight.patch_truncated_files,
+            Some(1),
+            "and how many files lost their patch"
+        );
+        // The metadata survives the cut, which is what lets a caller still draw the file list.
+        assert_eq!(tight.files[0].path, "big.txt");
+        assert_eq!(tight.files[0].status, VcsChangeStatus::Untracked);
+    }
+
+    /// **A budget cannot be inflated past the ceiling, and a zero cannot become a zero-byte reply.**
+    /// The schema clamps the field, but the daemon is the last line of defence for a caller that
+    /// sends one anyway — and `cap_patch` with a budget of 0 would return every file patched with
+    /// nothing, which reads as "this file did not change" rather than "you asked for no bytes".
+    #[tokio::test]
+    async fn a_negative_or_zero_budget_is_floored_rather_than_honoured() {
+        if !git_available() {
+            eprintln!("SKIPPED a_negative_or_zero_budget_is_floored_rather_than_honoured: no git");
+            return;
+        }
+        let dir = dirty_repo("budget-floor");
+        for absurd in [0i64, -1, i64::MIN] {
+            let result = diff_within(dir.path(), "worktree:tracked.txt", absurd).await;
+            assert!(
+                result.error.is_none(),
+                "a nonsense budget is floored, not refused: {result:?}"
+            );
+            // One byte is the floor, so the patch is at most one byte — never the whole file, and
+            // never a reply that claims a changed file carries no patch at all.
+            assert!(
+                result.files[0].patch.len() <= 1,
+                "budget {absurd} produced {} bytes",
+                result.files[0].patch.len()
+            );
+        }
+
+        // **And the upper end, which is the half the daemon owns rather than the schema.** The
+        // generated Rust type has no range on `max_bytes`, so a caller sending a budget above the
+        // ceiling is clamped here or nowhere — the schema that would have refused it is the
+        // client's copy, not the daemon's decoder.
+        //
+        // **This asserts against a file larger than the ceiling, and that is the whole test.** A
+        // first version used the small fixture and a budget of `i64::MAX`, which passed whether or
+        // not the clamp existed: the patch was ~137 bytes either way, so the assertion compared two
+        // numbers that were both under the ceiling and could not fail. A test for "an oversized
+        // budget is refused" has to hand the code something that *would* exceed it.
+        let ceiling_dir = dirty_repo("budget-ceiling");
+        // ~600 KiB of added lines, comfortably past the 512 KiB budget, so "was it clamped?" is a
+        // question the answer can actually be wrong about.
+        let filler: String = (0..60_000).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(ceiling_dir.path().join("huge.txt"), &filler).expect("write");
+
+        let over = diff_within(ceiling_dir.path(), "worktree:huge.txt", i64::MAX).await;
+        assert!(over.error.is_none(), "{over:?}");
+        let total: usize = over.files.iter().map(|f| f.patch.len()).sum();
+        assert!(
+            total <= VCS_DIFF_PATCH_LIMIT,
+            "an over-ceiling budget must be clamped to the ceiling, not honoured: {total}"
+        );
+        // And it says so, because a caller that asked for everything and got the ceiling needs to
+        // know the difference between "that is all there is" and "there is more".
+        assert_eq!(over.truncated, Some(true), "the clamp must be reported");
+    }
+
+    /// {@link diff_within} for a commit, with a file offset — the paging case.
+    async fn diff_page(dir: &Path, target: &str, offset: i64) -> VcsDiffResult {
+        GitView::new()
+            .diff(
+                &VcsDiffCmd {
+                    file_offset: Some(offset),
+                    ..diff_cmd(target)
+                },
+                Some(dir.display().to_string()),
+            )
+            .await
+    }
+
+    /// **The continuation, end to end.** A commit with more files than the cap can be paged, and
+    /// the two pages together are the whole commit.
+    ///
+    /// This is what the reply's `truncated` flag used to promise without providing: the doc said a
+    /// caller should "narrow the target", which for a commit is impossible — `target` addresses a
+    /// commit as a whole, so asking again returned the same first page, and the missing files were
+    /// reachable only by someone who already knew their paths. An independent review raised it as a
+    /// promise the contract could not keep, which it was.
+    #[tokio::test]
+    async fn a_commit_with_more_files_than_the_cap_can_be_paged() {
+        if !git_available() {
+            eprintln!("SKIPPED a_commit_with_more_files_than_the_cap_can_be_paged: no git");
+            return;
+        }
+        // A commit touching more files than `VCS_DIFF_FILE_LIMIT`, so the first page is genuinely
+        // cut rather than merely long.
+        let dir = repo("paging");
+        for n in 0..(VCS_DIFF_FILE_LIMIT + 5) {
+            std::fs::write(dir.path().join(format!("f{n:03}.txt")), format!("{n}\n"))
+                .expect("write");
+        }
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "many files"]);
+        let sha = git(dir.path(), &["rev-parse", "--short", "HEAD"]);
+        let sha = sha.trim();
+        let target = format!("commit:{sha}");
+
+        let first = diff_page(dir.path(), &target, 0).await;
+        assert!(first.error.is_none(), "{first:?}");
+        let total = first.total_files.expect("the total is reported") as usize;
+        assert_eq!(
+            total,
+            VCS_DIFF_FILE_LIMIT + 5,
+            "every file the commit touched is counted, not only the ones returned"
+        );
+        assert_eq!(first.files.len(), VCS_DIFF_FILE_LIMIT);
+        assert_eq!(first.truncated, Some(true), "there is more, and it says so");
+
+        // The offset skips files rather than re-reading them, and the second page is the rest.
+        let second = diff_page(dir.path(), &target, VCS_DIFF_FILE_LIMIT as i64).await;
+        assert_eq!(second.files.len(), 5);
+        assert_eq!(second.total_files, Some(total as i64));
+        // A short page means the end: the caller stops on `files.len() < the cap`, or on the
+        // offsets adding up to the total.
+        assert_eq!(second.truncated, None, "the last page is not truncated");
+
+        // **The two pages are disjoint and together are the whole commit** — the property that
+        // makes an offset a continuation rather than a second look at the same files.
+        let first_paths: Vec<&str> = first.files.iter().map(|f| f.path.as_str()).collect();
+        let second_paths: Vec<&str> = second.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(first_paths.len() + second_paths.len(), total);
+        for path in &second_paths {
+            assert!(!first_paths.contains(path), "{path} appears on both pages");
+        }
+    }
+
+    /// An offset past the end is an empty page, not an error — the caller has simply finished.
+    #[tokio::test]
+    async fn an_offset_past_the_end_is_an_empty_page() {
+        if !git_available() {
+            eprintln!("SKIPPED an_offset_past_the_end_is_an_empty_page: no git");
+            return;
+        }
+        let dir = repo("paging-past");
+        let sha = git(dir.path(), &["rev-parse", "--short", "HEAD"]);
+        let target = format!("commit:{}", sha.trim());
+        let result = diff_page(dir.path(), &target, 10_000).await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(result.files.is_empty(), "nothing left to read");
+        assert_eq!(result.truncated, None, "an empty page is not a cut page");
+        assert_eq!(result.total_files, Some(1), "the total is still reported");
+        // **A worktree target ignores the offset rather than refusing it**, which is the documented
+        // behaviour: a caller that sends one asked about a real file, and a field that does not
+        // apply is not a wrong path.
+        let one_file = diff_page(dir.path(), "worktree:tracked.txt", 5).await;
+        assert!(one_file.error.is_none(), "{one_file:?}");
+        assert_eq!(
+            one_file.files.len(),
+            1,
+            "a worktree target is one file, offset or not"
+        );
     }
 
     fn remote_cmd() -> VcsRemoteCmd {
