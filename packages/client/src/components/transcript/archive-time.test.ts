@@ -64,13 +64,20 @@ describe("an archived transcript's times", () => {
   it("dates a Codex archive from the file too", () => {
     const lines = [
       { timestamp: "2026-06-15T09:40:12.101Z", type: "event_msg", payload: { type: "user_message", message: "where do widths get decided?" } },
-      { timestamp: "2026-06-16T14:40:41.219Z", type: "event_msg", payload: { type: "agent_message", message: "in AppShell" } },
+      { timestamp: "2026-06-15T09:41:03.882Z", type: "event_msg", payload: { type: "agent_message", message: "in AppShell" } },
+      // The next day, and a *prompt*: a divider sits above a human turn and nowhere else (#1062),
+      // so an agent message alone — however much later — earns none.
+      { timestamp: "2026-06-16T14:40:41.219Z", type: "event_msg", payload: { type: "user_message", message: "and the chat row's clock?" } },
     ];
     const events = toSessionEventMsgs(
       SESSION,
       lines.flatMap((l) => normalizeCodexRollout(JSON.stringify(l))),
     );
-    expect(events.map((e) => e.ts)).toEqual(["2026-06-15T09:40:12.101Z", "2026-06-16T14:40:41.219Z"]);
+    expect(events.map((e) => e.ts)).toEqual([
+      "2026-06-15T09:40:12.101Z",
+      "2026-06-15T09:41:03.882Z",
+      "2026-06-16T14:40:41.219Z",
+    ]);
     expect(render(events)).toEqual([{ at: "2026-06-16T14:40:41.219Z", dayChanged: true }]);
   });
 

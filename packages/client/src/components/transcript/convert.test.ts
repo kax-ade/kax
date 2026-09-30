@@ -1222,6 +1222,9 @@ describe("eventsToMessages - time separators", () => {
       [
         evt(0, "user_message", { text: "late" }, late.toISOString()),
         evt(1, "assistant_text", { text: "early" }, early.toISOString()),
+        // The prompt that comes back after the answer — the only thing a divider measures from and
+        // the only thing it sits above. See the "separates the answer" case below.
+        evt(2, "user_message", { text: "and the morning" }, early.toISOString()),
       ],
       SESSION,
     );
@@ -1262,18 +1265,27 @@ describe("eventsToMessages - time separators", () => {
     expect(dividers(messages)).toEqual([]);
   });
 
-  /** The agent picking the thread back up after a long call *is* a new run, and gets the divider. */
-  it("separates the answer that follows a long tool call from the call itself", () => {
+  /**
+   * **A divider sits above a human turn and nowhere else.** The agent's own words never carry one:
+   * a clock on that side reads as the agent's time, and the round header directly above already
+   * says when the turn ended ("done 14:32"), so a second one would be the same fact twice.
+   *
+   * This case used to be the reverse — a divider under the answer that followed a long tool call —
+   * and the *reader* coming back after that call is what replaced it. `TIME_DIVIDER_GAP_MS` is the
+   * same hour either way; what changed is which message it is measured from.
+   */
+  it("separates a prompt that follows a long tool run from the run itself", () => {
     const messages = eventsToMessages(
       [
-        evt(0, "assistant_text", { text: "building" }, NOON),
+        evt(0, "user_message", { text: "build it" }, NOON),
         evt(1, "tool_call", { toolCallId: "t-1", name: "Bash", input: {} }, after(1)),
         evt(2, "tool_result", { toolCallId: "t-1", output: "done" }, after(90)),
         evt(3, "assistant_text", { text: "the build is green" }, after(91)),
+        evt(4, "user_message", { text: "what next?" }, after(92)),
       ],
       SESSION,
     );
-    expect(dividers(messages)).toEqual([{ at: after(91), dayChanged: false }]);
+    expect(dividers(messages)).toEqual([{ at: after(92), dayChanged: false }]);
   });
 
   /**
@@ -1333,11 +1345,14 @@ describe("eventsToMessages - time separators", () => {
     const messages = eventsToMessages(
       [
         evt(0, "user_message", { text: "a" }, NOON),
-        evt(1, "assistant_text", { text: "   " }, after(120)),
-        evt(2, "assistant_text", { text: "really here" }, after(121)),
+        evt(1, "user_message", { text: "   " }, after(120)),
+        evt(2, "user_message", { text: "really here" }, after(121)),
       ],
       SESSION,
     );
+    // Two hours pass before the blank turn, and it earns nothing: a prompt that trims empty is a
+    // message `fromThreadMessageLike` drops, so a divider dated from it would sit above nothing.
+    // The real prompt after it measures from the last one that *did* say something.
     expect(dividers(messages)).toEqual([{ at: after(121), dayChanged: false }]);
   });
 

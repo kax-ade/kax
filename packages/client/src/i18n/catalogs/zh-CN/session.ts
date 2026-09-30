@@ -584,10 +584,8 @@ export const session = {
     bindingRestartedBy: "{{who}} 在 {{target}} 上重启了会话",
     bindingUnnamed: "新的绑定",
     bindingLost: "— 丢失了 {{lost}}",
-    timeToday: "今天",
+    /** 时间分隔行唯一收录的词：就是「昨天」。其余日期由 `Intl` 按语言环境给出。 */
     timeYesterday: "昨天",
-    /** No preposition, and the two halves adjacent: "昨天 23:03" is how a date and a time join here. */
-    timeOnDay: "{{day}} {{time}}",
     /**
      * 机器动作行。`[warn]`、`[trace]` 这类等级标记**不翻译**——它们是所有日志工具的通用记号，
      * 译成「警告」只会让截图更难比对。未收录的 phase 按厂商原词等宽显示，因为那才是读者能拿去
