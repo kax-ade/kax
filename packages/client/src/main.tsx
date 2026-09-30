@@ -16,7 +16,7 @@ import { createEngine } from "./engine/engine.js";
 import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
-import { createController } from "./store/controller.js";
+import { createController, type Controller } from "./store/controller.js";
 import { createRelaySnapshotStore } from "./store/relaySnapshot.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
@@ -69,6 +69,35 @@ installGlobalErrorReporting();
  * real difference, and an importer added later would see a module that resolves before the app has
  * booted. `entry-target.test.ts` keeps the entry and the declared baseline in step.
  */
+/**
+ * The `plugin.data.*` family's machine-side half, as a named function so it can be tested.
+ *
+ * Every reader here is the controller's own, so a plugin's git read travels the same path the git
+ * panel's does — and that path resolves the machine from the *session's own store row* (`askVcs`),
+ * which is what keeps a relay workspace from serving one machine's data over another's connection.
+ * A plugin that names a session it cannot read never reaches these: the family refuses it first,
+ * out of the caller's own scope.
+ *
+ * **Exported, and that is the point rather than tidiness.** An arrow that drops an argument still
+ * satisfies its type — a function may declare fewer parameters than it is given — so a reader wired
+ * as `(sessionId, target) => controller.readVcsDiff(sessionId, target)` compiles perfectly and
+ * silently discards the byte budget the handler above computed, leaving every plugin diff read on
+ * the daemon's 512 KiB default that the frame bridge refuses. Written inline in `main()` that class
+ * of defect was untestable, which is how it got in; as a function, `main.test.ts` calls it.
+ */
+export function pluginDataReaders(controller: Pick<Controller,
+  "readVcsSummary" | "readVcsDiff" | "readVcsRemote" | "readSessionHistory">) {
+  return {
+    readVcsSummary: (sessionId: string) => controller.readVcsSummary(sessionId),
+    // Every argument forwarded, the budget included: see this function's doc comment.
+    readVcsDiff: (sessionId: string, target: string, maxBytes: number) =>
+      controller.readVcsDiff(sessionId, target, maxBytes),
+    readVcsRemote: (sessionId: string) => controller.readVcsRemote(sessionId),
+    readSessionHistory: (sessionId: string, before: string | undefined, maxBytes: number) =>
+      controller.readSessionHistory(sessionId, before, maxBytes),
+  };
+}
+
 async function main(): Promise<void> {
   /*
    * Kicked off first and never awaited here: a plugin tab cannot open until a session exists and
@@ -237,21 +266,7 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
-    /*
-      The `plugin.data.*` family's machine-side half.
-
-      Every reader here is the controller's own, so a plugin's git read travels the same path the git
-      panel's does -- and that path resolves the machine from the *session's own store row*
-      (`askVcs`), which is what keeps a relay workspace from serving one machine's data over
-      another's connection. A plugin that names a session it cannot read never reaches these: the
-      family refuses it first, out of the caller's own scope.
-    */
-    data: {
-      readVcsSummary: (sessionId) => controller.readVcsSummary(sessionId),
-      readVcsDiff: (sessionId, target) => controller.readVcsDiff(sessionId, target),
-      readVcsRemote: (sessionId) => controller.readVcsRemote(sessionId),
-      readSessionHistory: (sessionId, before, maxBytes) => controller.readSessionHistory(sessionId, before, maxBytes),
-    },
+    data: pluginDataReaders(controller),
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
     async chooseSyncFolder(identity, flow, environment, signal) {
       if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
