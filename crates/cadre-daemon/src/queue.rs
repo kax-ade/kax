@@ -137,6 +137,7 @@ mod tests {
 
     fn queued(id: &str, user_id: &str, name: &str, text: &str) -> QueuedMessage {
         QueuedMessage {
+            plugin_origin: None,
             id: id.to_string(),
             user_id: user_id.to_string(),
             name: name.to_string(),

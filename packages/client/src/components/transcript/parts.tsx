@@ -20,6 +20,7 @@ import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
   type CadreAuthor,
+  type CadrePluginOrigin,
   type CadreLogData,
   type LogLine,
   type CadrePlanData,
@@ -331,6 +332,21 @@ const selectAuthorId = (state: TurnState): string => authorOf(state.message)?.us
 const selectAuthorName = (state: TurnState): string => authorOf(state.message)?.name ?? "";
 
 /**
+ * The plugin origin as a **string**, for the reason stated above: `useAuiState` memoizes on selector
+ * identity and settles with `Object.is`, so returning the object would report a change on every
+ * tick and re-render the bubble. `""` is "no plugin", and the caller parses once in a memo.
+ */
+const selectPluginOriginJson = (state: TurnState): string => {
+  const origin = (state.message as MessageLike | undefined)?.metadata?.custom?.["pluginOrigin"];
+  return typeof origin === "object" && origin !== null ? JSON.stringify(origin) : "";
+};
+
+const selectAutomationOrigin = (state: TurnState): string => {
+  const origin = (state.message as MessageLike | undefined)?.metadata?.custom?.["automationOrigin"];
+  return typeof origin === "string" ? origin : "";
+};
+
+/**
  * Everything the transcript can tell two speakers apart by, as one comparable string.
  *
  * Id *and* name, because `convert.ts` coerces a missing field to `""` and either half can be
@@ -382,6 +398,23 @@ export interface UserTurn {
   mine: boolean;
   /** Continuation of the previous turn by the same person. */
   grouped: boolean;
+  /**
+   * The plugin that composed this turn, when one did — see `UserMessageData.pluginOrigin`.
+   *
+   * The attribution the protocol change was paid for: it rides the event, so a *second* viewer and a
+   * reader who restarts both see that this turn came from a plugin rather than from a person, which
+   * a badge drawn by the sender's own window could never give them.
+   */
+  plugin?: CadrePluginOrigin;
+  /**
+   * CADRE's own automation class, when the turn was not a person's and not a plugin's — `loop_fire`
+   * or `goal_continuation` today, and any member a newer daemon adds.
+   *
+   * Carried as the raw string because `AutomationOrigin` is an open enum: a value this build has
+   * never heard of must be *reported* rather than dropped, and the renderer names the two it knows
+   * and falls back to a neutral sentence for the rest.
+   */
+  automation?: string;
 }
 
 /**
@@ -403,10 +436,18 @@ export interface UserTurn {
  * its own: a stamped identity always wins, because the machine's owner is an inference about the
  * host and a stamped author is a fact about the message.
  */
+export type { CadrePluginOrigin };
+
 export function useUserTurn(): UserTurn {
   const authorId = useAuiState(selectAuthorId);
   const authorName = useAuiState(selectAuthorName);
   const grouped = useAuiState(selectGroupedWithPrevious);
+  const pluginOriginJson = useAuiState(selectPluginOriginJson);
+  const automation = useAuiState(selectAutomationOrigin);
+  const attribution = useMemo(() => ({
+    ...(pluginOriginJson.length === 0 ? {} : { plugin: JSON.parse(pluginOriginJson) as CadrePluginOrigin }),
+    ...(automation.length === 0 ? {} : { automation }),
+  }), [pluginOriginJson, automation]);
   const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor } = useViewer();
   // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
   // it must not fall through to the session-level rule and be claimed by the reader.
@@ -432,6 +473,7 @@ export function useUserTurn(): UserTurn {
       // provider withholds the name for the reader's own machine precisely so that `You` survives.
       mine: ownsUnattributed,
       grouped,
+      ...attribution,
     };
   }
   return {
@@ -445,6 +487,7 @@ export function useUserTurn(): UserTurn {
       ? viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId
       : ownsUnattributed,
     grouped,
+    ...attribution,
   };
 }
 

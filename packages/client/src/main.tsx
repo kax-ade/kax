@@ -262,7 +262,7 @@ async function main(): Promise<void> {
   installPluginHost({
     engine,
     store,
-    sendInput: (sessionId, text) => controller.sendInput(sessionId, text),
+    sendInput: (sessionId, text, pluginOrigin) => controller.sendInput(sessionId, text, undefined, pluginOrigin),
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),

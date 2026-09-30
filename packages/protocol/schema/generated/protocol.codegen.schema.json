@@ -802,7 +802,8 @@
       "minLength": 1,
       "x-open-enum": [
         "goal_continuation",
-        "loop_fire"
+        "loop_fire",
+        "plugin"
       ]
     },
     "AutomationSource": {
@@ -7258,6 +7259,26 @@
       },
       "additionalProperties": false
     },
+    "PluginTurnOrigin": {
+      "type": "object",
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "contributionId": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "pluginId"
+      ],
+      "additionalProperties": false
+    },
     "PluginUnpublishResult": {
       "type": "object",
       "properties": {
@@ -9680,6 +9701,9 @@
         "queueWhenBusy": {
           "type": "boolean",
           "default": false
+        },
+        "pluginOrigin": {
+          "$ref": "#/$defs/PluginTurnOrigin"
         }
       },
       "required": [
@@ -11983,6 +12007,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AutomationOrigin"
+        },
+        "pluginOrigin": {
+          "$ref": "#/$defs/PluginTurnOrigin"
         }
       },
       "required": [

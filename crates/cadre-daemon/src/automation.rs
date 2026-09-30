@@ -61,6 +61,12 @@ pub enum Action {
 pub const ORIGIN_LOOP_FIRE: &str = "loop_fire";
 /// `UserMessageData.origin` for a turn a goal's continuation caused.
 pub const ORIGIN_GOAL_CONTINUATION: &str = "goal_continuation";
+/// `UserMessageData.origin` for a turn a **plugin** asked for over the plugin API.
+///
+/// Beside the two automation origins because it answers the same question — what caused this turn,
+/// when nobody typed it — and `UserMessageData.plugin_origin` carries *which* plugin; this is the
+/// class the transcript dispatches on.
+pub const ORIGIN_PLUGIN: &str = "plugin";
 
 /// How far along a loop is. Mirrors the protocol's `LoopStatus`, minus the open-enum tail: a status
 /// this engine *stores* is one it minted, so there is no unknown case to preserve here.

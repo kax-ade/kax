@@ -60,6 +60,19 @@ These are either absent or switched off in this release:
   Play, UI Studio, Asset Studio and 3D previewer plugins) are bundled but start off: they were
   built for the maintainers' own studio work and are not part of the supported alpha. An install
   that already had any of them keeps them.
+- **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
+  sends a message into a chat, the turn is stamped with the plugin's id and marked machine-authored:
+  the transcript, and so every viewer and every restart, shows that a plugin composed it rather than
+  a person. Two situations do not:
+  - **An older engine.** The stamp rides the message, so an engine that predates the field drops it
+    and records an ordinary turn. Attribution needs both ends updated.
+  - **An archive.** An archive is the vendor's own transcript file copied byte for byte, and the
+    vendor's format has nowhere to record who called CADRE's plugin API, so an archived session
+    shows the turn as an ordinary one.
+
+  Treat the label as a **report by the sending client**, not as provenance the engine verified: a
+  plugin acts over your own signed-in connection, so nothing on the engine's side can check the
+  claim. It is honest about a turn you consented to; it is not a defence against a client that lies.
 - **Mobile.** There is no phone or tablet app.
 - **Intel Macs and Linux on ARM.** No build is published for either.
 - **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the

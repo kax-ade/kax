@@ -1,0 +1,273 @@
+//! A plugin's turn is **attributable**, and it stays attributable.
+//!
+//! The owner's decision on §11 was to pay for a protocol change rather than take either cheaper
+//! option, and what that money buys is exactly this: the claim travels on the command, the daemon
+//! writes it into the `user_message`, and every reader of that event — another viewer, a client
+//! that reconnects, a log — sees who composed the turn without having been there when it was sent.
+//!
+//! The property under test is not "a field round-trips". It is that **the daemon does not infer the
+//! attribution, and does not lose it**: a plugin acts over the signed-in person's own socket, so at
+//! the daemon the command is indistinguishable from that person typing, and the only thing that can
+//! make the turn attributable is carrying the client's own claim into the event. If this test passed
+//! with the field removed from the event, the protocol change bought nothing.
+
+mod common;
+
+use cadre_protocol::generated::{
+    ClientCommand, EventKind, PluginTurnOrigin, SessionInput,
+};
+use cadre_daemon::NormalizedEvent;
+use common::{quiet_ctx, Harness, HarnessOptions, Sink};
+use serde_json::{json, Value};
+
+/// The event data of the session's one `user_message`.
+fn user_message_data(h: &Harness) -> Value {
+    let events = h.out.session_events(EventKind::UserMessage);
+    assert_eq!(events.len(), 1, "one turn was sent, so one user_message: {events:?}");
+    events[0].event.data.clone().unwrap_or(Value::Null)
+}
+
+fn plugin_input(text: &str, plugin_id: &str, name: Option<&str>) -> ClientCommand {
+    ClientCommand::SessionInput(SessionInput {
+        r#type: SessionInput::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        // The signed-in person, deliberately: a plugin's call arrives on that person's own socket,
+        // which is precisely why the attribution cannot be inferred here.
+        user_id: "u-1".to_string(),
+        text: text.to_string(),
+        client_msg_id: "m-plugin".to_string(),
+        mentions: vec![],
+        queue_when_busy: false,
+        plugin_origin: Some(PluginTurnOrigin {
+            plugin_id: plugin_id.to_string(),
+            contribution_id: Some("cadre.example.view".to_string()),
+            name: name.map(str::to_string),
+        }),
+    })
+}
+
+/// A plugin's turn that asks to wait for a turn boundary.
+fn queued_plugin_input(text: &str, plugin_id: &str) -> ClientCommand {
+    match plugin_input(text, plugin_id, None) {
+        ClientCommand::SessionInput(mut input) => {
+            input.queue_when_busy = true;
+            ClientCommand::SessionInput(input)
+        }
+        other => other,
+    }
+}
+
+fn human_input(text: &str) -> ClientCommand {
+    ClientCommand::SessionInput(SessionInput {
+        r#type: SessionInput::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        user_id: "u-1".to_string(),
+        text: text.to_string(),
+        client_msg_id: "m-human".to_string(),
+        mentions: vec![],
+        queue_when_busy: false,
+        plugin_origin: None,
+    })
+}
+
+async fn live() -> (Harness, cadre_daemon::testing::EventQueue) {
+    let h = Harness::build(HarnessOptions::default());
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    let queue = h.adapter.last_session().expect("one session").queue();
+    h.out.clear();
+    (h, queue)
+}
+
+/// **The whole point.** A plugin's turn carries its class *and* its identity into the transcript.
+#[tokio::test]
+async fn a_plugins_turn_is_attributed_in_the_transcript() {
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(
+            plugin_input("run the tests", "cadre.example", Some("Example Plugin")),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    let data = user_message_data(&h);
+    // The text is the plugin's, not a rewritten copy: attribution adds a claim, it does not change
+    // what the model was asked.
+    assert_eq!(data["text"], json!("run the tests"));
+    // The **class**, which is what a transcript dispatches on to draw the turn as machine-authored.
+    assert_eq!(data["origin"], json!("plugin"));
+    // The **identity**, which is what a reader needs to know *which* plugin. Both halves: the id is
+    // what anything checkable keys on, the name is what a person recognises.
+    assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"));
+    assert_eq!(data["pluginOrigin"]["contributionId"], json!("cadre.example.view"));
+    assert_eq!(data["pluginOrigin"]["name"], json!("Example Plugin"));
+    // Still the person's turn as far as authorship goes — a plugin acts *as* them — which is the
+    // reason the two fields exist rather than one replacing the other.
+    assert_eq!(data["userId"], json!("u-1"));
+    h.manager.stop_all().await;
+}
+
+/// A human turn says nothing, which is the field's absence being load-bearing.
+#[tokio::test]
+async fn a_persons_turn_carries_no_plugin_attribution() {
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(human_input("hello"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
+    h.settle().await;
+
+    let data = user_message_data(&h);
+    assert_eq!(data["text"], json!("hello"));
+    // Neither key at all — not `origin: null`, not `pluginOrigin: {}`. A reader that checks for the
+    // key's presence (which is the cheap check, and the one a renderer will do) must find nothing.
+    assert!(data.get("origin").is_none(), "no origin on a human turn: {data}");
+    assert!(data.get("pluginOrigin").is_none(), "no pluginOrigin on a human turn: {data}");
+    h.manager.stop_all().await;
+}
+
+/// The name is optional, and its absence is not the id's absence.
+#[tokio::test]
+async fn an_unnamed_plugin_is_still_attributed_by_id() {
+    // A manifest with no display name, or a roster the daemon has no row for. The id is what
+    // anything security-relevant keys on, so it must survive alone.
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(
+            plugin_input("go", "cadre.anonymous", None),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    let data = user_message_data(&h);
+    assert_eq!(data["origin"], json!("plugin"));
+    assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.anonymous"));
+    assert!(data["pluginOrigin"].get("name").is_none(), "no invented name: {data}");
+    h.manager.stop_all().await;
+}
+
+/// **It survives the round trip through the wire**, which is what "attributable everywhere" means.
+///
+/// The event above is read from the daemon's own sink; this one is serialised and parsed back the
+/// way another client would receive it, so a field that only existed in the daemon's memory would
+/// fail here rather than passing on the strength of an in-process clone.
+#[tokio::test]
+async fn the_attribution_survives_serialisation_to_another_viewer() {
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(
+            plugin_input("ship it", "cadre.example", Some("Example Plugin")),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    let event = h.out.session_events(EventKind::UserMessage).remove(0);
+    let wire = serde_json::to_string(&event).expect("the event serialises");
+    let seen: cadre_protocol::generated::SessionEvent =
+        serde_json::from_str(&wire).expect("and parses back");
+    let data = seen.event.data.expect("data rides the event");
+    assert_eq!(data["origin"], json!("plugin"));
+    assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"));
+    assert_eq!(data["pluginOrigin"]["name"], json!("Example Plugin"));
+    h.manager.stop_all().await;
+}
+
+/// A reconnect reads the same fact, because it is a property of the event and not of the sender.
+#[tokio::test]
+async fn a_reattaching_client_sees_the_attribution() {
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(
+            plugin_input("attribute me", "cadre.example", None),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    // A second connection attaching from the start replays the stream; the attribution it reads is
+    // the daemon's record rather than anything the original sender told it.
+    let replay = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionAttach(cadre_protocol::generated::SessionAttach {
+                r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                from_seq: 0,
+            }),
+            &common::ctx("c-2", Some(("u-2", "Bob")), &replay),
+        )
+        .await;
+    h.settle().await;
+
+    let replayed = replay.session_events(EventKind::UserMessage);
+    assert_eq!(replayed.len(), 1, "the replay carries the turn: {replayed:?}");
+    let data = replayed[0].event.data.clone().unwrap_or(Value::Null);
+    assert_eq!(data["origin"], json!("plugin"), "a second viewer sees the class");
+    assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"), "and the identity");
+    h.manager.stop_all().await;
+}
+
+/// **The queued path, which is the ordinary one for a plugin's send.**
+///
+/// The GUI always sets `queueWhenBusy`, so a plugin's message into a *busy* session waits in the
+/// queue before it is logged — not an edge case but the common case. The queue kept only the author
+/// and the text, so a turn that waited for a boundary came out attributed to the person whose socket
+/// it arrived on: exactly the failure the protocol field exists to prevent, on the path most plugin
+/// sends actually take. This asserts the wait preserves it.
+#[tokio::test]
+async fn a_queued_plugin_turn_keeps_its_attribution_when_it_flushes() {
+    let (h, queue) = live().await;
+
+    // Put the session mid-turn, so the next send is queued rather than delivered.
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
+    h.settle().await;
+    h.out.clear();
+
+    let first = Sink::new();
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager
+        .handle(
+            plugin_input("first", "cadre.example", Some("Example Plugin")),
+            &ctx,
+        )
+        .await;
+    h.settle().await;
+    let _ = first;
+
+    // The second one names a *different* plugin and must wait.
+    h.manager
+        .handle(
+            queued_plugin_input("second", "cadre.other"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    // Flush it: the next turn boundary releases what waited.
+    h.manager
+        .handle(
+            human_input("go"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+
+    let turns = h
+        .out
+        .session_events(EventKind::UserMessage)
+        .into_iter()
+        .map(|e| e.event.data.unwrap_or(Value::Null))
+        .collect::<Vec<_>>();
+    let queued = turns
+        .iter()
+        .find(|data| data["text"] == json!("second"))
+        .unwrap_or_else(|| panic!("the queued turn is in the transcript: {turns:?}"));
+    // The attribution survived the wait, and it is *this* plugin's rather than the flushing one's.
+    assert_eq!(queued["origin"], json!("plugin"), "the wait preserved the class: {queued}");
+    assert_eq!(queued["pluginOrigin"]["pluginId"], json!("cadre.other"), "and the identity");
+    h.manager.stop_all().await;
+}
