@@ -150,6 +150,18 @@ describe("plugin scope", () => {
     expect(PluginPermission.safeParse("downloads").success).toBe(true);
   });
 
+  it("declares the data and panel permissions, and still refuses one it does not know", () => {
+    // The closed-enum tradeoff, restated as a test: the `data:*` values a plugin may ask for are
+    // known, and a value this build has never heard of is refused rather than carried through. A
+    // permission is a disclosure, and an unrecognised one disclosed as nothing would be worse than
+    // an unreadable manifest.
+    for (const value of ["panel", "data:sessions", "data:git", "data:files"]) {
+      expect(PluginPermission.safeParse(value).success).toBe(true);
+    }
+    expect(PluginPermission.safeParse("data:everything").success).toBe(false);
+    expect(PluginPermission.safeParse("data").success).toBe(false);
+  });
+
   it("every bundled manifest parses under its namespaced id", async () => {
     const fs = await import("node:fs/promises");
     // The *directory* keeps its flat name; only the manifest's `id` is namespaced. Deriving one
