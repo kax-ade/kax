@@ -108,15 +108,24 @@ describe("controller vcs reads", () => {
     // names one. Neither may accidentally get the other's behaviour: omitting the field is what
     // keeps the desktop's command byte-for-byte what it was before the field existed, so an older
     // daemon and a newer client still agree.
+    // **Both reads are settled, not discarded.** `askVcs` arms a ten-second rejection timer per
+    // call, so a `void`-ed promise leaves an unhandled rejection waiting to fire at a test that has
+    // long since finished — and the timeout only clears on a settled request.
     const bare = harness();
     seedSession(bare.store, "s-1");
-    void bare.controller.readVcsDiff("s-1", "worktree:a.ts");
-    expect(bare.sent()).not.toHaveProperty("maxBytes");
+    const bareRead = bare.controller.readVcsDiff("s-1", "worktree:a.ts");
+    const bareCmd = bare.sent();
+    expect(bareCmd).not.toHaveProperty("maxBytes");
+    bare.engine.emit({ type: "vcs.diff.result", requestId: bareCmd.requestId, sessionId: "s-1", target: "worktree:a.ts", files: [] });
+    await expect(bareRead).resolves.toMatchObject({ target: "worktree:a.ts" });
 
     const bounded = harness();
     seedSession(bounded.store, "s-2");
-    void bounded.controller.readVcsDiff("s-2", "worktree:a.ts", 16 * 1024);
-    expect(bounded.sent()).toMatchObject({ type: "vcs.diff", maxBytes: 16 * 1024 });
+    const boundedRead = bounded.controller.readVcsDiff("s-2", "worktree:a.ts", 16 * 1024);
+    const boundedCmd = bounded.sent();
+    expect(boundedCmd).toMatchObject({ type: "vcs.diff", maxBytes: 16 * 1024 });
+    bounded.engine.emit({ type: "vcs.diff.result", requestId: boundedCmd.requestId, sessionId: "s-2", target: "worktree:a.ts", files: [] });
+    await expect(boundedRead).resolves.toMatchObject({ target: "worktree:a.ts" });
   });
 
   /**

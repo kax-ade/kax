@@ -287,8 +287,20 @@ describe("routing", () => {
     const absent = deps();
     await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee" }, absent);
     expect(absent.calls).toEqual([`diff:${SESSION}:commit:deadbee:${PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES}`]);
+    // **What these establish, stated rather than implied.** The constants are under the bridge's
+    // bound, which is necessary and *not* sufficient: the bridge measures the serialised reply, and
+    // a diff's own file records sit outside the patch budget this field controls, so a reply inside
+    // this budget can still be refused. That is the documented limitation on the constant rather
+    // than something this test can assert away — an assertion claiming deliverability here would
+    // be checking a number rather than a property, which is what this test used to do.
     expect(PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES).toBeLessThanOrEqual(PLUGIN_DATA_VCS_DIFF_MAX_BYTES);
     expect(PLUGIN_DATA_VCS_DIFF_MAX_BYTES).toBeLessThan(64 * 1024);
+
+    // A fractional budget is floored rather than forwarded: the wire field is an integer, and a
+    // fraction would be refused by a schema the caller cannot see.
+    const fractional = deps();
+    await call(PLUGIN_DATA_METHODS.vcsDiff, { sessionId: SESSION, target: "commit:deadbee", maxBytes: 512.5 }, fractional);
+    expect(fractional.calls).toEqual([`diff:${SESSION}:commit:deadbee:512`]);
 
     // Nonsense is treated as absent rather than floored to one byte: a reply of one byte reads as
     // "this file did not change" rather than as "you asked a question that was not one".
