@@ -1310,6 +1310,11 @@ pub fn author_of(kind: EventKind) -> SearchAuthor {
         // A status report about an agent, re-sent on every step it takes. What a person would
         // search for — the brief and its description — is on the spawning `tool_call`.
         | EventKind::Subagent
+        // **`system`, not `tool`,** though a PR is opened by a tool. The event is the vendor
+        // *reporting* one after the fact, not the call that made it — and the call that made it is
+        // already indexed as the `tool_call` it is. Attributing this to the tool would return the
+        // same sentence twice for one search, once under each author.
+        | EventKind::Pr
         | EventKind::StateUpdate => SearchAuthor::System,
     }
 }
@@ -1456,6 +1461,22 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
         // `tool_call` already carries it with the brief, so indexing this would only multiply hits.
         | EventKind::Subagent
         | EventKind::StateUpdate => String::new(),
+        // **The repository and the number, not the URL.** The repository is the prose a person
+        // would type, and the number is how people refer to a pull request ("was that in 1053?").
+        // The URL is left out because it *contains* the repository, so indexing both would return
+        // one PR twice for a single search — and because it would put a scheme and a host into the
+        // index, which are the same for every PR and so distinguish nothing.
+        EventKind::Pr => {
+            let mut text = str_field(data, "repository").unwrap_or_default();
+            if let Some(number) = data.get("number").and_then(Value::as_u64) {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push('#');
+                text.push_str(&number.to_string());
+            }
+            text
+        }
     };
     (text, complete)
 }
@@ -3607,5 +3628,46 @@ mod tests {
             out.truncated,
             "but the answer is still incomplete, and the reply has to say so"
         );
+    }
+
+    /// A `pr` event is indexed by **repository and number**, and filed under `system`.
+    ///
+    /// Both halves are decisions rather than consequences, so both are pinned here. The kind is
+    /// new, `author_of` and `searchable_text` are exhaustive matches with no wildcard, and this is
+    /// the layer that decides what `from:` and a free-text query do with it — the two places a new
+    /// event kind silently disappears if nobody looks.
+    #[test]
+    fn a_pr_is_indexed_by_its_repository_and_number() {
+        assert_eq!(author_of(EventKind::Pr), SearchAuthor::System);
+
+        let event = NormalizedEvent::new(
+            EventKind::Pr,
+            serde_json::json!({
+                "number": 1053,
+                "repository": "AlayaGear/gear-cadre",
+                "url": "https://github.com/AlayaGear/gear-cadre/pull/1053",
+            }),
+        );
+        let (text, complete) = searchable_text(&event);
+        assert_eq!(text, "AlayaGear/gear-cadre #1053");
+        assert!(
+            complete,
+            "nothing here is capped, so the text is the whole of it"
+        );
+
+        // **The URL is deliberately not in the index.** It contains the repository, so indexing
+        // both would return one PR twice for a single query — and it would put a scheme and a host
+        // into every hit, which distinguish nothing.
+        assert!(
+            !text.contains("https://"),
+            "the URL must not be indexed; the repository already is: {text}"
+        );
+
+        // A thin record is still indexed, and a payload with no fields at all yields no text
+        // rather than a panic or a stray `#`.
+        let only_number = NormalizedEvent::new(EventKind::Pr, serde_json::json!({ "number": 7 }));
+        assert_eq!(searchable_text(&only_number).0, "#7");
+        let empty = NormalizedEvent::new(EventKind::Pr, serde_json::json!({}));
+        assert_eq!(searchable_text(&empty).0, "");
     }
 }

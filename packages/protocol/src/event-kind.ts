@@ -165,5 +165,19 @@ export const EventKind = z.enum([
    * subagent-tagged event does.
    */
   "subagent",
+  /**
+   * A pull request this session opened — see {@link PrData}.
+   *
+   * Claude writes a `pr-link` record carrying `{sessionId, prNumber, prUrl, prRepository}` when a
+   * PR it opened is recognised, and the adapter **discarded it** in both normalizers, so a session
+   * that had opened one read exactly like a session that never had. It is the only GitHub datum
+   * anywhere in the tree: no credential, no `api.github.com`, no rate limit — the fact arrives in
+   * the transcript that is already being read.
+   *
+   * **Additive, never a replacement**, unlike `plan`/`goal`/`mcp_status`. Those carry a whole roster
+   * because a vendor reports one, so the newest event is the state. This is one PR, once: a session
+   * that opens three emits three, and a reader keeps the set rather than the last one.
+   */
+  "pr",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

@@ -2427,6 +2427,8 @@ pub enum EventKind {
     McpStatus,
     #[serde(rename = "subagent")]
     Subagent,
+    #[serde(rename = "pr")]
+    Pr,
 }
 
 /// `#/$defs/FileEntryStatus`
@@ -6563,6 +6565,22 @@ pub struct PluginYankResult {
     pub version: PluginVersion,
     #[serde(rename = "yankedAt")]
     pub yanked_at: Timestamp,
+}
+
+/// `#/$defs/PrData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PrData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub number: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub repository: Option<String>,
+    /// `format: uri` in the artifact — asserted by nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub url: Option<String>,
+    #[serde(rename = "vendorSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor_session_id: Option<String>,
 }
 
 /// `#/$defs/Presence`

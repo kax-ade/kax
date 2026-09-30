@@ -1289,6 +1289,69 @@ export const SubagentData = z.object({
 export type SubagentData = z.infer<typeof SubagentData>;
 
 /**
+ * The `data` of a `pr` event — a pull request this session opened.
+ *
+ * ## Why this event exists at all
+ *
+ * Claude's transcript carries a `pr-link` record when a PR the session opened is recognised:
+ * `{sessionId, prNumber, prUrl, prRepository}`. CADRE's normalizer listed it under "dropped:
+ * metadata about a PR the session opened" — on both the TypeScript and the Rust side — so it was
+ * **read and thrown away**, and a session that had opened three PRs read exactly like a session
+ * that had opened none.
+ *
+ * That matters more than one field of bookkeeping usually would, because it is the only GitHub
+ * datum in the whole product. There is no `GITHUB_TOKEN`, no `octokit` and no `api.github.com`
+ * anywhere in the tree, and the design deliberately leaves the "whose credential is it" question
+ * unanswered rather than answering it by accident. This fact needs none of that: it is already in
+ * the transcript being read, so it costs no network call, no credential and no rate limit.
+ *
+ * ## Numbers, and what is not modelled
+ *
+ * `number` and `url` are both optional because the record's own fields are: a transcript is
+ * vendor-written text, and one of these being absent is a thinner event rather than a reason to
+ * drop the whole line. A consumer that needs both must check both.
+ *
+ * `repository` is `owner/repo` as the vendor spelt it — **not parsed into an owner and a name**.
+ * The daemon's `vcs.remote` does parse a remote URL (`{owner, repo}`), and the two deliberately do
+ * not converge here: that one has a URL in a known shape to parse, while this is already a pair of
+ * strings the vendor chose, and splitting it would invent a validation the source never applied.
+ *
+ * ## What it is not
+ *
+ * Not a claim the PR still exists, is open, or belongs to this repository — a `pr-link` records
+ * what was true when the session opened it, and nothing here is re-checked. It is not a
+ * replacement event like {@link PlanData}: a session that opens three PRs emits three, and a reader
+ * keeps the set.
+ */
+export const PrData = z.object({
+  /** The PR's number, when the vendor recorded one. */
+  number: z.number().int().positive().optional(),
+  /**
+   * The PR's URL. `http`/`https` only, and length-capped.
+   *
+   * The scheme is pinned here rather than left to the consumer because this value reaches a
+   * clickable surface, and it is vendor-written text off a disk: a `javascript:` or `file:` URL
+   * arriving through a field that reads like a link is the same class of problem
+   * {@link PluginInstallSourceUrl} refuses on the daemon side. A client's markdown renderer
+   * sanitises links again — this is the inner of two checks, not the only one.
+   */
+  url: z.string().url().max(2048).regex(/^https?:\/\//).optional(),
+  /** `owner/repo`, as the vendor wrote it. */
+  repository: z.string().min(1).max(256).optional(),
+  /**
+   * The **vendor's** own session id, not CADRE's.
+   *
+   * Named to say whose it is, because the record's field is just `sessionId` and both this protocol
+   * and the daemon already have a `sessionId` meaning CADRE's handle. `SessionId` is an unbranded
+   * `z.string().min(1)`, so the two are structurally identical and a consumer reading
+   * `pr.sessionId` as CADRE's would typecheck while being wrong. The daemon spells the same idea
+   * `vendor_session_id` (`crates/cadred/src/transcripts.rs`); this follows it.
+   */
+  vendorSessionId: z.string().min(1).optional(),
+});
+export type PrData = z.infer<typeof PrData>;
+
+/**
  * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.
  *
  * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded
