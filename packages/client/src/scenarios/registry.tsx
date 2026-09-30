@@ -2752,6 +2752,15 @@ function WorkbenchBoot({
           document.querySelector<HTMLElement>(
             openGitDiff === "commit" ? "[data-testid='summary-git-commit']" : "[data-testid='summary-git-change']",
           ) ?? undefined;
+        /*
+          **The card first.** In buddy mode more than one panel is up, so the card starts behind the
+          header's list icon and its rows are not in the tree at all - an earlier cut clicked at a
+          selector that could never appear and hung the scenario. The toggle is the product's own
+          door, so opening it here is the same gesture a reader makes.
+        */
+        const toggle = document.querySelector<HTMLElement>("[data-testid='summary-toggle']");
+        if (toggle !== null && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+        // And the git read is a daemon round trip: the rows exist only once `vcs.summary` answers.
         await until("the card's git section never drew a row", () => row() !== undefined);
         row()!.click();
         await until("the Review never listed the diff", () => {
