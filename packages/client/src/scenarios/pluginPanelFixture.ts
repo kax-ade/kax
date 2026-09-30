@@ -42,18 +42,39 @@ export const PANEL_FIXTURE_VIEW_ID = "cadre.panel-fixture.commit";
  */
 const FRAME_DOCUMENT = `<!doctype html>
 <title>CADRE panel fixture</title>
+<style>
+  /* Nothing here is a copy of the host's palette: every value comes off the bridge, which is the
+     whole point of the token contract. A frame that hard-coded these is the defect it fixes. */
+  html, body { margin: 0; }
+  [data-cadre-fixture] { padding: 8px; background: var(--background); color: var(--foreground);
+    font-family: var(--font-body); font-size: var(--text-sm); border-radius: var(--radius);
+    border: 1px solid var(--border); }
+  [data-cadre-fixture] small { color: var(--muted-foreground); font-size: var(--text-2xs); }
+</style>
 <div data-cadre-fixture id="fixture">panel fixture</div>
 <script type="module">
   const root = document.querySelector("[data-cadre-fixture]");
   const apply = (tokens) => {
     if (!tokens) return;
+    // Written onto the frame's own root as custom properties, which is what a real frame does with
+    // them -- the values are read here and used by this document's own CSS, never the host's.
+    for (const [name, value] of Object.entries(tokens.colors)) root.style.setProperty("--" + name, value);
+    for (const [name, value] of Object.entries(tokens.shape)) root.style.setProperty("--" + name, value);
+    for (const [name, value] of Object.entries(tokens.fonts)) root.style.setProperty("--" + name, value);
+    for (const [name, value] of Object.entries(tokens.type)) {
+      root.style.setProperty("--text-" + name, value.size);
+      root.style.setProperty("--text-" + name + "--line", value.lineHeight);
+    }
+    if (tokens.ringStyle) root.style.setProperty("--ring-style", tokens.ringStyle);
+    // The observable facts the e2e spec reads, kept alongside the styling rather than instead of it.
     root.dataset.cadreFixtureMode = tokens.mode;
     root.dataset.cadreFixtureBackground = tokens.colors.background ?? "";
     root.dataset.cadreFixtureRadius = tokens.shape.radius ?? "";
     root.dataset.cadreFixtureFont = tokens.fonts["font-body"] ?? "";
     root.dataset.cadreFixtureBodySize = tokens.type.sm?.size ?? "";
     root.dataset.cadreFixtureRingStyle = tokens.ringStyle ?? "";
-    root.textContent = "panel fixture · " + tokens.mode;
+    root.innerHTML = "panel fixture \u00b7 " + tokens.mode
+      + " <small>(" + (tokens.colors.background ?? "no background token") + ")</small>";
   };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;

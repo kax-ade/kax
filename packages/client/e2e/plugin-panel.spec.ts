@@ -167,6 +167,9 @@ test.describe("the frame theme and locale contract", () => {
       await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
       // The locale the host document had when this frame was granted.
       expect(await frame.getAttribute("data-cadre-fixture-locale")).toBe("zh-CN");
+      // Shot *before* the switch: a screenshot taken after it could not show the Chinese UI the
+      // case is about, and the harness requires both locales to be looked at.
+      await page.screenshot({ path: "screenshots/plugin-section-zh-CN.png" });
 
       await page.evaluate(() => window.__cadreWorkbench!.setLocale("en"));
       await expect.poll(() => frame.getAttribute("data-cadre-fixture-locale")).toBe("en");
@@ -174,7 +177,6 @@ test.describe("the frame theme and locale contract", () => {
       // Still the same frame: the push rides the port the frame already holds, rather than the
       // frame being rebuilt with a new grant.
       await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
-      await page.screenshot({ path: "screenshots/plugin-section-zh-CN.png" });
     });
   });
 });
