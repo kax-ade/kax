@@ -98,6 +98,8 @@ describe("subagents in the transcript (#1035)", () => {
 
   it("opens only a child of the session being read: an id from model output opens nothing", () => {
     mount();
+    // The round is finished, so its tool calls are folded away until the work is opened.
+    expandWork();
     // `agent-zzz` is a child of `s-other`, though this session's result named its id.
     expect(screen.getAllByTestId("tool-subagent-open").map((b) => b.getAttribute("data-session-id"))).toEqual(["agent-aaa", "agent-bbb"]);
   });

@@ -20,6 +20,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import { useController } from "../../react/context.js";
 import { useOpenSubagentInPanel } from "../../hooks/useSessionSubagents.js";
 import { useSessionState } from "../../react/context.js";
+import { useShallow } from "zustand/react/shallow";
 import { subagentsOf } from "../../store/subagents.js";
 
 /** The indented measure the tool rows use, borrowed so the two line up in the same column. */
@@ -43,7 +44,10 @@ export function WaitingAgents({
   // is what a tab opens by. Discovery names a Claude child `agent-<subagentId>` and records the
   // spawning call as its `parentToolCallId`, so either half of what the report already names finds
   // it - the same two matches `attachSubagentSessions` makes for the board.
-  const children = useSessionState((s) => subagentsOf(s.sessions.values(), sessionId));
+  // `useShallow`, as the Summary card does: `subagentsOf` allocates and sorts on every call, and
+  // the store compares snapshots by identity, so a bare selector re-renders this on every event of
+  // every other session in the window.
+  const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const open = useOpenSubagentInPanel(sessionId);
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
@@ -76,6 +80,14 @@ export function WaitingAgents({
           <span className="min-w-0 truncate text-muted-foreground">
             {t("session.subagents.waiting", { count })}
           </span>
+          {/*
+            Its own polite region: the transcript's viewport is `aria-live="off"`, and this row is the
+            only place a reader learns that a background agent finished. `aria-atomic` because the
+            sentence is a whole fact - "2" becoming "1" is not a change to read as a diff.
+          */}
+          <span aria-live="polite" aria-atomic className="sr-only">
+            {t("session.subagents.waiting", { count })}
+          </span>
           <span aria-hidden className="shrink-0 opacity-60">
             {expanded ? "▾" : "▸"}
           </span>
@@ -104,7 +116,9 @@ export function WaitingAgents({
                           : "bg-ok",
                   )}
                 />
-                <span className="sr-only">{statusWord(agent.status, t)}</span>
+                {/* The word, not only the dot's colour: a reader who cannot tell amber from red still
+                    has to be able to say which agent failed. */}
+                <span className={cn("shrink-0", agent.status === "failed" && "text-destructive")}>{statusWord(agent.status, t)}</span>
                 {/* Every string here is model output: text, never markup. */}
                 <span className="min-w-0 flex-1 truncate text-foreground" title={truncateForTooltip(agent.name)}>
                   {agent.name}

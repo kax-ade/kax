@@ -100,15 +100,29 @@ function agentOf(data: SubagentData): BackgroundAgent {
  */
 export function backgroundAgents(events: readonly SessionEventMsg[]): BackgroundAgents {
   const byId = new Map<string, BackgroundAgent>();
+  let exited = false;
   for (const event of events) {
+    // The session's own end settles every agent it was waiting on: a process that exits without
+    // reporting each agent's end must not leave the row saying the session is still waiting.
+    if (event.event.kind === "status" && (event.event.data as { phase?: unknown } | null)?.phase === "exited") {
+      exited = true;
+      continue;
+    }
     if (event.event.kind !== "subagent") continue;
     const parsed = SubagentDataSchema.safeParse(event.event.data);
     if (!parsed.success) continue;
     const data = parsed.data;
-    if (data.background !== true || data.ambient === true) continue;
-    // Later events overwrite earlier ones for the same agent: the map holds the newest report.
+    // **Replaced, not filtered.** A report is the whole snapshot, so the newest one decides whether
+    // this agent is the row's business at all: the vendor flips `ambient` and `background` mid-flight
+    // (`ambient` on the housekeeping turns of an agent that is otherwise real work), and an agent
+    // dropped from the map here would leave the row waiting for something nobody is running.
+    if (data.background !== true || data.ambient === true) {
+      byId.delete(data.subagentId);
+      continue;
+    }
     byId.set(data.subagentId, agentOf(data));
   }
+  if (exited) return EMPTY;
   if (byId.size === 0) return EMPTY;
   const all = [...byId.values()].sort((a, b) => Number(b.status === "running") - Number(a.status === "running"));
   const running = all.filter((agent) => agent.status === "running");

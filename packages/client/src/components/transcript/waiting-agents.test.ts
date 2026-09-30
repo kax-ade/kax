@@ -6,6 +6,10 @@ function evt(seq: number, data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s", seq, ts: `2026-10-01T10:00:0${seq}Z`, event: { kind: "subagent", data } };
 }
 
+const status = (seq: number, phase: string): SessionEventMsg => ({
+  type: "session.event", sessionId: "s", seq, ts: `2026-10-01T10:00:0${seq}Z`, event: { kind: "status", data: { phase } },
+});
+
 /** A report as the adapter writes it; `background` is what makes it the row's business. */
 const report = (subagentId: string, extra: Record<string, unknown> = {}) => ({
   subagentId,
@@ -62,5 +66,22 @@ describe("backgroundAgents", () => {
     expect(agents.running.map((agent) => agent.subagentId)).toEqual(["a"]);
     expect(agents.all.find((agent) => agent.subagentId === "a")).toMatchObject({ toolCallId: "toolu_1", canStop: true });
     expect(agents.all.find((agent) => agent.subagentId === "b")).toMatchObject({ status: "cancelled" });
+  });
+
+  it("drops an agent the newest report says is no longer the row's business", () => {
+    // The vendor flips these mid-flight; a filter that only ever added would keep waiting for ever.
+    const agents = backgroundAgents([
+      evt(1, report("a", { name: "Godel" })),
+      evt(2, { ...report("a"), ambient: true }),
+    ]);
+    expect(agents).toEqual({ running: [], all: [] });
+    expect(backgroundAgents([evt(1, report("a")), evt(2, { subagentId: "a", status: "running", background: false })])).toEqual({ running: [], all: [] });
+  });
+
+  it("settles every agent when the session itself exits", () => {
+    const agents = backgroundAgents([evt(1, report("a", { name: "Godel" })), status(2, "exited")]);
+    expect(agents).toEqual({ running: [], all: [] });
+    // A plain idle turn is not an exit: a background agent outlives the turn that spawned it.
+    expect(backgroundAgents([evt(1, report("a")), status(2, "idle")]).running).toHaveLength(1);
   });
 });
