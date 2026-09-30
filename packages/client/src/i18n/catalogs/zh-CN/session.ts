@@ -641,7 +641,7 @@ export const session = {
       searchedWeb: "已联网搜索",
       fetched: "已获取",
       called: "已调用",
-      delegated: "已委派",
+      delegated: "已创建代理",
       used: "已使用",
     },
     verbRunning: {
@@ -654,7 +654,7 @@ export const session = {
       searchedWeb: "正在联网搜索",
       fetched: "正在获取",
       called: "正在调用",
-      delegated: "正在委派",
+      delegated: "正在创建代理",
       used: "正在使用",
     },
     shell: "终端",

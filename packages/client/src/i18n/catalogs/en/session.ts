@@ -1435,7 +1435,7 @@ export const session = {
       searchedWeb: "Searched the web",
       fetched: "Fetched",
       called: "Called",
-      delegated: "Delegated",
+      delegated: "Created an agent",
       used: "Used",
     },
     verbRunning: {
@@ -1448,7 +1448,7 @@ export const session = {
       searchedWeb: "Searching the web",
       fetched: "Fetching",
       called: "Calling",
-      delegated: "Delegating",
+      delegated: "Creating an agent",
       used: "Using",
     },
     /** The card's title for a shell call. Every other card is titled with the vendor's tool name. */
