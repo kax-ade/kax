@@ -109,12 +109,20 @@ A tool call in the chat is one quiet line: an icon for the kind of tool, a past-
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
 line, or pressing Enter or Space on it, opens a card with the command or input, the output and the
-status (the exit code, and the duration when it is known). A failure is shown in words as well as in
-`destructive`. Consecutive calls fold under a group line, "Ran N commands" (or "Used N tools" when
-they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
+status (the exit code, and the duration when it is known). A failure is shown in words, and its exit
+code ("Exit code 1") is the only `destructive` text on the row. Consecutive calls fold under a group
+line, "Ran N commands" (or "Used N tools" when they are mixed). The components are `ToolCall.tsx` and
+`ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
 - **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **One font on the title line.** The verb and the target ("Ran", then the command) are both the
+  UI's `font-sans`, for every kind and for the group line; `font-mono` is for the card's contents
+  only (the `$ command`, the input, the output, a diff). `e2e/tool-row-style.spec.ts` checks the
+  computed `font-family`.
+- **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
+  of a failed call look the same as a successful call's. Only the exit code on the line and in the
+  footer (and a group's "some failed") is `destructive`.
 - **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
   header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
   count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
@@ -122,8 +130,15 @@ they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
   thought among the calls, in the order they happened, as the usual three-line thinking block
   that opens to its full text. The full latest thought is also on the header's hover.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
-  `[overflow-wrap:anywhere]`. Long output is capped at `max-h-64` with its own vertical scroll, plus
-  a "Show full output" control. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+  `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+- **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
+  fights the transcript's scroll, so no element in a tool card may compute `overflow-y: auto` or
+  `scroll`. Long output is **folded**: clipped at `max-h-64` with `overflow: hidden` and a fade,
+  plus a "Show full output" control that unfolds it in place. The one sideways scroll left is an
+  inline diff's (`DiffBlock`), for a code line wider than the card, and it sets `overflow-y-hidden`
+  because `overflow-x: auto` on its own computes the other axis as `auto` too.
+  `e2e/tool-row-scroll.spec.ts` sends wheel events over an open card and checks that the transcript
+  moved and nothing inside the card did.
 
 Other features draw on a call through two slots, declared in `toolRowSlots.tsx`, rather than by
 editing the row. To add one, append a `ToolRowExtension` to `DEFAULT_TOOL_ROW_EXTENSIONS`; tests
@@ -138,9 +153,10 @@ The one registered today is chat images (`chatImages/toolRowImages.tsx`), which 
 images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
 `Body` of its open card.
 
-The diff work registers one: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
+The diff work registers two: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
 call's compact inline diff as its `Body` (with `replacesInput`), and its `+a −b` and an "Open diff"
-button as `HeaderActions`, which opens the Review tab scoped to that call.
+button as `HeaderActions`, which opens the Review tab scoped to that call. `TOOL_ROW_WRITE_DIFF` does
+the same for `Write` but keeps the raw input, because a patch shows only part of the file.
 
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
