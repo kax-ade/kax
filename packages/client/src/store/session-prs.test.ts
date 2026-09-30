@@ -49,6 +49,42 @@ describe("sessionPrs", () => {
     expect(list[1].pr.url).toBe("https://github.com/o/r/pull/1");
   });
 
+  it("does not fold two repositories' PRs that share a number", () => {
+    // **The defect an independent review caught.** Keying on the bare number collapsed `o/a#7`
+    // and `o/b#7` into one entry, so a session that moved between checkouts silently lost a pull
+    // request — and `latestPr` could return the wrong one. The repository qualifies the key.
+    const events = [
+      prEvent(1, { number: 7, repository: "o/a", url: "https://github.com/o/a/pull/7" }),
+      prEvent(2, { number: 7, repository: "o/b", url: "https://github.com/o/b/pull/7" }),
+    ];
+    const list = sessionPrs(events);
+    expect(list).toHaveLength(2);
+    expect(list.map((p) => p.pr.repository)).toEqual(["o/a", "o/b"]);
+    expect(latestPr(events)?.pr.repository).toBe("o/b");
+  });
+
+  it("does not fold a numbered PR together with an unnumbered one on the same seq", () => {
+    // **Also from the review, and it was the comment that was wrong rather than the code being
+    // obviously so.** The fallback key was the bare `seq`, so `{number: 2}` at seq 1 and an
+    // unnumbered payload at seq 2 both keyed on `2` — the "cannot collide" claim was false until
+    // the `seq:` prefix made the two key spaces disjoint.
+    const events = [prEvent(1, { number: 2 }), prEvent(2, { url: "https://github.com/o/r/pull/3" })];
+    const list = sessionPrs(events);
+    expect(list).toHaveLength(2);
+    expect(list[0].pr.number).toBe(2);
+    expect(list[1].pr.number).toBeUndefined();
+  });
+
+  it("still folds a genuine replay of the same PR", () => {
+    // The reason de-duplication exists at all — a reconnect re-sends what the client missed. Both
+    // of the keys above must remain *stable* for the same event, or the fix would trade one bug
+    // for the other.
+    const same = { number: 1207, repository: "o/r", url: "https://github.com/o/r/pull/1207" };
+    expect(sessionPrs([prEvent(3, same), prEvent(3, same)])).toHaveLength(1);
+    const unnumbered = { url: "https://github.com/o/r/pull/1" };
+    expect(sessionPrs([prEvent(4, unnumbered), prEvent(4, unnumbered)])).toHaveLength(1);
+  });
+
   it("skips a payload the schema refuses instead of throwing", () => {
     // One malformed line in a vendor transcript must not cost the whole list. `file:` is refused
     // by `PrData`'s scheme pin — see the schema, and the adapter test that pins the refusal.

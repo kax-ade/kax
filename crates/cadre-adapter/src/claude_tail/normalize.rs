@@ -140,15 +140,17 @@ fn classify_record(
 /// exists to undo.
 fn pr_link_record(rec: &Value) -> Vec<NormalizedEvent> {
     let mut data = serde_json::Map::new();
-    // `as_u64` and then an explicit zero check, and the second half is not redundant: `as_u64`
-    // accepts `0`, while the protocol's `PrData` declares `int().positive()` and would reject it.
-    // A PR numbered 0 does not exist, so emitting one would put a value on the wire that every
-    // consumer has to defend against rather than one that is simply absent. (Found by this
-    // module's own test the first time it ran against a real `0`.)
+    // **Both ends of the range are checked, and both are the schema's rather than this file's.**
+    // `as_u64` accepts `0`, which `PrData`'s `positive()` refuses; and it accepts values above
+    // `Number.MAX_SAFE_INTEGER`, which the generated Rust `Option<i64>` holds fine and a JavaScript
+    // consumer silently rounds. Emitting either would put a value on the wire that every consumer
+    // has to defend against rather than one that is simply absent. `PR_NUMBER_MAX` mirrors
+    // `packages/protocol/src/events.ts`; the two must move together.
+    const PR_NUMBER_MAX: u64 = 9_007_199_254_740_991; // Number.MAX_SAFE_INTEGER
     if let Some(number) = rec
         .get("prNumber")
         .and_then(Value::as_u64)
-        .filter(|n| *n > 0)
+        .filter(|n| *n > 0 && *n <= PR_NUMBER_MAX)
     {
         data.insert("number".to_owned(), json!(number));
     }
@@ -478,6 +480,23 @@ mod tests {
             let out = normalize(&json!({ "type": "pr-link", "prNumber": bad }).to_string());
             assert_eq!(out[0].data, json!({}), "prNumber {bad} must be refused");
         }
+        // **Above `Number.MAX_SAFE_INTEGER` too, and this one is not obvious.** The generated Rust
+        // field is an `Option<i64>`, so it holds this value exactly and would happily pass it on —
+        // while every JavaScript consumer rounds it on arrival, turning PR 9007199254740993 into
+        // 9007199254740992 without anything reporting a problem. The two normalizers must agree
+        // with each other *and* with the schema, so the bound is enforced at both ends.
+        let huge = normalize(
+            &json!({ "type": "pr-link", "prNumber": 9_007_199_254_740_993_u64 }).to_string(),
+        );
+        assert_eq!(huge[0].data, json!({}), "an unsafe integer must be refused");
+        let largest = normalize(
+            &json!({ "type": "pr-link", "prNumber": 9_007_199_254_740_991_u64 }).to_string(),
+        );
+        assert_eq!(
+            largest[0].data,
+            json!({ "number": 9_007_199_254_740_991_u64 }),
+            "the boundary itself is representable and must survive"
+        );
     }
 
     #[test]

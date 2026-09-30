@@ -49,15 +49,22 @@ export interface SessionPr {
  */
 export function sessionPrs(events: readonly SessionEventMsg[]): SessionPr[] {
   const out: SessionPr[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   for (const event of events) {
     if (event.event.kind !== "pr") continue;
     const parsed = PrData.safeParse(event.event.data);
     if (!parsed.success) continue;
-    // A payload with no number at all is still a PR (`number` is optional on the schema): the
-    // vendor recorded one and did not say which, and dropping it would hide a fact. It is keyed
-    // by `seq` instead, so it cannot collide with a numbered one or with itself on a replay.
-    const key = parsed.data.number ?? event.seq;
+    // **The key is `repository#number`, not `number`.** A session's checkout can move between
+    // repositories over its life — a rewind, a re-clone, a nested repo — so `o/a#7` and `o/b#7` are
+    // two different pull requests that a bare number would fold into one, making `latestPr` return
+    // the wrong one. The repository alone is not enough either: one repository has many PRs.
+    //
+    // **The `seq:` prefix is load-bearing.** A payload with no number is keyed by its sequence, and
+    // without the prefix `{number: 2}` and `{seq: 2}` would collide — a numbered PR and an unnumbered
+    // one folded together, which is the same class of bug as the one above.
+    const key = parsed.data.number === undefined
+      ? `seq:${event.seq}`
+      : `${parsed.data.repository ?? ""}#${parsed.data.number}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ pr: parsed.data, seq: event.seq, at: event.ts });

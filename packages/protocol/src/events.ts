@@ -1289,6 +1289,19 @@ export const SubagentData = z.object({
 export type SubagentData = z.infer<typeof SubagentData>;
 
 /**
+ * The largest pull request number {@link PrData} accepts.
+ *
+ * `Number.MAX_SAFE_INTEGER`, because the two ends of this wire disagree about what a number is: the
+ * generated Rust field is an `Option<i64>`, which holds far more, while every TypeScript consumer
+ * holds a JS number. A value in `(2^53, i64::MAX]` would be normalized by the daemon, sent, and
+ * silently rounded on arrival — so the schema states the range both ends represent exactly, and
+ * both normalizers refuse a value outside it rather than passing one along to be corrupted.
+ *
+ * No real pull request is anywhere near it: GitHub's repository-scoped counters are six figures.
+ */
+export const PR_NUMBER_MAX = Number.MAX_SAFE_INTEGER;
+
+/**
  * The `data` of a `pr` event — a pull request this session opened.
  *
  * ## Why this event exists at all
@@ -1324,16 +1337,22 @@ export type SubagentData = z.infer<typeof SubagentData>;
  * keeps the set.
  */
 export const PrData = z.object({
-  /** The PR's number, when the vendor recorded one. */
-  number: z.number().int().positive().optional(),
+  /**
+   * The PR's number, when the vendor recorded one. See {@link PR_NUMBER_MAX} for why it is capped.
+   */
+  number: z.number().int().positive().max(PR_NUMBER_MAX).optional(),
   /**
    * The PR's URL. `http`/`https` only, and length-capped.
    *
-   * The scheme is pinned here rather than left to the consumer because this value reaches a
-   * clickable surface, and it is vendor-written text off a disk: a `javascript:` or `file:` URL
-   * arriving through a field that reads like a link is the same class of problem
-   * {@link PluginInstallSourceUrl} refuses on the daemon side. A client's markdown renderer
-   * sanitises links again — this is the inner of two checks, not the only one.
+   * The scheme is pinned because this value reaches a clickable surface and it is vendor-written
+   * text off a disk: a `javascript:` or `file:` URL arriving through a field that reads like a link
+   * is the same class of problem {@link PluginInstallSourceUrl} refuses on the daemon side.
+   *
+   * **Who enforces it, stated honestly.** The normalizers copy the vendor's string verbatim (both
+   * of them, deliberately — see `pr_link_record`), and the generated Rust `PrData` does not check
+   * the pattern. What *does* enforce it is every TypeScript consumer that parses with this schema;
+   * `store/session-prs.ts` is the one today. A consumer that renders a `pr` event without parsing
+   * it first is holding an unvalidated vendor string and must check the scheme itself.
    */
   url: z.string().url().max(2048).regex(/^https?:\/\//).optional(),
   /** `owner/repo`, as the vendor wrote it. */

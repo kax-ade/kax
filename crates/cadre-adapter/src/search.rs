@@ -1462,10 +1462,16 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
         | EventKind::Subagent
         | EventKind::StateUpdate => String::new(),
         // **The repository and the number, not the URL.** The repository is the prose a person
-        // would type, and the number is how people refer to a pull request ("was that in 1053?").
-        // The URL is left out because it *contains* the repository, so indexing both would return
-        // one PR twice for a single search — and because it would put a scheme and a host into the
-        // index, which are the same for every PR and so distinguish nothing.
+        // would type and the number is how people refer to a pull request ("was that in 1053?").
+        // The URL is left out as a **policy choice, not a duplicate-suppression trick**: a search
+        // returns at most one hit per event (`match_event_reporting` is an `Option`), so indexing
+        // the URL as well would have cost nothing structurally. It is excluded because it would put
+        // a scheme and a host into the index — identical for every PR, and so distinguishing
+        // nothing — and because a query for it still matches the repository and the number.
+        //
+        // The accepted cost, stated rather than hidden: a payload carrying **only** a URL is
+        // indexed nowhere and is unsearchable. The record the vendor writes always has more than
+        // that, and the alternative is indexing a host for every PR in the product.
         EventKind::Pr => {
             let mut text = str_field(data, "repository").unwrap_or_default();
             if let Some(number) = data.get("number").and_then(Value::as_u64) {

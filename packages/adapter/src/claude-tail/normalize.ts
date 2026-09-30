@@ -137,9 +137,11 @@ function classifyRecord(
  */
 function prLinkRecord(rec: Record<string, any>): NormalizedEvent[] {
   const data: Record<string, unknown> = {};
-  // `Number.isSafeInteger` rather than a bare `typeof === "number"`: a fractional
-  // or non-finite value would be rejected by the schema's `int().positive()` on
-  // the far side, so it is refused here where its absence is still explainable.
+  // `Number.isSafeInteger` rather than a bare `typeof === "number"`, and it enforces the
+  // **whole** range in one call: fractional and non-finite values would fail the schema's
+  // `int().positive()`, and anything above `Number.MAX_SAFE_INTEGER` is a value the Rust
+  // side holds exactly and a JS consumer rounds. `PrData.number` caps at the same number,
+  // so the two agree by construction rather than by coincidence.
   if (Number.isSafeInteger(rec.prNumber) && rec.prNumber > 0) data.number = rec.prNumber;
   if (typeof rec.prUrl === "string" && rec.prUrl.length > 0) data.url = rec.prUrl;
   if (typeof rec.prRepository === "string" && rec.prRepository.length > 0) {
