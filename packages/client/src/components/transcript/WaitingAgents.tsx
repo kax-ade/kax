@@ -1,0 +1,159 @@
+/**
+ * "Waiting for N background agents to finish" — see `waiting-agents.ts` for the model and where the
+ * row belongs.
+ *
+ * The markup is the tool row's (`parts.tsx`, `ToolCall.tsx`): the same muted monospace line, the same
+ * status dot, the same disclosure chevron, and the same indent under the agent's column. It starts
+ * closed, like a tool row: the count is the fact, and the names are one click away.
+ */
+
+import { useId, useMemo, useState } from "react";
+import { useT } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
+import { truncateForTooltip } from "../../lib/tooltip.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
+import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { formatElapsed } from "./elapsed.js";
+import { backgroundAgents } from "./waiting-agents.js";
+import type { SubagentStatus } from "./board.js";
+import type { SessionEventMsg } from "@cadre/protocol";
+import { useController } from "../../react/context.js";
+import { useOpenSubagentInPanel, useSessionSubagents } from "../../hooks/useSessionSubagents.js";
+
+/** The indented measure the tool rows use, borrowed so the two line up in the same column. */
+const INDENTED_MEASURE = "w-full max-w-[calc(100%-0.5rem)]";
+
+export function WaitingAgents({
+  sessionId,
+  events,
+  canStop,
+}: {
+  sessionId: string;
+  events: readonly SessionEventMsg[];
+  /** False for an observer, and for a session the daemon would refuse to stop an agent in anyway. */
+  canStop: boolean;
+}) {
+  const t = useT();
+  const controller = useController();
+  // The transcript array's identity is what the store guarantees, so this recomputes only on a change.
+  const agents = useMemo(() => backgroundAgents(events), [events]);
+  // The roster join, for the one thing the reports do not carry: the child's own *session* id, which
+  // is what a tab opens by. `useSessionSubagents` is the same list the card and the tab header read.
+  const known = useSessionSubagents(sessionId);
+  const open = useOpenSubagentInPanel(sessionId);
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const anchor = useAnchoredToggle<HTMLButtonElement>();
+  if (agents.running.length === 0) return null;
+  const childSessionOf = (subagentId: string): string | undefined =>
+    known.find((run) => run.subagentId === subagentId)?.sessionId;
+
+  const count = agents.running.length;
+  return (
+    <div
+      data-testid="waiting-agents"
+      data-waiting-count={count}
+      className={cn(INDENTED_MEASURE, "ml-2 mt-4 overflow-hidden font-mono text-xs leading-relaxed")}
+    >
+      <div className="flex w-full items-start gap-1.5">
+        <button
+          type="button"
+          ref={anchor.ref}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={() => anchor.hold(() => setExpanded((was) => !was))}
+          className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left", FOCUS_RING_ROW)}
+        >
+          {/* The CLI's own glyph, and the same pulse the activity line uses while work is running. */}
+          <span aria-hidden className="shrink-0 animate-pulse text-muted-foreground motion-reduce:animate-none">
+            {"✻"}
+          </span>
+          <span className="min-w-0 truncate text-muted-foreground">
+            {t("session.subagents.waiting", { count })}
+          </span>
+          <span aria-hidden className="shrink-0 opacity-60">
+            {expanded ? "▾" : "▸"}
+          </span>
+        </button>
+      </div>
+      {expanded ? (
+        <div id={bodyId} className="mt-0.5">
+          <ul role="list" className="text-muted-foreground">
+            {agents.running.map((agent) => (
+              <li
+                key={agent.subagentId}
+                data-waiting-agent={agent.subagentId}
+                data-waiting-status={agent.status}
+                className="flex items-center gap-2 py-0.5"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    agent.status === "running"
+                      ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
+                      : agent.status === "failed"
+                        ? "bg-destructive"
+                        : agent.status === "cancelled"
+                          ? "bg-warn"
+                          : "bg-ok",
+                  )}
+                />
+                <span className="sr-only">{statusWord(agent.status, t)}</span>
+                {/* Every string here is model output: text, never markup. */}
+                <span className="min-w-0 flex-1 truncate text-foreground" title={truncateForTooltip(agent.name)}>
+                  {agent.name}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {agent.durationMs === undefined ? null : formatElapsed(agent.durationMs, t)}
+                </span>
+                {agent.tokens === undefined ? null : (
+                  <span className="shrink-0 tabular-nums" data-waiting-tokens="">
+                    {t("summary.subagents.tokens", { count: agent.tokens })}
+                  </span>
+                )}
+                {agent.status === "running" && canStop && agent.canStop === true ? (
+                  <button
+                    type="button"
+                    data-testid="waiting-agent-stop"
+                    onClick={() => controller.stopSubagent(sessionId, agent.subagentId)}
+                    className={cn("shrink-0 rounded-sm text-destructive hover:underline", FOCUS_RING)}
+                  >
+                    {t("session.subagents.stop")}
+                  </button>
+                ) : null}
+                {(() => {
+                  const childId = childSessionOf(agent.subagentId);
+                  return childId === undefined ? null : (
+                    <button
+                      type="button"
+                      data-testid="waiting-agent-open"
+                      data-session-id={childId}
+                      onClick={() => open(childId)}
+                      className={cn("shrink-0 rounded-sm text-foreground underline-offset-2 hover:underline", FOCUS_RING)}
+                    >
+                      {t("session.subagents.openInPanel")}
+                    </button>
+                  );
+                })()}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function statusWord(status: SubagentStatus | "cancelled", t: ReturnType<typeof useT>): string {
+  switch (status) {
+    case "running":
+      return t("session.subagents.statusRunning");
+    case "done":
+      return t("session.subagents.statusCompleted");
+    case "failed":
+      return t("session.subagents.statusError");
+    case "cancelled":
+      return t("session.subagents.statusCancelled");
+  }
+}
