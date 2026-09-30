@@ -129,12 +129,16 @@ test.describe("machinery rows", () => {
   });
 
   /**
-   * The same typography as a tool row, which is the other half of "the same format".
+   * One size down the edge, and monospace as it has always been.
    *
-   * Monospace was conditional before — a row whose phase this build has no sentence for got it, and
-   * every translated row did not — so the column mixed two faces at two sizes down a single edge.
+   * The face *was* tied to the tool row's target, back when that target was monospace; #1064 put
+   * every tool-use **title** in the page's face and left monospace to the card's contents, so the tie
+   * no longer exists to hold. A machinery row is not a tool title: it is a log line — a stack frame, an
+   * id, a raw payload — which is what monospace is for, so it keeps it. What the column still shares is
+   * the size, and the check below is what keeps this honest rather than a mirror of whatever the tool
+   * row happens to use.
    */
-  test("sets a log row in the same face and size as a tool row", async ({ page }) => {
+  test("sets a log row in monospace, at the tool row's size", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
     const type = await page.evaluate(() => {
       const of = (el: Element) => {
@@ -143,15 +147,10 @@ test.describe("machinery rows", () => {
       };
       return {
         row: of(document.querySelector("[data-machinery-row]")!),
-        // The monospace half of a tool row is its target — the command, the path. The verb beside it is
-        // prose, in the page's face, as Codex draws it (#1029).
         run: of(document.querySelector("[data-tool-run] [data-tool-target]")!),
       };
     });
-    expect(type.row.family).toBe(type.run.family);
     expect(type.row.size).toBe(type.run.size);
-    // Monospace, rather than "whatever the tool row happens to use" — which would pass if both
-    // regressed to the page's face together.
     expect(type.row.family).toMatch(/mono/i);
   });
 

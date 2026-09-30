@@ -978,13 +978,18 @@ describe("transcript rendering", () => {
     for (const first of ["x", "y", "z", "w"]) expect(block.textContent).toContain(first.repeat(400));
     expect(block.className).toContain("whitespace-pre-wrap");
     expect(block.className).toContain("[overflow-wrap:anywhere]");
-    expect(block.className).toContain("overflow-x-hidden");
-    // 1,600 characters is past the cap, so it is bounded and offers the rest.
+    // 1,600 characters is past the fold, so it is clipped - never scrolled (#1064) - and offers the rest.
     expect(block.className).toContain("max-h-64");
+    expect(block.className).toContain("overflow-hidden");
+    expect(block.className).not.toMatch(/overflow-(y-)?(auto|scroll)/);
+    expect(block.hasAttribute("tabindex")).toBe(false);
     const more = container.querySelector<HTMLButtonElement>("[data-tool-output-toggle]")!;
     expect(more.textContent).toBe("Show full output");
     fireEvent.click(more);
+    // Unfolded: no cap at all, and `clip` rather than `hidden` - neither is a scroll box (#1064).
     expect(output()!.className).not.toContain("max-h-64");
+    expect(output()!.className).toContain("overflow-clip");
+    expect(output()!.className).not.toMatch(/overflow-(y-)?(auto|scroll)/);
   });
 
   it("folds a tool result onto its call and expands both halves together", () => {

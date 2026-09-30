@@ -117,12 +117,20 @@ A tool call in the chat is one quiet line: an icon for the kind of tool, a past-
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
 line, or pressing Enter or Space on it, opens a card with the command or input, the output and the
-status (the exit code, and the duration when it is known). A failure is shown in words as well as in
-`destructive`. Consecutive calls fold under a group line, "Ran N commands" (or "Used N tools" when
-they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
+status (the exit code, and the duration when it is known). A failure is shown in words, and its exit
+code ("Exit code 1") is the only `destructive` text on the row. Consecutive calls fold under a group
+line, "Ran N commands" (or "Used N tools" when they are mixed). The components are `ToolCall.tsx` and
+`ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
 - **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **One font on the title line.** The verb and the target ("Ran", then the command) are both the
+  UI's `font-sans`, for every kind and for the group line; `font-mono` is for the card's contents
+  only (the `$ command`, the input, the output, a diff). `e2e/tool-row-style.spec.ts` checks the
+  computed `font-family`.
+- **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
+  of a failed call look the same as a successful call's. Only the exit code on the line and in the
+  footer (and a group's "some failed") is `destructive`.
 - **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
   header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
   count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
@@ -130,8 +138,15 @@ they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
   thought among the calls, in the order they happened, as the usual three-line thinking block
   that opens to its full text. The full latest thought is also on the header's hover.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
-  `[overflow-wrap:anywhere]`. Long output is capped at `max-h-64` with its own vertical scroll, plus
-  a "Show full output" control. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+  `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+- **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
+  fights the transcript's scroll, so no element in a tool card may compute `overflow-y: auto` or
+  `scroll`. Long output is **folded**: clipped at `max-h-64` with `overflow: hidden` and a fade,
+  plus a "Show full output" control that unfolds it in place. The one sideways scroll left is an
+  inline diff's (`DiffBlock`), for a code line wider than the card, and it sets `overflow-y-hidden`
+  because `overflow-x: auto` on its own computes the other axis as `auto` too.
+  `e2e/tool-row-scroll.spec.ts` sends wheel events over an open card and checks that the transcript
+  moved and nothing inside the card did.
 
 Other features draw on a call through two slots, declared in `toolRowSlots.tsx`, rather than by
 editing the row. To add one, append a `ToolRowExtension` to `DEFAULT_TOOL_ROW_EXTENSIONS`; tests
@@ -146,9 +161,10 @@ The one registered today is chat images (`chatImages/toolRowImages.tsx`), which 
 images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
 `Body` of its open card.
 
-The diff work registers one: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
+The diff work registers two: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
 call's compact inline diff as its `Body` (with `replacesInput`), and its `+a −b` and an "Open diff"
-button as `HeaderActions`, which opens the Review tab scoped to that call.
+button as `HeaderActions`, which opens the Review tab scoped to that call. `TOOL_ROW_WRITE_DIFF` does
+the same for `Write` but keeps the raw input, because a patch shows only part of the file.
 
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
@@ -196,12 +212,42 @@ Data comes from the **daemon on the session's machine**, never from the webview:
 resolves the session's own directory and runs `git` there. Who may read it follows #867 - anyone
 with a role on the machine may read any session on it (and so its checkout), and a relay caller
 with no role is refused.
+## The transcript's time line
+
+Above a **human turn**, and never above the agent's: a centred, muted separator saying when that turn
+was said (#1062). It is `Meta`, the same aside primitive the rebind row uses — `text-xs
+text-muted-foreground`, centred, capped at `min(75ch, 92%)`, and marked `data-cadre-time-divider`.
+
+The form narrows as the turn gets older, which is the same rule the round header's outcome follows:
+
+| when | renders |
+|---|---|
+| today | `14:32` |
+| yesterday | `Yesterday 14:32` |
+| inside the past week | `Tuesday 14:32` |
+| older | `Sep 27, 14:32` (`9月27日 14:32` in zh-CN) |
+
+**A turn carries one only when the reader came back to it**: the prompt after a gap of more than an
+hour, or the first prompt of a new calendar day. Nothing sits above the transcript's first turn —
+a separator separates, and above the first one there is nothing on the other side (#447).
+
+**The clock and the date are `Intl`'s, with the UI's locale handed to it explicitly**; only
+`Yesterday` is a catalog word. A clock reading is not a translatable string, and `undefined` falls
+back to the *host* locale, which renders a Chinese UI's times in English on an English machine and
+passes every English test while doing it. See `TimeDividerPart` in
+`packages/client/src/components/transcript/parts.tsx`.
 
 ## Per-turn summary
 
 The end of an assistant turn has one area for what the turn left behind: `TurnSummary` in
 `packages/client/src/components/transcript/TurnSummary.tsx`. `RoundBlock` mounts it after the reply
-and outside the round's fold, so it stays on screen when a finished turn folds its work away.
+and outside the round's fold, so it stays on screen when a finished turn folds its work away — and
+**after every part of the reply**, so a section can never stand in for content the reader has not
+seen. That ordering is load-bearing: the round's own message decides what is a section's business by
+classifying its parts (`rounds.ts` `planAgentRun`), and a part it mistakes for *work* is folded away
+with the tool calls. A `data-*` aside arriving after the closing paragraph — Claude Code writes an
+`away_summary` minutes after a turn ends — used to do exactly that (#1062). Only a **tool call**
+means work, whatever follows it.
 
 It is a list of sections, not a component each feature edits. To add one, append a
 `TurnSummarySection` to `TURN_SUMMARY_SECTIONS`:

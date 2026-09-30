@@ -5449,10 +5449,10 @@ interface ArchivedScenarioFixture {
  * fixture is that the stamp survives the envelope.
  *
  * Absolute UTC literals rather than `dayAt`, which is the opposite choice from
- * `session-time-separators` and for the opposite reason: that fixture wants the `Today`/`Yesterday`
- * branch, which only exists inside a seven-day band, and this one wants the branch an *old*
- * conversation actually lands on — the `Intl` absolute date. A literal holds that still between two
- * captures where `dayAt` would not.
+ * `session-time-separators` and for the opposite reason: that fixture wants the relative branches —
+ * `Yesterday`, then a weekday — which only exist inside a seven-day band, and this one wants the
+ * branch an *old* conversation actually lands on: `Intl`'s plain date. A literal holds that still
+ * between two captures where `dayAt` would not.
  *
  * The first pair sits **~23½ hours** before the second rather than overnight, and that is
  * load-bearing: the divider is drawn in the *reader's* zone, so a pair a few hours apart across
@@ -8923,22 +8923,28 @@ export const SCENARIOS: Scenario[] = [
      * - a **day divider** where the conversation was picked up the next morning, naming the day
      *   because that is the fact the reader does not have;
      * - a **gap divider** later the same day, printing the clock time *alone* — repeating "Today"
-     *   above every pause is the noise `session-model-switched` exists to have removed;
+     *   above every pause is the noise `session-model-switched` exists to have removed — and the
+     *   turn below it is *today*, which is the only case that prints no day word at all;
      * - a **tool call that ran for ninety minutes** with nothing between the call and its own
      *   output, because those are one thing and a separator through the middle of them would be a
      *   lie about what happened;
      * - and a **burst of three replies inside a minute** with nothing between them at all.
      *
-     * Timestamps come from `dayAt`, so the day words are `Yesterday`/`Today` rather than the
-     * absolute-date branch a fixture pinned to `FIXED_NOW` would always land on, and the clock times
-     * are identical between two captures.
+     * **Every divider here sits above a human turn**, which is #1062's rule: the agent's own
+     * messages carry no time, because a clock on that side reads as the agent's and the round header
+     * directly above already says when the turn ended. That is also what makes the ninety-minute run
+     * legible — the time comes back on the *prompt* that follows it, not on the answer.
+     *
+     * Timestamps come from `dayAt`, so the dividers land on the relative-day branches —
+     * `Yesterday`, and a weekday — rather than the absolute-date one a fixture pinned to
+     * `FIXED_NOW` would always take, and the clock times are identical between two captures.
      */
     id: "session-time-separators",
     title: "Session - the time between the runs",
     description:
-      "Centred, muted, in the same format as the rebind line. A day change names the day; a long "
-      + "pause inside one day gives the time alone. A tool call is never split from its own result, "
-      + "and a run of replies inside a minute is never split at all.",
+      "Centred, muted, above a human turn and never above the agent's. A turn from an earlier day "
+      + "names it; one from today gives the clock time alone. A tool call is never split from its "
+      + "own result, and a run of replies inside a minute is never split at all.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", [

@@ -98,6 +98,11 @@ A burst of calls in a row collapses into a single "Ran 3 commands" line that ope
 When the agent explained its thinking between those calls, that line shows its latest thought
 instead, for both Claude and Codex.
 
+Every turn **you** send is marked with the time you sent it, centred above your message: `14:32`
+for today, `Yesterday 14:32`, `Tuesday 14:32` or `Sep 27, 14:32` further back. The agent's own
+messages carry no time — the line above the answer already says when the turn ended — and only your
+turns after a gap of more than an hour, or the first of a new day, are marked.
+
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
 in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
 panel as a diff, one file after another. Click a file in the card to open the diff at that file. The

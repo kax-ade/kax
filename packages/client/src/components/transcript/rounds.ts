@@ -707,10 +707,19 @@ function isText(part: unknown): boolean {
 function tailIndexOf(parts: readonly unknown[]): number | undefined {
   let end: number | undefined;
   for (let i = parts.length - 1; i >= 0; i -= 1) {
-    if (alwaysVisible(parts[i])) continue;
-    if (!isText(parts[i])) return end === undefined ? -1 : end;
-    end = i;
-    // Keep walking: the run may be several paragraphs long.
+    const part = parts[i];
+    // Only a **tool call** is work (#1062). Everything else that is not speech — a machinery row,
+    // a plan, a thinking block — is an aside *about* the turn, and it may land after the closing
+    // paragraph: Claude writes `away_summary` a few minutes after a turn ends, an interrupt or a
+    // compaction notice follows the text it interrupted. Treating one of those as "the round ended
+    // on work" folded the agent's closing message away and left only the aside and the per-turn
+    // summary cards on screen. Asides are skipped, whether they trail the answer or sit inside it.
+    if (isText(part)) {
+      end = i;
+      // Keep walking: the run may be several paragraphs long.
+      continue;
+    }
+    if (isToolCall(part)) return end === undefined ? -1 : end;
   }
   return end;
 }
