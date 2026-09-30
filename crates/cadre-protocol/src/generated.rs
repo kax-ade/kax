@@ -5897,6 +5897,10 @@ pub enum PluginContribution {
     PluginContributionTheme(PluginContributionTheme),
     /// `kind`: `service`
     PluginContributionService(PluginContributionService),
+    /// `kind`: `panelSection`
+    PluginContributionPanelSection(PluginContributionPanelSection),
+    /// `kind`: `panelView`
+    PluginContributionPanelView(PluginContributionPanelView),
 }
 
 impl<'de> serde::Deserialize<'de> for PluginContribution {
@@ -5924,6 +5928,12 @@ impl<'de> serde::Deserialize<'de> for PluginContribution {
                 .map_err(D::Error::custom),
             Some("service") => serde_json::from_value(value)
                 .map(Self::PluginContributionService)
+                .map_err(D::Error::custom),
+            Some("panelSection") => serde_json::from_value(value)
+                .map(Self::PluginContributionPanelSection)
+                .map_err(D::Error::custom),
+            Some("panelView") => serde_json::from_value(value)
+                .map(Self::PluginContributionPanelView)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "PluginContribution: unknown `kind` {other:?}"
@@ -5954,6 +5964,53 @@ impl PluginContributionEditor {
 
 /// `#/$defs/PluginContributionId`
 pub type PluginContributionId = String;
+
+/// `#/$defs/PluginContributionPanelSection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionPanelSection {
+    pub entry: PluginEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub frame: Option<PluginFrameKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon: Option<PluginIcon>,
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub panel: PluginPanelId,
+    pub scope: PluginScope,
+    #[serde(rename = "sizeHint", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub size_hint: Option<PluginSectionSizeHint>,
+    pub title: PluginContributionTitle,
+}
+
+impl PluginContributionPanelSection {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "panelSection";
+}
+
+/// `#/$defs/PluginContributionPanelView`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionPanelView {
+    pub entry: PluginEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub frame: Option<PluginFrameKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon: Option<PluginIcon>,
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub scope: PluginScope,
+    #[serde(rename = "scopeLabel", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub scope_label: Option<bool>,
+    pub title: PluginContributionTitle,
+}
+
+impl PluginContributionPanelView {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "panelView";
+}
 
 /// `#/$defs/PluginContributionService`
 ///
@@ -6285,6 +6342,13 @@ pub struct PluginManifest {
 /// `#/$defs/PluginPackageDirectory`
 pub type PluginPackageDirectory = String;
 
+/// `#/$defs/PluginPanelId`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginPanelId {
+    #[serde(rename = "summary")]
+    Summary,
+}
+
 /// `#/$defs/PluginPermission`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginPermission {
@@ -6394,6 +6458,15 @@ pub enum PluginScopeLevel {
     Project,
     #[serde(rename = "session")]
     Session,
+}
+
+/// `#/$defs/PluginSectionSizeHint`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginSectionSizeHint {
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "full")]
+    Full,
 }
 
 /// `#/$defs/PluginServiceAccess`

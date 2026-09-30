@@ -1850,6 +1850,13 @@ pub(crate) mod test_support {
                         Some(widget.entry.clone())
                     }
                     PluginContribution::PluginContributionService(service) => service.entry.clone(),
+                    // The two panel arms name a frame document the same way an editor does, so this
+                    // fixture materialises it the same way -- otherwise a bundled package that
+                    // declares one would be written out without its document and fail validation.
+                    PluginContribution::PluginContributionPanelSection(section) => {
+                        Some(section.entry.clone())
+                    }
+                    PluginContribution::PluginContributionPanelView(view) => Some(view.entry.clone()),
                     PluginContribution::PluginContributionTheme(_) => None,
                 };
                 if let Some(entry) = entry {

@@ -1,6 +1,7 @@
 import { samePluginScope, validPluginScope } from "./pluginContext.js";
 import { machinePlugin } from "./pluginRegistry.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { readPluginFrameTokens, type PluginFrameTokens } from "./pluginTokens.js";
 import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
 /**
  * The generic host-side half of a plugin editor's message bridge.
@@ -141,6 +142,13 @@ export interface PluginBridgeCallError extends PluginBridgeCallOutcomeBase {
 export interface PluginBridgeInit {
   /** Resolved host UI language, separate from the frame identity and its permissions. */
   locale?: string;
+  /**
+   * The resolved design tokens, so a frame can style itself with the host's real palette instead of
+   * a copy of it. Read off the host document at frame-creation time (`pluginTokens.ts`); re-sent on
+   * a theme change with {@link PLUGIN_BRIDGE_TOKENS_MESSAGE}, because a theme switch does not
+   * restyle a running frame and nothing re-opens it.
+   */
+  tokens?: PluginFrameTokens;
   type: "cadre-plugin-bridge.init";
   pluginId: string;
   contributionId: string;
@@ -149,6 +157,42 @@ export interface PluginBridgeInit {
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
+}
+
+/**
+ * Host → frame: the design tokens have changed, and the frame should re-style itself.
+ *
+ * A separate message rather than a second `init`, because `init` is the grant: it is posted once per
+ * frame alongside the transferred `port2`, and a frame that received a second one would have to
+ * decide which of two ports it was being handed. This carries no capability at all -- it is the same
+ * read `init` already carried -- so it is posted on the port the frame already holds.
+ *
+ * The message is `cadre-plugin-bridge.tokens`, symmetric with the document/loaded pair the loader
+ * speaks and with the locale message below. Its payload is {@link PluginBridgeTokens}.
+ */
+export const PLUGIN_BRIDGE_TOKENS_MESSAGE = "cadre-plugin-bridge.tokens";
+
+export interface PluginBridgeTokens {
+  type: typeof PLUGIN_BRIDGE_TOKENS_MESSAGE;
+  /** The whole resolved set, re-read at the moment of the change. */
+  tokens: PluginFrameTokens;
+}
+
+/**
+ * Host → frame: the host UI language changed, and the frame should re-render its own strings.
+ *
+ * The locale used to be a single field on `init` with nothing that ever pushed a change, so the
+ * frame's own doc comment said "reopen the pane after changing the host language"
+ * (`plugins/frame-runtime/index.ts`). This is that message. As with {@link PLUGIN_BRIDGE_TOKENS_MESSAGE}
+ * the frame still translates from its own bundled catalogs -- this carries a BCP 47 tag, never
+ * strings, for the same reason `PluginSettingField.labels` is data rather than code.
+ */
+export const PLUGIN_BRIDGE_LOCALE_MESSAGE = "cadre-plugin-bridge.locale.changed";
+
+export interface PluginBridgeLocale {
+  type: typeof PLUGIN_BRIDGE_LOCALE_MESSAGE;
+  /** BCP 47, the same value `init` carries. */
+  locale: string;
 }
 
 /**
@@ -979,6 +1023,21 @@ export class PluginBridgeSession {
 
 export interface PluginBridgeHost {
   dispose(): void;
+  /**
+   * Push the live frame the design tokens as they stand **now**, if it has a channel.
+   *
+   * Called by the pane when the theme changes, which is the one thing a running frame cannot notice
+   * for itself: `applyTheme` rewrites custom properties on the host document, and a frame is an
+   * opaque origin that sees none of them. A no-op before the grant and after a revoke, since there
+   * is no port to post on -- `dispose` is not a failure mode to report, it is a frame that is not
+   * there.
+   */
+  pushTokens(): void;
+  /**
+   * Push the live frame the host UI language as it stands now, if it has a channel. See
+   * {@link PluginBridgeHost.pushTokens} for the no-op cases, which are the same.
+   */
+  pushLocale(): void;
 }
 
 export interface PluginBridgeHostOptions {
@@ -1169,8 +1228,10 @@ export function attachPluginBridge(
       });
     };
     boundPort.start();
+    const ownerDocument = iframe.ownerDocument;
     const init: PluginBridgeInit = {
-      locale: iframe.ownerDocument.documentElement.lang || "en",
+      locale: ownerDocument.documentElement.lang || "en",
+      tokens: readPluginFrameTokens(ownerDocument.documentElement),
       type: "cadre-plugin-bridge.init",
       pluginId: identity.pluginId,
       contributionId: identity.contributionId,
@@ -1192,12 +1253,35 @@ export function attachPluginBridge(
   };
   iframe.addEventListener("load", onLoad);
 
+  /**
+   * Post one host → frame message on the live port, or do nothing.
+   *
+   * The guards are the same three the outcome path applies, for the same reason: a revoked channel,
+   * a replaced port and a disposed bridge are all "this frame is not the one to tell". `"*"` is the
+   * only legal target for an opaque-origin frame -- see {@link grantChannel}.
+   */
+  const pushToFrame = (message: PluginBridgeTokens | PluginBridgeLocale): void => {
+    if (disposed || revoked || port === undefined) return;
+    if (options.isCurrent?.() === false) return;
+    port.postMessage(message);
+  };
+
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
       iframe.removeEventListener("load", onLoad);
       closeChannel();
+    },
+    pushTokens() {
+      // Re-read at the moment of the change rather than reusing the `init` snapshot: the point of
+      // the message is that the document has already been rewritten by the time it is asked for.
+      const tokens = readPluginFrameTokens(iframe.ownerDocument.documentElement);
+      if (tokens === undefined) return;
+      pushToFrame({ type: PLUGIN_BRIDGE_TOKENS_MESSAGE, tokens });
+    },
+    pushLocale() {
+      pushToFrame({ type: PLUGIN_BRIDGE_LOCALE_MESSAGE, locale: iframe.ownerDocument.documentElement.lang || "en" });
     },
   };
 }

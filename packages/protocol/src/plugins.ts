@@ -141,6 +141,21 @@ export const PluginInstanceId = z.string().min(1).max(128);
 export const PluginFrameKind = z.enum(["iframe", "native"]);
 export type PluginFrameKindMsg = z.infer<typeof PluginFrameKind>;
 
+/**
+ * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
+ * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
+ * the host loads. A name this build does not know draws the fallback.
+ */
+export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"]);
+export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
+export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
+export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
+export const PluginIcon = z.object({
+  glyph: PluginIconGlyph,
+  tone: PluginIconTone,
+});
+export type PluginIconMsg = z.infer<typeof PluginIcon>;
+
 export const PluginContributionEditor = z.object({
   kind: z.literal("editor"),
   id: PluginContributionId,
@@ -163,6 +178,70 @@ export const PluginContributionWidget = z.object({
   scope: PluginScope,
 });
 export type PluginContributionWidgetMsg = z.infer<typeof PluginContributionWidget>;
+
+/** The host panels a section may be placed in. Closed, one member today: a section names a panel
+ *  the host already draws, and a panel this build does not draw is refused rather than ignored. */
+export const PluginPanelId = z.enum(["summary"]);
+export type PluginPanelIdMsg = z.infer<typeof PluginPanelId>;
+
+/** How much room a section may take when the panel is short. Closed, like every other length in a
+ *  manifest: a size is one of two layouts, never a number. */
+export const PluginSectionSizeHint = z.enum(["compact", "full"]);
+export type PluginSectionSizeHintMsg = z.infer<typeof PluginSectionSizeHint>;
+
+/**
+ * A section added to a host panel the host itself draws -- a sandboxed frame in host chrome.
+ *
+ * The host owns everything a plugin cannot be trusted to draw: the section's seam, its title row
+ * and icon, whether it is collapsed, the placeholder for a state that is not live, and the frame's
+ * lifecycle. The frame owns only its own contents. That split is the whole reason this is a frame
+ * and not a React component: a contribution never runs code in the host page.
+ *
+ * `panel` and `sizeHint` are closed enums rather than free strings for the same reason every other
+ * field here is closed (contrast a `theme`'s fields): a manifest is data, and data must not name a
+ * surface or a layout this build does not have.
+ */
+export const PluginContributionPanelSection = z.object({
+  kind: z.literal("panelSection"),
+  /** Which host panel. Closed on purpose: a section names a panel the host already draws. */
+  panel: PluginPanelId,
+  id: PluginContributionId,
+  title: PluginContributionTitle,
+  /** The same named-glyph set every other contribution uses -- `{ glyph, tone }`, never a URL. */
+  icon: PluginIcon.optional(),
+  /** How much room the section may take when the panel is short; absent means `default` room. */
+  sizeHint: PluginSectionSizeHint.optional(),
+  scope: PluginScope,
+  /** A `frame/<id>.html` document, exactly as an editor's. */
+  entry: PluginEntry,
+  /** Absent means `iframe`. */
+  frame: PluginFrameKind.optional(),
+});
+export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributionPanelSection>;
+
+/**
+ * A full-size contribution in the right panel, opened as a workbench tab.
+ *
+ * The `editor` arm is this kind's file-backed case: both resolve to the same `cadre.pluginEditor`
+ * pane and the same persisted tab. The difference is the *input* -- an editor's tab is a fixed
+ * per-session surface with nothing a frame can say about which thing inside it is open, while a
+ * panel view carries an opaque, plugin-defined input string the frame may change by asking the
+ * host to open another instance of it. That is what "click a commit, open that commit" needs, and
+ * it is why the two arms both exist rather than one being folded into the other.
+ */
+export const PluginContributionPanelView = z.object({
+  kind: z.literal("panelView"),
+  id: PluginContributionId,
+  title: PluginContributionTitle,
+  icon: PluginIcon.optional(),
+  /** Whether the host labels the tab with its scope as well as its title. */
+  scopeLabel: z.boolean().optional(),
+  scope: PluginScope,
+  entry: PluginEntry,
+  /** Absent means `iframe`. */
+  frame: PluginFrameKind.optional(),
+});
+export type PluginContributionPanelViewMsg = z.infer<typeof PluginContributionPanelView>;
 
 /**
  * A declarative theme, as data.
@@ -268,6 +347,8 @@ export const PluginContribution = z.discriminatedUnion("kind", [
   PluginContributionWidget,
   PluginContributionTheme,
   PluginContributionService,
+  PluginContributionPanelSection,
+  PluginContributionPanelView,
 ]);
 export type PluginContributionMsg = z.infer<typeof PluginContribution>;
 
@@ -304,20 +385,6 @@ export const PluginSettingField = z.object({
 });
 export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 
-/**
- * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
- * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
- * the host loads. A name this build does not know draws the fallback.
- */
-export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"]);
-export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
-export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
-export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
-export const PluginIcon = z.object({
-  glyph: PluginIconGlyph,
-  tone: PluginIconTone,
-});
-export type PluginIconMsg = z.infer<typeof PluginIcon>;
 
 export const PluginManifest = z.object({
   id: PluginId,

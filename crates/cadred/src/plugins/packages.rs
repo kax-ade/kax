@@ -152,6 +152,15 @@ impl LoadedPackage {
                 PluginContribution::PluginContributionWidget(widget) => {
                     paths.push(widget.entry.clone())
                 }
+                // A panel section and a panel view are frames too, so their documents are as
+                // readable as an editor's -- `asset.read` is what the host hands a frame, and a
+                // section whose document this refused would be a section that never loads.
+                PluginContribution::PluginContributionPanelSection(section) => {
+                    paths.push(section.entry.clone())
+                }
+                PluginContribution::PluginContributionPanelView(view) => {
+                    paths.push(view.entry.clone())
+                }
                 PluginContribution::PluginContributionTheme(_)
                 | PluginContribution::PluginContributionService(_) => {}
             }
@@ -253,6 +262,10 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
         match contribution {
             PluginContribution::PluginContributionEditor(editor) => named.push(&editor.entry),
             PluginContribution::PluginContributionWidget(widget) => named.push(&widget.entry),
+            PluginContribution::PluginContributionPanelSection(section) => {
+                named.push(&section.entry)
+            }
+            PluginContribution::PluginContributionPanelView(view) => named.push(&view.entry),
             PluginContribution::PluginContributionTheme(_) => {}
             PluginContribution::PluginContributionService(service) => {
                 services += 1;

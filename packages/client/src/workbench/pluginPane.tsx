@@ -8,6 +8,7 @@ import { samePluginScope, validPluginScope, type PluginScope } from "./pluginCon
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
+import { watchPluginFrameTheme } from "./pluginTokens.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
 import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
 import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginFrameLoader.js";
@@ -185,7 +186,9 @@ function frameStatus(target: { machineId?: string; rosterMachineId?: string; plu
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
 function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
-  return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
+  // Every frame-bearing kind declares `frame` the same way, so this is a question about the
+  // contribution rather than about which arm it is: a `panelView` may be native too.
+  return contribution !== undefined && "frame" in contribution && contribution.frame === "native" ? "native" : "iframe";
 }
 
 /**
@@ -305,6 +308,12 @@ export class PluginFrameController {
   private unregisterClose: (() => void) | undefined;
   private unsubscribe: (() => void) | undefined;
   private unsubscribeAnchors: (() => void) | undefined;
+  /**
+   * The document watcher that pushes a theme or locale change to the live frame. One per controller
+   * rather than one per frame: it is a subscription on `<html>`, and the controller owns at most one
+   * live frame at a time (`teardownFrame` runs before every rebuild).
+   */
+  private unsubscribeAppearance: (() => void) | undefined;
   /** The last state handed to the placeholder, so a store tick that changes nothing redraws nothing. */
   private shown: PluginTabState | undefined;
   private disposed = false;
@@ -357,6 +366,17 @@ export class PluginFrameController {
       if (this.target !== undefined && machineId === frameGate(this.target)) this.reconcile();
     });
     this.unsubscribeAnchors ??= pluginHostRuntime()?.onAnchorStateChanged?.(() => this.reconcile());
+    /*
+      A running frame is not restyled by a theme switch and is not re-opened by one, and it has no
+      way to notice either change for itself -- it is an opaque origin that cannot see this
+      document. So the controller, which owns the port, watches the two things that can change under
+      a frame and pushes them: the resolved tokens, and the host language. Subscribed here rather
+      than per frame so a rebuild does not have to re-establish it.
+    */
+    this.unsubscribeAppearance ??= watchPluginFrameTheme((change) => {
+      if (change === "theme") this.bridge?.pushTokens();
+      else this.bridge?.pushLocale();
+    });
     this.reconcile();
   }
 
@@ -371,6 +391,8 @@ export class PluginFrameController {
     this.unsubscribe = undefined;
     this.unsubscribeAnchors?.();
     this.unsubscribeAnchors = undefined;
+    this.unsubscribeAppearance?.();
+    this.unsubscribeAppearance = undefined;
   }
 
   private hidePlaceholder(): void {

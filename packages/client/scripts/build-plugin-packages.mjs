@@ -94,9 +94,16 @@ export function listPackages(root = PLUGINS_ROOT) {
   });
 }
 
-/** Which `plugin-frames.json` entry builds each editor/widget contribution, and where it lands. */
+/**
+ * Which `plugin-frames.json` entry builds each frame-bearing contribution, and where it lands.
+ *
+ * Every kind that names an `entry` is here -- an editor, a widget, a panel section, a panel view.
+ * A kind that carries a frame document and is missing from this filter would be a contribution whose
+ * document is never built, which fails silently at the one place it matters: the package ships
+ * without it and the daemon refuses to serve what is not there.
+ */
 export function frameOutputs(manifest, frames = FRAMES) {
-  return manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget").map((c) => {
+  return manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView").map((c) => {
     const spec = frames[c.id];
     if (spec === undefined || spec.plugin !== manifest.id) throw new Error(`no plugin-frames.json entry builds ${c.id}`);
     return { name: c.id, entry: spec.entry, spec, out: c.entry };

@@ -23,8 +23,8 @@
  * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
 import { useEffect, useState } from "react";
-import { LibraryBig, RefreshCw, HandHelping, AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
-import type { MachinePluginStateMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
+import { AppWindow, Cog, Columns3, HandHelping, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
+import type { MachinePluginStateMsg, PluginContributionMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
 import { readPluginAsset } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
 
@@ -65,7 +65,30 @@ const glyphs: Readonly<Record<PluginIconGlyphMsg, LucideIcon>> = {
     ["path", { d: "M12 1v1M12 22v1M1 12h1M22 12h1", key: "rays" }],
   ]),
 };
-const kinds = { editor: LayoutPanelLeft, widget: AppWindow, theme: Paintbrush, service: Cog };
+
+/**
+ * The glyph a manifest's `icon.glyph` names, or `undefined` for a name this build does not bundle.
+ *
+ * Exported so a *contribution* can draw one without a second name-set: a section's title row is the
+ * first consumer, and the alternative was a table of its own that could disagree with this one.
+ */
+export function pluginGlyph(name: string | undefined): LucideIcon | undefined {
+  return name !== undefined && name in glyphs ? glyphs[name as PluginIconGlyphMsg] : undefined;
+}
+/**
+ * A glyph for what a plugin contributes, when the manifest names none. Typed as a `Record` over
+ * every `kind` rather than an inferred object literal: the literal left `kinds[kind]` implicitly
+ * `any` for a kind it did not have, so a new arm drew the generic `Puzzle` in silence instead of
+ * failing the build. A new contribution kind now has to say what its fallback glyph is.
+ */
+const kinds: Readonly<Record<PluginContributionMsg["kind"], LucideIcon>> = {
+  editor: LayoutPanelLeft,
+  widget: AppWindow,
+  theme: Paintbrush,
+  service: Cog,
+  panelSection: PanelsTopLeft,
+  panelView: Columns3,
+};
 
 /** The manifest's own glyph, else a glyph for what the plugin contributes, else the generic piece. */
 export function pluginIcon(plugin: Pick<MachinePluginStateMsg, "manifest">): LucideIcon {

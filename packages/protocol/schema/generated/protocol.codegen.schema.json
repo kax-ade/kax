@@ -6232,6 +6232,12 @@
         },
         {
           "$ref": "#/$defs/PluginContributionService"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionPanelSection"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionPanelView"
         }
       ]
     },
@@ -6271,6 +6277,86 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128
+    },
+    "PluginContributionPanelSection": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "panelSection"
+        },
+        "panel": {
+          "$ref": "#/$defs/PluginPanelId"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
+        },
+        "sizeHint": {
+          "$ref": "#/$defs/PluginSectionSizeHint"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "entry": {
+          "$ref": "#/$defs/PluginEntry"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
+        }
+      },
+      "required": [
+        "kind",
+        "panel",
+        "id",
+        "title",
+        "scope",
+        "entry"
+      ],
+      "additionalProperties": false
+    },
+    "PluginContributionPanelView": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "panelView"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
+        },
+        "scopeLabel": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "entry": {
+          "$ref": "#/$defs/PluginEntry"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "scope",
+        "entry"
+      ],
+      "additionalProperties": false
     },
     "PluginContributionService": {
       "type": "object",
@@ -6705,6 +6791,12 @@
       "maxLength": 256,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
     },
+    "PluginPanelId": {
+      "type": "string",
+      "enum": [
+        "summary"
+      ]
+    },
     "PluginPermission": {
       "type": "string",
       "enum": [
@@ -6919,6 +7011,13 @@
         "machine",
         "project",
         "session"
+      ]
+    },
+    "PluginSectionSizeHint": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
       ]
     },
     "PluginServiceAccess": {

@@ -22,7 +22,7 @@
  * did, running and finished, with each row still opening the child or the command beside the chat.
  */
 
-import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, forwardRef, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Circle,
@@ -41,6 +41,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
+import { selectEnabledAppPlugins } from "../../store/enabledAppPlugins.js";
 import { openShell } from "../openSubagent.js";
 import { useOpenSubagentInPanel, useSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import { openReview } from "../openReview.js";
@@ -69,6 +70,8 @@ import {
   type SummaryOutput,
   type SummarySubagent,
 } from "./summaryModel.js";
+import { pluginSummarySections, SUMMARY_PANEL_ID, SUMMARY_SECTION_ORDER, withPluginSections, type SummarySection } from "./summarySections.js";
+import { PluginSectionFrame } from "./PluginSectionFrame.js";
 import type { SummaryCardState } from "./useSummaryCard.js";
 
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
@@ -308,38 +311,81 @@ function SummaryBody({
   // Opens only a child of this session (`useOpenSubagentInPanel`); a test may inject its own.
   const openChild = useOpenSubagentInPanel(sessionId);
   const openSubagentRow = onOpenSubagent ?? ((childId: string) => void openChild(childId));
+  // The plugin sections this panel offers, from the roster of the machine that holds this session.
+  // The card is a session-scoped surface, so it stands at `session` -- the same level the session
+  // header offers editors at, with the same rule for what may be offered.
+  const roster = useSessionState((s) => {
+    const machineId = s.sessions.get(sessionId)?.machineId;
+    return machineId === undefined ? undefined : s.machines.get(machineId)?.plugins;
+  });
+  // The app-wide installed set, minus the locally disabled subset -- the same selector the widget
+  // layer reads, so the two agree on what "installed" means.
+  const installed = useSessionState(selectEnabledAppPlugins);
+  const pluginSections = useMemo(
+    () => pluginSummarySections(roster, SUMMARY_PANEL_ID, "session", installed),
+    [roster, installed],
+  );
+  /*
+    Collapse is the panel's state, held here rather than in the section: a section that remounted
+    would otherwise spring back open, and the frame host tears its frame down on collapse (see
+    `PluginSectionFrame`), so the state has to outlive the frame.
+  */
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const collapsedSections = collapsed;
+  const toggleSection = useCallback((id: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
+  /*
   /*
     Always present (#1063): Goals, Subagents and Outputs, each with a quiet line saying what it is
     waiting for - the owner asked for the card to show even in a chat where nothing has happened yet,
     and an honest "No plan yet" is what that card says. Background commands and Sources have no
     useful empty state (most chats never start either) and keep appearing only when they have rows.
     The git sections sit between the session's own work and its tools.
+
+    The built-ins are **descriptors in the registry** rather than a bare `ReactNode[]`, so a
+    contributed section joins the same list and is drawn by the same order rule. Each carries its
+    node rather than a component: a `Component` field would be a fresh closure per render, which is
+    a new element *type* and would remount the section -- see `summarySections.ts`.
   */
-  const sections: ReactNode[] = [
-    hasPlan(board) ? (
-      <PlanSection key="plan" plan={board.plan!} />
-    ) : (
-      <EmptySection key="plan" id="plan" title={t("summary.plan.title")} line={t("summary.plan.empty")} />
-    ),
-    subagents.length > 0 ? (
-      <SubagentsSection key="subagents" rows={subagents} onOpen={openSubagentRow} />
-    ) : (
-      <EmptySection key="subagents" id="subagents" title={t("summary.subagents.title")} line={t("summary.subagents.empty")} />
-    ),
+  const builtinSections: SummarySection[] = [
+    {
+      kind: "builtin", id: "plan", order: SUMMARY_SECTION_ORDER.plan,
+      node: hasPlan(board)
+        ? <PlanSection plan={board.plan!} />
+        : <EmptySection id="plan" title={t("summary.plan.title")} line={t("summary.plan.empty")} />,
+    },
+    {
+      kind: "builtin", id: "subagents", order: SUMMARY_SECTION_ORDER.subagents,
+      node: subagents.length > 0
+        ? <SubagentsSection rows={subagents} onOpen={openSubagentRow} />
+        : <EmptySection id="subagents" title={t("summary.subagents.title")} line={t("summary.subagents.empty")} />,
+    },
   ];
   if (board.shells.length > 0) {
-    sections.push(<ShellsSection key="shells" sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} />);
+    builtinSections.push({ kind: "builtin", id: "shells", order: SUMMARY_SECTION_ORDER.shells, node: <ShellsSection sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} /> });
   }
-  sections.push(
-    outputs.length > 0 ? (
-      <OutputsSection key="outputs" sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />
-    ) : (
-      <EmptySection key="outputs" id="outputs" title={t("summary.outputs.title")} line={t("summary.outputs.empty")} />
-    ),
-  );
-  if (git !== undefined) sections.push(<Fragment key="git">{git}</Fragment>);
-  if (servers.length > 0) sections.push(<SourcesSection key="sources" servers={servers} onOpen={onOpenMcp} />);
+  builtinSections.push({
+    kind: "builtin", id: "outputs", order: SUMMARY_SECTION_ORDER.outputs,
+    node: outputs.length > 0
+      ? <OutputsSection sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />
+      : <EmptySection id="outputs" title={t("summary.outputs.title")} line={t("summary.outputs.empty")} />,
+  });
+  // The git sections (#1063), a slot the caller fills: the card does not depend on the git boundary.
+  if (git !== undefined) {
+    builtinSections.push({ kind: "builtin", id: "git", order: SUMMARY_SECTION_ORDER.git, node: <Fragment>{git}</Fragment> });
+  }
+  if (servers.length > 0) {
+    builtinSections.push({ kind: "builtin", id: "sources", order: SUMMARY_SECTION_ORDER.sources, node: <SourcesSection servers={servers} onOpen={onOpenMcp} /> });
+  }
+  // Every contributed section after every built-in, per the owner's decided ordering rule.
+  const sections = withPluginSections(builtinSections, pluginSections);
 
   return (
     <div className="relative py-1.5 text-sm">
@@ -357,7 +403,24 @@ function SummaryBody({
       >
         <X aria-hidden />
       </button>
-      {sections}
+      {sections.map((section) => (
+        <Fragment key={section.id}>
+          {section.kind === "builtin" ? (
+            section.node
+          ) : (
+            <PluginSectionFrame
+              pluginId={section.pluginId}
+              contributionId={section.contributionId}
+              title={section.title}
+              icon={section.icon}
+              sessionId={sessionId}
+              collapsible={section.sizeHint === "compact"}
+              collapsed={collapsedSections.has(section.id)}
+              onToggle={() => toggleSection(section.id)}
+            />
+          )}
+        </Fragment>
+      ))}
     </div>
   );
 }

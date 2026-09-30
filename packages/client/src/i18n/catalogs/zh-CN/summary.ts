@@ -58,4 +58,8 @@ export const summary = {
     title: "来源",
     open: "在 MCP 服务器面板中查看 {{name}}",
   },
+  section: {
+    collapse: "收起此区段",
+    expand: "展开此区段",
+  },
 };
