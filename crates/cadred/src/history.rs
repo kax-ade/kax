@@ -56,10 +56,12 @@ use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, SessionHistoryCmd, SessionHistoryResult, SessionTaskOutputCmd,
-    SessionTaskOutputResult, Vendor,
+    SessionTaskOutputResult, VcsDiffCmd, VcsDiffResult, VcsRemoteCmd, VcsRemoteResult,
+    VcsSummaryCmd, VcsSummaryResult, Vendor,
 };
 use cadre_transport::{EventHandler, Subscription};
 
+use crate::git_view::GitView;
 use crate::projects::{machine_role_resolver, ProjectRoleResolver};
 use crate::search::MirrorIndex;
 use crate::task_output;
@@ -80,6 +82,9 @@ pub struct HistoryService {
     /// Where Claude's `claude/<slug>/<sessionId>/tasks/` tree is rooted — the machine's temp
     /// directory in production, a scratch directory in tests. See [`crate::task_output`].
     task_output_root: PathBuf,
+    /// The git reader behind `vcs.summary` / `vcs.diff` / `vcs.remote`. Held rather than built per
+    /// call so a test can drive it with a scripted runner; see [`crate::git_view`].
+    git: GitView,
 }
 
 impl std::fmt::Debug for HistoryService {
@@ -108,6 +113,30 @@ impl HistoryService {
         task_output_root: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
+            git: GitView::new(),
+            index,
+            locate,
+            manager,
+            task_output_root,
+        })
+    }
+
+    /// [`Self::with_task_output_root`], with the git reader supplied.
+    ///
+    /// The seam for the git commands, and it exists for the reason [`crate::git_view`]'s own runner
+    /// does: the interesting cases are output a real `git` cannot be made to produce on demand — a
+    /// truncated cap, a rename whose fields arrive in the other order. Nothing in production takes
+    /// this path.
+    #[must_use]
+    pub fn with_git_view(
+        manager: SessionManager,
+        locate: Arc<dyn LocateTranscript>,
+        index: Arc<MirrorIndex>,
+        task_output_root: PathBuf,
+        git: GitView,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            git,
             index,
             locate,
             manager,
@@ -180,6 +209,50 @@ impl HistoryService {
                 )
             }
         }
+    }
+
+    /// One session's git info (`vcs.summary`, `vcs.diff`, `vcs.remote`).
+    ///
+    /// Answered here beside `session.history` and `session.taskOutput` because the one thing all
+    /// three need from the daemon is the same: **which directory is this session in**. The daemon
+    /// derives it from its own roster ([`Self::cwd_of`]) rather than accepting one from the client,
+    /// which is the decision `crate::task_output` records at length — a client that sends a path can
+    /// ask about any directory on the machine; a client that sends a *session* asks about exactly
+    /// the directories its sessions are in.
+    ///
+    /// The reading itself is [`crate::git_view`]'s and runs no git outside it.
+    pub async fn vcs_summary(&self, cmd: &VcsSummaryCmd) -> VcsSummaryResult {
+        let cwd = self.cwd_of(&cmd.session_id);
+        self.git.summary(cmd, cwd).await
+    }
+
+    /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
+    pub async fn vcs_diff(&self, cmd: &VcsDiffCmd) -> VcsDiffResult {
+        let cwd = self.cwd_of(&cmd.session_id);
+        self.git.diff(cmd, cwd).await
+    }
+
+    /// One session's remote and any open pull request (`vcs.remote`).
+    pub async fn vcs_remote(&self, cmd: &VcsRemoteCmd) -> VcsRemoteResult {
+        let cwd = self.cwd_of(&cmd.session_id);
+        self.git.remote(cmd, cwd).await
+    }
+
+    /// The directory a session runs in, as the **roster** has it, or `None` when this daemon knows
+    /// no such session.
+    ///
+    /// From [`SessionManager::search_roster`] rather than the transcript lookup, because it answers
+    /// `cwd` for every published session including the ones discovery excluded — which is the same
+    /// reason [`crate::search`] reaches for the same call. An **empty** `cwd` is `None`: the field
+    /// is a `String` on the wire and a summary built without one would otherwise have `git -C ""`
+    /// run against the daemon's own working directory, reporting the wrong repository's git.
+    fn cwd_of(&self, session_id: &str) -> Option<String> {
+        self.manager
+            .search_roster()
+            .into_iter()
+            .find(|entry| entry.session_id == session_id)
+            .map(|entry| entry.cwd)
+            .filter(|cwd| !cwd.is_empty())
     }
 
     /// Read one window.
@@ -434,6 +507,30 @@ pub fn task_output_command(command: &ClientCommand) -> Option<&SessionTaskOutput
     }
 }
 
+/// The git commands, if this is one of them.
+///
+/// The same three-matchers-one-branch shape the two reads above use, and deliberately not a table
+/// of closures: each of the three has a different request type and a different reply type, and the
+/// `unwrap_or_else(unreachable!)` a generic table needs is a panic waiting for the day one matcher
+/// and one arm disagree. The branch in [`RelayHistoryHost::handle`] is three blocks that print the
+/// same way, which is the property a reviewer can check by reading.
+#[must_use]
+pub fn vcs_summary_command(command: &ClientCommand) -> Option<&VcsSummaryCmd> {
+    crate::git_view::summary_command(command)
+}
+
+/// See [`vcs_summary_command`].
+#[must_use]
+pub fn vcs_diff_command(command: &ClientCommand) -> Option<&VcsDiffCmd> {
+    crate::git_view::diff_command(command)
+}
+
+/// See [`vcs_summary_command`].
+#[must_use]
+pub fn vcs_remote_command(command: &ClientCommand) -> Option<&VcsRemoteCmd> {
+    crate::git_view::remote_command(command)
+}
+
 /// A `session.taskOutput` reply carrying a reason instead of a window. `offset`/`size` are zero so
 /// a client that ignores `error` reads "nothing here" rather than a position to resume from.
 fn task_output_failed(cmd: &SessionTaskOutputCmd, reason: &str) -> SessionTaskOutputResult {
@@ -501,6 +598,48 @@ impl ForwarderHost for RelayHistoryHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // The three `vcs.*` reads ride this decorator too, and go through the **same gate**, in
+            // the same order, before anything is read. The contract is #867's machine-level one and
+            // is deliberately not narrowed here: every machine role reads every session, and a relay
+            // principal holding *no* role is refused. See the header for why a per-session answer
+            // would only be a second thing to disagree with the first.
+            //
+            // The refusal is checked **first**, before the command is even matched against a
+            // session: `(self.role_for)(caller).is_none()` is the gate, and a refused caller must
+            // not be able to tell a session that exists from one that does not.
+            if let Some(cmd) = vcs_summary_command(&command) {
+                if (self.role_for)(caller).is_none() {
+                    caller.reply(DaemonEvent::VcsSummaryResult(
+                        crate::git_view::summary_refusal(cmd),
+                    ));
+                    return;
+                }
+                let result = self.history.vcs_summary(cmd).await;
+                caller.reply(DaemonEvent::VcsSummaryResult(result));
+                return;
+            }
+            if let Some(cmd) = vcs_diff_command(&command) {
+                if (self.role_for)(caller).is_none() {
+                    caller.reply(DaemonEvent::VcsDiffResult(crate::git_view::diff_refusal(
+                        cmd,
+                    )));
+                    return;
+                }
+                let result = self.history.vcs_diff(cmd).await;
+                caller.reply(DaemonEvent::VcsDiffResult(result));
+                return;
+            }
+            if let Some(cmd) = vcs_remote_command(&command) {
+                if (self.role_for)(caller).is_none() {
+                    caller.reply(DaemonEvent::VcsRemoteResult(
+                        crate::git_view::remote_refusal(cmd),
+                    ));
+                    return;
+                }
+                let result = self.history.vcs_remote(cmd).await;
+                caller.reply(DaemonEvent::VcsRemoteResult(result));
+                return;
+            }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
                 if (self.role_for)(caller).is_none() {
@@ -1148,6 +1287,296 @@ mod tests {
         assert!(results[0].text.is_empty(), "a refused read leaks no output");
         assert_eq!(results[1].error, None, "the sharee reads: {:?}", results[1]);
         assert_eq!(results[1].text, "hi\n");
+    }
+
+    /* -------------------------------------------------------------- *
+     * The git reads, gated the same way
+     * -------------------------------------------------------------- */
+
+    /// A service whose git reads run against a real temporary repository, over the seam
+    /// [`crate::git_view::GitView`] exposes.
+    fn git_service(manager: &SessionManager, repo: &std::path::Path) -> Arc<HistoryService> {
+        let dir = tempdir("git-roster");
+        let index = MirrorIndex::new();
+        // The roster is what `cwd_of` reads, so the session has to be *registered*, not merely
+        // tracked: `search_roster` publishes sessions, and the transcript index does not create
+        // them. Registered with no agent, which is the seam `register_deferred_mirror` exists for.
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            "s-mirrored",
+            "m1",
+            Vendor::Claude,
+            &repo.display().to_string(),
+            factory,
+            None,
+            None,
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+        let _ = &dir;
+        HistoryService::with_task_output_root(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            index,
+            dir,
+        )
+    }
+
+    fn summary_cmd(session_id: &str) -> VcsSummaryCmd {
+        VcsSummaryCmd {
+            request_id: "r1".to_owned(),
+            session_id: session_id.to_owned(),
+            r#type: VcsSummaryCmd::TYPE.to_owned(),
+        }
+    }
+
+    fn diff_cmd(session_id: &str, target: &str) -> VcsDiffCmd {
+        VcsDiffCmd {
+            request_id: "r1".to_owned(),
+            session_id: session_id.to_owned(),
+            target: target.to_owned(),
+            r#type: VcsDiffCmd::TYPE.to_owned(),
+        }
+    }
+
+    fn remote_cmd(session_id: &str) -> VcsRemoteCmd {
+        VcsRemoteCmd {
+            request_id: "r1".to_owned(),
+            session_id: session_id.to_owned(),
+            r#type: VcsRemoteCmd::TYPE.to_owned(),
+        }
+    }
+
+    /// **A relay caller with no machine role is refused for all three** — and the refusal is a
+    /// normal result carrying `error`, echoing the request, not a dropped frame and not a panic.
+    ///
+    /// This is the machine-level contract of #867 and is deliberately not narrowed per session: the
+    /// same gate `session.history` and `session.taskOutput` pass through.
+    #[tokio::test]
+    async fn a_stranger_is_refused_the_git_reads_rather_than_ignored() {
+        let repo = crate::git_view::tests_support::repo("relay-git-stranger");
+        let manager = manager();
+        let service = git_service(&manager, repo.path());
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            Arc::clone(&service),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        // `manager()` sets no role for `stranger`, so `machine_role_for` is `None` and
+        // `machine_role_resolver` returns `None` — the `Some(None)`-shaped refusal the resolver
+        // flattens. A principal the machine *has* shared with is the next case.
+        host.handle(
+            ClientCommand::VcsSummaryCmd(summary_cmd("s-mirrored")),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
+        host.handle(
+            ClientCommand::VcsDiffCmd(diff_cmd("s-mirrored", "worktree:a.txt")),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
+        host.handle(
+            ClientCommand::VcsRemoteCmd(remote_cmd("s-mirrored")),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
+
+        let events = wire.events.lock().unwrap().clone();
+        let summaries: Vec<VcsSummaryResult> = events
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsSummaryResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        let diffs: Vec<VcsDiffResult> = events
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsDiffResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        let remotes: Vec<VcsRemoteResult> = events
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsRemoteResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            (summaries.len(), diffs.len(), remotes.len()),
+            (1, 1, 1),
+            "every refusal is a reply, not a silence: {events:?}"
+        );
+        for summary in &summaries {
+            assert!(
+                summary.error.is_some(),
+                "the stranger is refused: {summary:?}"
+            );
+            assert!(summary.repo.is_none(), "a refused read leaks no repository");
+            assert_eq!(summary.request_id, "r1");
+            assert_eq!(summary.session_id, "s-mirrored");
+        }
+        for diff in &diffs {
+            assert!(diff.error.is_some(), "{diff:?}");
+            assert!(diff.files.is_empty(), "a refused read leaks no patch");
+            assert_eq!(diff.request_id, "r1");
+            assert_eq!(diff.session_id, "s-mirrored");
+            assert_eq!(diff.target, "worktree:a.txt", "the target is echoed back");
+        }
+        for remote in &remotes {
+            assert!(remote.error.is_some(), "{remote:?}");
+            assert!(
+                remote.remote_url.is_none(),
+                "a refused read leaks no remote"
+            );
+            assert_eq!(remote.request_id, "r1");
+            assert_eq!(remote.session_id, "s-mirrored");
+        }
+    }
+
+    /// **An observer reads git info.** The deliberate half of the contract: an observer can already
+    /// read the transcript of every session on a machine they hold a role for, and the checkout is
+    /// the same project — so git is not a narrower door, and refusing it would show a permanent
+    /// error to a role that may read everything else.
+    #[tokio::test]
+    async fn an_observer_may_read_git_info() {
+        let repo = crate::git_view::tests_support::repo("relay-git-observer");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let service = git_service(&manager, repo.path());
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service,
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsSummaryCmd(summary_cmd("s-mirrored")),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+
+        let summaries: Vec<VcsSummaryResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsSummaryResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(summaries.len(), 1, "the observer is answered");
+        let summary = &summaries[0];
+        assert_eq!(
+            summary.error, None,
+            "an observer holds a machine role, so git is not a narrower door: {summary:?}"
+        );
+        let repo_summary = summary.repo.as_ref().expect("a repository answer");
+        assert_eq!(repo_summary.branch, "main");
+        assert!(
+            !repo_summary.commits.is_empty(),
+            "the observer reads the real log: {repo_summary:?}"
+        );
+    }
+
+    /// The local socket answers all three rather than dropping them.
+    ///
+    /// `SessionManager::handle` ends in `_ => {}`, so an unwired command is not an error a client
+    /// can see — it is a request nobody answers, which reads as the machine timing out.
+    #[tokio::test]
+    async fn the_local_socket_answers_the_git_reads() {
+        let repo = crate::git_view::tests_support::repo("relay-git-local");
+        let manager = manager();
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            git_service(&manager, repo.path()),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsSummaryCmd(summary_cmd("s-mirrored")),
+            &wire.local_caller(),
+        )
+        .await;
+
+        let summaries: Vec<VcsSummaryResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsSummaryResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            summaries.len(),
+            1,
+            "the local socket must answer vcs.summary; a dropped command reads as a timeout"
+        );
+        assert_eq!(summaries[0].error, None, "{:?}", summaries[0]);
+        assert!(summaries[0].repo.is_some());
+    }
+
+    /// **The guard is on the input, not the outcome**: a hostile target from a relay caller is
+    /// refused before any process is spawned, and the refusal arrives as a normal result.
+    ///
+    /// The service here is wired to a real repository, so a guard that ran *after* the read would
+    /// report a different reason — or, for `--upload-pack=…`, would have already executed something.
+    #[tokio::test]
+    async fn a_hostile_diff_target_is_refused_before_git_is_run() {
+        let repo = crate::git_view::tests_support::repo("relay-git-hostile");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            git_service(&manager, repo.path()),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        for target in [
+            "--upload-pack=touch /tmp/pwned",
+            "worktree:-",
+            "commit:HEAD~1",
+        ] {
+            host.handle(
+                ClientCommand::VcsDiffCmd(diff_cmd("s-mirrored", target)),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+        }
+
+        let diffs: Vec<VcsDiffResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsDiffResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(diffs.len(), 3, "each refusal is answered: {diffs:?}");
+        for diff in &diffs {
+            assert!(diff.error.is_some(), "{diff:?}");
+            assert!(diff.files.is_empty());
+        }
+        assert!(
+            !std::path::Path::new("/tmp/pwned").exists(),
+            "an option-shaped target must never reach git"
+        );
     }
 
     /// A relay caller the machine *is* shared with reads it, and so does the owner.

@@ -24,28 +24,88 @@ test.describe("the Summary card", () => {
     expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
     expect(1440 - (box.x + box.width)).toBeLessThan(24);
 
-    // Every block of the conversation ends left of the card, with room to spare.
-    const rights = await page.locator("[role='log'] p, [role='log'] [data-testid='plan-part']").evaluateAll(
-      (nodes) => nodes.map((node) => node.getBoundingClientRect().right),
-    );
-    expect(rights.length).toBeGreaterThan(2);
-    for (const right of rights) expect(right).toBeLessThanOrEqual(box.x - 8);
+    /*
+      The conversation's column ends left of the card, with room to spare. Measured on the column's
+      content box rather than on each paragraph's right edge (#1063): the text column is capped at
+      `--chat-measure` and centred, so a short line ends where its words end and says nothing about
+      where the column does. The claim is about the *column*, which is what must not run under the
+      card.
+    */
+    const column = await page.locator("[data-transcript-viewport]").evaluate((node) => {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return { left: rect.left + Number.parseFloat(style.paddingLeft), right: rect.right - Number.parseFloat(style.paddingRight) };
+    });
+    expect(column.right).toBeLessThanOrEqual(box.x - 8);
+    // And it is the full measure, not a strip: the card's gutter did not eat the column.
+    expect(column.right - column.left).toBeGreaterThan(700);
 
-    // No inline plan or agent frame above the composer: the card is the only place they are.
+    /*
+      No inline plan or agent frame anywhere in the transcript (#1063). The agent board and the
+      running strip were deleted by #1050; the `[plan] 2/5` row survived it and is what the owner
+      meant by "the frame of goals", so the assertion covers the machinery row, its testid and the
+      fallback row a *missing* registration would draw.
+    */
     await expect(page.locator("[data-testid='agent-board'], [data-testid='subagent-strip']")).toHaveCount(0);
-    await expect(page.locator(`${card} [data-summary-section]`)).toHaveCount(5);
+    await expect(page.locator("[data-machinery-row='plan'], [data-testid='plan-part']")).toHaveCount(0);
+    await expect(page.locator("[data-machinery-row='cadre-plan']")).toHaveCount(0);
+    /*
+      The card is what is pinned, and it holds every section the seeded session has: goals,
+      subagents, the background command, outputs, the four git ones (branch, commits, changes, pull
+      requests) and sources. Asserted as an exact set rather than a count, so a section that stopped
+      drawing - or one that started - says which.
+    */
+    expect(
+      await page.locator(`${card} [data-summary-section]`).evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("data-summary-section")),
+      ),
+    ).toEqual(["plan", "subagents", "shells", "outputs", "git-branch", "git-commits", "git-changes", "git-prs", "sources"]);
+    await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
   });
 
-  test("closes from its own button, hands focus to the toggle, and gives the column its room back", async ({ page }) => {
+  /*
+    **The column does not change when the card closes** (#1063, the owner: "so that closing the panel
+    will not change the chat width"). It used to widen by the card's whole reserve. The gutter is
+    reserved for as long as the pane is *wide*, so the text stays exactly where it was - measured on
+    both edges here, and on the whole box in `chat-measure.spec.ts`.
+  */
+  /**
+   * The owner's rule (#1063, the coordinator): "if no plan / sub agent, the empty panel should still
+   * be shown". A one-message-old chat in a wide panel pins the card like any other, and the three
+   * sections the owner named each carry a quiet line rather than the card being absent or blank.
+   */
+  test("is pinned in a wide panel even with nothing to summarise", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoScenario(page, "session-summary-card-empty");
+    await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
+    await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "true");
+    const sections = await page
+      .locator(`${card} [data-summary-section]`)
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-summary-section")));
+    expect(sections).toEqual(["plan", "subagents", "outputs"]);
+    await expect(page.locator(`${card} [data-summary-section='plan']`)).toContainText("No plan yet");
+    await expect(page.locator(`${card} [data-summary-section='subagents']`)).toContainText("No subagents");
+    await expect(page.locator(`${card} [data-summary-section='outputs']`)).toContainText("No files written yet");
+    // And below the breakpoint it is still hidden until asked for, empty or not.
+    await page.setViewportSize({ width: 900, height: 900 });
+    await expect(page.locator(card)).toHaveCount(0);
+    await expect(page.locator(toggle)).toHaveAttribute("data-mode", "narrow");
+  });
+
+  test("closes from its own button and hands focus to the toggle, without moving the text", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
-    const before = await page.locator("[role='log'] p").first().evaluate((node) => node.getBoundingClientRect().right);
+    const before = await page.locator("[role='log'] p").first().boundingBox();
     await page.locator("[data-testid='summary-close']").click();
     await expect(page.locator(card)).toHaveCount(0);
     await expect(page.locator(toggle)).toBeFocused();
     await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "false");
-    const after = await page.locator("[role='log'] p").first().evaluate((node) => node.getBoundingClientRect().right);
-    expect(after).toBeGreaterThan(before + 200);
+    const after = await page.locator("[role='log'] p").first().boundingBox();
+    expect(after!.x).toBeCloseTo(before!.x, 0);
+    expect(after!.width).toBeCloseTo(before!.width, 0);
+    // And the gutter is still reserved: the column did not slide under where the card was.
+    const pane = (await page.locator("[data-transcript-viewport]").boundingBox())!;
+    expect(after!.x + after!.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
   });
 
   test("follows the panel's own width: hidden below the breakpoint, a popover over the transcript from the toggle", async ({ page }) => {

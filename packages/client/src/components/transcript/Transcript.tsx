@@ -1587,14 +1587,27 @@ export function TranscriptThread({
           message exactly `panel − 2 × margin`, which is requirement 2.
         */
         /*
-          The right margin also makes room for the Summary card while it is pinned beside the column
-          (#1031): `--summary-card-reserve` is set by the card's wrapper in `SessionPanel` and unset
-          otherwise, so the margin is the one above whenever nothing is pinned. `max()` rather than a
-          sum: the reserve already spans the card, its inset and the gap, and the 5% would only widen
-          the gutter between the text and the card.
+          **A fixed text column (#1063).** The column is `--chat-measure` wide (a design token,
+          `styles.css`) and the reader's text never runs past it. Both paddings are derived from the
+          same expression - centring the column, one measure wide, in the pane - and the right one
+          *adds* `--summary-card-reserve`, so the column is the scroll box's whole content box and the
+          card's gutter sits entirely outside it. `1rem` is the floor, which is what a narrow pane
+          gets; `[&>*]:max-w-chat` caps the column when the floor applies and the box is wider than
+          the measure.
+
+          **`--summary-card-reserve` is set by the *mode*, not by whether the card is open**
+          (`summaryReserveStyle`). That is the owner's complaint answered: opening and closing the
+          card changes neither margin, so no line of text moves - in a wide pane the gutter is
+          reserved either way, and in a narrow or multi-panel one the card is a popover over the
+          transcript and the reserve is unset entirely.
+
+          **Why the paddings differ.** Making them equal - centring the column in the *pane* rather
+          than beside the card - puts the card over the right of the column below about 1350px, which
+          the e2e specs caught as overlapping boxes. A rule between two days is centred on this
+          element's content box (see `Meta`), so it is centred on the *column*; `log-row-alignment`
+          asserts that, and says why the column rather than the pane is the right thing to centre on.
         */
-        // `bg-inherit` continues the chain the sticky round header's fill rides on — see `Root` above.
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit px-[max(1rem,5%)] pr-[max(1rem,5%,var(--summary-card-reserve,0px))] py-2 text-sm [overflow-anchor:none]"
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit pl-[max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))] pr-[calc(max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))_+_var(--summary-card-reserve,0px))] [&>*]:max-w-chat py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.

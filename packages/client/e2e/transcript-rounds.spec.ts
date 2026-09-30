@@ -45,21 +45,30 @@ async function box(locator: Locator): Promise<{ x: number; y: number; width: num
 test.describe("transcript rounds", () => {
   test("gives the message column a margin on both sides, and both speakers the same one", async ({ page }) => {
     await gotoScenario(page, "session-rounds");
-    // A pinned Summary card (#1031) widens the right margin on purpose, to keep the text off it:
-    // the symmetric margin this asserts is the column's own, with nothing pinned beside it.
-    const close = page.locator("[data-testid='summary-close']");
-    if (await close.isVisible()) await close.click();
-    await expect(page.locator("[data-testid='summary-card']")).toHaveCount(0);
-    const scroll = await box(viewport(page));
+    /*
+      **The margins are not equal, and that is now the rule (#1063).** The right padding carries the
+      Summary card's reserve on top of the centring margin, so the column is the box between them and
+      the card's gutter sits outside it. The reserve is set by the panel's *mode*, not by whether the
+      card is open, so closing the card does not take the gutter away - which is the point of the
+      change: opening and closing it must move no text.
 
-    // The margin is `padding-inline`, so it is measured off the scroll box rather than off the pane:
-    // that is the element the percentage resolves against, and the element the messages sit in.
+      What the two margins still have in common, and what this case is about, is that they centre the
+      column: `left === right - reserve`, and the column between them is one `--chat-measure` at most.
+    */
+    const scroll = await box(viewport(page));
     const padding = await viewport(page).evaluate((el) => {
       const style = getComputedStyle(el);
-      return { left: Number.parseFloat(style.paddingLeft), right: Number.parseFloat(style.paddingRight) };
+      return {
+        left: Number.parseFloat(style.paddingLeft),
+        right: Number.parseFloat(style.paddingRight),
+        // The property is in rem; the margins are computed px.
+        reserve: (Number.parseFloat(style.getPropertyValue("--summary-card-reserve")) || 0) *
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      };
     });
     expect(padding.left).toBeGreaterThan(16);
-    expect(padding.left).toBeCloseTo(padding.right, 0);
+    // The column is centred: the right margin is the left one plus the card's gutter, and nothing else.
+    expect(padding.right).toBeCloseTo(padding.left + padding.reserve, 0);
 
     /*
       Requirement 2, as a measurement rather than as a class name: the agent's text and the human's

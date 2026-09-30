@@ -1,0 +1,3241 @@
+//! A session's git info, read — `vcs.summary`, `vcs.diff` and `vcs.remote`.
+//!
+//! Everything a client needs to render "where is this session working, and what has it touched",
+//! answered from the **session's own cwd** and nothing else the caller names except a diff target.
+//! The commands' shape and the argument for addressing them by session live in
+//! `packages/protocol/src/vcs.ts`; what is here is the reading.
+//!
+//! # One module, so it can move
+//!
+//! Every `git` invocation these three commands make is in this file, deliberately rather than
+//! tidily. `cadre-vcs` already owns a `GitProvider` behind a `GitRunner` seam, and the honest
+//! long-term home for this derivation is there: beside the other git reading, beside its parsers'
+//! unit tests, where the TypeScript's counterpart lived. It is here for now because `cadre-vcs` is
+//! a *provider* crate — worktrees, merges, detection, operations a project has — and this is a
+//! *view* of one session's checkout, which is a different question. When that stops mattering the
+//! file moves and `crate::history` keeps its call site.
+//!
+//! What it must not become is a second place that shells out. Two implementations of "run git and
+//! parse it" is how the two come to disagree about a path with a space in it.
+//!
+//! # Everything runs from the repository root, not the session's cwd
+//!
+//! The single most important thing this module does, and it is not obvious. **`git status`
+//! reports paths relative to the repository root, but `git diff -- <pathspec>` resolves a
+//! pathspec relative to the current directory.** A session whose cwd is a subdirectory — which is
+//! most of them, and every session in a monorepo — would therefore have `vcs.summary` list
+//! `crates/api/src/main.rs` and `vcs.diff` never find it:
+//!
+//! ```text
+//! $ git -C crates status --porcelain=v1 -z          # paths come out root-relative
+//!  M crates/api/src/main.rs
+//! $ git -C crates diff -- crates/api/src/main.rs    # …and the pathspec is read cwd-relative
+//! warning: could not open directory 'crates/crates/': No such file or directory
+//! ```
+//!
+//! So `--show-toplevel` is resolved first and **every** subsequent command runs with `-C <root>`,
+//! which makes the two bases the same one. The alternative — translating every path back to a
+//! cwd-relative one before it reaches git — needs a correct relative-path implementation for two
+//! path dialects, and gets a file that *is* named `..` wrong.
+//!
+//! # Blocking-free, and bounded
+//!
+//! Each command carries a [`GIT_TIMEOUT`]. A `git` that hangs — a broken hook, a credential
+//! helper, a cwd on a filesystem that has gone away — must not hold a daemon task forever, and a
+//! caller is owed an answer either way. The work is async rather than `spawn_blocking` because
+//! that is what `GitRunner::run` already is: a tokio process, awaited. What is left on this thread
+//! is parsing, over a string.
+//!
+//! # A panic is answered, never dropped
+//!
+//! Same discipline as `crate::history`: silence on this surface is indistinguishable from a daemon
+//! that predates the command, and the client reads it as the machine being unreachable. A
+//! panicking read therefore comes back as an `error`-carrying reply.
+//!
+//! # Untrusted input
+//!
+//! `vcs.diff`'s `target` is the one field a caller supplies that reaches a process, so it is
+//! validated *before* anything is spawned: a leading `-` is refused outright, because git reads
+//! one as an option wherever the argument sits (`--upload-pack=…` is a program to run); a sha must
+//! be 7..40 hex characters; and a path may not carry a NUL or a newline, nor climb out of the
+//! checkout with `..`. Paths additionally go after `--`, but the validation is what closes revision
+//! syntax, which `--` does not. See [`parse_target`], and the hostile cases at the foot of this
+//! file — they are the reason the guard is on the input rather than on the outcome.
+
+use std::path::Path;
+use std::time::Duration;
+
+use cadre_protocol::generated::{
+    ClientCommand, VcsChange, VcsChangeStatus, VcsCommit, VcsDiffCmd, VcsDiffFile, VcsDiffResult,
+    VcsRemoteCmd, VcsRemoteResult, VcsRemoteResultGithub, VcsRemoteResultPrsItem, VcsRepoSummary,
+    VcsSummaryCmd, VcsSummaryResult,
+};
+use cadre_vcs::path::paths_equal;
+use cadre_vcs::repo_root::{linked_worktree_main_root, main_checkout_root};
+use cadre_vcs::run::{GitRunner, RealGitRunner, RunResult};
+
+/* ------------------------------------------------------------------ *
+ * Bounds
+ * ------------------------------------------------------------------ */
+
+/// Commits listed for one session's repository, newest first.
+pub const VCS_COMMIT_LIMIT: usize = 20;
+/// Uncommitted changes listed for one session's repository.
+pub const VCS_CHANGE_LIMIT: usize = 50;
+/// Files one diff reply may carry.
+pub const VCS_DIFF_FILE_LIMIT: usize = 50;
+/// Total patch bytes one diff reply may carry, across every file.
+pub const VCS_DIFF_PATCH_LIMIT: usize = 512 * 1024;
+/// How long one `git` may take before it is abandoned.
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The whole `gh` path's budget: a network call whose result is decoration must not be able to make
+/// the card slow. Applied as one deadline over both `gh` calls, not per call.
+pub const GH_TIMEOUT: Duration = Duration::from_secs(5);
+/// `gh auth status` on its own — it reads a config file, so anything slower than this is a hang.
+pub const GH_AUTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The separator between fields of one `git log` record.
+///
+/// **NUL**, which is the one byte a git identity *cannot* hold — git rejects a `user.name`
+/// containing one — and that is why the format frames on it rather than on a rarer-looking control
+/// character. The obvious choice is `\x1f`, "the unit separator, which nobody types", and it is
+/// wrong: git accepts that byte in a `user.name`, so an author named with one splits the field it
+/// sits in and corrupts the field next to it. That was written, reviewed, reproduced against a real
+/// git, and replaced. (Raised by an independent review.)
+///
+/// Records are separated by **newlines** instead — `%x0a` — since the NUL now carries the fields. A
+/// newline cannot appear in a record either: `%s` is one line by construction (git replaces newlines
+/// in a subject with spaces), and the same validation that refuses a NUL in an identity refuses a
+/// newline. [`parse_log`] reads five NUL-separated fields per newline-separated record.
+const FIELD_SEP: char = '\u{0}';
+
+/* ------------------------------------------------------------------ *
+ * The view
+ * ------------------------------------------------------------------ */
+
+/// Reads git state for one session's checkout.
+///
+/// Holds a runner rather than a `GitProvider` because it needs exactly one method of it, and
+/// because that seam is what lets the tests drive output a real `git` cannot be made to produce on
+/// demand. [`Default`] is [`RealGitRunner`], which is what the daemon builds.
+#[derive(Clone, Debug)]
+pub struct GitView {
+    runner: std::sync::Arc<dyn GitRunner>,
+}
+
+impl Default for GitView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GitView {
+    /// A view that runs the real `git`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            runner: std::sync::Arc::new(RealGitRunner),
+        }
+    }
+
+    /// A view driven by a supplied runner — the seam the tests use.
+    #[must_use]
+    pub fn with_runner(runner: std::sync::Arc<dyn GitRunner>) -> Self {
+        Self { runner }
+    }
+
+    /// `vcs.summary` for the session whose cwd is `cwd`.
+    ///
+    /// `cwd` comes from the daemon's own roster, never from the client.
+    pub async fn summary(&self, cmd: &VcsSummaryCmd, cwd: Option<String>) -> VcsSummaryResult {
+        // **A session this daemon does not know is an error; a directory that is not a repository
+        // is not.** Both arrive here as "no cwd", and they are different facts: the first is a
+        // caller asking about the wrong machine, the second is a session sitting in `/tmp`, which
+        // `notRepo` describes as a healthy answer.
+        let Some(cwd) = cwd else {
+            return summary_failed(cmd, "no session with that id on this machine");
+        };
+        let answer = match self.summary_read(&cwd).await {
+            Ok(SummaryRead::Repo(repo)) => VcsSummaryResult {
+                error: None,
+                not_repo: None,
+                repo: Some(*repo),
+                ..summary_reply(cmd)
+            },
+            Ok(SummaryRead::NotRepo) => VcsSummaryResult {
+                error: None,
+                not_repo: Some(true),
+                repo: None,
+                ..summary_reply(cmd)
+            },
+            Err(Failed(reason)) => summary_failed(cmd, &reason),
+        };
+        answer
+    }
+
+    /// `vcs.diff` for the session whose cwd is `cwd`.
+    pub async fn diff(&self, cmd: &VcsDiffCmd, cwd: Option<String>) -> VcsDiffResult {
+        let Some(cwd) = cwd else {
+            return diff_failed(cmd, "no session with that id on this machine");
+        };
+        // **Validated before anything runs.** The guard belongs on the input because the point of
+        // refusing an option-shaped target is that the process is never created.
+        let target = match parse_target(&cmd.target) {
+            Ok(target) => target,
+            Err(reason) => return diff_failed(cmd, &reason),
+        };
+        let (files, truncated) = match self.diff_read(&cwd, &target).await {
+            Ok(read) => read,
+            Err(Failed(reason)) => return diff_failed(cmd, &reason),
+        };
+        VcsDiffResult {
+            error: None,
+            files,
+            request_id: cmd.request_id.clone(),
+            session_id: cmd.session_id.clone(),
+            target: cmd.target.clone(),
+            truncated: truncated.then_some(true),
+            r#type: VcsDiffResult::TYPE.to_owned(),
+        }
+    }
+
+    /// `vcs.remote` for the session whose cwd is `cwd`.
+    pub async fn remote(&self, cmd: &VcsRemoteCmd, cwd: Option<String>) -> VcsRemoteResult {
+        let Some(cwd) = cwd else {
+            return remote_failed(cmd, "no session with that id on this machine");
+        };
+        let read = match self.remote_read(&cwd).await {
+            Ok(read) => read,
+            Err(Failed(reason)) => return remote_failed(cmd, &reason),
+        };
+        VcsRemoteResult {
+            error: None,
+            github: read.github,
+            prs: read.prs,
+            remote_url: read.remote_url,
+            request_id: cmd.request_id.clone(),
+            session_id: cmd.session_id.clone(),
+            unavailable: read.unavailable,
+            r#type: VcsRemoteResult::TYPE.to_owned(),
+        }
+    }
+
+    /* -------------------------------------------------------------- *
+     * Running git
+     * -------------------------------------------------------------- */
+
+    /// One `git -C <cwd>` run, with [`GIT_TIMEOUT`] applied.
+    ///
+    /// `Err` is "could not run at all" — a spawn failure or a timeout, both of which a caller can
+    /// only report. A `git` that ran and exited non-zero is `Ok`, exactly the split [`GitRunner`]
+    /// itself makes, and it is the caller's to read.
+    async fn git(&self, cwd: &Path, args: &[&str]) -> Result<RunResult, Failed> {
+        match tokio::time::timeout(GIT_TIMEOUT, self.runner.run(cwd, args)).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(err)) => Err(Failed(format!("could not run git: {err}"))),
+            Err(_) => Err(Failed(format!(
+                "git did not answer within {} seconds",
+                GIT_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
+    /// A `git` run that must exit zero; a failure reaches the caller as `error`.
+    ///
+    /// Distinct from [`Self::git`] because only some calls here have a "it failed, and that is the
+    /// answer" reading — the upstream lookup, and the untracked-file probe. Everywhere else a
+    /// failed `git` means the summary cannot be built, and answering half of one would be worse
+    /// than answering an error: a card reading "clean" because `git status` crashed is a lie about
+    /// the user's work.
+    async fn checked(&self, cwd: &Path, args: &[&str]) -> Result<String, Failed> {
+        let result = self.git(cwd, args).await?;
+        if result.succeeded() {
+            return Ok(result.stdout);
+        }
+        Err(Failed(describe(&result)))
+    }
+
+    /// Whether `HEAD` names a branch that has no commit yet — a fresh `git init`.
+    ///
+    /// Asked structurally rather than by reading a failure message: `rev-parse --verify HEAD` fails
+    /// on an unborn `HEAD` and succeeds on every other, while `symbolic-ref` succeeds on an unborn
+    /// one. Both together say "a branch is checked out and it points at nothing", which no other
+    /// state produces. A message match would be the translated-prose trap `cadre_vcs::run`
+    /// records at length.
+    async fn head_is_unborn(&self, root: &Path) -> Result<bool, Failed> {
+        // `--verify --quiet` exits 1 for an unresolved rev, which is the "no" this asks about;
+        // a git that could not be run is not that answer and must not be read as one.
+        let resolves = self
+            .tolerant(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .await?
+            .is_some();
+        let symbolic = self
+            .tolerant(root, &["symbolic-ref", "--quiet", "HEAD"])
+            .await?
+            .is_some();
+        Ok(symbolic && !resolves)
+    }
+
+    /// The same run, tolerating a non-zero exit, for the commands whose failure is an answer.
+    ///
+    /// **`Ok(None)` is "git ran and said no"; `Err` is "git could not be asked".** The distinction is
+    /// the whole reason this is not the `Option` it started as (#1063, raised by an independent
+    /// review). A spawn failure or a timeout is not an answer to any question this module asks, and
+    /// folding it into `None` let a timed-out `git status` read as "a clean working tree" and a
+    /// timed-out `git diff` read as "this file did not change" - a silent lie, in a reader that has
+    /// no other way to tell. Every caller now either propagates the `Err` or names, in one word at
+    /// the call site, that absence *is* the answer it wants.
+    ///
+    /// **The line terminator is stripped here**, so a caller comparing the answer to a literal is
+    /// comparing to what git *said* rather than to what git said plus a newline. `rev-parse
+    /// --abbrev-ref HEAD` answers `HEAD\n` on a detached checkout, and the comparison that decides
+    /// "not on a branch" is against the bare word — which a `Some("HEAD\n")` silently never matches,
+    /// turning a detached checkout into a branch named `HEAD`. (Found by this module's own detached
+    /// test going red after the `Option` became a `Result`.)
+    async fn tolerant(&self, cwd: &Path, args: &[&str]) -> Result<Option<String>, Failed> {
+        match self.git(cwd, args).await {
+            Ok(result) if result.succeeded() => {
+                Ok(Some(strip_terminator(&result.stdout).to_owned()))
+            }
+            Ok(_) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /* -------------------------------------------------------------- *
+     * The reads
+     * -------------------------------------------------------------- */
+
+    /// The whole `vcs.summary` read.
+    async fn summary_read(&self, cwd: &str) -> Result<SummaryRead, Failed> {
+        let dir = Path::new(cwd);
+        // Asked first, because everything below assumes a repository. A **directory that does not
+        // exist answers `notRepo` here too**, and that is deliberate: a checkout that was deleted is
+        // not a repository either, and a client cannot do anything with it beyond not drawing the
+        // card.
+        //
+        // **A `git` that could not be run is not that answer.** `Err` from [`Self::git`] is a spawn
+        // failure or a timeout — the machine could not ask, which says nothing about whether the
+        // directory is a repository, and reporting `notRepo` for it would tell a client that a
+        // session's checkout is not under version control when the truth is that the daemon could
+        // not look. `git` exiting non-zero *is* the answer: that is what "not inside a work tree"
+        // looks like. (Raised by an independent review, and pinned by the test the review's sibling
+        // session added.)
+        match self.git(dir, &["rev-parse", "--is-inside-work-tree"]).await {
+            Ok(result) if result.succeeded() && strip_terminator(&result.stdout) == "true" => {}
+            Ok(_) => return Ok(SummaryRead::NotRepo),
+            Err(err) => return Err(err),
+        }
+        // From here on every command runs from the root, for the reason the module header gives.
+        let root = self.checked(dir, &["rev-parse", "--show-toplevel"]).await?;
+        let root = strip_terminator(&root);
+        let root = if root.is_empty() { cwd } else { root };
+        let at_root = Path::new(root);
+
+        // The main checkout, from git's own `.git`/`commondir` records rather than by running git
+        // again — the same function the session roster uses for `Summary.repoRoot` (#914), reused so
+        // the two cannot disagree about which repository a worktree belongs to. The fallback covers
+        // the layouts that function deliberately declines (a worktree of a *bare* repository, a
+        // submodule): there the checkout is its own repository, which is what `repoName` then says.
+        let root_path = Path::new(root);
+        let main = linked_worktree_main_root(root_path).or_else(|| main_checkout_root(root_path));
+        let (is_worktree, main_root) = match &main {
+            Some(main) if !paths_equal(main, root_path) => (true, Some(main.display().to_string())),
+            _ => (false, None),
+        };
+        let repo_name = main
+            .as_deref()
+            .unwrap_or(root_path)
+            .file_name()
+            .map_or_else(
+                || root.to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+
+        // Branch, and the detached case. The wire spells "not on a branch" as `""` plus the sha, so
+        // a client that renders `branch` alone does not print the word HEAD as though it were one.
+        //
+        // **`symbolic-ref`, not `rev-parse --abbrev-ref HEAD`**, because the latter fails on an
+        // *unborn* `HEAD` — a fresh `git init` with nothing committed, a state a session is really
+        // in — exiting 128 with "ambiguous argument 'HEAD'" and taking the whole summary down with
+        // it. `symbolic-ref` reads the ref `HEAD` points at without resolving it to a commit, so it
+        // names the branch whether or not the branch has one, and it fails (128, "not a symbolic
+        // ref") in exactly one case: a detached `HEAD`, which is what that failure then means.
+        // Measured against a real git before this was written; the unborn case is pinned below.
+        // A non-zero exit here has exactly one meaning - a detached `HEAD` - so absence is the
+        // answer. A git that could not be run at all is not, and propagates.
+        let symbolic = self
+            .tolerant(at_root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await?
+            .map(|out| strip_terminator(&out).to_owned())
+            .filter(|name| !name.is_empty());
+        let (branch, detached_sha) = if let Some(branch) = symbolic {
+            (branch, None)
+        } else {
+            let sha = self
+                .tolerant(at_root, &["rev-parse", "--short", "HEAD"])
+                .await?
+                .unwrap_or_default();
+            let sha = sha.trim();
+            (
+                String::new(),
+                Some(if sha.is_empty() {
+                    "HEAD".to_owned()
+                } else {
+                    sha.to_owned()
+                }),
+            )
+        };
+
+        // Upstream, and divergence. A branch with no upstream is the common case for a session's
+        // own branch, and is **not** an error: the `rev-parse` fails, and that failure is the
+        // answer.
+        let upstream = self
+            .tolerant(
+                at_root,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
+            )
+            .await?
+            .map(|out| out.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        // `rev-list --left-right --count A...HEAD` prints "<left>\t<right>". The left side is what
+        // is reachable from `A` alone — the commits this branch is *missing* — so it is `behind`.
+        // Measured rather than assumed: the order is the one thing about this command that is easy
+        // to get backwards, and getting it backwards swaps the two numbers silently.
+        let (ahead, behind) = match &upstream {
+            None => (None, None),
+            Some(upstream) => {
+                // Absence means the count could not be read (a shallow clone, a deleted upstream);
+                // a git that could not be run is not that, and propagates.
+                let counts = self
+                    .tolerant(
+                        at_root,
+                        &[
+                            "rev-list",
+                            "--left-right",
+                            "--count",
+                            &format!("{upstream}...HEAD"),
+                        ],
+                    )
+                    .await?
+                    .and_then(|line| parse_counts(&line));
+                match counts {
+                    Some((behind, ahead)) => (Some(ahead), Some(behind)),
+                    None => (None, None),
+                }
+            }
+        };
+
+        let (commits, commits_truncated) = self.commits(at_root).await?;
+        let (changes, changes_truncated) = self.changes(at_root).await?;
+
+        Ok(SummaryRead::Repo(Box::new(VcsRepoSummary {
+            ahead,
+            behind,
+            branch,
+            changes,
+            changes_truncated: changes_truncated.then_some(true),
+            commits,
+            commits_truncated: commits_truncated.then_some(true),
+            detached_sha,
+            is_worktree,
+            main_root,
+            repo_name,
+            root: root.to_owned(),
+            upstream,
+        })))
+    }
+
+    /// The newest [`VCS_COMMIT_LIMIT`] commits, newest first, and whether the cap cut rows.
+    ///
+    /// `-z` between records and `\x1f` between fields, as the constants describe. The parsing is
+    /// [`parse_log`]'s, and it is careful about the one field that can contain the separator it is
+    /// split on.
+    async fn commits(&self, root: &Path) -> Result<(Vec<VcsCommit>, bool), Failed> {
+        // One more than the cap, so "there were more" is a fact rather than a guess.
+        let limit = format!("--max-count={}", VCS_COMMIT_LIMIT + 1);
+        // `%x1f` is deliberately *not* the separator; see [`FIELD_SEP`]. `-z` terminates each
+        // record with a NUL of its own, so the format carries NULs only *between* fields and the
+        // stream splits into whole records first.
+        let result = self
+            .git(
+                root,
+                &["log", "-z", &limit, "--format=%H%x00%h%x00%s%x00%an%x00%cI"],
+            )
+            .await?;
+        if !result.succeeded() {
+            // **An unborn `HEAD` has no log, and that is an answer.** A fresh `git init` makes
+            // `git log` exit 128 with "your current branch 'main' does not have any commits yet";
+            // the honest summary of that repository is *zero commits*, not a failed read. Only that
+            // one state is excused — asked of git directly rather than matched out of the message,
+            // which is prose and translated — and every other failure is still an error.
+            if self.head_is_unborn(root).await? {
+                return Ok((Vec::new(), false));
+            }
+            return Err(Failed(describe(&result)));
+        }
+        Ok(parse_log(&result.stdout))
+    }
+
+    /// Uncommitted changes: `git status` for the list, numstat for the counts.
+    ///
+    /// Three commands rather than one, because there is no single one that answers both: status
+    /// knows which files and in what state, numstat knows how many lines, and only the latter has
+    /// the `-`-means-binary convention.
+    async fn changes(&self, root: &Path) -> Result<(Vec<VcsChange>, bool), Failed> {
+        let status = self
+            .checked(root, &["status", "--porcelain=v1", "-z"])
+            .await?;
+        let entries = parse_status_z(&status);
+
+        // **One listing, against `HEAD`** — not the sum of `git diff` and `git diff --cached`. The
+        // two describe different comparisons (worktree-vs-index, index-vs-HEAD), so adding them
+        // double-counts: replace a line, stage it, then put the original back, and each diff reports
+        // one added and one removed while there is no net change at all. Against `HEAD` the same
+        // state reports nothing, which is what `VcsChange`'s field documents. (Raised by an
+        // independent review, and reproduced before the fix.)
+        //
+        // A **failed read is a failure**, not an empty listing: swallowing it would report zero
+        // changes for a repository whose `git` timed out, which is a wrong answer about somebody's
+        // work rather than a missing one. (Raised by a second review — an earlier version fell back
+        // on *any* failure rather than on the one state that has an answer.)
+        let numbers = if self.head_is_unborn(root).await? {
+            // **No commits yet, so the comparison is against the empty tree** — and it must include
+            // the *working tree*, which `--cached` does not: a fresh repository with a file staged
+            // and a line added after that has three additions, while `--cached` reports two. The
+            // empty tree is git's own object for "nothing", so this is `diff HEAD` with `HEAD`
+            // spelled as what an unborn `HEAD` means. (Raised by a second review.)
+            let empty = self.empty_tree(root).await?;
+            let out = self
+                .tolerant(root, &["diff", &empty, "--numstat", "-z"])
+                .await?
+                .ok_or_else(|| Failed("could not read this repository's changes".to_owned()))?;
+            parse_numstat_z(&out)
+        } else {
+            let out = self
+                .tolerant(root, &["diff", "HEAD", "--numstat", "-z"])
+                .await?
+                .ok_or_else(|| Failed("could not read this repository's changes".to_owned()))?;
+            parse_numstat_z(&out)
+        };
+
+        let truncated = entries.len() > VCS_CHANGE_LIMIT;
+        let changes = entries
+            .iter()
+            .take(VCS_CHANGE_LIMIT)
+            .map(|entry| {
+                // **Both names, for a rename.** `git diff` reports a rename under the pair — and in
+                // one case under the *source* alone (a rename staged and then deleted in the working
+                // tree prints `0 1 old.txt`), so a lookup by the destination finds no row and would
+                // report a confident zero. Asking for both names is what makes the row findable.
+                // (Raised by a second review.)
+                let counts = counts_for(&numbers, &[], &entry.path).or_else(|| {
+                    entry
+                        .original
+                        .as_deref()
+                        .and_then(|old| counts_for(&numbers, &[], old))
+                });
+                // A tracked file with **no row anywhere** is one whose content matches `HEAD` —
+                // staged one way and reverted the other, say — and its honest count is zero, not
+                // "no number". Absent stays reserved for what the field documents: an untracked
+                // file, which has no diff at all, and a binary one, which numstat marks with `-`.
+                let counts = counts.or((entry.status != VcsChangeStatus::Untracked).then_some(
+                    Counts {
+                        added: Some(0),
+                        removed: Some(0),
+                        binary: false,
+                    },
+                ));
+                VcsChange {
+                    added: counts.and_then(|counts| counts.added),
+                    binary: counts.is_some_and(Counts::binary).then_some(true),
+                    old_path: entry.original.clone(),
+                    path: entry.path.clone(),
+                    removed: counts.and_then(|counts| counts.removed),
+                    status: entry.status,
+                }
+            })
+            .collect();
+        Ok((changes, truncated))
+    }
+
+    /// The empty tree's object name, for comparing an unborn `HEAD` against nothing.
+    ///
+    /// `git hash-object -t tree /dev/null` is git's own way of naming the empty tree and produces
+    /// the same constant every time; the constant is not hard-coded because a repository with a
+    /// different hash algorithm would produce a different one.
+    async fn empty_tree(&self, root: &Path) -> Result<String, Failed> {
+        let out = self
+            .checked(root, &["hash-object", "-t", "tree", "/dev/null"])
+            .await?;
+        let out = strip_terminator(&out).to_owned();
+        if out.is_empty() {
+            return Err(Failed("could not name the empty tree".to_owned()));
+        }
+        Ok(out)
+    }
+
+    /// The whole `vcs.diff` read.
+    async fn diff_read(
+        &self,
+        cwd: &str,
+        target: &Target,
+    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        let dir = Path::new(cwd);
+        // The same root resolution the summary makes, and for the same reason: the paths in a
+        // status record and the pathspecs the diff calls take are in different bases unless both
+        // are the root. `notRepo` cannot happen for a target that got this far in practice — the
+        // client only asks about a file a summary showed it — so a directory that is not a
+        // repository is reported as a failure here rather than as a third answer.
+        let root = self.checked(dir, &["rev-parse", "--show-toplevel"]).await?;
+        let root = strip_terminator(&root);
+        let at_root = Path::new(if root.is_empty() { cwd } else { root });
+        match target {
+            Target::Worktree(path) => self.diff_worktree(at_root, path).await,
+            Target::Commit(sha) => self.diff_commit(at_root, sha).await,
+        }
+    }
+
+    /// One file's uncommitted changes.
+    ///
+    /// Three sources, because "this file's current diff" has three: `git diff` for the unstaged
+    /// half, `git diff --cached` for the staged half, and — for a file git has never seen — the
+    /// file's own content rendered as an all-additions patch. An untracked file has no diff at all
+    /// until it is added, and a client that showed nothing for one would show nothing for the most
+    /// common kind of new file a session writes.
+    async fn diff_worktree(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        // This path's status, and a rename's other half, from the same parser the summary uses.
+        // **Unrestricted, then filtered here.** A pathspec-limited `git status` does not report a
+        // rename's *pair* — asked about the new name alone it answers `A  new.txt` with no source,
+        // measured — so a rename's `oldPath` would be silently lost and the patch below would fall
+        // back to the new name only, which is the defect this whole block exists to avoid. The
+        // rename pairing is done by the status walk itself and cannot be asked for a subset.
+        let status = self
+            .tolerant(root, &["status", "--porcelain=v1", "-z"])
+            .await?
+            .unwrap_or_default();
+        // Before anything runs: a path that resolves outside the checkout names a file this
+        // session does not own. See [`path_is_inside`].
+        if !path_is_inside(root, path) {
+            return Err(Failed(
+                "that path resolves outside the session's checkout".to_owned(),
+            ));
+        }
+        let literal = literal_pathspec(path);
+        let entries = parse_status_z(&status);
+        // Exact first. Failing that, the *collapsed* form of an untracked directory: git's default
+        // `--untracked-files=normal` lists `?? sub/` and says nothing about the files under it, so a
+        // path inside one has no row of its own — and it is untracked all the same. Matching the
+        // prefix here is what makes the inside of a new folder behave like the new file it is.
+        let entry = entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .or_else(|| {
+                entries.iter().find(|entry| {
+                    entry.status == VcsChangeStatus::Untracked
+                        && entry.path.ends_with('/')
+                        && path.starts_with(entry.path.as_str())
+                })
+            })
+            .map(|entry| {
+                let mut found = entry.clone();
+                // Reported under the path the caller asked about, not the directory that stands for
+                // it: the reply's `path` is what a client keys the file on.
+                found.path = path.to_owned();
+                found
+            });
+
+        // `git status` names an untracked directory with a trailing separator and a file without
+        // one, which is the only thing that distinguishes the two here — both are `??`.
+        let untracked = entry
+            .as_ref()
+            .is_some_and(|entry| entry.status == VcsChangeStatus::Untracked);
+        /*
+          **Both names of a rename, for the reason the patch below asks for both.** A pathspec naming
+          only the new path switches rename detection off for that invocation, so `--numstat` answers
+          `27  0  new.txt` for a pure `R100` rename — a whole-file addition, which is what the patch
+          beside it was already fixed not to say. Measured. (Raised by an independent review; the
+          patch half had the fix and the counts half did not.)
+        */
+        let rename_source = entry.as_ref().and_then(|entry| entry.original.clone());
+        let mut names: Vec<String> = vec!["--".to_owned(), literal.clone()];
+        if let Some(source) = rename_source.as_deref() {
+            names.push(literal_pathspec(source));
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut unstaged_args = vec!["diff", "--numstat", "-z"];
+        unstaged_args.extend(names.iter().copied());
+        let mut staged_args = vec!["diff", "--cached", "--numstat", "-z"];
+        staged_args.extend(names.iter().copied());
+        let unstaged = self
+            .tolerant(root, &unstaged_args)
+            .await?
+            .map_or_else(Vec::new, |out| parse_numstat_z(&out));
+        let staged = self
+            .tolerant(root, &staged_args)
+            .await?
+            .map_or_else(Vec::new, |out| parse_numstat_z(&out));
+        let counts = if untracked {
+            // An untracked file has no numstat row at all, so both its line counts and its
+            // binary flag come from the `--no-index` probe. An untracked *directory* has neither —
+            // it is not a file, and `git status` names it with a trailing separator — so the probe
+            // is skipped for one and the counts stay absent, which is what `VcsChange` promises.
+            if path.ends_with('/') {
+                None
+            } else {
+                self.untracked_probe(root, path).await
+            }
+        } else {
+            counts_for(&unstaged, &staged, path)
+        };
+        let binary = counts.is_some_and(Counts::binary);
+
+        let patch = if binary {
+            // A binary file's content is not a patch. The schema promises `""` here, and a client
+            // that rendered the "Binary files differ" line as a diff would be showing prose in a
+            // code viewer.
+            String::new()
+        } else if untracked {
+            self.untracked_patch(root, path).await.unwrap_or_default()
+        } else {
+            // **Both names of a rename, when there is one.** A pathspec naming only the new path
+            // switches rename detection off for that invocation — git needs the source present to
+            // pair them — so a pure rename comes back as a whole-file addition under the new name,
+            // contradicting the `renamed` status beside it. Measured: `git show <sha> -- new.txt`
+            // prints `new file mode` for a `R100` rename, while `-- old.txt new.txt` prints
+            // `rename from`/`rename to`. (Raised by an independent review.)
+            let mut pathspecs = vec!["--".to_owned(), literal.clone()];
+            if let Some(old) = entry.as_ref().and_then(|entry| entry.original.as_deref()) {
+                pathspecs.push(literal_pathspec(old));
+            }
+            let tail: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
+            let mut unstaged_args = vec!["diff"];
+            unstaged_args.extend(tail.iter().copied());
+            let mut staged_args = vec!["diff", "--cached"];
+            staged_args.extend(tail.iter().copied());
+            let mut patch = self
+                .tolerant(root, &unstaged_args)
+                .await?
+                .unwrap_or_default();
+            let staged_patch = self.tolerant(root, &staged_args).await?.unwrap_or_default();
+            if !staged_patch.is_empty() {
+                patch.push_str(&staged_patch);
+            }
+            patch
+        };
+
+        let file = VcsDiffFile {
+            added: counts.and_then(|counts| counts.added),
+            binary: binary.then_some(true),
+            old_path: entry.as_ref().and_then(|entry| entry.original.clone()),
+            patch,
+            path: path.to_owned(),
+            removed: counts.and_then(|counts| counts.removed),
+            status: entry
+                .as_ref()
+                .map_or(VcsChangeStatus::Modified, |entry| entry.status),
+        };
+        // One file, so the cap can only bite on the bytes — and when it does, the patch is cut
+        // rather than the reply being a failure. A webview handed a forty-megabyte patch is a
+        // webview that stops responding, and the first 512 KB of it is more use than nothing.
+        Ok(cap_patch(vec![file]))
+    }
+
+    /// Every file one commit touched.
+    ///
+    /// `git show` rather than `git diff <sha>^ <sha>`, because the latter does **not** work for a
+    /// root commit: `^` names no parent, and git exits 128 with "ambiguous argument". `show`
+    /// answers a root commit as an all-additions patch, which is the truth about it — and that is
+    /// the case a first commit on a fresh branch hits immediately.
+    ///
+    /// The file list comes from `--name-status -z` rather than from the patch's own `diff --git`
+    /// headers, because a path may contain a newline and the header form is then ambiguous while
+    /// git's machine-readable listing is not. Two `show` runs rather than one: `--patch` and
+    /// `--name-status` interleave their output in a way that has to be re-parsed to separate, which
+    /// is a parser for a format git already has a parser flag for.
+    async fn diff_commit(
+        &self,
+        root: &Path,
+        sha: &str,
+    ) -> Result<(Vec<VcsDiffFile>, bool), Failed> {
+        let listing = self
+            .checked(root, &["show", "--format=", "--name-status", "-z", sha])
+            .await?;
+        let counts = self
+            .tolerant(root, &["show", "--format=", "--numstat", "-z", sha])
+            .await?
+            .map_or_else(Vec::new, |out| parse_numstat_z(&out));
+
+        let mut files: Vec<VcsDiffFile> = Vec::new();
+        let mut truncated = false;
+        for (path, status, old_path) in parse_name_status_z(&listing) {
+            if files.len() >= VCS_DIFF_FILE_LIMIT {
+                truncated = true;
+                break;
+            }
+            let counts = counts_for(&counts, &[], &path);
+            let binary = counts.is_some_and(Counts::binary);
+            let patch = if binary {
+                String::new()
+            } else {
+                // **Both names of a rename**, for the reason `diff_worktree` records: a pathspec
+                // naming only the new path switches rename detection off for that invocation, and a
+                // pure rename then comes back as a whole-file addition that contradicts the
+                // `renamed` status beside it. Caught by this module's own test rather than by
+                // review — the reviewer's finding named the worktree path, and the commit path had
+                // the same defect.
+                let literal = literal_pathspec(&path);
+                let mut args = vec![
+                    "show".to_owned(),
+                    "--format=".to_owned(),
+                    "--patch".to_owned(),
+                    "--no-color".to_owned(),
+                    sha.to_owned(),
+                    "--".to_owned(),
+                    literal,
+                ];
+                if let Some(old) = old_path.as_deref() {
+                    args.push(literal_pathspec(old));
+                }
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                self.tolerant(root, &args).await?.unwrap_or_default()
+            };
+            files.push(VcsDiffFile {
+                added: counts.and_then(|counts| counts.added),
+                binary: binary.then_some(true),
+                old_path,
+                patch,
+                path,
+                removed: counts.and_then(|counts| counts.removed),
+                status,
+            });
+        }
+        let (files, cut) = cap_patch(files);
+        Ok((files, truncated || cut))
+    }
+
+    /// Whether an untracked file is binary, and its line counts.
+    ///
+    /// `git diff --no-index` against `/dev/null` is the only command that will diff a file git does
+    /// not track, and it is where both answers come from. Its exit code is **1** when the files
+    /// differ, which is always here, so this is not a [`Self::soft`] run — that filter is on success
+    /// and would throw the answer away with the exit code.
+    ///
+    /// Takes a **plain path**, not the `:(literal)` pathspec the other calls use: `--no-index`
+    /// compares filesystem paths and fails on the magic (`Could not access ':(literal)…'`, measured).
+    /// It globs nothing — a path it cannot find is an error, not a pattern match — so a literal
+    /// path is also the safe one here, and `--` is what keeps it out of option position.
+    async fn untracked_probe(&self, root: &Path, path: &str) -> Option<Counts> {
+        let result = self
+            .no_index(root, &["--numstat", "-z", "--", "/dev/null", path])
+            .await?;
+        parse_numstat_z(&result.stdout)
+            .into_iter()
+            .next()
+            .map(|row| Counts {
+                added: if row.binary { None } else { row.added },
+                removed: if row.binary { None } else { row.removed },
+                // `-` is numstat's binary marker, which is the whole question being asked.
+                binary: row.binary,
+            })
+    }
+
+    /// An untracked file's whole content, as an added-file patch.
+    ///
+    /// `git diff --no-index` against `/dev/null` produces exactly the shape a client expects — `new
+    /// file mode`, `--- /dev/null`, `+++ b/<path>` — with git doing the header formatting rather
+    /// than this file inventing one. A binary file gets git's "Binary files differ" prose instead of
+    /// a patch, which the caller discards by the flag its probe already read.
+    async fn untracked_patch(&self, root: &Path, path: &str) -> Option<String> {
+        let result = self.no_index(root, &["--", "/dev/null", path]).await?;
+        // **A directory answers nothing, and that is not a patch.** `git diff --no-index` on one
+        // exits 1 with an empty stdout and `error: Could not access '<dir>/null'` on stderr — a
+        // shape this crate's own probe measured. Reporting it as an empty patch would draw a
+        // session's new folder as an empty file, so it is reported as no patch at all and the
+        // caller falls back to the pathspec diff, which is also empty. `git status` names an
+        // untracked directory with a trailing separator; a file never ends in one.
+        if path.ends_with('/') || result.stdout.is_empty() {
+            return None;
+        }
+        Some(result.stdout)
+    }
+
+    /// `git diff --no-index`, whose exit status is data rather than a verdict.
+    ///
+    /// `1` means the two files differ, which is what every call here is asking about; `> 1` is where
+    /// git puts a real failure. Both operands follow `--`, so neither is read as an option.
+    async fn no_index(&self, root: &Path, args: &[&str]) -> Option<RunResult> {
+        let mut argv = vec!["diff", "--no-index"];
+        argv.extend_from_slice(args);
+        let result = self.git(root, &argv).await.ok()?;
+        (result.code <= 1).then_some(result)
+    }
+
+    /// The whole `vcs.remote` read.
+    async fn remote_read(&self, cwd: &str) -> Result<Remote, Failed> {
+        let dir = Path::new(cwd);
+        // "Origin, if there is one" — and a repository with no origin is an answer, not a failure,
+        // so a failed `get-url` is `None` here rather than an error.
+        let remote_url = self
+            .tolerant(dir, &["remote", "get-url", "origin"])
+            .await?
+            .map(|out| out.trim().to_owned())
+            .filter(|url| !url.is_empty());
+        let Some(remote_url) = remote_url else {
+            return Ok(Remote::default());
+        };
+        let github = parse_github_remote(&remote_url);
+        let mut remote = Remote {
+            remote_url: Some(remote_url),
+            github,
+            ..Remote::default()
+        };
+        // **Only when the host is GitHub**, and best-effort from there: everything below can fail
+        // without making this reply an error. A missing `gh` is not a defect in the session, and a
+        // card reporting one would be wrong about the person's machine.
+        let Some(slug) = remote.github.clone() else {
+            return Ok(remote);
+        };
+        // The branch comes from git, but it still reaches `gh` as an argument after `--head`, so it
+        // still goes through the same kind of guard `parse_target` applies: a branch starting with
+        // `-` is refused before any process exists. A detached HEAD has no branch to ask about.
+        //
+        // The `?` is not incidental: a `git` that could not be *asked* is a failure of this read,
+        // and only a git that answered "no branch" is the `unavailable` below. The two used to be
+        // the same `None`, which made a timeout look like a detached checkout.
+        let branch = self
+            .tolerant(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await?
+            .unwrap_or_default();
+        if branch.is_empty() || branch == "HEAD" {
+            remote.unavailable = Some("the checkout is not on a branch".to_owned());
+            return Ok(remote);
+        }
+        let branch = branch.as_str();
+        if let Err(reason) = reject_dash(branch, "the branch name") {
+            remote.unavailable = Some(reason);
+            return Ok(remote);
+        }
+        match gh_prs(&slug, branch).await {
+            Ok(prs) => remote.prs = Some(prs),
+            Err(reason) => remote.unavailable = Some(reason),
+        }
+        Ok(remote)
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Answers
+ * ------------------------------------------------------------------ */
+
+/// A read that could not produce a repository.
+///
+/// `NotRepo` is split out of `Failed` rather than being one, because it is not a failure at all: it
+/// is the answer "this session is not in a git repository", which the wire spells `notRepo: true`.
+/// Collapsing the two would put an error banner on every session in `/tmp`.
+enum SummaryRead {
+    /// Boxed because the summary is an order of magnitude larger than the other arm — clippy's
+    /// `large_enum_variant` — and every non-repository answer would otherwise carry the whole
+    /// struct's worth of stack for nothing.
+    Repo(Box<VcsRepoSummary>),
+    NotRepo,
+}
+
+/// A read that failed, carrying the sentence the caller is told.
+struct Failed(String);
+
+/// A `git` reply with the newline git writes removed, and **nothing else**.
+///
+/// `str::trim` is the obvious call and is wrong here: these outputs are *paths*, and a repository
+/// whose root ends in a space (legal, and reproduced against a real git before this was written)
+/// would have that space eaten — after which every subsequent command runs in a directory that does
+/// not exist, or in a different one that does.
+///
+/// The `\r\n` form is deliberately **not** stripped either, which an earlier version got wrong:
+/// git terminates with `\n` on every platform, so a `\r` before it is a byte of the *path* — a
+/// directory named `root\r` is legal on POSIX and prints back as `…/root\r\n`. Removing two bytes
+/// would corrupt it exactly the way `trim` did. A Windows checkout is unaffected: git writes
+/// forward slashes in these paths even there.
+fn strip_terminator(out: &str) -> &str {
+    out.strip_suffix('\n').unwrap_or(out)
+}
+
+/// The reason one `git` run failed: stderr first, then stdout, trimmed — the shape
+/// `RunResult::message` already builds for the provider's own errors.
+fn describe(result: &RunResult) -> String {
+    let message = result.message();
+    if message.is_empty() {
+        format!("git exited {}", result.code)
+    } else {
+        message
+    }
+}
+
+/// The fields every `vcs.summary` reply carries, so the four arms cannot disagree about them.
+fn summary_reply(cmd: &VcsSummaryCmd) -> VcsSummaryResult {
+    VcsSummaryResult {
+        error: None,
+        not_repo: None,
+        repo: None,
+        request_id: cmd.request_id.clone(),
+        session_id: cmd.session_id.clone(),
+        r#type: VcsSummaryResult::TYPE.to_owned(),
+    }
+}
+
+/// A `vcs.summary` reply carrying a reason instead of a repository.
+fn summary_failed(cmd: &VcsSummaryCmd, reason: &str) -> VcsSummaryResult {
+    VcsSummaryResult {
+        error: Some(reason.to_owned()),
+        ..summary_reply(cmd)
+    }
+}
+
+/// A `vcs.diff` reply carrying a reason instead of a patch.
+fn diff_failed(cmd: &VcsDiffCmd, reason: &str) -> VcsDiffResult {
+    VcsDiffResult {
+        error: Some(reason.to_owned()),
+        files: Vec::new(),
+        request_id: cmd.request_id.clone(),
+        session_id: cmd.session_id.clone(),
+        target: cmd.target.clone(),
+        truncated: None,
+        r#type: VcsDiffResult::TYPE.to_owned(),
+    }
+}
+
+/// A `vcs.remote` reply carrying a reason instead of a remote.
+fn remote_failed(cmd: &VcsRemoteCmd, reason: &str) -> VcsRemoteResult {
+    VcsRemoteResult {
+        error: Some(reason.to_owned()),
+        github: None,
+        prs: None,
+        remote_url: None,
+        request_id: cmd.request_id.clone(),
+        session_id: cmd.session_id.clone(),
+        unavailable: None,
+        r#type: VcsRemoteResult::TYPE.to_owned(),
+    }
+}
+
+/// The `vcs.summary` reply a caller who may not read this machine gets.
+#[must_use]
+pub fn summary_refusal(cmd: &VcsSummaryCmd) -> VcsSummaryResult {
+    summary_failed(cmd, "this machine is not shared with you")
+}
+
+/// The `vcs.diff` reply a caller who may not read this machine gets.
+#[must_use]
+pub fn diff_refusal(cmd: &VcsDiffCmd) -> VcsDiffResult {
+    diff_failed(cmd, "this machine is not shared with you")
+}
+
+/// The `vcs.remote` reply a caller who may not read this machine gets.
+#[must_use]
+pub fn remote_refusal(cmd: &VcsRemoteCmd) -> VcsRemoteResult {
+    remote_failed(cmd, "this machine is not shared with you")
+}
+
+/* ------------------------------------------------------------------ *
+ * The command matchers
+ * ------------------------------------------------------------------ */
+
+/// The `vcs.summary` command, if this is one.
+#[must_use]
+pub fn summary_command(command: &ClientCommand) -> Option<&VcsSummaryCmd> {
+    match command {
+        ClientCommand::VcsSummaryCmd(cmd) => Some(cmd),
+        _ => None,
+    }
+}
+
+/// The `vcs.diff` command, if this is one.
+#[must_use]
+pub fn diff_command(command: &ClientCommand) -> Option<&VcsDiffCmd> {
+    match command {
+        ClientCommand::VcsDiffCmd(cmd) => Some(cmd),
+        _ => None,
+    }
+}
+
+/// The `vcs.remote` command, if this is one.
+#[must_use]
+pub fn remote_command(command: &ClientCommand) -> Option<&VcsRemoteCmd> {
+    match command {
+        ClientCommand::VcsRemoteCmd(cmd) => Some(cmd),
+        _ => None,
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Targets
+ * ------------------------------------------------------------------ */
+
+/// A validated `vcs.diff` target.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    /// `worktree:<path>` — that file's uncommitted changes.
+    Worktree(String),
+    /// `commit:<sha>` — every file that commit touched.
+    Commit(String),
+}
+
+/// Parse and validate a `vcs.diff` target.
+///
+/// **The guard is on the input, before any process exists**, and it is here rather than inside the
+/// reading for that reason: a target that has reached `git` is already too late to refuse. Two
+/// rules, one per half:
+///
+/// * **a sha** is 7..40 hex characters, git's own abbreviation range. Anything else is not an
+///   object name, and `..`, `^` and `@{` are *revision syntax* that `--` does not close — a
+///   separator cannot reach into a single argument — so the character class is the only thing that
+///   can;
+/// * **a path** may not begin with `-` (git reads one as an option wherever it sits: `--upload-pack=`
+///   is a program to execute), may not contain a NUL or a newline (neither is a legal byte in a
+///   path, and both break the `-z` framing the reader depends on), may not be empty, and may not
+///   climb out of the checkout with `..`. It is passed after `--` as well, but `--` alone does not
+///   stop every subcommand reading a leading dash as an option, so both are applied.
+///
+/// The prefix is split at the **first** colon. Splitting at the last would read a path containing
+/// one — `dir:name.txt`, or `C:\…` if a client ever sends one — as a sha.
+pub fn parse_target(raw: &str) -> Result<Target, String> {
+    if raw.starts_with('-') {
+        return Err("a diff target may not begin with a dash".to_owned());
+    }
+    let Some((kind, value)) = raw.split_once(':') else {
+        return Err("a diff target must be `worktree:<path>` or `commit:<sha>`".to_owned());
+    };
+    match kind {
+        "worktree" => validate_path(value).map(Target::Worktree),
+        "commit" => validate_sha(value).map(Target::Commit),
+        other => Err(format!(
+            "unknown diff target kind `{other}`; expected `worktree` or `commit`"
+        )),
+    }
+}
+
+/// A path a caller named, checked as [`parse_target`] describes.
+fn validate_path(path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("the path in a diff target is empty".to_owned());
+    }
+    reject_dash(path, "a path")?;
+    if path.contains('\0') {
+        return Err("a path may not contain a NUL byte".to_owned());
+    }
+    if path.contains('\n') || path.contains('\r') {
+        return Err("a path may not contain a newline".to_owned());
+    }
+    if path.split(['/', '\\']).any(|part| part == "..") {
+        return Err("a path may not climb out of the checkout with `..`".to_owned());
+    }
+    Ok(path.to_owned())
+}
+
+/// A commit abbreviation, checked as [`parse_target`] describes.
+fn validate_sha(sha: &str) -> Result<String, String> {
+    if sha.len() < 7 || sha.len() > 40 {
+        return Err("a commit target must be a 7 to 40 character object name".to_owned());
+    }
+    if !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("a commit target must be hexadecimal".to_owned());
+    }
+    Ok(sha.to_owned())
+}
+
+/// Whether `path` may be read at all: relative, with no symlinked **directory** on the way in.
+///
+/// Textual checks are not enough, which is the whole reason this exists. `git diff --no-index` runs
+/// against the *filesystem*, so a path like `sub/link/file` — where `sub/` is untracked and `link`
+/// is a symlink to `/etc` — passes [`validate_path`] (no `..`, no leading dash, no newline) and then
+/// reads a file outside the repository entirely. Reproduced against a real git on exactly that
+/// fixture before this was written.
+///
+/// # Ancestors, not the leaf, and why the difference is load-bearing
+///
+/// * an **intermediate** symlink is the escape, and is what this refuses;
+/// * a **leaf** symlink is neither an escape nor even read through: git diffs the link's own text
+///   (`new file mode 120000`, `+/etc/hosts`) rather than its target, so resolving the whole path —
+///   which `canonicalize` does, and which an earlier version of this function did — refuses an
+///   ordinary entry a session really has. Reproduced against a real git in both directions.
+///
+/// Only `symlink_metadata` on each ancestor is asked, which does not follow a link itself, so a
+/// checkout whose *root* is reached through a symlink (`/tmp` → `/private/tmp` on macOS) is
+/// unaffected: that resolution is git's own and the paths compared here are relative to it.
+///
+/// # What it does not close, written down rather than implied
+///
+/// The check and the `--no-index` read are separate filesystem operations, so a directory that
+/// becomes a symlink *between* them is still followed. That is a check/use race, and only
+/// filesystem-level confinement — `openat` with `O_NOFOLLOW` on each component, handing the reader a
+/// pinned descriptor — would close it; that is a different design for this call rather than one more
+/// line of validation, and this path only ever *reads*. Recorded because an independent review
+/// raised it, and a gap that is written down is one the next reader can weigh; the guard's job is
+/// the target string, which is what a client can actually control. A missing ancestor is allowed (it
+/// can be traversed by nothing) and so is a path that does not exist, which is why "the file was
+/// deleted" reads as an empty diff rather than an error.
+fn path_is_inside(root: &Path, path: &str) -> bool {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        return false;
+    }
+    let Some(parent) = candidate.parent() else {
+        // A bare filename has no directory to traverse.
+        return true;
+    };
+    parent.ancestors().all(|ancestor| {
+        if ancestor.as_os_str().is_empty() {
+            return true;
+        }
+        // Fails to stat => nothing exists there => nothing can be traversed through it.
+        !std::fs::symlink_metadata(root.join(ancestor))
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    })
+}
+
+/// A client-supplied path, as a **literal** pathspec.
+///
+/// `git diff -- <path>` does not compare a filename: it applies a *pathspec*, and a pathspec is a
+/// pattern. `worktree:*` passes every check in [`parse_target`] and then selects every file in the
+/// repository, which the reply would report under one filename; a real file called `we[ird].txt` is
+/// worse, because the pattern silently matches something else instead. `:(literal)` turns the magic
+/// off, and `--` still keeps the argument from being read as an option or a revision. (Raised by an
+/// independent review, and reproduced against a real git: `git diff -- 'a*'` and
+/// `git diff -- ':(literal)a*'` differ.)
+fn literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
+/// Refuse an argument that git would read as an option, whoever supplied it.
+///
+/// Shared by the two places an attacker-influenced string becomes an argv entry — a diff path and a
+/// branch name handed to `gh` — so the two cannot drift into disagreeing about what a dash means.
+fn reject_dash(value: &str, what: &str) -> Result<(), String> {
+    if value.starts_with('-') {
+        return Err(format!("{what} may not begin with a dash"));
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ *
+ * Parsers
+ * ------------------------------------------------------------------ */
+
+/// One `git status --porcelain=v1 -z` record, reduced to what this wire needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusEntry {
+    /// The current path; for a rename, the new one.
+    path: String,
+    /// The pre-rename path, when git supplied one.
+    original: Option<String>,
+    /// The status as the wire spells it.
+    status: VcsChangeStatus,
+}
+
+/// The seven unmerged XY codes, from `git status`'s documentation — the same set
+/// `cadre_vcs::git_provider` uses, so the two surfaces cannot classify a conflict differently.
+const UNMERGED: [&str; 7] = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"];
+
+/// Parse `git status --porcelain=v1 -z`.
+///
+/// Each record is `XY<space>PATH\0`; for a rename or copy, the *next* NUL-terminated field is the
+/// original path, in that order — git documents the reversal of its non-`-z` form. A record shorter
+/// than three bytes is dropped rather than guessed at: git never emits one, so seeing one means this
+/// parser and that git disagree, and inventing a status for a path is worse than reporting one fewer
+/// change.
+///
+/// Deliberately separate from `cadre_vcs::git_provider`'s own `parse_status_z`: that one is private
+/// to its module and answers a different enum (`FileEntryStatus`, which has a `clean` arm this wire
+/// type has no use for). Making it public to share would mean changing what it returns. What the two
+/// share is the *grammar*, which [`the_parsers_read_what_git_actually_prints`] pins with output a
+/// real git produced.
+fn parse_status_z(stdout: &str) -> Vec<StatusEntry> {
+    let mut entries = Vec::new();
+    let mut fields = stdout.split('\0');
+    while let Some(record) = fields.next() {
+        if record.len() < 3 || !record.is_char_boundary(2) {
+            continue;
+        }
+        let (xy, rest) = record.split_at(2);
+        let path = rest.strip_prefix(' ').unwrap_or(rest);
+        let original = if xy.contains('R') || xy.contains('C') {
+            fields.next().map(str::to_string)
+        } else {
+            None
+        };
+        entries.push(StatusEntry {
+            status: status_of(xy),
+            original,
+            path: path.to_string(),
+        });
+    }
+    entries
+}
+
+/// Parse the `git log --format=…` records of [`GitView::commits`].
+///
+/// Split out from the command so the format's hostile cases — a subject or an author containing the
+/// separator, and more rows than the cap — are unit-tested without a repository that would have to
+/// be made to produce them.
+fn parse_log(stdout: &str) -> (Vec<VcsCommit>, bool) {
+    // **`-z` terminates every record**, including the last, so the stream is a flat NUL-separated
+    // field list in fives — records are not on one side and fields on the other.
+    //
+    // **Only the trailing terminator is dropped, never an interior empty field.** A commit may have
+    // an empty subject (`git commit --allow-empty-message`, which git accepts and history really
+    // contains), so `filter(|f| !f.is_empty())` would delete it and then mis-align every field after
+    // it — and every *record* after it, since the groups shift by one. Stripping the one empty field
+    // the final `-z` produces is enough, and the group check below still catches a real mismatch.
+    // (Raised by an independent review; an empty subject was committed against a real git to
+    // confirm the two cases are distinguishable.)
+    let mut fields: Vec<&str> = stdout.split(FIELD_SEP).collect();
+    if fields.last() == Some(&"") {
+        fields.pop();
+    }
+    /*
+      Iterated by a real window rather than by index, so the field order is stated once and the
+      compiler is the one that counts. `as_chunks` (clippy's `chunks_exact_to_as_chunks`) is a
+      nightly-adjacent convenience; a `while let` over a `(first, rest)` pattern is stable, has no
+      unchecked index, and reads in the same order `--format` above names.
+    */
+    let mut commits = Vec::new();
+    let mut rest = fields.as_slice();
+    while let [sha, short_sha, subject, author, at, tail @ ..] = rest {
+        commits.push(VcsCommit {
+            sha: (*sha).to_owned(),
+            short_sha: (*short_sha).to_owned(),
+            subject: (*subject).to_owned(),
+            author: (*author).to_owned(),
+            at: (*at).to_owned(),
+        });
+        rest = tail;
+    }
+    let truncated = commits.len() > VCS_COMMIT_LIMIT;
+    commits.truncate(VCS_COMMIT_LIMIT);
+    (commits, truncated)
+}
+
+/// The wire status for one XY code.
+///
+/// The ordering is load-bearing and is `git_provider`'s: `AM` (added, then modified in the worktree)
+/// has to answer `added`, so `A` is tested before `M`. `C` (copied) and `T` (typechange) have no arm
+/// on this wire either and fall through to `modified`, which is what the provider does with them.
+fn status_of(xy: &str) -> VcsChangeStatus {
+    if xy == "??" {
+        return VcsChangeStatus::Untracked;
+    }
+    if xy.contains('U') || UNMERGED.contains(&xy) {
+        return VcsChangeStatus::Conflicted;
+    }
+    for (needle, status) in [
+        ('R', VcsChangeStatus::Renamed),
+        ('D', VcsChangeStatus::Deleted),
+        ('A', VcsChangeStatus::Added),
+        ('M', VcsChangeStatus::Modified),
+    ] {
+        if xy.contains(needle) {
+            return status;
+        }
+    }
+    VcsChangeStatus::Modified
+}
+
+/// One `git diff --numstat -z` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NumStat {
+    path: String,
+    added: Option<i64>,
+    removed: Option<i64>,
+    binary: bool,
+}
+
+/// Line counts for one path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Counts {
+    added: Option<i64>,
+    removed: Option<i64>,
+    binary: bool,
+}
+
+impl Counts {
+    fn binary(self) -> bool {
+        self.binary
+    }
+}
+
+/// Parse `git diff --numstat -z`.
+///
+/// Each record is `added\tremoved\tPATH\0`, or `-\t-\tPATH\0` for a binary file. A record whose
+/// path field is empty is the shape git emits **for a rename**: the record ends after the second
+/// tab and the old and new names follow as further NUL-terminated fields, in that order. Both are
+/// read, and the entry is keyed under the *new* name — the file the working tree has, which is what
+/// `git status` also reports and what a pathspec will match.
+fn parse_numstat_z(stdout: &str) -> Vec<NumStat> {
+    let mut out = Vec::new();
+    let mut fields = stdout.split('\0');
+    while let Some(record) = fields.next() {
+        if record.is_empty() {
+            continue;
+        }
+        let mut parts = record.splitn(3, '\t');
+        let (Some(added), Some(removed)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some(path) = parts.next() else {
+            continue;
+        };
+        let binary = added == "-" || removed == "-";
+        let (added, removed) = if binary {
+            (None, None)
+        } else {
+            (added.parse::<i64>().ok(), removed.parse::<i64>().ok())
+        };
+        if path.is_empty() {
+            // A rename: the names are the next two fields, old then new.
+            let _old = fields.next();
+            let Some(new) = fields.next() else {
+                continue;
+            };
+            out.push(NumStat {
+                added,
+                binary,
+                path: new.to_string(),
+                removed,
+            });
+            continue;
+        }
+        out.push(NumStat {
+            added,
+            binary,
+            path: path.to_string(),
+            removed,
+        });
+    }
+    out
+}
+
+/// Parse `git show --name-status -z`: alternating status and path fields.
+///
+/// Returns `(path, status, old_path)`, naming the file the commit *left behind* for a rename. The
+/// order is **old then new** here, the opposite of `git status`'s `-z` form — a difference a real
+/// `git` produced in this module's own tests rather than one read out of the documentation, which is
+/// why both directions are pinned there.
+fn parse_name_status_z(stdout: &str) -> Vec<(String, VcsChangeStatus, Option<String>)> {
+    let mut out = Vec::new();
+    let mut fields = stdout.split('\0');
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let Some(first) = fields.next() else {
+            break;
+        };
+        if first.is_empty() {
+            continue;
+        }
+        // `R100`/`C75` carry a similarity score; the letter is the first character either way.
+        let letter = status.chars().next().unwrap_or('M');
+        let status = match letter {
+            'A' => VcsChangeStatus::Added,
+            'D' => VcsChangeStatus::Deleted,
+            'R' | 'C' => VcsChangeStatus::Renamed,
+            'U' => VcsChangeStatus::Conflicted,
+            _ => VcsChangeStatus::Modified,
+        };
+        if letter == 'R' || letter == 'C' {
+            // Old, then new: the second field is the rename's *source*, and the field after it is
+            // the file the commit left.
+            let Some(new) = fields.next() else {
+                break;
+            };
+            out.push((new.to_string(), status, Some(first.to_string())));
+            continue;
+        }
+        out.push((first.to_string(), status, None));
+    }
+    out
+}
+
+/// `behind<TAB>ahead` from `git rev-list --left-right --count A...HEAD`.
+///
+/// Returned `(behind, ahead)` — the left side is the commits reachable from `A` alone, which is
+/// what the branch is *missing*.
+fn parse_counts(line: &str) -> Option<(i64, i64)> {
+    let mut parts = line.split_whitespace();
+    let behind = parts.next()?.parse::<i64>().ok()?;
+    let ahead = parts.next()?.parse::<i64>().ok()?;
+    Some((behind, ahead))
+}
+
+/// The counts for one path, summed across the two numstat listings.
+///
+/// A path absent from both is `None`, which is the honest answer for an untracked file: it has no
+/// diff, so it has no line counts, and reporting zero would be a claim about it.
+fn counts_for(unstaged: &[NumStat], staged: &[NumStat], path: &str) -> Option<Counts> {
+    let mut found = false;
+    let mut binary = false;
+    let mut added = 0i64;
+    let mut removed = 0i64;
+    for row in unstaged.iter().chain(staged.iter()) {
+        if row.path != path {
+            continue;
+        }
+        found = true;
+        if row.binary {
+            binary = true;
+            continue;
+        }
+        added += row.added.unwrap_or(0);
+        removed += row.removed.unwrap_or(0);
+    }
+    if !found {
+        return None;
+    }
+    if binary {
+        // A binary file has no line counts, and the two listings disagreeing about whether it is
+        // one is not a state git produces — so the flag is taken from either and the counts are
+        // dropped rather than summed from whatever the non-binary rows claimed.
+        return Some(Counts {
+            added: None,
+            removed: None,
+            binary: true,
+        });
+    }
+    Some(Counts {
+        added: Some(added),
+        removed: Some(removed),
+        binary: false,
+    })
+}
+
+/// Apply the total-patch-byte cap.
+///
+/// Returns the files and whether anything was cut. A file whose patch would cross the cap keeps the
+/// bytes that fit, and the whole reply is marked truncated: a client can render a short patch and
+/// cannot render a reply that never arrives.
+fn cap_patch(mut files: Vec<VcsDiffFile>) -> (Vec<VcsDiffFile>, bool) {
+    let mut total = 0usize;
+    let mut truncated = false;
+    // **No `break` once the budget is spent.** An earlier version cut the file that crossed the
+    // limit and stopped, which left every *later* file's patch untouched — so a commit touching
+    // fifty files returned the cap plus the whole tail of it. The budget is exhausted for the rest
+    // of the list instead, and each remaining file keeps its metadata (path, status, counts) with
+    // an empty patch, which is what a client can still render. (Raised by an independent review.)
+    for file in &mut files {
+        let room = VCS_DIFF_PATCH_LIMIT.saturating_sub(total);
+        if file.patch.len() <= room {
+            total += file.patch.len();
+            continue;
+        }
+        // Cut on a character boundary: an offset inside a multi-byte character would make the whole
+        // reply unserialisable, which is worse than a short patch.
+        let mut end = room.min(file.patch.len());
+        while end > 0 && !file.patch.is_char_boundary(end) {
+            end -= 1;
+        }
+        file.patch.truncate(end);
+        total += end;
+        truncated = true;
+    }
+    (files, truncated)
+}
+
+/* ------------------------------------------------------------------ *
+ * The forge
+ * ------------------------------------------------------------------ */
+
+/// The parts of `vcs.remote` that come from git and `gh`, before the reply's fields are stamped.
+#[derive(Default)]
+struct Remote {
+    remote_url: Option<String>,
+    github: Option<VcsRemoteResultGithub>,
+    prs: Option<Vec<VcsRemoteResultPrsItem>>,
+    unavailable: Option<String>,
+}
+
+/// Parse a remote URL into GitHub's `owner`/`repo`, if that is what it is.
+///
+/// Three spellings, which are the three git writes for a GitHub remote:
+///
+/// * `git@github.com:owner/repo.git` — scp-like, what `git clone` produces for SSH;
+/// * `https://github.com/owner/repo(.git)` — with or without the suffix, with or without a
+///   `user@` prefix or a port;
+/// * `ssh://git@github.com/owner/repo` — the explicit-URL form of the first.
+///
+/// **The host is compared case-insensitively and must be exactly `github.com`** — not
+/// `github.com.evil.example`, not `notgithub.com`, not `mygithub.com`. A suffix or substring test
+/// is the classic way to accept a look-alike, and the cost of a false positive is that the client
+/// offers to open a pull request on somebody else's host. Any other host returns `None`, which is an
+/// answer rather than a failure: a GitLab remote simply has no GitHub section.
+#[must_use]
+pub fn parse_github_remote(url: &str) -> Option<VcsRemoteResultGithub> {
+    let url = url.trim();
+    let (host, path) = if let Some((_scheme, rest)) = url.split_once("://") {
+        // An explicit URL, `scheme://authority/path`. The host is the authority's last `@`-segment,
+        // up to any port; a URL with no slash after the authority still names a host, with no path
+        // under it — which the `split_once('/')` below then refuses for want of an owner.
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        let host = host.split(':').next().unwrap_or(host);
+        (host.to_owned(), path.to_owned())
+    } else if let Some((authority, path)) = url.split_once(':') {
+        // scp-like: `[user@]host:path`. Recognised by the colon coming before any slash — a URL
+        // without a scheme has no `://` at all, and `/local/path:name` is neither.
+        if authority.contains('/') {
+            return None;
+        }
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        (host.to_owned(), path.to_owned())
+    } else {
+        return None;
+    };
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let path = path.trim_start_matches('/').trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
+    }
+    Some(VcsRemoteResultGithub {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+    })
+}
+
+/// `gh auth status`, then `gh pr list` for one branch — the best-effort half of `vcs.remote`.
+///
+/// **Never an error, always a reason.** Every failure path returns `Err(sentence)`, which the caller
+/// turns into `unavailable`: a card that cannot show pull requests because `gh` is not installed is
+/// not a card with a problem. Nothing here authenticates, prompts, or touches the network beyond the
+/// one listing — `gh auth status` reads a config file and reports whether a token is present, which
+/// is the whole question being asked.
+async fn gh_prs(
+    slug: &VcsRemoteResultGithub,
+    branch: &str,
+) -> Result<Vec<VcsRemoteResultPrsItem>, String> {
+    // `gh auth status` and the listing share one deadline rather than having one each: what the
+    // card needs is for the pair not to be slow, and two independent budgets would let the pair
+    // take twice the time either was chosen for.
+    tokio::time::timeout(GH_TIMEOUT, async {
+        let auth = gh(&["auth", "status"], GH_AUTH_TIMEOUT).await?;
+        if !auth.succeeded() {
+            return Err("gh is not authenticated on this machine".to_owned());
+        }
+        let repo = format!("{}/{}", slug.owner, slug.repo);
+        let out = gh(
+            &[
+                "pr",
+                "list",
+                "--repo",
+                &repo,
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--json",
+                "number,title,headRefName,url",
+                "--limit",
+                "20",
+            ],
+            GH_TIMEOUT,
+        )
+        .await?;
+        if !out.succeeded() {
+            return Err(format!(
+                "gh could not list pull requests: {}",
+                describe(&out)
+            ));
+        }
+        parse_gh_prs(&out.stdout)
+    })
+    .await
+    .unwrap_or_else(|_| Err("gh did not answer in time".to_owned()))
+}
+
+/// Run `gh` with a bounded wait, and with the protections a daemon's child needs.
+///
+/// `gh` is not git, but the entries that matter are the same ones: a prompt is an infinite hang in a
+/// service context, so stdin is closed and `GH_PROMPT_DISABLED` is set, and `git`'s own variables
+/// must not leak into a program that shells out to git itself.
+async fn gh(args: &[&str], timeout: Duration) -> Result<RunResult, String> {
+    use std::process::Stdio;
+
+    let mut command = tokio::process::Command::new("gh");
+    command.args(args);
+    command.stdin(Stdio::null());
+    command.env("GH_PROMPT_DISABLED", "1");
+    command.env("GH_NO_UPDATE_NOTIFIER", "1");
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command.env("LC_ALL", "C");
+    /*
+      **Killed on drop, which is what makes the timeout below a bound on the process and not just on
+      the wait.** `tokio::time::timeout` drops the future; without this the child is left running and
+      reparented, so a `gh` blocked on a network it cannot reach would accumulate one leaked process
+      per card opened. `RealGitRunner` deliberately does not do this for `git` (its header says why —
+      a `git` killed mid-write is a corrupted object store), but the argument does not carry to a
+      read-only `gh` query. (Raised by an independent review.)
+    */
+    command.kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    match tokio::time::timeout(timeout, command.output()).await {
+        Err(_) => Err("gh did not answer in time".to_owned()),
+        // `NotFound` is the ordinary case this whole path exists to absorb: `gh` is simply not
+        // installed, which is not a defect and must not read like one.
+        Ok(Err(err)) => Err(format!("gh is not available on this machine: {err}")),
+        Ok(Ok(output)) => Ok(RunResult {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: output.status.code().unwrap_or(-1),
+        }),
+    }
+}
+
+/// `gh pr list --json …` into the reply's items.
+///
+/// `headRefName` is `gh`'s spelling of the branch. A row missing a field, or carrying one of the
+/// wrong type, drops **that row** rather than the reply — one malformed entry from a future `gh`
+/// must not cost the card every pull request on the branch.
+fn parse_gh_prs(stdout: &str) -> Result<Vec<VcsRemoteResultPrsItem>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(stdout).map_err(|err| format!("gh's reply was not JSON: {err}"))?;
+    let Some(rows) = value.as_array() else {
+        return Err("gh's reply was not a list".to_owned());
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(VcsRemoteResultPrsItem {
+                branch: row
+                    .get("headRefName")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                number: row.get("number")?.as_i64()?,
+                title: row.get("title")?.as_str()?.to_owned(),
+                url: row.get("url")?.as_str()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+/* ------------------------------------------------------------------ *
+ * Tests
+ * ------------------------------------------------------------------ */
+
+/// The real-repository fixture, shared with `crate::history`'s gate tests.
+///
+/// Behind `cfg(test)` and named for it, because it builds a repository on disk and nothing in
+/// production has any business doing that. The two modules need the *same* fixture rather than two
+/// of them: the gate tests are about who may read a session's checkout, and a fixture that differed
+/// from the reading tests' would leave the interesting question — whether a real git answers a real
+/// caller — unasked.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// A directory that removes itself on drop.
+    pub struct TempDir(PathBuf);
+
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "cadred-gitview-{prefix}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).expect("temp dir");
+            // Resolved to the spelling git will answer with, for the reason
+            // `cadre-vcs/tests/support` records: on macOS the temp dir is `/var/folders/...` and
+            // `git rev-parse --show-toplevel` says `/private/var/folders/...`, because `/var` is a
+            // symlink. A test comparing the two without this compares unequal on every Mac.
+            Self(std::fs::canonicalize(&path).unwrap_or(path))
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Is a real `git` runnable? Asked by every live case, and the answer is a **skip with a printed
+    /// line** rather than either a silent pass or a hard failure.
+    ///
+    /// `cadre-vcs`'s live tests fail loudly instead, and that is right there — they are the only
+    /// coverage their parsers have. Here the same parsers are pinned by scripted output, so a
+    /// machine with no git loses the integration half and nothing else; CI has git, and a developer
+    /// without it should still be able to run the suite.
+    pub fn git_available() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    /// Run a real `git`, panicking with stderr when it fails.
+    pub fn git(cwd: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap_or_else(|error| panic!("could not run git {args:?}: {error}"));
+        assert!(
+            output.status.success(),
+            "git {args:?} failed in {}: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// A repository with an identity, two commits, and one modified file.
+    ///
+    /// `commit.gpgsign` off and a local identity, because a machine with a global signing key or no
+    /// identity at all cannot commit, and a fixture that waits for a signing key hangs.
+    pub fn repo(name: &str) -> TempDir {
+        assert!(git_available(), "these tests require a real `git`");
+        let dir = TempDir::new(name);
+        git(dir.path(), &["init", "-b", "main"]);
+        git(dir.path(), &["config", "user.email", "t@t.t"]);
+        git(dir.path(), &["config", "user.name", "Test Author"]);
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.path().join("tracked.txt"), "one\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "first commit"]);
+        std::fs::write(dir.path().join("tracked.txt"), "one\ntwo\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "second commit"]);
+        dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::{git, git_available, repo, TempDir};
+    use super::*;
+    use cadre_protocol::generated::{VcsDiffCmd, VcsSummaryCmd};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /* -------------------------------------------------------------- *
+     * The parsers, over output a real git produced
+     * -------------------------------------------------------------- */
+
+    /// **The measured forms.** Every string here was printed by a real git into this test's own
+    /// output once, then frozen: `-z` records, a rename's reversed field order, a binary row, and a
+    /// record too short to be one.
+    ///
+    /// Written against a real git rather than against the documentation because the two disagree
+    /// about renames — `git status --porcelain=v1 -z` puts the *new* name first and `git show
+    /// --name-status -z` puts the *old* one first — and only one of the two is documented.
+    #[test]
+    fn the_parsers_read_what_git_actually_prints() {
+        let entries =
+            parse_status_z(" M f.txt\0R  ren-b.txt\0ren-a.txt\0?? new file.txt\0A  bin.dat\0");
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].status, VcsChangeStatus::Modified);
+        assert_eq!(entries[1].status, VcsChangeStatus::Renamed);
+        assert_eq!(entries[1].path, "ren-b.txt", "the name the tree has");
+        assert_eq!(entries[1].original.as_deref(), Some("ren-a.txt"));
+        assert_eq!(entries[2].status, VcsChangeStatus::Untracked);
+        assert_eq!(entries[3].status, VcsChangeStatus::Added);
+        // A record too short to be one is dropped rather than guessed at.
+        assert!(parse_status_z("x\0").is_empty());
+        // The unmerged set, which has to agree with `cadre_vcs::git_provider`'s.
+        assert_eq!(
+            parse_status_z("UU f.txt\0")[0].status,
+            VcsChangeStatus::Conflicted
+        );
+        // `A` before `M`, so added-then-modified answers `added`.
+        assert_eq!(
+            parse_status_z("AM f.txt\0")[0].status,
+            VcsChangeStatus::Added
+        );
+
+        let numbers = parse_numstat_z("1\t2\tf.txt\0-\t-\tbin.dat\0");
+        assert_eq!(numbers[0].added, Some(1));
+        assert_eq!(numbers[0].removed, Some(2));
+        assert!(numbers[1].binary, "`-` means binary, and means no counts");
+        assert_eq!(numbers[1].added, None);
+
+        // A rename's numstat row is the empty-path shape, with both names after it — old, then new.
+        let renamed = parse_numstat_z("0\t0\t\0old.txt\0new.txt\0");
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(
+            renamed[0].path, "new.txt",
+            "the new name is the one a diff is about"
+        );
+
+        // `git show --name-status -z`: old first, then new — the other order from status.
+        let listed = parse_name_status_z("A\0bin.dat\0R100\0old.txt\0new.txt\0");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].0, "bin.dat");
+        assert_eq!(listed[1].0, "new.txt");
+        assert_eq!(listed[1].2.as_deref(), Some("old.txt"));
+        assert_eq!(listed[1].1, VcsChangeStatus::Renamed);
+    }
+
+    /// **The output terminator is one newline, and a path may contain the bytes around it.**
+    ///
+    /// `git rev-parse --show-toplevel` terminates with `\n` on every platform, so a `\r` before it
+    /// belongs to the path — a directory named `root\r` is legal on POSIX and prints back as
+    /// `…/root\r\n`. `str::trim` ate it, and so did a later "strip `\r\n`" fix; both corrupt the
+    /// root, after which every command runs somewhere else or nowhere. The trailing-space case is a
+    /// sibling of this one, which is why the fixture is a *name with whitespace in it* rather than a
+    /// hand-written string. (Raised by two successive reviews, as the `trim` version and then as the
+    /// `\r\n` version.)
+    #[cfg(unix)] // a directory name containing a carriage return is a POSIX fixture
+    #[tokio::test]
+    async fn a_root_ending_in_a_carriage_return_survives_the_terminator_strip() {
+        if !git_available() {
+            eprintln!(
+                "SKIPPED a_root_ending_in_a_carriage_return_survives_the_terminator_strip: no git"
+            );
+            return;
+        }
+        let base = TempDir::new("cr-root");
+        let odd = base.path().join("root\r");
+        std::fs::create_dir_all(&odd).expect("mkdir");
+        git(&odd, &["init", "-b", "main"]);
+        git(&odd, &["config", "user.email", "t@t.t"]);
+        git(&odd, &["config", "user.name", "Test Author"]);
+        git(&odd, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(odd.join("f.txt"), "1\n").expect("write");
+        git(&odd, &["add", "."]);
+        git(&odd, &["commit", "-m", "init"]);
+
+        let summary = summary_of(&odd).await;
+        assert_eq!(
+            summary.root,
+            std::fs::canonicalize(&odd)
+                .expect("canonical")
+                .display()
+                .to_string(),
+            "the root is the directory git named, carriage return included"
+        );
+        assert_eq!(summary.branch, "main");
+        assert_eq!(
+            summary.repo_name, "root\r",
+            "the repository's name is the whole directory name"
+        );
+    }
+
+    /// **A `\x1f` in a subject or an author is data, not a separator.**
+    ///
+    /// Both are reachable: a subject may contain anything a person can type, and git accepts the
+    /// byte in a `user.name` — reproduced against a real git, `git config user.name "Ada\x1fL"`
+    /// commits and `%an` prints it back. The format used to split on `\x1f`, so such an author split
+    /// its own field and pushed `Lovelace` into the timestamp's place. Framing on NUL, which an
+    /// identity *cannot* hold, is the fix; this pins it with the byte in both reachable fields at
+    /// once, because either alone would let a half-fix pass. (Raised by an independent review.)
+    #[test]
+    fn a_unit_separator_in_a_subject_or_an_author_is_data() {
+        let out = format!(
+            "aa11{FIELD_SEP}3b2d1cd{FIELD_SEP}subject with\u{1f}in it{FIELD_SEP}Ada\u{1f}Lovelace{FIELD_SEP}2026-09-30T10:00:00+08:00{FIELD_SEP}"
+        );
+        let (commits, truncated) = parse_log(&out);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].sha, "aa11");
+        assert_eq!(commits[0].short_sha, "3b2d1cd");
+        assert_eq!(
+            commits[0].author, "Ada\u{1f}Lovelace",
+            "a unit separator in the author must stay in the author"
+        );
+        assert_eq!(commits[0].subject, "subject with\u{1f}in it");
+        assert_eq!(
+            commits[0].at, "2026-09-30T10:00:00+08:00",
+            "the timestamp must not be displaced by a separator upstream of it"
+        );
+        assert!(!truncated);
+    }
+
+    /// **The log's field order**, pinned on distinct values so that a swap of any two is visible.
+    ///
+    /// Every field in the fixtures above is shaped so a swap would *also* be caught by a shape
+    /// check — but only by accident. These are all distinct strings of the same kind, so the one
+    /// thing that distinguishes them is their position, which is what this pins.
+    #[test]
+    fn the_log_fields_arrive_in_the_order_the_format_names() {
+        let out = format!(
+            "SHA{FIELD_SEP}SHORT{FIELD_SEP}SUBJECT{FIELD_SEP}AUTHOR{FIELD_SEP}WHEN{FIELD_SEP}"
+        );
+        let (commits, _) = parse_log(&out);
+        assert_eq!(commits.len(), 1);
+        let commit = &commits[0];
+        assert_eq!(
+            (
+                commit.sha.as_str(),
+                commit.short_sha.as_str(),
+                commit.subject.as_str(),
+                commit.author.as_str(),
+                commit.at.as_str()
+            ),
+            ("SHA", "SHORT", "SUBJECT", "AUTHOR", "WHEN"),
+            "`%H %h %s %an %cI`, in that order"
+        );
+
+        // A trailing partial record is dropped rather than turned into a commit.
+        let torn = format!("{out}ONLY{FIELD_SEP}THREE{FIELD_SEP}FIELDS{FIELD_SEP}");
+        assert_eq!(parse_log(&torn).0.len(), 1, "a torn record invents nothing");
+    }
+
+    /// One more row than the cap is what makes "there were more" a fact rather than a guess.
+    #[test]
+    fn the_caps_report_that_they_cut() {
+        // Each record written the way `-z` writes it: five fields, every one NUL-terminated.
+        let record = |i: usize| {
+            format!(
+                "{i:040x}{FIELD_SEP}{i:07x}{FIELD_SEP}subject {i}{FIELD_SEP}author{FIELD_SEP}2026-09-30T10:00:00+08:00{FIELD_SEP}"
+            )
+        };
+        let rows: String = (0..=VCS_COMMIT_LIMIT).map(record).collect();
+        let (commits, truncated) = parse_log(&rows);
+        assert_eq!(commits.len(), VCS_COMMIT_LIMIT);
+        assert!(truncated, "21 rows against a 20 cap is a truncation");
+        assert_eq!(
+            commits[0].subject, "subject 0",
+            "newest first is git's order, kept"
+        );
+
+        // Exactly the cap is not a truncation.
+        let rows: String = (0..VCS_COMMIT_LIMIT).map(record).collect();
+        assert!(!parse_log(&rows).1);
+    }
+
+    /// **The patch budget is spent across files, not just on the first one over it.**
+    ///
+    /// An earlier version cut the file that crossed the limit and then `break`, leaving every later
+    /// file's patch whole — so a fifty-file commit returned the cap *plus* the tail. This is the
+    /// case that proves the budget holds for the whole reply: three files, each larger than a
+    /// third of it, with the total checked rather than any one patch. (Raised by an independent
+    /// review; the single-file case below could not have caught it.)
+    #[test]
+    fn the_patch_cap_holds_across_every_file() {
+        let file = |name: &str, patch: String| VcsDiffFile {
+            added: None,
+            binary: None,
+            old_path: None,
+            patch,
+            path: name.to_owned(),
+            removed: None,
+            status: VcsChangeStatus::Modified,
+        };
+        let big = || "x".repeat(VCS_DIFF_PATCH_LIMIT / 2);
+        let (files, truncated) = cap_patch(vec![
+            file("a.txt", big()),
+            file("b.txt", big()),
+            file("c.txt", big()),
+        ]);
+        assert!(truncated);
+        let total: usize = files.iter().map(|f| f.patch.len()).sum();
+        assert!(
+            total <= VCS_DIFF_PATCH_LIMIT,
+            "the whole reply must fit the budget, not only the first file over it: {total}"
+        );
+        assert_eq!(files.len(), 3, "a file past the budget keeps its row");
+        assert_eq!(
+            files[2].patch, "",
+            "a file past the budget carries no patch"
+        );
+        assert_eq!(files[2].path, "c.txt", "…but keeps its metadata");
+    }
+
+    /// The patch cap cuts on a character boundary, and says so. A cut inside a multi-byte character
+    /// would make the whole reply unserialisable, which is worse than a short patch.
+    #[test]
+    fn the_patch_cap_cuts_on_a_character_boundary() {
+        let file = |patch: String| VcsDiffFile {
+            added: None,
+            binary: None,
+            old_path: None,
+            patch,
+            path: "f.txt".to_owned(),
+            removed: None,
+            status: VcsChangeStatus::Modified,
+        };
+        // Under the cap: untouched, nothing truncated.
+        let (files, truncated) = cap_patch(vec![file("small".to_owned())]);
+        assert_eq!(files[0].patch, "small");
+        assert!(!truncated);
+
+        // Over it, in multi-byte characters: the cut lands on a boundary and the string stays valid.
+        let wide = "é".repeat(VCS_DIFF_PATCH_LIMIT);
+        let (files, truncated) = cap_patch(vec![file(wide)]);
+        assert!(truncated);
+        assert!(files[0].patch.len() <= VCS_DIFF_PATCH_LIMIT);
+        assert!(
+            files[0].patch.is_char_boundary(files[0].patch.len()),
+            "the cut must not land inside a character"
+        );
+        assert!(files[0].patch.chars().all(|c| c == 'é'));
+    }
+
+    /* -------------------------------------------------------------- *
+     * A real repository
+     * -------------------------------------------------------------- */
+
+    /// The fixture plus the working-tree state the summary cases want: a modified tracked file and
+    /// an untracked one.
+    fn dirty_repo(name: &str) -> TempDir {
+        let dir = super::tests_support::repo(name);
+        std::fs::write(dir.path().join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        std::fs::write(dir.path().join("fresh.txt"), "new\n").expect("write");
+        dir
+    }
+
+    fn summary_cmd() -> VcsSummaryCmd {
+        VcsSummaryCmd {
+            request_id: "r1".to_owned(),
+            session_id: "s1".to_owned(),
+            r#type: VcsSummaryCmd::TYPE.to_owned(),
+        }
+    }
+
+    fn diff_cmd(target: &str) -> VcsDiffCmd {
+        VcsDiffCmd {
+            request_id: "r1".to_owned(),
+            session_id: "s1".to_owned(),
+            target: target.to_owned(),
+            r#type: VcsDiffCmd::TYPE.to_owned(),
+        }
+    }
+
+    async fn summary_of(dir: &Path) -> VcsRepoSummary {
+        let view = GitView::new();
+        let result = view
+            .summary(&summary_cmd(), Some(dir.display().to_string()))
+            .await;
+        assert!(result.error.is_none(), "{result:?}");
+        result.repo.expect("a repository was asked about")
+    }
+
+    async fn diff_of(dir: &Path, target: &str) -> VcsDiffResult {
+        GitView::new()
+            .diff(&diff_cmd(target), Some(dir.display().to_string()))
+            .await
+    }
+
+    fn remote_cmd() -> VcsRemoteCmd {
+        VcsRemoteCmd {
+            request_id: "r1".to_owned(),
+            session_id: "s1".to_owned(),
+            r#type: VcsRemoteCmd::TYPE.to_owned(),
+        }
+    }
+
+    /// **The whole read**: branch, both commits newest first with their subjects and authors, and
+    /// the two changes with the right statuses and counts.
+    #[tokio::test]
+    async fn a_repository_reports_its_branch_its_commits_and_its_changes() {
+        if !git_available() {
+            eprintln!(
+                "SKIPPED a_repository_reports_its_branch_its_commits_and_its_changes: no git"
+            );
+            return;
+        }
+        let dir = dirty_repo("summary");
+        let summary = summary_of(dir.path()).await;
+        assert_eq!(summary.branch, "main");
+        assert_eq!(summary.detached_sha, None);
+        assert!(!summary.is_worktree, "the main checkout is not a worktree");
+        assert_eq!(summary.main_root, None);
+        assert_eq!(summary.upstream, None, "no remote, so no upstream");
+        assert_eq!(
+            summary.ahead, None,
+            "no upstream, so nothing to be ahead of"
+        );
+        assert_eq!(
+            summary.repo_name,
+            dir.path().file_name().unwrap().to_string_lossy()
+        );
+
+        assert_eq!(summary.commits.len(), 2);
+        assert_eq!(summary.commits[0].subject, "second commit", "newest first");
+        assert_eq!(summary.commits[1].subject, "first commit");
+        assert_eq!(summary.commits[0].author, "Test Author");
+        assert!(
+            summary.commits[0]
+                .sha
+                .starts_with(&summary.commits[0].short_sha),
+            "the short sha is a prefix of the full one"
+        );
+        assert!(!summary.commits_truncated.unwrap_or(false));
+
+        let change = |path: &str| {
+            summary
+                .changes
+                .iter()
+                .find(|change| change.path == path)
+                .unwrap_or_else(|| panic!("{path} missing from {:?}", summary.changes))
+        };
+        let tracked = change("tracked.txt");
+        assert_eq!(tracked.status, VcsChangeStatus::Modified);
+        assert_eq!(tracked.added, Some(1), "one line added against HEAD");
+        assert_eq!(tracked.removed, Some(0));
+        let fresh = change("fresh.txt");
+        assert_eq!(fresh.status, VcsChangeStatus::Untracked);
+        assert_eq!(fresh.added, None, "an untracked file has no line counts");
+        assert_eq!(fresh.removed, None);
+    }
+
+    /// A linked worktree names the repository it was cut from, not itself.
+    #[tokio::test]
+    async fn a_linked_worktree_reports_its_main_checkout() {
+        if !git_available() {
+            eprintln!("SKIPPED a_linked_worktree_reports_its_main_checkout: no git");
+            return;
+        }
+        let dir = TempDir::new("worktree");
+        let main = dir.path().join("main checkout");
+        std::fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-b", "main"]);
+        git(&main, &["config", "user.email", "t@t.t"]);
+        git(&main, &["config", "user.name", "Test Author"]);
+        git(&main, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(main.join("f.txt"), "1\n").expect("write");
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-m", "init"]);
+        // *Outside* the repository directory, which is the case no path heuristic can name and the
+        // one #914 exists for.
+        let linked = dir.path().join("linked");
+        git(
+            &main,
+            &["worktree", "add", "-b", "feat/x", linked.to_str().unwrap()],
+        );
+
+        let summary = summary_of(&linked).await;
+        assert!(
+            summary.is_worktree,
+            "a `git worktree add` checkout is a worktree"
+        );
+        assert_eq!(summary.branch, "feat/x");
+        assert_eq!(
+            summary.main_root.as_deref().map(PathBuf::from),
+            Some(main.clone()),
+            "the main checkout, not the worktree's own root"
+        );
+        assert_eq!(
+            summary.repo_name, "main checkout",
+            "the repository's name comes from the main checkout"
+        );
+        assert_eq!(summary.root, linked.display().to_string());
+    }
+
+    /// A detached HEAD answers `""` for the branch and names the sha instead.
+    #[tokio::test]
+    async fn a_detached_checkout_reports_a_sha_not_a_branch() {
+        if !git_available() {
+            eprintln!("SKIPPED a_detached_checkout_reports_a_sha_not_a_branch: no git");
+            return;
+        }
+        let dir = repo("detached");
+        let sha = git(dir.path(), &["rev-parse", "--short", "HEAD"]);
+        git(dir.path(), &["checkout", "--detach", "HEAD"]);
+
+        let summary = summary_of(dir.path()).await;
+        assert_eq!(summary.branch, "", "not on a branch");
+        assert_eq!(summary.detached_sha.as_deref(), Some(sha.trim()));
+    }
+
+    /// A directory that is not a repository is **an answer**, not an error.
+    #[tokio::test]
+    async fn a_plain_directory_answers_not_a_repo() {
+        if !git_available() {
+            eprintln!("SKIPPED a_plain_directory_answers_not_a_repo: no git");
+            return;
+        }
+        // Created rather than reusing the temp root, which on a developer's machine may well be
+        // inside a repository.
+        let plain = TempDir::new("plain");
+        let view = GitView::new();
+        let result = view
+            .summary(&summary_cmd(), Some(plain.path().display().to_string()))
+            .await;
+        assert_eq!(result.not_repo, Some(true));
+        assert!(
+            result.error.is_none(),
+            "not-a-repo is not a failure: {result:?}"
+        );
+        assert!(result.repo.is_none());
+
+        // A directory that does not exist is the same answer, for the stated reason.
+        let gone = plain.path().join("gone");
+        let result = view
+            .summary(&summary_cmd(), Some(gone.display().to_string()))
+            .await;
+        assert_eq!(result.not_repo, Some(true));
+        assert!(result.error.is_none(), "{result:?}");
+    }
+
+    /// Every failure is **answered**: a missing session, and a failed git, both come back as a
+    /// reply carrying `requestId`/`sessionId` rather than as silence.
+    #[tokio::test]
+    async fn a_failure_is_answered_and_echoes_the_request() {
+        let view = GitView::new();
+        let result = view.summary(&summary_cmd(), None).await;
+        assert!(result.error.is_some(), "{result:?}");
+        assert_eq!(result.request_id, "r1");
+        assert_eq!(result.session_id, "s1");
+
+        let result = view.diff(&diff_cmd("worktree:a.txt"), None).await;
+        assert!(result.error.is_some(), "{result:?}");
+        assert_eq!(result.request_id, "r1");
+        assert_eq!(result.session_id, "s1");
+        assert_eq!(result.target, "worktree:a.txt", "the target is echoed back");
+
+        let remote = view.remote(&remote_cmd(), None).await;
+        assert!(remote.error.is_some(), "{remote:?}");
+        assert_eq!(remote.request_id, "r1");
+    }
+
+    /* -------------------------------------------------------------- *
+     * Divergence, against a real upstream
+     * -------------------------------------------------------------- */
+
+    /// **`ahead` and `behind` in the right direction**, on a repository where they differ.
+    ///
+    /// `git rev-list --left-right --count A...HEAD` prints the upstream side first, which is the
+    /// easiest thing about the command to get backwards, and a swap is *silent*: a branch three
+    /// commits ahead renders "↓3". A test that only asserted the fields were present — which is
+    /// all the suite had — passed with the two swapped; this was found by mutating
+    /// [`parse_counts`] and watching every existing case stay green. Each step here has the two
+    /// numbers differ, so a swap in either the parse or the mapping goes red. (Raised by the
+    /// client session's falsification.)
+    #[tokio::test]
+    async fn ahead_and_behind_point_the_right_way() {
+        if !git_available() {
+            eprintln!("SKIPPED ahead_and_behind_point_the_right_way: no git");
+            return;
+        }
+        let root = TempDir::new("divergence");
+        // A bare "remote", and a local clone that tracks it.
+        let remote = root.path().join("remote.git");
+        git(
+            root.path(),
+            &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+        );
+        let local = root.path().join("local");
+        git(
+            root.path(),
+            &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.email", "t@t.t"),
+            ("user.name", "Test Author"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&local, &["config", key, value]);
+        }
+        std::fs::write(local.join("f.txt"), "1\n").expect("write");
+        git(&local, &["add", "."]);
+        git(&local, &["commit", "-m", "base"]);
+        git(&local, &["push", "-u", "origin", "main"]);
+
+        // A second clone stands in for somebody else pushing to the same remote.
+        let other = root.path().join("other");
+        git(
+            root.path(),
+            &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.email", "o@o.o"),
+            ("user.name", "Other"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&other, &["config", key, value]);
+        }
+
+        // 1. One local commit, not pushed: ahead 1, behind 0.
+        std::fs::write(local.join("local.txt"), "l\n").expect("write");
+        git(&local, &["add", "."]);
+        git(&local, &["commit", "-m", "local only"]);
+        let summary = summary_of(&local).await;
+        assert_eq!(summary.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(
+            (summary.ahead, summary.behind),
+            (Some(1), Some(0)),
+            "one unpushed local commit is ahead, not behind"
+        );
+
+        // 2. Push it, then the *other* clone pushes one; fetch without merging: ahead 0, behind 1.
+        git(&local, &["push"]);
+        std::fs::write(other.join("remote.txt"), "r\n").expect("write");
+        git(&other, &["pull", "--ff-only"]);
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-m", "remote only"]);
+        git(&other, &["push"]);
+        git(&local, &["fetch"]);
+        let summary = summary_of(&local).await;
+        assert_eq!(
+            (summary.ahead, summary.behind),
+            (Some(0), Some(1)),
+            "one unfetched-into-HEAD remote commit is behind, not ahead"
+        );
+
+        // 3. Diverge: one commit on each side. Different counts again, so no symmetric pass.
+        std::fs::write(local.join("local2.txt"), "l2\n").expect("write");
+        git(&local, &["add", "."]);
+        git(&local, &["commit", "-m", "local again"]);
+        std::fs::write(local.join("local3.txt"), "l3\n").expect("write");
+        git(&local, &["add", "."]);
+        git(&local, &["commit", "-m", "and again"]);
+        let summary = summary_of(&local).await;
+        assert_eq!(
+            (summary.ahead, summary.behind),
+            (Some(2), Some(1)),
+            "two local commits against one remote one"
+        );
+    }
+
+    /* -------------------------------------------------------------- *
+     * Counts against HEAD, and literal paths
+     * -------------------------------------------------------------- */
+
+    /// **Counts are against `HEAD`**, not the sum of the staged and unstaged diffs.
+    ///
+    /// Replace a line, stage it, then put the original back: each of `git diff` and `git diff
+    /// --cached` reports one line added and one removed, and summing them reported two and two for
+    /// a file with no net change at all. Against `HEAD` the same state is clean. Reproduced against
+    /// a real git before the fix. (Raised by an independent review.)
+    #[tokio::test]
+    async fn counts_are_against_head_not_a_sum_of_two_diffs() {
+        if !git_available() {
+            eprintln!("SKIPPED counts_are_against_head_not_a_sum_of_two_diffs: no git");
+            return;
+        }
+        let dir = repo("net-counts");
+        // `tracked.txt` is "one\ntwo\n" at HEAD. Stage a replacement of the second line…
+        std::fs::write(dir.path().join("tracked.txt"), "one\nTWO\n").expect("write");
+        git(dir.path(), &["add", "tracked.txt"]);
+        // …and restore the working tree to HEAD's content, leaving the index dirty.
+        std::fs::write(dir.path().join("tracked.txt"), "one\ntwo\n").expect("write");
+
+        let summary = summary_of(dir.path()).await;
+        let change = summary
+            .changes
+            .iter()
+            .find(|c| c.path == "tracked.txt")
+            .expect("`git status` still lists it: the index differs from both sides");
+        assert_eq!(
+            (change.added, change.removed),
+            (Some(0), Some(0)),
+            "no net change against HEAD, whatever the index says — and zero, not absent: {change:?}"
+        );
+        // And a real one-line edit on top still counts once, not twice.
+        std::fs::write(dir.path().join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let summary = summary_of(dir.path()).await;
+        let change = summary
+            .changes
+            .iter()
+            .find(|c| c.path == "tracked.txt")
+            .expect("a real edit is listed");
+        assert_eq!(
+            (change.added, change.removed),
+            (Some(1), Some(0)),
+            "one line added against HEAD: {change:?}"
+        );
+    }
+
+    /// A repository with **no commits** still answers: `HEAD` names nothing, so the counts come from
+    /// the index alone rather than the summary failing.
+    #[tokio::test]
+    async fn an_unborn_head_still_answers() {
+        if !git_available() {
+            eprintln!("SKIPPED an_unborn_head_still_answers: no git");
+            return;
+        }
+        let dir = TempDir::new("unborn");
+        git(dir.path(), &["init", "-b", "main"]);
+        std::fs::write(dir.path().join("staged.txt"), "a\nb\n").expect("write");
+        git(dir.path(), &["add", "staged.txt"]);
+
+        let result = GitView::new()
+            .summary(&summary_cmd(), Some(dir.path().display().to_string()))
+            .await;
+        assert!(
+            result.error.is_none(),
+            "an unborn HEAD is not a failure: {result:?}"
+        );
+        let summary = result.repo.expect("still a repository");
+        assert!(summary.commits.is_empty(), "no commits yet");
+        let staged = summary
+            .changes
+            .iter()
+            .find(|c| c.path == "staged.txt")
+            .expect("the staged file is listed");
+        assert_eq!(staged.status, VcsChangeStatus::Added);
+        assert_eq!(staged.added, Some(2), "counted from the index: {staged:?}");
+
+        // **The working tree counts too.** `--cached` alone would say two here, because a line
+        // added *after* the file was staged is invisible to it; the comparison must be against the
+        // empty tree with the working tree included, which is what `git diff HEAD` means and what
+        // this substitutes for. (Raised by a second review.)
+        std::fs::write(dir.path().join("staged.txt"), "a\nb\nc\n").expect("write");
+        let result = GitView::new()
+            .summary(&summary_cmd(), Some(dir.path().display().to_string()))
+            .await;
+        let summary = result.repo.expect("still a repository");
+        let staged = summary
+            .changes
+            .iter()
+            .find(|c| c.path == "staged.txt")
+            .expect("the staged file is listed");
+        assert_eq!(
+            staged.added,
+            Some(3),
+            "the unstaged third line is part of the answer: {staged:?}"
+        );
+    }
+
+    /// **An empty commit subject is a field, not a separator to be discarded.**
+    ///
+    /// `git commit --allow-empty-message` produces one and history really contains them. A parser
+    /// that dropped empty fields would delete the subject *and* shift every field after it into the
+    /// wrong slot — and every record after that, since the groups shift by one. (Raised by a second
+    /// review; the commit is made against a real git here.)
+    #[tokio::test]
+    async fn an_empty_commit_subject_does_not_shift_the_fields() {
+        if !git_available() {
+            eprintln!("SKIPPED an_empty_commit_subject_does_not_shift_the_fields: no git");
+            return;
+        }
+        let dir = repo("empty-subject");
+        git(
+            dir.path(),
+            &["commit", "--allow-empty", "--allow-empty-message", "-m", ""],
+        );
+        std::fs::write(dir.path().join("after.txt"), "x\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "after the empty one"]);
+
+        let summary = summary_of(dir.path()).await;
+        assert_eq!(summary.commits.len(), 4, "{:?}", summary.commits);
+        assert_eq!(summary.commits[0].subject, "after the empty one");
+        assert_eq!(
+            summary.commits[1].subject, "",
+            "an empty subject stays empty"
+        );
+        assert_eq!(
+            summary.commits[1].author, "Test Author",
+            "…and the author behind it is not shifted into its place: {:?}",
+            summary.commits[1]
+        );
+        assert!(
+            summary.commits[1].at.contains('T'),
+            "the timestamp is a timestamp: {:?}",
+            summary.commits[1]
+        );
+    }
+
+    /// **A path that resolves outside the checkout is refused**, symlinks included.
+    ///
+    /// `git diff --no-index` runs against the filesystem, so a path through a symlink reads a file
+    /// the session does not own — reproduced against a real git on exactly this fixture, where a
+    /// text-only check (no `..`, no leading dash) passes it straight through. (Raised by a second
+    /// review, as the highest-severity finding of that pass.)
+    #[cfg(unix)] // `std::os::unix::fs::symlink`, and a POSIX symlink escape
+    #[tokio::test]
+    async fn a_path_through_a_symlink_cannot_leave_the_checkout() {
+        if !git_available() {
+            eprintln!("SKIPPED a_path_through_a_symlink_cannot_leave_the_checkout: no git");
+            return;
+        }
+        let dir = repo("symlink");
+        // A file outside the checkout, and a symlink to its directory from inside.
+        let outside = TempDir::new("outside");
+        std::fs::write(outside.path().join("secret.txt"), "not yours\n").expect("write");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).expect("symlink");
+
+        let result = diff_of(dir.path(), "worktree:link/secret.txt").await;
+        let error = result.error.clone().unwrap_or_default();
+        assert!(
+            error.contains("outside the session's checkout"),
+            "a path through a symlink must be refused: {error:?}"
+        );
+        assert!(result.files.is_empty());
+        assert!(
+            !format!("{result:?}").contains("not yours"),
+            "the file's content must not appear anywhere in the reply"
+        );
+
+        // …and a path that really is inside still works, symlink or no symlink.
+        std::fs::write(dir.path().join("inside.txt"), "mine\n").expect("write");
+        let result = diff_of(dir.path(), "worktree:inside.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(result.files[0].patch.contains("+mine"));
+    }
+
+    /// **A leaf symlink is not an escape, and must not be refused.**
+    ///
+    /// The guard above walks *ancestors*, and this is the case that makes that distinction matter:
+    /// a symlink as the final component is an ordinary git entry, and git diffs its own text rather
+    /// than its target — `new file mode 120000`, `+/etc/hosts`. Resolving the whole path (which is
+    /// what `canonicalize` does) refuses it, which is a false refusal of something a session really
+    /// has. (Raised by a third review; both behaviours reproduced against a real git.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_leaf_symlink_is_diffed_as_a_link_not_refused() {
+        if !git_available() {
+            eprintln!("SKIPPED a_leaf_symlink_is_diffed_as_a_link_not_refused: no git");
+            return;
+        }
+        let dir = repo("leaf-symlink");
+        std::os::unix::fs::symlink("/etc/hosts", dir.path().join("link.txt")).expect("symlink");
+
+        let result = diff_of(dir.path(), "worktree:link.txt").await;
+        assert!(
+            result.error.is_none(),
+            "a leaf symlink is not an escape: {result:?}"
+        );
+        assert!(
+            result.files[0].patch.contains("/etc/hosts"),
+            "the patch is the link's text: {:?}",
+            result.files[0]
+        );
+        assert!(
+            !result.files[0].patch.contains("localhost"),
+            "…and never the target's content: {:?}",
+            result.files[0]
+        );
+    }
+
+    /// **A rename's counts come from the pair**, not from the destination alone.
+    ///
+    /// `git diff --numstat -- <new>` reports a whole-file addition for a pure rename — 27 added, 0
+    /// removed on the fixture below — while the pair reports the rename's real `0 0`. Asking for one
+    /// name also misses the row entirely in the rename-then-delete case, where git reports it under
+    /// the *source*. (Raised by a second review, both halves.)
+    #[tokio::test]
+    async fn a_rename_counts_as_a_rename() {
+        if !git_available() {
+            eprintln!("SKIPPED a_rename_counts_as_a_rename: no git");
+            return;
+        }
+        let dir = repo("rename-counts");
+        let body: String = (1..=27).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.path().join("old.txt"), &body).expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "27 lines"]);
+        git(dir.path(), &["mv", "old.txt", "new.txt"]);
+
+        let summary = summary_of(dir.path()).await;
+        let renamed = summary
+            .changes
+            .iter()
+            .find(|c| c.status == VcsChangeStatus::Renamed)
+            .expect("the staged rename is listed");
+        assert_eq!(
+            (renamed.added, renamed.removed),
+            (Some(0), Some(0)),
+            "a pure rename adds and removes nothing, whatever the destination alone says: {renamed:?}"
+        );
+
+        // The rename-then-delete case, where the row lives under the source name.
+        std::fs::remove_file(dir.path().join("new.txt")).expect("remove");
+        let summary = summary_of(dir.path()).await;
+        let entry = summary
+            .changes
+            .iter()
+            .find(|c| c.path == "new.txt")
+            .unwrap_or_else(|| panic!("still listed: {:?}", summary.changes));
+        assert_eq!(
+            (entry.added, entry.removed),
+            (Some(0), Some(27)),
+            "git reports this one under the source; a destination-only lookup would say 0/0: {entry:?}"
+        );
+    }
+
+    /// **A path is a literal, not a pattern.** `worktree:*` passes every validation rule and, as a
+    /// pathspec, selects every file in the repository — reported under one filename. With the magic
+    /// off it names a file called `*`, which does not exist, so the diff is empty. (Raised by an
+    /// independent review; `git diff -- 'a*'` and `-- ':(literal)a*'` were compared by hand first.)
+    #[tokio::test]
+    async fn a_diff_path_is_a_literal_not_a_glob() {
+        if !git_available() {
+            eprintln!("SKIPPED a_diff_path_is_a_literal_not_a_glob: no git");
+            return;
+        }
+        let dir = repo("literal");
+        std::fs::write(dir.path().join("a1.txt"), "1\n").expect("write");
+        std::fs::write(dir.path().join("a2.txt"), "2\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "two files"]);
+        std::fs::write(dir.path().join("a1.txt"), "1\nx\n").expect("write");
+        std::fs::write(dir.path().join("a2.txt"), "2\ny\n").expect("write");
+
+        let glob = diff_of(dir.path(), "worktree:a*").await;
+        assert!(glob.error.is_none(), "{glob:?}");
+        assert!(
+            glob.files.iter().all(|file| file.patch.is_empty()),
+            "a glob must not select a1.txt and a2.txt under one name: {:?}",
+            glob.files
+        );
+
+        // A real file whose name *looks* like a pattern is found exactly, not mismatched.
+        std::fs::write(dir.path().join("we[ird].txt"), "w\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "bracket"]);
+        std::fs::write(dir.path().join("we[ird].txt"), "w\nz\n").expect("write");
+        let bracket = diff_of(dir.path(), "worktree:we[ird].txt").await;
+        assert!(bracket.error.is_none(), "{bracket:?}");
+        assert!(
+            bracket.files[0].patch.contains("+z"),
+            "the bracketed file itself: {:?}",
+            bracket.files[0]
+        );
+    }
+
+    /* -------------------------------------------------------------- *
+     * vcs.diff against a real repository
+     * -------------------------------------------------------------- */
+
+    /// `worktree:<path>` on the modified file returns the line it changed.
+    #[tokio::test]
+    async fn a_worktree_diff_carries_the_changed_line() {
+        if !git_available() {
+            eprintln!("SKIPPED a_worktree_diff_carries_the_changed_line: no git");
+            return;
+        }
+        let dir = repo("diff-worktree");
+        std::fs::write(dir.path().join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+
+        let result = diff_of(dir.path(), "worktree:tracked.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(!result.truncated.unwrap_or(false));
+        assert_eq!(result.files.len(), 1);
+        let file = &result.files[0];
+        assert_eq!(file.path, "tracked.txt");
+        assert_eq!(file.status, VcsChangeStatus::Modified);
+        assert!(file.patch.contains("+three"), "{}", file.patch);
+        assert!(
+            file.patch.contains("diff --git"),
+            "the patch is verbatim git output, headers included"
+        );
+        assert_eq!(file.added, Some(1));
+        assert_eq!(file.removed, Some(0));
+    }
+
+    /// An untracked file has no diff at all until it is added, so its whole content comes back as
+    /// an added-file patch — and its counts stay absent, which is what the schema promises.
+    #[tokio::test]
+    async fn an_untracked_diff_is_the_whole_file_as_an_addition() {
+        if !git_available() {
+            eprintln!("SKIPPED an_untracked_diff_is_the_whole_file_as_an_addition: no git");
+            return;
+        }
+        let dir = repo("diff-untracked");
+        std::fs::write(dir.path().join("fresh.txt"), "brand new\n").expect("write");
+
+        let result = diff_of(dir.path(), "worktree:fresh.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1);
+        let file = &result.files[0];
+        assert_eq!(file.status, VcsChangeStatus::Untracked);
+        assert!(file.patch.contains("+brand new"), "{}", file.patch);
+        assert!(
+            file.patch.contains("/dev/null"),
+            "an added-file patch names /dev/null on the old side"
+        );
+    }
+
+    /// An untracked **directory** is not a file: it has no patch and no counts.
+    ///
+    /// `git diff --no-index` on one exits 1 with an empty stdout and "Could not access
+    /// '<dir>/null'" on stderr, so a reader that trusted the exit status would draw a session's new
+    /// folder as an empty *file*. Measured against a real git rather than reasoned about, which is
+    /// why the case is here at all.
+    #[tokio::test]
+    async fn an_untracked_directory_is_not_drawn_as_an_empty_file() {
+        if !git_available() {
+            eprintln!("SKIPPED an_untracked_directory_is_not_drawn_as_an_empty_file: no git");
+            return;
+        }
+        let dir = repo("diff-untracked-dir");
+        std::fs::create_dir_all(dir.path().join("sub/deep")).expect("mkdir");
+        std::fs::write(dir.path().join("sub/deep/x.txt"), "x\n").expect("write");
+
+        // The summary names it with the trailing separator git prints.
+        let summary = summary_of(dir.path()).await;
+        let folder = summary
+            .changes
+            .iter()
+            .find(|change| change.path == "sub/")
+            .expect("git status names an untracked directory with a trailing separator");
+        assert_eq!(folder.status, VcsChangeStatus::Untracked);
+        assert_eq!(folder.added, None);
+        assert_eq!(folder.removed, None);
+
+        let result = diff_of(dir.path(), "worktree:sub/").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(
+            result.files[0].patch, "",
+            "a directory is not an empty file"
+        );
+        assert_eq!(result.files[0].added, None);
+        assert_eq!(result.files[0].binary, None);
+
+        // A file *inside* an untracked directory still gets its patch, which is the case a client
+        // actually clicks on.
+        let inner = diff_of(dir.path(), "worktree:sub/deep/x.txt").await;
+        assert!(inner.error.is_none(), "{inner:?}");
+        assert!(inner.files[0].patch.contains("+x"), "{:?}", inner.files[0]);
+    }
+
+    /// A binary file's patch is `""` and its counts are absent, per the schema.
+    #[tokio::test]
+    async fn a_binary_diff_is_empty_rather_than_prose() {
+        if !git_available() {
+            eprintln!("SKIPPED a_binary_diff_is_empty_rather_than_prose: no git");
+            return;
+        }
+        let dir = repo("diff-binary");
+        std::fs::write(dir.path().join("blob.bin"), [0u8, 1, 2, 3, 255, 254]).expect("write");
+
+        let result = diff_of(dir.path(), "worktree:blob.bin").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1);
+        let file = &result.files[0];
+        assert!(file.patch.is_empty(), "not a patch: {:?}", file.patch);
+    }
+
+    /// `commit:<sha>` on the newest commit returns that commit's file list and patch — and a
+    /// **root** commit works too, which `git diff <sha>^` cannot do.
+    #[tokio::test]
+    async fn a_commit_diff_lists_the_files_it_touched() {
+        if !git_available() {
+            eprintln!("SKIPPED a_commit_diff_lists_the_files_it_touched: no git");
+            return;
+        }
+        let dir = repo("diff-commit");
+        let second = git(dir.path(), &["rev-parse", "HEAD"]);
+        let result = diff_of(dir.path(), &format!("commit:{}", second.trim())).await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1, "{:?}", result.files);
+        assert_eq!(result.files[0].path, "tracked.txt");
+        assert!(
+            result.files[0].patch.contains("+two"),
+            "{:?}",
+            result.files[0]
+        );
+
+        // An abbreviated sha is what a client holds, and must resolve identically.
+        let short = git(dir.path(), &["rev-parse", "--short", "HEAD"]);
+        let abbreviated = diff_of(dir.path(), &format!("commit:{}", short.trim())).await;
+        assert!(abbreviated.error.is_none(), "{abbreviated:?}");
+        assert_eq!(abbreviated.files.len(), 1);
+
+        // The root commit: `git show` answers it, `git diff <sha>^` exits 128.
+        let root = git(dir.path(), &["rev-list", "--max-parents=0", "HEAD"]);
+        let result = diff_of(dir.path(), &format!("commit:{}", root.trim())).await;
+        assert!(
+            result.error.is_none(),
+            "a root commit must work: {result:?}"
+        );
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].status, VcsChangeStatus::Added);
+        assert!(
+            result.files[0].patch.contains("+one"),
+            "{:?}",
+            result.files[0]
+        );
+    }
+
+    /// A rename is reported as a rename, with the name the file had.
+    ///
+    /// `git show --name-status -z` prints a rename's paths **old then new**, the opposite of `git
+    /// status`'s `-z` form, and neither order is what a reader would guess. A file with a space in
+    /// it is used here because the two parses disagree about field *counts* for one, not just order.
+    #[tokio::test]
+    async fn a_renamed_file_keeps_its_old_name() {
+        if !git_available() {
+            eprintln!("SKIPPED a_renamed_file_keeps_its_old_name: no git");
+            return;
+        }
+        let dir = repo("rename");
+        std::fs::write(dir.path().join("old name.txt"), "content\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "add a file"]);
+        git(dir.path(), &["mv", "old name.txt", "new name.txt"]);
+        git(dir.path(), &["commit", "-m", "rename it"]);
+
+        // In the commit that did it: one file, renamed, named as the tree has it.
+        let head = git(dir.path(), &["rev-parse", "HEAD"]);
+        let result = diff_of(dir.path(), &format!("commit:{}", head.trim())).await;
+        assert!(result.error.is_none(), "{result:?}");
+        let renamed = result
+            .files
+            .iter()
+            .find(|file| file.status == VcsChangeStatus::Renamed)
+            .unwrap_or_else(|| panic!("the rename was not reported: {:?}", result.files));
+        assert_eq!(renamed.path, "new name.txt");
+        assert_eq!(renamed.old_path.as_deref(), Some("old name.txt"));
+
+        // **Its patch is the rename's**, not a whole-file addition under the new name: a pathspec
+        // naming only the new path switches rename detection off for that invocation, and git then
+        // prints `new file mode` for an `R100` rename — contradicting the status beside it. The
+        // second path is what fixes it. (Raised by an independent review.)
+        assert!(
+            renamed.patch.contains("rename from old name.txt"),
+            "the patch must name the source it was renamed from: {:?}",
+            renamed.patch
+        );
+        assert!(
+            renamed.patch.contains("rename to new name.txt"),
+            "{:?}",
+            renamed.patch
+        );
+
+        // And on the working tree, for a staged rename.
+        git(dir.path(), &["mv", "new name.txt", "third name.txt"]);
+        let summary = summary_of(dir.path()).await;
+        let staged = summary
+            .changes
+            .iter()
+            .find(|change| change.status == VcsChangeStatus::Renamed)
+            .unwrap_or_else(|| panic!("the staged rename was not reported: {:?}", summary.changes));
+        assert_eq!(staged.path, "third name.txt");
+        assert_eq!(staged.old_path.as_deref(), Some("new name.txt"));
+
+        // The staged rename's own diff, which is where the second pathspec matters most: git needs
+        // both names to pair them.
+        let result = diff_of(dir.path(), "worktree:third name.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(
+            result.files[0].patch.contains("rename from new name.txt"),
+            "a staged rename's patch names its source: {:?}",
+            result.files[0].patch
+        );
+        // **And its counts must agree with its patch**, which they did not: the numstat query named
+        // only the destination, so a `R100` rename reported the whole file as added while the patch
+        // beside it said `rename from`. Caught by reverting the numstat fix and watching every test
+        // stay green — the same way this module's other order-sensitive defects were found.
+        // (Raised by an independent review.)
+        assert_eq!(
+            (result.files[0].added, result.files[0].removed),
+            (Some(0), Some(0)),
+            "a rename whose patch says `rename from` cannot report a whole-file addition: {:?}",
+            result.files[0]
+        );
+    }
+
+    /// A pure rename's **worktree diff** reports the rename's counts, not a whole-file addition.
+    ///
+    /// Distinct from the case above because it is a different code path with its own numstat
+    /// queries: `diff_worktree` builds its own pathspecs, and for a while only the destination was
+    /// named there while the patch call beside it already named both. On a 27-line file that reads
+    /// `27 added, 0 removed` next to a patch saying `rename from` — the numbers and the patch
+    /// disagreeing about the same file. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_pure_rename_reports_rename_counts_not_an_addition() {
+        if !git_available() {
+            eprintln!("SKIPPED a_pure_rename_reports_rename_counts_not_an_addition: no git");
+            return;
+        }
+        let dir = repo("rename-counts-worktree");
+        let body: String = (1..=27).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.path().join("old.txt"), &body).expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "27 lines"]);
+        git(dir.path(), &["mv", "old.txt", "new.txt"]);
+
+        let result = diff_of(dir.path(), "worktree:new.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1);
+        let file = &result.files[0];
+        assert_eq!(file.status, VcsChangeStatus::Renamed);
+        assert_eq!(file.old_path.as_deref(), Some("old.txt"));
+        assert!(
+            file.patch.contains("rename from old.txt"),
+            "the patch says rename: {:?}",
+            file.patch
+        );
+        assert_eq!(
+            (file.added, file.removed),
+            (Some(0), Some(0)),
+            "…and the counts must say the same thing, not 27 added: {file:?}"
+        );
+    }
+
+    /// **The subdirectory case** — the bug the module header describes. A session whose cwd is
+    /// below the root must still be able to read a file the summary listed.
+    #[tokio::test]
+    async fn a_diff_from_a_subdirectory_finds_the_file_the_summary_listed() {
+        if !git_available() {
+            eprintln!(
+                "SKIPPED a_diff_from_a_subdirectory_finds_the_file_the_summary_listed: no git"
+            );
+            return;
+        }
+        let dir = repo("diff-subdir");
+        std::fs::create_dir_all(dir.path().join("nested/deep")).expect("mkdir");
+        std::fs::write(dir.path().join("nested/deep/f.txt"), "1\n").expect("write");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "nested"]);
+        std::fs::write(dir.path().join("nested/deep/f.txt"), "1\nchanged\n").expect("write");
+
+        let sub = dir.path().join("nested/deep");
+        let summary = summary_of(&sub).await;
+        // `git status` reports root-relative paths even when run from the subdirectory — which is
+        // exactly why the diff must run from the root rather than from the session's cwd.
+        assert!(
+            summary
+                .changes
+                .iter()
+                .any(|change| change.path == "nested/deep/f.txt"),
+            "{:?}",
+            summary.changes
+        );
+        // …and the same path must reach a patch, not a warning about `nested/deep/nested/deep`.
+        let result = diff_of(&sub, "worktree:nested/deep/f.txt").await;
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.files.len(), 1);
+        assert!(
+            result.files[0].patch.contains("+changed"),
+            "the pathspec resolved against the wrong base: {:?}",
+            result.files[0].patch
+        );
+    }
+
+    /// A refused target is refused **before** a process exists: the runner here answers nothing at
+    /// all, so a read that reached the process boundary would report a different reason.
+    #[tokio::test]
+    async fn a_refused_target_answers_without_running_git() {
+        let view = GitView::with_runner(Arc::new(Unreachable));
+        for (target, needle) in [
+            ("--upload-pack=touch /tmp/pwned", "dash"),
+            // Seven characters, so it clears the length check and reaches the character one.
+            ("commit:HEAD~1x", "hexadecimal"),
+            ("commit:abc", "7 to 40"),
+            ("worktree:../../etc/passwd", "`..`"),
+            ("worktree:with\na-newline", "newline"),
+            ("sha:abc", "unknown diff target"),
+        ] {
+            let result = view.diff(&diff_cmd(target), Some("/tmp".to_owned())).await;
+            let error = result.error.unwrap_or_default();
+            assert!(
+                error.contains(needle),
+                "{target:?} gave {error:?}, expected it to mention {needle:?}"
+            );
+            assert_eq!(
+                result.target, target,
+                "the target is echoed even when refused"
+            );
+            assert!(result.files.is_empty());
+        }
+    }
+
+    /// The same, at the highest level: a hostile *path* is refused before git sees it, so a
+    /// repository that would answer for it is never asked.
+    #[tokio::test]
+    async fn a_hostile_path_never_reaches_the_repository() {
+        if !git_available() {
+            eprintln!("SKIPPED a_hostile_path_never_reaches_the_repository: no git");
+            return;
+        }
+        let dir = repo("diff-hostile");
+        // A file that a `--` would *not* have saved us from: `--output=<file>` writes a file.
+        let result = diff_of(dir.path(), "worktree:--output=/tmp/pwned").await;
+        assert!(result.error.is_some(), "{result:?}");
+        assert!(result.files.is_empty());
+        assert!(!Path::new("/tmp/pwned").exists(), "nothing was written");
+    }
+
+    /* -------------------------------------------------------------- *
+     * vcs.remote
+     * -------------------------------------------------------------- */
+
+    /// A real repository with a GitHub-shaped origin parses to the right slug; a non-GitHub origin
+    /// yields no `github` — and neither path is an error.
+    #[tokio::test]
+    async fn a_remote_is_read_and_only_github_is_parsed() {
+        if !git_available() {
+            eprintln!("SKIPPED a_remote_is_read_and_only_github_is_parsed: no git");
+            return;
+        }
+        let dir = repo("remote");
+        let view = GitView::new();
+        macro_rules! ask {
+            ($path:expr) => {
+                view.remote(&remote_cmd(), Some($path.display().to_string()))
+                    .await
+            };
+        }
+
+        // No origin at all: an answer with nothing in it, and no error.
+        let bare = ask!(dir.path());
+        assert!(bare.error.is_none(), "{bare:?}");
+        assert_eq!(bare.remote_url, None);
+        assert_eq!(bare.github, None);
+
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:AlayaGear/gear-cadre.git",
+            ],
+        );
+        let remote = ask!(dir.path());
+        assert!(remote.error.is_none(), "{remote:?}");
+        assert_eq!(
+            remote.remote_url.as_deref(),
+            Some("git@github.com:AlayaGear/gear-cadre.git")
+        );
+        let github = remote.github.clone().expect("a GitHub origin is parsed");
+        assert_eq!(github.owner, "AlayaGear");
+        assert_eq!(github.repo, "gear-cadre");
+        // `prs`/`unavailable` are whatever `gh` says on this machine, and neither is an `error` —
+        // the one assertion that matters is that a missing or unauthenticated `gh` cannot make this
+        // reply a failure.
+        assert!(
+            remote.prs.is_some() || remote.unavailable.is_some(),
+            "a GitHub remote reports either pull requests or a reason: {remote:?}"
+        );
+
+        // A look-alike host is not GitHub.
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com.evil.example/o/r.git",
+            ],
+        );
+        let impostor = ask!(dir.path());
+        assert!(impostor.github.is_none(), "{impostor:?}");
+        assert!(impostor.error.is_none());
+    }
+
+    /// A branch beginning with a dash never reaches `gh` — the same rule the diff target gets, for
+    /// the same reason. Git's own `check-ref-format` forbids one, so this can only arrive from a
+    /// hand-written `HEAD`, which is exactly the case worth pinning.
+    #[tokio::test]
+    async fn a_detached_or_dashed_branch_is_reported_rather_than_asked_about() {
+        if !git_available() {
+            eprintln!(
+                "SKIPPED a_detached_or_dashed_branch_is_reported_rather_than_asked_about: no git"
+            );
+            return;
+        }
+        let dir = repo("remote-detached");
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/AlayaGear/gear-cadre.git",
+            ],
+        );
+        git(dir.path(), &["checkout", "--detach", "HEAD"]);
+        let remote = GitView::new()
+            .remote(&remote_cmd(), Some(dir.path().display().to_string()))
+            .await;
+        assert!(remote.error.is_none(), "{remote:?}");
+        assert_eq!(
+            remote.unavailable.as_deref(),
+            Some("the checkout is not on a branch"),
+            "a detached checkout has no branch to ask about: {remote:?}"
+        );
+        assert_eq!(remote.prs, None);
+    }
+
+    /// A runner that fails every call, so a read that reaches the process boundary says so instead
+    /// of quietly succeeding.
+    #[derive(Debug)]
+    struct Unreachable;
+
+    #[async_trait::async_trait]
+    impl GitRunner for Unreachable {
+        async fn run(&self, _cwd: &Path, args: &[&str]) -> cadre_vcs::Result<RunResult> {
+            panic!("a process was spawned for {args:?}, which must have been refused first")
+        }
+    }
+
+    /// A git that **cannot be run at all** — a spawn failure, which on Windows is what a missing
+    /// `git` gives and on any platform is what a timeout gives.
+    ///
+    /// Distinct from [`Unreachable`], which asserts no process was reached; this one is reached and
+    /// fails. The two answer different questions, and #1063 needed both: "was git consulted" is a
+    /// claim about a guard, and "what does the reader see when git dies" is a claim about honesty.
+    #[derive(Debug)]
+    struct SpawnFails;
+
+    #[async_trait::async_trait]
+    impl GitRunner for SpawnFails {
+        async fn run(&self, _cwd: &Path, args: &[&str]) -> cadre_vcs::Result<RunResult> {
+            Err(cadre_vcs::VcsError::Message(format!(
+                "no git here ({})",
+                args.join(" ")
+            )))
+        }
+    }
+
+    /// **A git that cannot be run is an error, not an answer** (#1063, raised by an independent
+    /// review).
+    ///
+    /// The defect this pins: `soft()` used to fold a spawn failure and a timeout into `None` along
+    /// with a legitimate non-zero exit, so a daemon that could not run `git` reported "a clean
+    /// working tree", "this file did not change" and — worst — `notRepo: true`. Every one of those is
+    /// a confident statement about somebody's work, made with no evidence, in a card that has no
+    /// other way to say "I could not look".
+    ///
+    /// Asserted for all three reads, because the folding happened at six call sites and a fix at one
+    /// of them would leave the others lying.
+    #[tokio::test]
+    async fn a_git_that_cannot_be_run_is_an_error_rather_than_an_empty_answer() {
+        let view = GitView::with_runner(Arc::new(SpawnFails));
+
+        let summary = view.summary(&summary_cmd(), Some("/tmp".to_owned())).await;
+        assert!(
+            summary.error.is_some(),
+            "a git that cannot be run reported a repository state instead: {summary:?}"
+        );
+        assert!(
+            summary.repo.is_none() && summary.not_repo != Some(true),
+            "and it must not claim the folder is not a repository: {summary:?}"
+        );
+
+        let diff = view
+            .diff(&diff_cmd("worktree:a.txt"), Some("/tmp".to_owned()))
+            .await;
+        assert!(
+            diff.error.is_some(),
+            "a diff of a checkout nobody could read came back as no changes: {diff:?}"
+        );
+        assert!(diff.files.is_empty());
+
+        let remote = view.remote(&remote_cmd(), Some("/tmp".to_owned())).await;
+        assert!(
+            remote.error.is_some(),
+            "a remote read against a git that cannot run reported no remote: {remote:?}"
+        );
+    }
+}

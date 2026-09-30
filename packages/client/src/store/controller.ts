@@ -43,6 +43,9 @@ import type {
   SessionTaskOutputResultMsg,
   SlashCommand,
   SpawnTargetMsg,
+  VcsDiffResultMsg,
+  VcsRemoteResultMsg,
+  VcsSummaryResultMsg,
   Vendor,
   WorkspaceInviteResponse,
   WorkspaceMemberInfo,
@@ -1054,6 +1057,18 @@ export interface Controller {
    * when the machine leaves the pool — exactly as {@link loadOlderHistory} does.
    */
   readTaskOutput(sessionId: string, taskId: string, offset?: number): Promise<{ text: string; offset: number; size: number }>;
+  /**
+   * The session's checkout as git sees it: branch, worktree, ahead/behind, recent commits and
+   * uncommitted changes (#1063). Answered by the daemon on the session's own machine, and refused to
+   * anyone who may not read the session.
+   *
+   * `notRepo` is an ordinary answer (the folder is not a git repository), not a rejection.
+   */
+  readVcsSummary(sessionId: string): Promise<VcsSummaryResultMsg>;
+  /** One unified diff: `worktree:<path>` for a file's uncommitted changes, `commit:<sha>` for a commit. */
+  readVcsDiff(sessionId: string, target: string): Promise<VcsDiffResultMsg>;
+  /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
+  readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -2953,6 +2968,52 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     else entry.resolve(result);
   }
 
+  /**
+   * `vcs.summary`, `vcs.diff` and `vcs.remote` (#1063): one map each, parked and swept like every
+   * other read here. The git sections are a read of the session's checkout on its own machine, so
+   * they take the same deadline, the same departure sweep and the same carried-`error` rejection.
+   */
+  const pendingVcsSummary = new Map<string, Pending<VcsSummaryResultMsg>>();
+  const pendingVcsDiff = new Map<string, Pending<VcsDiffResultMsg>>();
+  const pendingVcsRemote = new Map<string, Pending<VcsRemoteResultMsg>>();
+
+  function settleVcs<T extends { requestId: string; error?: string | undefined }>(
+    map: Map<string, Pending<T>>,
+    result: T,
+  ): void {
+    const entry = map.get(result.requestId);
+    if (!entry) return;
+    map.delete(result.requestId);
+    clearTimeout(entry.timer);
+    if (result.error !== undefined) entry.reject(new Error(result.error));
+    else entry.resolve(result);
+  }
+
+  function askVcs<T extends { requestId: string; error?: string | undefined }>(
+    sessionId: string,
+    what: string,
+    command: (requestId: string, machineId: string) => ClientCommandMsg,
+    map: Map<string, Pending<T>>,
+  ): Promise<T> {
+    const machineId = store.getState().sessions.get(sessionId)?.machineId;
+    // An archived session read in the page has no machine behind it and no checkout to read.
+    if (machineId === undefined) return Promise.reject(new Error(`${what}: no machine is known for ${sessionId}`));
+    return new Promise<T>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        map.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      map.set(requestId, { timer, reject, machineId, resolve });
+      const sent = engine.send(command(requestId, machineId));
+      if (!sent) {
+        map.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   function askModels(
     machineId: string,
     what: string,
@@ -3803,6 +3864,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingHistory,
         pendingTaskOutput,
         pendingBranchExport,
+        pendingVcsSummary,
+        pendingVcsDiff,
+        pendingVcsRemote,
       ];
     for (const [requestId, entry] of [...pendingBranches]) {
       if (entry.machineId !== machineId) continue;
@@ -3985,6 +4049,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.taskOutput.result") {
       settleTaskOutput(event);
+    }
+    if (event.type === "vcs.summary.result") {
+      settleVcs(pendingVcsSummary, event);
+    }
+    if (event.type === "vcs.diff.result") {
+      settleVcs(pendingVcsDiff, event);
+    }
+    if (event.type === "vcs.remote.result") {
+      settleVcs(pendingVcsRemote, event);
     }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
@@ -6004,6 +6077,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           reject(new Error(`${what} was not sent: no connection to this machine`));
         }
       });
+    },
+    readVcsSummary(sessionId) {
+      return askVcs<VcsSummaryResultMsg>(
+        sessionId,
+        `vcs.summary ${sessionId}`,
+        (requestId, machineId) => ({ type: "vcs.summary", machineId, requestId, sessionId }),
+        pendingVcsSummary,
+      );
+    },
+    readVcsDiff(sessionId, target) {
+      return askVcs<VcsDiffResultMsg>(
+        sessionId,
+        `vcs.diff ${sessionId} ${target}`,
+        (requestId, machineId) => ({ type: "vcs.diff", machineId, requestId, sessionId, target }),
+        pendingVcsDiff,
+      );
+    },
+    readVcsRemote(sessionId) {
+      return askVcs<VcsRemoteResultMsg>(
+        sessionId,
+        `vcs.remote ${sessionId}`,
+        (requestId, machineId) => ({ type: "vcs.remote", machineId, requestId, sessionId }),
+        pendingVcsRemote,
+      );
     },
     async createWorkspace(name) {
       const server = requireActiveServer();

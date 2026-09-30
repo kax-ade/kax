@@ -84,12 +84,20 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
+- **Chat measure:** `--chat-measure` (`46rem`) is the widest the chat's text column runs. The
+  transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
+  and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
+  runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
+  below; the composer still uses its own `max-w-2xl`, which is deliberately narrower.
 - **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1100px) wide,
   with no other chat panel on screen, pins the Summary card (18rem, `w-72`) beside the text column.
   The transcript's scroll box then reserves `SUMMARY_CARD_RESERVE_REM` on the right, through the
-  `--summary-card-reserve` property, so the text never runs under the card. Any narrower panel shows
-  the card as a popover instead. The width is measured on the panel with a `ResizeObserver`, never on
-  the window. The constants are in `components/summary/summaryModel.ts`.
+  `--summary-card-reserve` property. **The reserve is set for as long as the panel is wide, open or
+  closed** (#1063): the column centres in what is left of the gutter, so toggling the card moves no
+  line of text. Setting it only while the card was open made closing it widen every line, which is
+  the defect the owner reported. Any narrower panel shows the card as a popover instead. The width
+  is measured on the panel with a `ResizeObserver`, never on the window. The constants are in
+  `components/summary/summaryModel.ts`, and `e2e/chat-measure.spec.ts` holds both halves.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.
@@ -147,6 +155,47 @@ button as `HeaderActions`, which opens the Review tab scoped to that call.
 
 The shipped extension is `SUBAGENT_TOOL_ROW` (`SubagentOpenAction.tsx`): on an `agent` call whose
 child session the roster holds, an open icon that puts the subagent's transcript in a tab.
+
+## The Summary card
+
+One card per chat panel, at its top right below the header (#1031, #1063). It is an `aside` pinned
+beside the text column in a wide panel, a popover from the header's list icon otherwise
+(`components/summary/SummaryCard.tsx`, `useSummaryCard.ts`). The width token and the gutter that
+keeps the column still are in "Shape and density" above.
+
+**It is shown whether or not it has content.** A chat where nothing has happened yet pins the card
+and each core section carries one muted line saying what it is waiting for (`summary.plan.empty`,
+`summary.subagents.empty`, `summary.outputs.empty`). The owner asked for this directly: an empty
+card is more useful than a card that appears and disappears as the agent works, and a card that is
+absent cannot be found. Background commands and Sources have no useful empty state - most chats
+never start either - and keep appearing only when they have rows.
+
+It is a list of sections rather than one component per feature. A section draws through the card's
+own kit (`components/summary/SectionKit.tsx`: `Section`, `Row`, `Overflow`) and is added to
+`SummaryBody`, not to a registry: the sections are not pluggable, the **git** ones are (below).
+
+- **Goals** - the plan (`board.ts`'s newest checklist), with the current task highlighted.
+- **Subagents** - every agent the chat started, running first (`useSessionSubagents`).
+- **Background commands** - shells the agent left running.
+- **Outputs** - files and images the chat wrote, from the diff model.
+- **Sources** - MCP servers in use.
+- **Git** - the branch, worktree, commits and uncommitted changes of the session's checkout.
+
+### The git sections are a plugin boundary
+
+`components/git/GitSections.tsx` is one component taking a **session id** and reading the daemon
+through `useGitView.ts` (`vcs.summary`, `vcs.diff`, `vcs.remote`). It shares the card's kit and
+nothing else: no prop the card computes, no import of the card's internals, no store slice of its
+own, and the theme only through tokens. That is deliberate, so that moving the whole feature into a
+plugin later - `plugins/`, `@cadre/plugin-frame-runtime`, the plugin host - is a **move** rather
+than a rewrite. The card renders it through a `git` slot (`<GitSections sessionId={id} />`), which
+is the seam a plugin host would fill instead. Whether it *should* move is a separate question,
+raised on #1063.
+
+Data comes from the **daemon on the session's machine**, never from the webview: the daemon
+resolves the session's own directory and runs `git` there. Who may read it follows #867 - anyone
+with a role on the machine may read any session on it (and so its checkout), and a relay caller
+with no role is refused.
 
 ## Per-turn summary
 

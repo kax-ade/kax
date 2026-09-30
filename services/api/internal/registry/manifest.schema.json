@@ -1423,6 +1423,15 @@
           "$ref": "#/$defs/SessionTaskOutputCmd"
         },
         {
+          "$ref": "#/$defs/VcsSummaryCmd"
+        },
+        {
+          "$ref": "#/$defs/VcsDiffCmd"
+        },
+        {
+          "$ref": "#/$defs/VcsRemoteCmd"
+        },
+        {
           "$ref": "#/$defs/RequestCancel"
         },
         {
@@ -1779,6 +1788,15 @@
         },
         {
           "$ref": "#/$defs/SessionTaskOutputResult"
+        },
+        {
+          "$ref": "#/$defs/VcsSummaryResult"
+        },
+        {
+          "$ref": "#/$defs/VcsDiffResult"
+        },
+        {
+          "$ref": "#/$defs/VcsRemoteResult"
         },
         {
           "$ref": "#/$defs/DaemonProtocolMismatch"
@@ -11883,6 +11901,75 @@
       ],
       "additionalProperties": true
     },
+    "VcsChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/VcsChangeStatus"
+        },
+        "oldPath": {
+          "type": "string"
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "binary": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "VcsChangeStatus": {
+      "type": "string",
+      "enum": [
+        "modified",
+        "added",
+        "deleted",
+        "renamed",
+        "untracked",
+        "conflicted"
+      ]
+    },
+    "VcsCommit": {
+      "type": "object",
+      "properties": {
+        "sha": {
+          "type": "string"
+        },
+        "shortSha": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "sha",
+        "shortSha",
+        "subject",
+        "author",
+        "at"
+      ],
+      "additionalProperties": true
+    },
     "VcsDescriptor": {
       "type": "object",
       "properties": {
@@ -11904,6 +11991,111 @@
       ],
       "additionalProperties": true
     },
+    "VcsDiffCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.diff"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "VcsDiffFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/VcsChangeStatus"
+        },
+        "oldPath": {
+          "type": "string"
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "patch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "patch"
+      ],
+      "additionalProperties": true
+    },
+    "VcsDiffResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.diff.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "target": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VcsDiffFile"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "target",
+        "files"
+      ],
+      "additionalProperties": true
+    },
+    "VcsDiffTarget": {
+      "type": "string",
+      "enum": [
+        "worktree",
+        "commit"
+      ]
+    },
     "VcsHealth": {
       "type": "string",
       "enum": [
@@ -11921,6 +12113,211 @@
         "clone",
         "none"
       ]
+    },
+    "VcsRemoteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.remote"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "VcsRemoteResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.remote.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "additionalProperties": true
+        },
+        "prs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "title",
+              "url"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "unavailable": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "VcsRepoSummary": {
+      "type": "object",
+      "properties": {
+        "repoName": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "detachedSha": {
+          "type": "string"
+        },
+        "isWorktree": {
+          "type": "boolean"
+        },
+        "mainRoot": {
+          "type": "string"
+        },
+        "upstream": {
+          "type": "string"
+        },
+        "ahead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "behind": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VcsCommit"
+          }
+        },
+        "commitsTruncated": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VcsChange"
+          }
+        },
+        "changesTruncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repoName",
+        "root",
+        "branch",
+        "isWorktree",
+        "commits",
+        "changes"
+      ],
+      "additionalProperties": true
+    },
+    "VcsSummaryCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.summary"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "VcsSummaryResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.summary.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "repo": {
+          "$ref": "#/$defs/VcsRepoSummary"
+        },
+        "notRepo": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId"
+      ],
+      "additionalProperties": true
     },
     "Vendor": {
       "type": "string",

@@ -76,7 +76,7 @@ function Panel({
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const content = useSummaryContent("s", events);
-  const state = useSummaryCard(element, !content.empty);
+  const state = useSummaryCard(element);
   const toggle = useRef<HTMLButtonElement>(null);
   return (
     <SummaryPopoverRoot state={state}>
@@ -226,14 +226,16 @@ describe("the Summary card's modes", () => {
 
 describe("what the Summary card remembers", () => {
   /**
-   * Driven through `hasContent`, the one mode input a jsdom test can move (it lays nothing out, so
-   * the width is whatever the first measurement said): an empty summary is narrow, a full one wide.
+   * jsdom lays nothing out, so the width is the first measurement and the mode is decided by
+   * `setReviewTarget`-free inputs alone: the panel is either wide (a single panel) or not. The
+   * *content* is no longer an input at all (#1063), which is what these cases now hold: the mode
+   * has one shape and entering it is what resets a pane's own choice.
    */
   it("starts a mode over from its default each time the pane enters it, with no stale focus request", () => {
     const store = createSessionStore();
     const element = document.createElement("div");
-    const { result, rerender } = renderHook(({ content }) => useSummaryCard(element, content), {
-      initialProps: { content: true },
+    const { result, rerender } = renderHook(({ el }: { el: HTMLElement }) => useSummaryCard(el), {
+      initialProps: { el: element },
       wrapper: ({ children }) => <AppProvider value={{ store, controller }}>{children}</AppProvider>,
     });
     expect([result.current.mode, result.current.open]).toEqual(["wide", true]);
@@ -242,14 +244,18 @@ describe("what the Summary card remembers", () => {
     expect(result.current.open).toBe(false);
     act(() => result.current.setOpen(true));
 
-    rerender({ content: false });
+    // A narrower panel: a new element, because the width is measured when an element is attached
+    // (jsdom lays nothing out, so the hook re-reads the mocked box). Content is no longer an input.
+    width = 900;
+    rerender({ el: document.createElement("div") });
     expect(result.current.mode).toBe("narrow");
     // A pinned card opening asked for no focus; nothing carries over into the popover.
     expect(result.current.takeFocusRequest()).toBe(false);
 
     // While this pane is narrow, the wide default changes elsewhere; re-entering wide honours it.
     act(() => store.getState().setSummaryCardDefault("wide", false));
-    rerender({ content: true });
+    width = 1440;
+    rerender({ el: document.createElement("div") });
     expect([result.current.mode, result.current.open]).toEqual(["wide", false]);
   });
 
@@ -312,26 +318,44 @@ describe("the Summary card's sections", () => {
     expect(item.getAttribute("aria-current")).toBeNull();
   });
 
-  it("does not count a cleared plan as something to show", () => {
+  /**
+   * A cleared plan (`entries: []`) means the agent has no plan now, so the Goals section says so -
+   * the same line a chat that never had one shows. It is not a plan with a `0/0` readout: that would
+   * claim the agent is still working to something it has abandoned.
+   */
+  it("says there is no plan for a cleared one, rather than drawing an empty checklist", () => {
     mount({ events: [evt(1, "plan", { entries: [] })], sessions: [summary("s")] });
-    expect(card()).toBeNull();
-    fireEvent.click(toggle());
-    expect(screen.getByTestId("summary-empty")).toBeDefined();
+    expect(screen.queryByTestId("summary-plan")).toBeNull();
+    const goals = card()!.querySelector("[data-summary-section='plan']")!;
+    expect(goals.textContent).toContain("No plan yet");
   });
 
-  it("draws only the sections that have something in them, and says so when none do", () => {
+  /**
+   * #1063, the owner: "if no plan / sub agent, the empty panel should still be shown". The card is
+   * pinned in a wide panel with nothing in it, and every core section says what it is waiting for
+   * instead of the card drawing a blank box.
+   */
+  it("is shown and pinned in a wide panel with nothing at all in it", () => {
+    mount({ events: [evt(1, "user_message", { text: "hi" })], sessions: [summary("s")] });
+    expect(card()).not.toBeNull();
+    expect(toggle().getAttribute("data-mode")).toBe("wide");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
+    // The three the owner named, each present with its own empty line; Background commands and
+    // Sources have no useful empty state and stay away.
+    expect(sections).toEqual(["plan", "subagents", "outputs"]);
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(3);
+    expect(card()!.textContent).toContain("No plan yet");
+    expect(card()!.textContent).toContain("No subagents");
+  });
+
+  it("draws the sections that have something in them, and the empty lines for the ones that do not", () => {
     mount({ events: [evt(1, "user_message", { text: "hi" }), PLAN], sessions: [summary("s")] });
     const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
-    expect(sections).toEqual(["plan"]);
-    cleanup();
-
-    mount({ events: [evt(1, "user_message", { text: "hi" })], sessions: [summary("s")] });
-    // Nothing to summarise: not pinned even in a wide panel, so the column keeps its full width.
-    expect(card()).toBeNull();
-    expect(toggle().getAttribute("data-mode")).toBe("narrow");
-    fireEvent.click(toggle());
-    expect(card()!.querySelectorAll("[data-summary-section]")).toHaveLength(0);
-    expect(screen.getByTestId("summary-empty")).toBeDefined();
+    expect(sections).toEqual(["plan", "subagents", "outputs"]);
+    // The plan is real; subagents and outputs say they have nothing yet.
+    expect(screen.getByTestId("summary-plan")).toBeDefined();
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(2);
   });
 
   it("folds a long list behind ↓ N more", () => {

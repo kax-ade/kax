@@ -683,6 +683,8 @@ export const session = {
     lastTurn: "上一轮",
     turn: "第 {{number}} 轮",
     wholeSession: "整个会话",
+    uncommitted: "未提交的改动",
+    commit: "提交",
     toolCall: "单次工具调用",
     fileCount_one: "{{count}} 个文件",
     fileCount_other: "{{count}} 个文件",
