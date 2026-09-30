@@ -164,11 +164,42 @@ the same for `Write` but keeps the raw input, because a patch shows only part of
 The shipped extension is `SUBAGENT_TOOL_ROW` (`SubagentOpenAction.tsx`): on an `agent` call whose
 child session the roster holds, an open icon that puts the subagent's transcript in a tab.
 
+## The transcript's time line
+
+Above a **human turn**, and never above the agent's: a centred, muted separator saying when that turn
+was said (#1062). It is `Meta`, the same aside primitive the rebind row uses — `text-xs
+text-muted-foreground`, centred, capped at `min(75ch, 92%)`, and marked `data-cadre-time-divider`.
+
+The form narrows as the turn gets older, which is the same rule the round header's outcome follows:
+
+| when | renders |
+|---|---|
+| today | `14:32` |
+| yesterday | `Yesterday 14:32` |
+| inside the past week | `Tuesday 14:32` |
+| older | `Sep 27, 14:32` (`9月27日 14:32` in zh-CN) |
+
+**A turn carries one only when the reader came back to it**: the prompt after a gap of more than an
+hour, or the first prompt of a new calendar day. Nothing sits above the transcript's first turn —
+a separator separates, and above the first one there is nothing on the other side (#447).
+
+**The clock and the date are `Intl`'s, with the UI's locale handed to it explicitly**; only
+`Yesterday` is a catalog word. A clock reading is not a translatable string, and `undefined` falls
+back to the *host* locale, which renders a Chinese UI's times in English on an English machine and
+passes every English test while doing it. See `TimeDividerPart` in
+`packages/client/src/components/transcript/parts.tsx`.
+
 ## Per-turn summary
 
 The end of an assistant turn has one area for what the turn left behind: `TurnSummary` in
 `packages/client/src/components/transcript/TurnSummary.tsx`. `RoundBlock` mounts it after the reply
-and outside the round's fold, so it stays on screen when a finished turn folds its work away.
+and outside the round's fold, so it stays on screen when a finished turn folds its work away — and
+**after every part of the reply**, so a section can never stand in for content the reader has not
+seen. That ordering is load-bearing: the round's own message decides what is a section's business by
+classifying its parts (`rounds.ts` `planAgentRun`), and a part it mistakes for *work* is folded away
+with the tool calls. A `data-*` aside arriving after the closing paragraph — Claude Code writes an
+`away_summary` minutes after a turn ends — used to do exactly that (#1062). Only a **tool call**
+means work, whatever follows it.
 
 It is a list of sections, not a component each feature edits. To add one, append a
 `TurnSummarySection` to `TURN_SUMMARY_SECTIONS`:

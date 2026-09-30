@@ -234,6 +234,25 @@ describe("tailOwnerIndex", () => {
     expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.timeDivider)])])).toBe(0);
   });
 
+  /**
+   * #1062: **an aside is not work**, so one arriving after the answer does not take the answer away.
+   *
+   * The set of parts that could sit here used to be the always-visible asides alone — a time divider,
+   * an error row, a permission notice — and anything else read as "this message ended on work". But
+   * Claude Code writes an `away_summary` ("Session summary") record into the transcript minutes after
+   * a turn ends, and an ordinary `info` machinery row, a plan or a thinking block can land there too.
+   * Any of them made the round look unfinished: it lost its answer, the closing paragraph was classed
+   * as intermediate, and a finished round folded it away — the report was a round showing only its
+   * edited-files and images cards. Only a **tool call** means work.
+   */
+  it("survives any aside after the answer, not just the always-visible ones", () => {
+    expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [log()])])).toBe(0);
+    expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.plan, { entries: [] })])])).toBe(0);
+    expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.thinking, { segments: [] })])])).toBe(0);
+    // The answer and the aside in one message, in the order the transcript really has them.
+    expect(tailOwnerIndex([agent("a1", [text("done"), log()])])).toBe(0);
+  });
+
   it("keeps the answer of a message that has no id at all", () => {
     /*
       A **position**, not an id, and this is the case that decides it. `id` is optional on

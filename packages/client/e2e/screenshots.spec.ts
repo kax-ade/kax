@@ -96,6 +96,37 @@ for (const mode of ["light", "dark"]) for (const [id, width] of [
   });
 }
 
+/**
+ * The transcript's time line in both themes and both languages (#1062).
+ *
+ * The four captures exist because each covers something the others cannot: the clock and the weekday
+ * come from `Intl`, the `Yesterday` word comes from the catalog, and the *date* branch is the one
+ * whose convention differs most between en and zh-CN ("Sep 27" against "9月27日") — which is the
+ * whole reason `Intl` is handed the locale explicitly rather than left to read the host's.
+ */
+for (const mode of ["light", "dark"]) {
+  test(`captures session-time-separators-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await gotoScenario(page, "session-time-separators", { query: { mode } });
+    await page.screenshot({ path: `screenshots/session-time-separators-${mode}.png` });
+  });
+}
+
+test.describe("the time line in Chinese", () => {
+  test.use({ locale: "zh-CN" });
+
+  test("captures session-time-separators-zh", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await gotoScenario(page, "session-time-separators");
+    // The catalog is a dynamic import, so the page is ready before it lands. Waiting on a *word*
+    // rather than on a tick is what makes this a capture of the Chinese UI: screenshotting on the
+    // scenario's ready flag alone photographs English with a Chinese locale set, which is exactly
+    // the kind of pass that looks fine and checks nothing.
+    await expect(page.locator("[data-cadre-time-divider]", { hasText: "昨天" }).first()).toBeVisible();
+    await page.screenshot({ path: "screenshots/session-time-separators-zh.png" });
+  });
+});
+
 for (const mode of ["light", "dark"]) {
   test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
