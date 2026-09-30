@@ -302,7 +302,7 @@ func reorderTopLevel(t *testing.T, raw []byte) []byte {
 	return out.Bytes()
 }
 
-// packageFiles is a well-formed package: the manifest, the two files it names, and an icon.
+// packageFiles is a well-formed package: the manifest, the four documents it names, and an icon.
 func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 	t.Helper()
 	return []archiveEntry{
@@ -313,6 +313,32 @@ func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 		{name: viewEntry, body: []byte("<!doctype html><title>view</title>")},
 		{name: "icon.svg", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
 	}
+}
+
+// withoutEntries is packageFiles minus the members named. The icon tests used to write
+// `packageFiles(...)[:3]` for "everything but the icon", which said that only for as long as the
+// fixture ended at four entries: #1080 added the two panel documents the manifest also names, so
+// the slice silently began dropping them too and the archive under test stopped being one the
+// manifest described. `checkNamedFiles` then refused it, correctly -- the fixture was what had
+// drifted, not the check. Naming the member to remove is what survives a fixture that grows.
+func withoutEntries(t *testing.T, entries []archiveEntry, names ...string) []archiveEntry {
+	t.Helper()
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		drop[name] = true
+	}
+	kept := make([]archiveEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !drop[entry.name] {
+			kept = append(kept, entry)
+		}
+	}
+	// A rename in packageFiles would otherwise turn this into a silent no-op, and the test that
+	// uses it would go on passing while asserting nothing about the member it meant to remove.
+	if len(kept) == len(entries) {
+		t.Fatalf("none of %v is in the fixture, so removing them proves nothing", names)
+	}
+	return kept
 }
 
 // archiveEntry is one member of a fixture archive. `kind` is a tar type flag; `link` is a link
@@ -531,7 +557,7 @@ func TestPublishStoresAZipArchive(t *testing.T) {
 func TestPublishStoresNoIconWhenTheArchiveHasNone(t *testing.T) {
 	fixture := openPublish(t, "publish_no_icon")
 	manifest := manifestJSON(t, manifestFields())
-	files := packageFiles(t, manifest)[:3] // everything but icon.svg
+	files := withoutEntries(t, packageFiles(t, manifest), "icon.svg")
 	archive := tarGz(t, files)
 
 	result, err := fixture.publish(archive, "any")
@@ -562,7 +588,7 @@ func TestPublishPrefersTheSvgIconAndRecordsAPngOne(t *testing.T) {
 
 	fixture := openPublish(t, "publish_icon_png")
 	manifest := manifestJSON(t, manifestFields())
-	files := append(packageFiles(t, manifest)[:3], archiveEntry{name: "icon.png", body: png})
+	files := append(withoutEntries(t, packageFiles(t, manifest), "icon.svg"), archiveEntry{name: "icon.png", body: png})
 	result, err := fixture.publish(tarGz(t, files), "any")
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -836,7 +862,7 @@ func TestPublishRefusesBytesThatAreNeitherFormat(t *testing.T) {
 
 func TestPublishRefusesAnArchiveWithNoManifest(t *testing.T) {
 	fixture := openPublish(t, "publish_no_manifest")
-	files := packageFiles(t, manifestJSON(t, manifestFields()))[1:]
+	files := withoutEntries(t, packageFiles(t, manifestJSON(t, manifestFields())), "manifest.json")
 
 	_, err := fixture.publish(tarGz(t, files), "any")
 
