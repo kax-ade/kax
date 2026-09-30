@@ -6709,7 +6709,11 @@
       "enum": [
         "network",
         "storage",
-        "downloads"
+        "downloads",
+        "panel",
+        "data:sessions",
+        "data:git",
+        "data:files"
       ]
     },
     "PluginPlatform": {

@@ -20,7 +20,7 @@ import { gotoScenario } from "./_ready.js";
 
 /** Verbatim. A paraphrase here would let the product's only permission disclosure be edited away. */
 const DISCLOSURE =
-  "This release grants every permission a plugin declares; a service runs with the same access as the daemon.";
+  "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them; a service runs with the same access as the daemon.";
 
 const GOOD = "https://packages.example.com/hello-frame-1.0.0.tgz";
 
