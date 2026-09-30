@@ -8162,26 +8162,64 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * **Every surface a file path reaches a reader through**, and the words that must *not* become
-     * links. What to look at:
+     * **Every surface a file path reaches a reader through**, and every word that must *not* become
+     * a link. What to look at:
      *
      * - the `Read(...)` and `Edit(...)` arguments, underlined — and the tool's *name* beside them
      *   still folding the call, which is why the two are separate controls;
-     * - the paths in the agent's prose, in a code span and bare, with `:889` carried along;
-     * - the grep output, where two hits are two links;
-     * - the `C:/Temp/...` pair, which carry the `↗` that says they are outside this project — the
-     *   session's cwd is `C:/work/cadre`;
-     * - and the three that must stay plain: `relay.example.com`, `read/write`, `design`. An
-     *   underline under any of those is the failure this grammar exists to avoid.
+     * - the **confirmed** paths underlined — `packages/client/src/sample.ts` in a code span, bare,
+     *   in grep output, and with a `:889` carried along — because the fixture filesystem below holds
+     *   each of them;
+     * - the **unconfirmed** ones as plain text, which is the owner's bug and the point of this
+     *   shot: `/auth/verify` and `/work/cadre/.claude/worktrees/gone` look like paths, are written
+     *   like paths, and are not files on this machine, so nothing about them invites a press;
+     * - the `C:/Temp/...` pair, which *are* fixture files and so carry the `↗` that says they are
+     *   outside this project — the session's cwd is `C:/work/cadre`;
+     * - and the ones the grammar itself keeps plain: `relay.example.com`, `read/write`, `design`.
      */
     id: "session-file-links",
     title: "Session - file paths as links",
     description:
-      "Paths named in tool calls, prose, and tool output, each one clickable and each opening in "
-      + "the right-hand group. A path outside the project opens too and is marked; a hostname, an "
-      + "'and/or' and a bare word stay plain text.",
+      "Paths named in tool calls, prose, and tool output. Only the ones this machine actually has "
+      + "are underlined; an API route and a deleted worktree stay plain text; a real file outside "
+      + "the project opens and is marked; a hostname, an 'and/or' and a bare word stay plain text.",
     render() {
       const { store, controller } = createScenarioContext();
+      /*
+        The filesystem is what decides the underline now, so this scenario has to *have* one — the
+        same reason the chat-image scenarios install theirs. Two real files inside the project, one
+        outside it, and deliberately nothing at the paths the transcript names as fake.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same conversation under the dark tokens.
+     *
+     * The distinction this shot exists to prove is carried by **weight and colour** rather than by
+     * shape — an underline on the confirmed paths and nothing on the rest — so it has to hold up
+     * against the agent's filled bubble as well as the page, which is the one place a theme change
+     * could quietly erase it.
+     */
+    id: "session-file-links-dark",
+    title: "Session - file paths as links (dark)",
+    description:
+      "The same transcript under the dark tokens: the confirmed paths still read as underlined and "
+      + "the unconfirmed ones still read as prose, against both the page and the agent's bubble.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      installMemoryFileSystem({
+        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+      });
       const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
@@ -9921,6 +9959,17 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
+      /*
+        `./notes.md` is in the sample, and since #1076 a path is a link only when the machine has
+        the file — so the scenario needs one, or the e2e case that asserts the label and the real
+        destination are both on screen finds nothing to assert against. `forward.ts` is here for the
+        same reason, and `docs/` deliberately is not: the sample names it, nothing holds it, and a
+        path the machine does not have is prose now rather than a broken link.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/notes.md": "# Notes\n",
+        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+      });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
       // nothing at all, and a real popup would make "did not navigate" untestable.
@@ -10033,6 +10082,17 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
+      /*
+        `./notes.md` is in the sample, and since #1076 a path is a link only when the machine has
+        the file — so the scenario needs one, or the e2e case that asserts the label and the real
+        destination are both on screen finds nothing to assert against. `forward.ts` is here for the
+        same reason, and `docs/` deliberately is not: the sample names it, nothing holds it, and a
+        path the machine does not have is prose now rather than a broken link.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/notes.md": "# Notes\n",
+        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+      });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
       // nothing at all, and a real popup would make "did not navigate" untestable.

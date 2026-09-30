@@ -58,6 +58,20 @@ export function useOptionalStoreApi(): StoreApi<SessionState> | undefined {
   return useContext(AppContext)?.store;
 }
 
+/**
+ * The controller when the tree has one, `undefined` when it does not — the same split, and the same
+ * reason, as {@link useOptionalStoreApi} above: an *optional* call that enriches a surface which
+ * must draw without it.
+ *
+ * `FileLinkProvider` is the caller. It asks the controller for the session machine's `fs.roots`, to
+ * learn a home directory for `~`-prefixed paths — and a transcript with no app shell above it (the
+ * archive reader's, a unit test's) has no controller to ask, which must leave the link rendering
+ * normally rather than take the message down with it.
+ */
+export function useOptionalController(): Controller | undefined {
+  return useContext(AppContext)?.controller;
+}
+
 /** A subscribe that never notifies, for the no-store path. Module-level so its identity is stable. */
 const NEVER_NOTIFIES = () => () => {};
 

@@ -39,6 +39,22 @@ export interface ScopeContext {
   readonly roots: readonly ScopeRoot[];
   /** How that machine spells its paths, from `MachineInfo.pathStyle`. */
   readonly pathStyle?: PathStyle | undefined;
+  /**
+   * The **session machine's** home directory, from `fs.roots` — and only when that is what the
+   * daemon actually answered.
+   *
+   * Empty when it has not been fetched, when the caller has no controller, **and whenever the answer
+   * was a share grant rather than a home**. The last is not pedantry: `fs.roots` answers with the
+   * daemon user's home for an owner and with the caller's *first grant* for a scoped caller
+   * (`manager.rs`), and those are different things. A grant is a directory a person was given access
+   * to; it is not where `~` points. Expanding `~/.cadre/config.json` to `/srv/project/config.json`
+   * would let an unrelated file that happens to sit there be confirmed and opened as if the writer
+   * had meant it — a wrong answer presented with the same confidence as a right one.
+   *
+   * So this is left empty in that case and `~/…` renders as prose, which is the same answer the
+   * client gave before it knew any home at all: unresolved rather than invented.
+   */
+  readonly home?: string | undefined;
 }
 
 /** Absolute already? POSIX root or a drive letter — the two shapes `normalize` preserves. */
@@ -47,12 +63,20 @@ function isAbsolute(path: string): boolean {
 }
 
 /**
- * The absolute path the writer meant, or `undefined` when it cannot be known.
+ * The `~`-prefix, and the separator an agent may have written after it.
  *
- * A relative path joins the session's cwd, which is the only base a chat gives one. With no cwd
- * there is no base and therefore no answer — `undefined` rather than a guess, because the guess
- * would be "the daemon's own working directory", and that is precisely the resolution the Rust
- * authorizer refuses to perform for exactly this reason.
+ * Only `~/` and `~\\` — not a bare `~`, and not `~user/…`. Neither can be resolved with what this
+ * client knows, and guessing is the thing `qualifies` already refuses to do.
+ */
+const TILDE = /^(?:~[\\/]+)(.*)$/u;
+
+/** The absolute path the writer meant, or `undefined` when it cannot be known. */
+export function resolveFilePath(ref: FileRef, context: ScopeContext): string | undefined {
+  return join(ref.path, context.cwd);
+}
+
+/**
+ * Join one spelling to one base, or `undefined` when it cannot be done honestly.
  *
  * A `..` that climbs past the base is **refused**, and the check is for a surviving `..` segment
  * rather than for the shape of the result. `normalize` keeps such a climb rather than dropping it —
@@ -61,16 +85,60 @@ function isAbsolute(path: string): boolean {
  * `/../../../etc/hosts`, which is still absolute-shaped and would otherwise have been handed to the
  * daemon as if it were a resolved path.
  */
-export function resolveFilePath(ref: FileRef, context: ScopeContext): string | undefined {
-  const raw = ref.path;
+function join(raw: string, base: string): string | undefined {
   if (raw.length === 0) return undefined;
   const joined = isAbsolute(raw)
     ? normalize(raw)
-    : context.cwd.length === 0
+    : base.length === 0
       ? undefined
-      : normalize(`${context.cwd}/${raw}`);
+      : normalize(`${base}/${raw}`);
   if (joined === undefined || !isAbsolute(joined)) return undefined;
   return joined.split("/").includes("..") ? undefined : joined;
+}
+
+/**
+ * **Every** absolute path a reference could mean, best first, so each can be checked.
+ *
+ * A single resolution is the wrong shape for a reading problem: the writer may be in a subdirectory
+ * of the project (`from src/a.ts, see b.ts`), and the file may be at the project root. This client
+ * cannot ask which, so it asks the machine **about each in turn** and takes the first that exists —
+ * which is a question the filesystem can answer and this module cannot.
+ *
+ * The order is nearest-root-first:
+ *
+ * 1. **absolute** — nothing to join, and the only honest answer for it;
+ * 2. **`~/…`** — against the machine's home, which is why this is a list and not a join. It used to
+ *    be refused outright ("nothing in this client knows the machine's home directory"); that is no
+ *    longer true, `fs.roots` carries one, and `~/.cadre/config.json` alone appears 32 times in one
+ *    corpus of transcripts;
+ * 3. **relative** — against the session cwd, then against each project/worktree root.
+ *
+ * Two things this deliberately does **not** do. It never returns a candidate whose base is unknown,
+ * because a guessed base is what `cadre-fs` refuses and the refusal would read to the reader as a
+ * missing file. And a candidate that climbs past its base is dropped *per base* rather than for the
+ * whole reference: `../shared/x.ts` from `/work/cadre/src` is `/work/cadre/shared/x.ts` and is a
+ * perfectly good answer, while the same reference from `/work/cadre` resolves to nothing at all.
+ *
+ * Deduplicated, because the cwd is usually also a root and `fs.stat` should not be asked twice.
+ */
+export function resolveCandidates(ref: FileRef, context: ScopeContext): string[] {
+  const raw = ref.path;
+  if (raw.length === 0) return [];
+  if (isAbsolute(raw)) {
+    const one = join(raw, "");
+    return one === undefined ? [] : [one];
+  }
+
+  const tilde = TILDE.exec(raw);
+  const relatives = tilde === null ? [context.cwd, ...context.roots.map((root) => root.path)] : [];
+  const bases = tilde === null ? relatives : [context.home ?? ""];
+
+  const found: string[] = [];
+  for (const base of bases) {
+    const joined = join(tilde === null ? raw : tilde[1]!, base);
+    if (joined !== undefined && !found.includes(joined)) found.push(joined);
+  }
+  return found;
 }
 
 /**

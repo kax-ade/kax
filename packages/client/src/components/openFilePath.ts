@@ -42,18 +42,55 @@ export async function openFilePath(
 /**
  * Does this file exist on that machine?
  *
- * `undefined` is **unknown, and is not "missing"** - the distinction `DiffSummary` makes for the
- * same reason. There is no filesystem seam before the workbench starts, and a directory is not the
- * thing a link claims to open but is not evidence that the link is wrong either. Only a stat that
- * ran and failed is worth marking, because only that one tells the reader something.
+ * Three answers, and the middle one is the reason this is not a `boolean`.
+ *
+ * - **`true`** — a stat ran and found a plain file.
+ * - **`false`** — a stat ran and the file was **not there**. Only `ENOENT` and `ENOTDIR` say this.
+ * - **`undefined`** — **unknown**, and it is not "missing": there is no filesystem seam before the
+ *   workbench starts; the machine is unreachable; the caller is not allowed to look; the path is a
+ *   directory; the stat ran and said something this function cannot read.
+ *
+ * Collapsing the last group into `false` was the bug this signature was widened to fix. A **denial**
+ * in particular means the daemon never touched the filesystem — `cadre-fs` answers identically for
+ * a path outside the caller's roots whether or not it exists — so "denied" reported as "missing"
+ * tells the reader that a file they can see named in the conversation is gone. And the consequence
+ * is not only a wrong word in a tooltip: an unknown answer leaves a link alone, while a `false`
+ * takes the underline away, so a sharee would have had confirmed files silently unlinked.
+ *
+ * A directory is `undefined` rather than `false` for the same reason, as `DiffSummary` records:
+ * it is not the thing a link claims to open, and it is not evidence that the link is wrong.
  */
 export async function fileExists(machineId: string, absolute: string): Promise<boolean | undefined> {
   const { workbenchFileSystem } = await import("../workbench/services.js");
   const fs = workbenchFileSystem(machineId);
   if (fs === undefined) return undefined;
   try {
-    return !(await fs.stat(absolute)).isDir;
-  } catch {
-    return false;
+    const stat = await fs.stat(absolute);
+    /*
+      **A directory is `undefined`, not `false`.** It is not the thing a link claims to open, and it
+      is not evidence that the link is wrong either — `DiffSummary` records the same distinction for
+      the same reason. Reading it as missing would take the underline off `archive.ts/` and leave the
+      reader unable to tell a directory from a file that is not there. A false negative here is the
+      safe direction anyway: the path stays prose, which is where it was before this ran.
+    */
+    return stat.isDir ? undefined : true;
+  } catch (error) {
+    return isMissing(error) ? false : undefined;
   }
+}
+
+/**
+ * Did this failure come from the file not being there?
+ *
+ * `.code` is what the daemon client sets (`FsRequestError`); a seam that only writes the errno into
+ * the message — the scenarios' memory filesystem throws `ENOENT: <path>` — still says which, and
+ * that is the same fallback `chatImages/source.ts` reads for the same reason. A `denied` error is
+ * never missing, whatever its code: the daemon reported a refusal, so it learned nothing.
+ */
+function isMissing(error: unknown): boolean {
+  const denial = (error as { denied?: unknown } | undefined)?.denied;
+  if (typeof denial === "string") return false;
+  const message = error instanceof Error ? error.message : "";
+  const code = (error as { code?: unknown } | undefined)?.code ?? /^(E[A-Z]+):/.exec(message)?.[1];
+  return code === "ENOENT" || code === "ENOTDIR";
 }
