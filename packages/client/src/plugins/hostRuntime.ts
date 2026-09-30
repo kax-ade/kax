@@ -37,6 +37,7 @@ import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { AssetStudioDownloadResult, AssetStudioUploadRequest } from "./assetStudioTransfers.js";
 import type { PluginIdentity } from "./pluginClient.js";
 import type { PluginAnchors } from "@cadre/protocol";
+import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 
 /**
  * What the host knows about a tab's anchors, for `pluginRestore.ts`'s state machine. `unknown` is
@@ -82,6 +83,22 @@ export interface PluginHostRuntime {
   anchorState?(anchors: PluginAnchors & { contextId?: string }): PluginAnchorState;
   /** The app-wide installed set's answer for one plugin (spec §3). Absent seam: read as installed. */
   isPluginInstalled?(pluginId: string): boolean;
+  /**
+   * **Whether every plugin confirmation is suppressed for this person right now.**
+   *
+   * A function, read live on every gated action, for `canWrite`'s reason: it is a person's standing
+   * choice and it can change between two calls. Absent reads as `false` -- the safe direction, since
+   * a missing seam must not be the thing that removes a gate.
+   */
+  pluginConfirmationsOff?(): boolean;
+  /**
+   * The host's own `plugin.data.*` family, for a pane to hand to the bridge.
+   *
+   * On the seam rather than imported by `workbench/pluginPane.tsx`, because the family needs the
+   * controller's live readers and those are wired at boot exactly as `canWrite` is. Absent refuses
+   * every member of the family by name, which is the right direction for a host that cannot serve it.
+   */
+  dataRegistration?(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined;
   /** Fires when anything that could change an `anchorState` answer changed; listeners re-read. */
   onAnchorStateChanged?(listener: () => void): () => void;
 }

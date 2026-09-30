@@ -50,6 +50,9 @@ export const settings = {
     turnLock: "轮流发言锁",
     turnLockAria: "轮流发言锁实验",
     turnLockHint: "默认情况下，共享会话中的每个人都向同一个队列输入，轮次按顺序执行。打开后，同一时间只有一人持有键盘：消息框上方会显示是谁，其他人确认后可以接手。",
+    pluginConfirmationsOff: "允许插件直接执行，不再询问",
+    pluginConfirmationsOffAria: "允许插件直接执行，不再询问",
+    pluginConfirmationsOffHint: "通常情况下，插件向聊天输入内容、在机器上写入文件或将数据发送到本机之外时，CADRE 会先询问，并显示它将要做的具体操作。打开后，所有已安装的插件都会直接执行，不再询问。此设置无法覆盖运行后台服务的插件：这类服务以与 CADRE 引擎相同的权限运行，本来就不受询问限制。",
   },
   connection: {
     engineLead: "本机上的引擎，以及 CADRE 查找它的位置。",

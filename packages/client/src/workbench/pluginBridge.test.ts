@@ -27,6 +27,9 @@ import {
   PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT,
   PLUGIN_BRIDGE_LOADED_TIMEOUT_MS,
   PluginBridgeSession,
+  PLUGIN_DATA_PREFIX,
+  PLUGIN_DATA_EFFECTS,
+  pluginDataEffect,
   attachPluginBridge,
   pluginBridgeBinaryResult,
   postPluginBridgeOutcome,
@@ -1055,6 +1058,21 @@ describe("PluginBridgeSession forwarding to a service", () => {
     };
   }
 
+  /** A manifest whose service declares one method, for the two dispatch-ordering cases below. */
+  function serviceManifest(method: string): PluginManifestMsg {
+    return {
+      id: "p",
+      name: "P",
+      version: "1.0.0",
+      engines: { cadre: "*" },
+      permissions: [],
+      contributions: [
+        { kind: "editor", id: "p.editor", title: "P", entry: "frame/p.html", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "p.svc", name: "svc", scope: { min: "project", max: "project" }, runtime: "node", methods: [{ name: method, access: "read" }] },
+      ],
+    };
+  }
+
   /** A valid manifest for `p` with one editor frame, plus whatever contributions the case adds. */
   function manifestWith(...extra: PluginContributionMsg[]): PluginManifestMsg {
     return {
@@ -1080,6 +1098,57 @@ describe("PluginBridgeSession forwarding to a service", () => {
     // frame is project-scoped, so leaving it would fail the scope guard rather than exercise dispatch.
     return request({ ...FORWARD_IDENTITY, sessionId: undefined, nonce: `fwd-${String(Math.random())}`, method: "status", params: { a: 1 }, ...over });
   }
+
+  it("routes a plugin.data method to the host's family and not to the plugin's own service", async () => {
+    /*
+      The family is host-owned: answered for a plugin that ships no client code, and never forwarded
+      to the calling plugin's service, which must not be the thing answering a question about the
+      host's data.
+
+      The forward is made *reachable* rather than assumed absent: the plugin has a roster entry
+      declaring a `service`, which is exactly the condition `forwardingRegistration` needs. Without
+      that, `forwarded` would be unreachable for an unrelated reason and the assertion would prove
+      nothing about which arm ran — the review's point, and a fair one.
+    */
+    setMachinePlugins("m", [{ manifest: serviceManifest("plugin.data.sessions.list"), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+    const family = vi.fn(() => ({ handler: () => "from the host" }));
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family);
+    const answer = await session.handle(forwardRequest({ method: `${PLUGIN_DATA_PREFIX}sessions.list` }));
+    // The family answered it, in its own words -- so the test establishes *which* arm produced the
+    // answer rather than only that a result came back.
+    expect((answer as { result?: unknown }).result).toBe("from the host");
+    expect(family).toHaveBeenCalledTimes(1);
+    expect(hostCall).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("refuses a data-prefixed name the family does not answer, rather than forwarding it", async () => {
+    /*
+      The namespace is **reserved**, and that is a decision rather than an accident of the lookup.
+      A `plugin.data.*` name the host does not answer could have fallen through to the plugin's own
+      service — the family returns `undefined` for it, so the forward is the next arm — and then a
+      plugin would be answering a question about the host's data under a name that reads as the
+      host's own. Refusing it keeps "answered by the host" and "answered by a plugin" distinguishable
+      from the name alone, which is the only thing a reader of a frame's code has.
+
+      The service is made reachable here (a roster entry declaring a method), so the refusal is the
+      namespace rule rather than an absent forward.
+    */
+    setMachinePlugins("m", [{ manifest: serviceManifest("plugin.data.notOurs"), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+    const family = vi.fn(() => undefined);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family);
+    const answer = await session.handle(forwardRequest({ method: "plugin.data.notOurs" }));
+    expect(answer).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect((answer as { message?: string }).message).toMatch(/no effect class is declared/);
+    expect(family).toHaveBeenCalledTimes(1);
+    // The plugin's own service was never asked.
+    expect(hostCall).not.toHaveBeenCalled();
+    session.dispose();
+  });
 
   it("forwards an unregistered method as a plugin.call when the plugin declares a service, and refuses otherwise", async () => {
     const call = vi.fn(async () => ({ answered: true }));
@@ -1860,4 +1929,154 @@ it("binds a project-only call and blob to the exact directory and connection", a
   }
   expect(handler).toHaveBeenCalledTimes(1);
   session.dispose();
+});
+
+
+/**
+ * The delegation rule (D4) and the `plugin.data.*` family's dispatch arm.
+ *
+ * Both are properties of the *dispatch*, not of any handler, so both are tested on a bare session
+ * with no iframe: the question is what the bridge does with a call, and a real port would only add
+ * a way for the test to be flaky.
+ */
+describe("the effect class and the data family", () => {
+  it("refuses a data method whose class the host cannot name", async () => {
+    /*
+      An unclassified `plugin.data.*` method is refused rather than defaulted, and this is the case
+      the whole rule rests on: the service forward builds a registration with no `effect` at all, so
+      a default of "read" here would be the hole a third-party plugin reaches an ungestured effect
+      through. A *plugin-registered* method is allowed to default — it is host-written code.
+    */
+    const handler = vi.fn(() => "ok");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.unknown", { handler });
+    const session = new PluginBridgeSession(IDENTITY, () => true);
+    const answer = await session.handle(request({ method: "plugin.data.unknown" }));
+    expect(answer?.type).toBe("cadre-plugin-bridge.error");
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("does not run a confirm-class handler until the person answers, and refuses on no", async () => {
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    const surface = vi.fn();
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }));
+    const answer = session.handle(request({ method: "plugin.data.gated" }));
+    // Raised, and nothing has run: the question is the gate, not a log line beside it.
+    expect(surface).toHaveBeenCalledTimes(1);
+    expect(handler).not.toHaveBeenCalled();
+    // Declining is an ordinary outcome, and the frame learns only that it produced no answer.
+    surface.mock.calls[0]![1].dispatchEvent(new Event("abort"));
+    expect((await answer)?.type).toBe("cadre-plugin-bridge.error");
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("runs the handler once the surface answers yes", async () => {
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    let resolveConfirm: ((granted: boolean) => void) | undefined;
+    const surface = vi.fn(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }));
+    const answer = session.handle(request({ method: "plugin.data.gated" }));
+    expect(handler).not.toHaveBeenCalled();
+    resolveConfirm!(true);
+    expect((await answer)?.type).toBe("cadre-plugin-bridge.result");
+    expect(handler).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+
+  it("refuses every confirm-class method when the host has no surface to draw on at all", async () => {
+    // A build that cannot draw the gesture must not run the effect. Silent execution is the defect
+    // the rule exists to prevent, so a missing surface is a refusal rather than a pass-through.
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    const session = new PluginBridgeSession(IDENTITY, () => true);
+    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("harvests a truthy answer as a refusal, since a permission is granted by a person and not by a value", async () => {
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, () => "yes" as never, () => ({ handler, effect: "confirm" }));
+    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("does not run a pending handler when its frame is torn down while the question is open", async () => {
+    /*
+      The case the design calls out and the one that actually happens: a person walks away from the
+      dialog and the pane closes underneath it. The abort is what stops the handler running at all --
+      checking `disposed` after the await would only discard the *answer*, and a discarded answer is
+      not a prevented effect.
+    */
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    const signals: AbortSignal[] = [];
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, (_r, signal) => {
+      signals.push(signal);
+      return new Promise<boolean>(() => {});   // never answered; only the abort can settle it
+    }, () => ({ handler, effect: "confirm" }));
+    const answer = session.handle(request({ method: "plugin.data.gated" }));
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+    session.dispose();
+    expect(signals[0]!.aborted).toBe(true);
+    // Settled by the race and not by the surface: the surface never resolves, and the dispatch is
+    // not parked on it. The effect is what matters -- the handler does not run.
+    const outcome = await answer;
+    expect(outcome?.type).not.toBe("cadre-plugin-bridge.result");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("cancels every open confirmation on teardown, not only the newest", async () => {
+    /*
+      Two calls can be awaiting answers at once, and a single abort slot would have the second
+      overwrite the first — after which teardown would cancel only the newer one and the older
+      handler would run against an authority that is gone. That is the exact outcome the gate
+      exists to prevent, so the slot is a set and this is the case that says why.
+    */
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    const signals: AbortSignal[] = [];
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, (_r, signal) => {
+      signals.push(signal);
+      return new Promise<boolean>(() => {});
+    }, () => ({ handler, effect: "confirm" }));
+    const first = session.handle(request({ method: "plugin.data.gated", nonce: "n-a" }));
+    const second = session.handle(request({ method: "plugin.data.gated", nonce: "n-b" }));
+    expect(signals).toHaveLength(2);
+    session.dispose();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(true);
+    await Promise.all([first, second]);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("lets a plugin's own registration win over the host family, so a bundled plugin may supersede one", async () => {
+    const handler = vi.fn(() => "ours");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, `${PLUGIN_DATA_PREFIX}sessions.list`, { handler });
+    const family = vi.fn(() => ({ handler: () => "host" }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family);
+    await session.handle(request({ method: `${PLUGIN_DATA_PREFIX}sessions.list` }));
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(family).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("declares a class for every member of the family, and reads it from the table rather than the frame", () => {
+    // The table is the single declaration: a member added to a reader and not here is refused at
+    // dispatch, and one here with no reader answers nothing -- both loud, neither silent.
+    for (const method of Object.keys(PLUGIN_DATA_EFFECTS)) {
+      expect(method.startsWith(PLUGIN_DATA_PREFIX)).toBe(true);
+      expect(pluginDataEffect(method)).toBe("read");
+    }
+    expect(pluginDataEffect(`${PLUGIN_DATA_PREFIX}not.a.member`)).toBeUndefined();
+    // A prototype key is not a member: `hasOwnProperty`, not `in`, or `constructor` would answer.
+    expect(pluginDataEffect("plugin.data.constructor")).toBeUndefined();
+    expect(pluginDataEffect("toString")).toBeUndefined();
+  });
 });

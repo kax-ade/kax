@@ -18,9 +18,35 @@ export function ExperimentsSettings() {
   const t = useT();
   const turnLock = useSessionState((s) => s.turnLockExperiment);
   const setTurnLock = useSessionState((s) => s.setTurnLockExperiment);
+  const confirmationsOff = useSessionState((s) => s.pluginConfirmationsOff);
+  const setConfirmationsOff = useSessionState((s) => s.setPluginConfirmationsOff);
   return (
     <div className="flex flex-col gap-4 text-sm">
       <p className="text-xs text-muted-foreground">{t("settings.experiments.lead")}</p>
+      {/*
+        The plugin-confirmation bypass (D4). It lives on this page rather than beside the installed
+        plugins because of what it *is*: not a fact about one plugin, but a standing decision to stop
+        being asked by all of them. The label says so in its own words, and the hint spells out both
+        the reach (every installed plugin) and the limit (a `node` service was never covered).
+      */}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="settings-experiment-plugin-confirmations" className="flex items-center gap-2 text-sm font-medium">
+            {t("settings.experiments.pluginConfirmationsOff")}
+            <ExperimentalBadge />
+          </label>
+          <div id="settings-experiment-plugin-confirmations-hint" className="mt-1 text-xs text-muted-foreground">
+            {t("settings.experiments.pluginConfirmationsOffHint")}
+          </div>
+        </div>
+        <Switch
+          id="settings-experiment-plugin-confirmations"
+          aria-label={t("settings.experiments.pluginConfirmationsOffAria")}
+          aria-describedby="settings-experiment-plugin-confirmations-hint"
+          checked={confirmationsOff}
+          onCheckedChange={setConfirmationsOff}
+        />
+      </div>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <label htmlFor="settings-experiment-turn-lock" className="flex items-center gap-2 text-sm font-medium">
