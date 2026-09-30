@@ -141,5 +141,14 @@ export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
     { kind: "tool_result", data: { toolCallId: "toolu_multi_1", output: "Applied 1 edit.", isError: false } },
     { kind: "assistant_text", data: { text: "Capped the backoff at 30s with full jitter, updated the offline bar's wording, and added `tests/backoff.rs`." } },
     { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+    /*
+      The two records Claude Code writes after a turn ends, and the reason this fixture carries them:
+      an `away_summary` lands *after* the closing paragraph, and reading any non-text part there as
+      "the round ended on work" folded the answer away and left the edited-files card alone in the
+      round (#1062). So this scenario is the regression, drawn: if the closing paragraph is missing
+      from the screenshot, the fix is gone.
+    */
+    { kind: "status", data: { phase: "turn_duration" } },
+    { kind: "status", data: { phase: "away_summary", detail: "You asked for the reconnect backoff to be capped and covered; it is done and reviewed." } },
   ];
 }

@@ -1074,37 +1074,58 @@ export function calendarDaysBetween(fromMs: number, toMs: number): number {
 }
 
 /**
- * The centred line that says how much time passed before the run beneath it.
+ * The centred line above a human turn: when the reader said it.
  *
  * `Meta`, like `BindingChangedPart` beside it, because the request was for "the same format" and
  * because it is the same *kind* of thing: an aside about the session rather than something a
  * participant said. Which is also why it carries no marker and no icon — a separator that draws
  * attention is a separator competing with the conversation it is punctuating.
  *
+ * **Only a human turn carries one.** The converter emits these from its `user_message` case alone,
+ * so nothing here has to know that: the agent's own words would read as the agent's time, and the
+ * round header directly above already says when the turn ended.
+ *
  * # Two forms, and the day is what chooses between them
  *
- * A gap **inside one day** prints the clock time alone. Repeating "Today" above every hour-long
- * pause is the same noise `binding_changed` was cut down for in #442: the reader already knows what
- * day it is, and the row would spend its width saying so.
+ * A turn that is **today, for the reader** prints the clock time alone. Repeating "Today" above
+ * every hour-long pause is the same noise `binding_changed` was cut down for in #442: the reader
+ * already knows what day it is, and the row would spend its width saying so.
  *
- * A **day change** has to name the day, because that is the fact the reader does not have. `Today` /
- * `Yesterday` / a weekday within the past week / otherwise a full date with the year — narrowing as
- * the distance grows, because "Tuesday" locates a day only while the reader still holds the week in
+ * Every other day names itself, because that is the fact the reader does not have.
+ * `Today` / `Yesterday` / a weekday within the past week / otherwise a date — narrowing as the
+ * distance grows, because "Tuesday" locates a day only while the reader still holds the week in
  * their head, and an archive can be opened years after it was written.
+ *
+ *   - today:      `14:32`
+ *   - yesterday:  `Yesterday 14:32`
+ *   - this week:  `Tuesday 14:32`
+ *   - older:      `Sep 27, 14:32` — `Intl`'s own convention for the locale, which is
+ *                 `9月27日 14:32` in zh-CN
+ *
+ * The date branch prints **no year**, unlike the `{{day}} at {{time}}` form it replaces: a year is
+ * wrong for the overwhelming majority of transcripts, which are read within days of being written.
+ * An archive opened years later is the case that loses, and it loses by the reader opening a second
+ * thing — the session list, the provenance card — to find out. A wrong-looking row in every ordinary
+ * transcript is the worse trade.
+ *
+ * # The day is measured in the **reader's** zone, at render
+ *
+ * `dayChanged` off the divider says only what was true where the converter ran; a transcript
+ * decrypted in a browser thousands of miles away is the case that makes the difference, and it is
+ * why the day word is decided here against `Date.now()` rather than carried on the wire.
+ *
+ * It does not re-run at midnight — a window left open overnight keeps yesterday's label until
+ * something else re-renders it. Accepted rather than overlooked: `relativeTime` in the session list
+ * has the identical property, and a timer per divider to fix a label nobody is looking at costs
+ * more than it buys.
  *
  * # Everything numeric goes through `Intl`, with the UI's locale handed to it
  *
  * A clock time is not a translatable string — no catalog can hold "4:12 PM" against "16:12" — so the
  * formatter has to do it, and it has to be *told* the locale. Every `Intl` and `toLocale*` API falls
  * back to the **host** locale when given `undefined`, which would render a Chinese UI's timestamps
- * in English on an English machine and pass every English test while doing it. Only the two day
- * *words* come from the catalog, because those genuinely are words.
- *
- * `Date.now()` is read at render, so "Today" is answered against the reader's clock and their
- * timezone. It does not re-run at midnight — a window left open overnight keeps yesterday's label
- * until something else re-renders it. Accepted rather than overlooked: `relativeTime` in the session
- * list has the identical property, and a timer per divider to fix a label nobody is looking at costs
- * more than it buys.
+ * in English on an English machine and pass every English test while doing it. The one word that
+ * comes from the catalog is `timeYesterday`, because that genuinely is a word.
  */
 const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data }) => {
   const t = useT();
@@ -1115,7 +1136,6 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
   if (Number.isNaN(at)) return null;
   const when = new Date(at);
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(when);
-  if (!data.dayChanged) return <Meta marker="data-cadre-time-divider">{time}</Meta>;
 
   const now = new Date();
   // Midnight to midnight, never `(now - at) / DAY`, which would call an event twenty-three hours ago
@@ -1124,15 +1144,26 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
   const startOfThatDay = new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const back = calendarDaysBetween(startOfThatDay, midnight);
+
+  // Today is the only case that needs no day at all, and the only one measured from the reader's own
+  // clock rather than from the converter's flag — see the docblock.
+  if (back === 0) return <Meta marker="data-cadre-time-divider">{time}</Meta>;
+  /*
+    `back` is negative for a stamp later than this machine's clock — a peer whose clock runs ahead, a
+    transcript from the future relative to a system time that is behind. It falls through to the
+    plain date, which is a true thing to say about the instant and does not claim to locate it in
+    the reader's week.
+  */
   const day =
-    back === 0
-      ? t("session.transcript.timeToday")
-      : back === 1
-        ? t("session.transcript.timeYesterday")
-        : back > 0 && back < WEEKDAY_BAND_DAYS
-          ? new Intl.DateTimeFormat(locale, { weekday: "long" }).format(when)
-          : new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(when);
-  return <Meta marker="data-cadre-time-divider">{t("session.transcript.timeOnDay", { day, time })}</Meta>;
+    back === 1
+      ? t("session.transcript.timeYesterday")
+      : back > 0 && back < WEEKDAY_BAND_DAYS
+        ? new Intl.DateTimeFormat(locale, { weekday: "long" }).format(when)
+        : new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(when);
+  // `data.dayChanged` is deliberately not read. It records the converter's decision — was the day
+  // the trigger — and what the reader needs to know is whether the turn was *today*, which is a
+  // question about their clock and not about the message before this one.
+  return <Meta marker="data-cadre-time-divider">{`${day} ${time}`}</Meta>;
 };
 
 /**

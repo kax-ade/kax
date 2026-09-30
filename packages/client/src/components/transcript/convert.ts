@@ -202,13 +202,13 @@ type OpenLogRow = CadreLogData & { lines: LogLine[] };
 export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt: string };
 
 /**
- * A centred time separator between two runs of conversation.
+ * A centred time separator above a **human turn**.
  *
  * **An instant and a flag, never words.** Formatting one needs the reader's locale *and* their
  * timezone, and neither belongs in the message stream: the converter is shared by everything that
  * renders a transcript, including an archive decrypted in a browser thousands of miles from where
  * it was written, and two readers must be able to get different dividers out of identical bytes.
- * `TimeDividerPart` is what turns this into "Yesterday 4:12 PM" or "昨天 16:12".
+ * `TimeDividerPart` is what turns this into "14:32" or "Sep 27, 14:32".
  *
  * `dayChanged` is carried rather than re-derived because the *decision* was made here, against the
  * message before this one, and the renderer cannot see that message. Without it the renderer would
@@ -216,11 +216,18 @@ export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt
  * the previous message on the same day would print a date it was never asked to print.
  */
 export type CadreTimeDividerData = {
-  /** The `ts` of the message this divider sits above — when the run below it began. */
+  /** The `ts` of the user message this divider sits above — when that turn began. */
   at: string;
-  /** True when the calendar day changed; false for a long gap within one day. */
+  /**
+   * True when the calendar day changed; false for a long gap within one day.
+   *
+   * Read by the tests that pin *where* a divider goes, and by nothing in the product: which words a
+   * divider puts on screen is decided at render, against the reader's clock and timezone. See
+   * `TimeDividerPart`.
+   */
   dayChanged: boolean;
 };
+
 
 /**
  * How long a silence has to be before a transcript admits to it, in ms.
@@ -1150,18 +1157,13 @@ export function eventsToMessages(
   let thinkingRun: CadreThinkingData | undefined;
 
   /**
-   * When the last thing somebody *said* was said — the left-hand side of every gap measurement.
+   * When the last **human turn** opened — the left-hand side of every gap measurement.
    *
-   * Moved only by an {@link utterance}, so a burst of tool calls between two sentences does not
-   * quietly reset the clock and hide the hour that passed across them.
-   *
-   * `undefined` until the transcript's first words, which is what leaves the very first message
-   * without a divider above it. That is a decision and not an omission: a separator separates, and
-   * above the first message there is nothing on the other side to separate from. The alternative — a
-   * "Today" pinned to the top of every transcript — spends a row saying nothing in the commonest
-   * case of all, a session being read while it is still running.
+   * Moved only by a `user_message`, so neither the agent's prose nor a burst of tool calls between
+   * two prompts resets it: the gap a divider measures is how long the *reader* was away, and only a
+   * prompt says they came back.
    */
-  let lastSpokenAt: number | undefined;
+  let lastPromptAt: number | undefined;
 
   events.forEach((event, index) => {
     const { kind } = event.event;
@@ -1171,18 +1173,21 @@ export function eventsToMessages(
     /**
      * Emit a separator above this event's message, if the silence before it earns one.
      *
-     * **Called from the `user_message` and `assistant_text` cases and nowhere else, and that call
-     * list is the definition of "a message" for separator purposes.** Everything else a transcript
-     * carries is machinery around somebody's words — a status row, a plan checklist, a usage
-     * reading, reasoning, and above all a tool call and its result. Let machinery anchor a divider
-     * and a slow `cargo build` gets one wedged between the call and the output of that same call,
-     * which is not two runs of conversation but one thing cut in half.
+     * **Called from the `user_message` case and nowhere else.** The agent's own words are not one of
+     * the places a divider belongs: a time on its side would read as the agent's, and the round
+     * header directly above already says when the turn ended ("done 14:32"), so a second clock would
+     * be the same fact twice. What a reader wants from a transcript is when *they* said something.
      *
-     * Called immediately before each of those cases pushes its own message, which is what makes two
-     * dividers in a row — and a divider with nothing under it — unreachable rather than unlikely.
+     * Everything else a transcript carries is machinery around somebody's words — a status row, a
+     * plan checklist, a usage reading, reasoning, and above all a tool call and its result. Let
+     * machinery anchor a divider and a slow `cargo build` gets one wedged between the call and the
+     * output of that same call, which is not two runs of conversation but one thing cut in half.
+     *
+     * Called immediately before the case pushes its own message, which is what makes two dividers in
+     * a row — and a divider with nothing under it — unreachable rather than unlikely.
      *
      * `words` has to trim non-empty, and that is not fastidiousness: `fromThreadMessageLike` drops a
-     * text part whose text does not trim, so a whitespace-only `assistant_text` is a message that is
+     * text part whose text does not trim, so a whitespace-only `user_message` is a message that is
      * never drawn. Anchoring on one would leave a divider timestamped from something the reader
      * cannot see, which is the single way this design could put a separator above nothing.
      *
@@ -1198,12 +1203,18 @@ export function eventsToMessages(
       // An unparseable `ts` is not a boundary. Silently measuring from `NaN` would either draw a
       // divider on every event or on none, and both are worse than leaving the run unsplit.
       if (Number.isNaN(at)) return;
-      const previous = lastSpokenAt;
-      lastSpokenAt = at;
+      const previous = lastPromptAt;
+      lastPromptAt = at;
+      /*
+        **Nothing above the first prompt**, which is #447's decision and still holds: a separator
+        separates, and above the first turn there is nothing on the other side to separate from. A
+        date pinned to the top of every transcript spends a row saying nothing in the commonest case
+        of all, a session being read while it is still running.
+      */
       if (previous === undefined) return;
       const dayChanged = dayKey(previous) !== dayKey(at);
-      // The day is its own trigger, independent of the gap: two messages ten minutes either side of
-      // midnight are not a continuous run, however close together the clock says they are.
+      // A day change is its own trigger, independent of the gap: two prompts ten minutes either side
+      // of midnight are not a continuous run, however close together the clock says they are.
       if (!dayChanged && at - previous <= TIME_DIVIDER_GAP_MS) return;
       // A transcript delivered out of order can put a lower `ts` after a higher one; `at - previous`
       // is then negative and no gap divider is drawn, which is the right answer. A *day* divider
@@ -1265,7 +1276,6 @@ export function eventsToMessages(
 
     switch (kind) {
       case "assistant_text": {
-        separate(str(d.text));
         out.push(assistantMessage(id(), [{ type: "text", text: str(d.text) }]));
         break;
       }
