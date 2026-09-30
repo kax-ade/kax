@@ -6336,9 +6336,6 @@
         "icon": {
           "$ref": "#/$defs/PluginIcon"
         },
-        "scopeLabel": {
-          "type": "boolean"
-        },
         "scope": {
           "$ref": "#/$defs/PluginScope"
         },

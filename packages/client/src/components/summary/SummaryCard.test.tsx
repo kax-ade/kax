@@ -512,13 +512,44 @@ describe("a contributed section", () => {
     expect(within(section).queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits")).toBeNull();
   });
 
-  it("counts as something to show when the built-ins have nothing, so the card is not 'empty'", () => {
-    // A card that said "nothing here" over a section that is drawing would be lying -- and `empty`
-    // is an input to the card's *mode*, so a chat whose only summary is a plugin's would otherwise
-    // never pin the card at all.
+  it("opens a section again when a roster update takes its collapse control away", async () => {
+    // The reader's collapse state is keyed by section id and outlives a roster write, so a section
+    // re-declared from `compact` to `full` would stay collapsed with no control to expand it --
+    // a section the reader can never get back. The card derives `collapsed` from what the manifest
+    // says now, so the two cannot disagree.
+    const store = seeded(SECTION);
+    mount({ store });
+    openCard();
+    const collapse = () => screen.queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
+    fireEvent.click(collapse()!);
+    expect(collapse()!.getAttribute("aria-expanded")).toBe("false");
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+
+    // The machine re-reports the same plugin with the section asking for full room.
+    const { sizeHint: _dropped, ...full } = SECTION;
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [{ manifest: manifest(full), enabled: true }],
+    }]);
+    // The store notifies synchronously; the section list is derived in a memo, so the re-render is
+    // the next commit.
+    await tick();
+
+    // No control, and therefore no collapse: the body is back.
+    expect(collapse()).toBeNull();
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+  });
+
+  it("draws in a chat where nothing else has happened, beside the built-ins' own empty lines", () => {
+    // The counterpart to #1063's always-present sections: the card shows itself and says what each
+    // built-in is waiting for, and a contributed section draws with them rather than only in a chat
+    // that already has content. A section gated on the built-ins having something to say would be
+    // one a reader could never reach in a fresh session -- which is where they would most want it.
     mount({ store: seeded(SECTION), events: [evt(1, "user_message", { text: "hi" })] });
     openCard();
-    expect(screen.queryByTestId("summary-empty")).toBeNull();
+    // The three always-present built-ins draw their "nothing yet" lines...
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']").length).toBeGreaterThan(0);
+    // ...and the contributed section is there with them.
     expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
   });
 });

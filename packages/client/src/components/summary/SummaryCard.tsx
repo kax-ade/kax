@@ -414,8 +414,12 @@ function SummaryBody({
               title={section.title}
               icon={section.icon}
               sessionId={sessionId}
+              // A section is collapsed only while it still *has* a collapse control. The reader's
+              // state is keyed by id and outlives a roster update, so a section re-declared from
+              // `compact` to `full` would otherwise stay collapsed with no way back -- the control
+              // is gone. Deriving it here keeps the two in step by construction.
               collapsible={section.sizeHint === "compact"}
-              collapsed={collapsedSections.has(section.id)}
+              collapsed={section.sizeHint === "compact" && collapsedSections.has(section.id)}
               onToggle={() => toggleSection(section.id)}
             />
           )}

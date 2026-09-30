@@ -6002,8 +6002,6 @@ pub struct PluginContributionPanelView {
     pub id: PluginContributionId,
     pub kind: String,
     pub scope: PluginScope,
-    #[serde(rename = "scopeLabel", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub scope_label: Option<bool>,
     pub title: PluginContributionTitle,
 }
 

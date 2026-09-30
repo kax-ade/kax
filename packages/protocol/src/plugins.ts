@@ -234,8 +234,6 @@ export const PluginContributionPanelView = z.object({
   id: PluginContributionId,
   title: PluginContributionTitle,
   icon: PluginIcon.optional(),
-  /** Whether the host labels the tab with its scope as well as its title. */
-  scopeLabel: z.boolean().optional(),
   scope: PluginScope,
   entry: PluginEntry,
   /** Absent means `iframe`. */

@@ -51,7 +51,14 @@ export interface PluginSectionFrameProps {
   readonly collapsed: boolean;
   /** Ask the card to flip the collapse. */
   readonly onToggle: () => void;
-  /** Whether the section may be collapsed at all -- `sizeHint: "compact"` in the manifest. */
+  /**
+   * Whether the section may be collapsed at all -- `sizeHint: "compact"` in the manifest.
+   *
+   * A section that is not collapsible is **never collapsed**, whatever the caller's persisted
+   * state says: without the control there would be no way to expand it again, so a section that
+   * stayed down would be one the reader could not get back. Read here as well as at the call site
+   * so the invariant holds for any caller, not just this one.
+   */
   readonly collapsible: boolean;
 }
 
@@ -70,10 +77,11 @@ export function PluginSectionFrame({
   title,
   icon,
   sessionId,
-  collapsed,
+  collapsed: requestedCollapsed,
   onToggle,
   collapsible,
 }: PluginSectionFrameProps) {
+  const collapsed = collapsible && requestedCollapsed;
   const t = useT();
   /*
     The machine comes from **this section's own session**, not from whichever chat is in front.
