@@ -31,7 +31,7 @@
 //! file-history-snapshot,
 //!   file-history-delta      -> dropped: checkpoint/undo bookkeeping
 //! worktree-state, relocated -> dropped: cwd/worktree bookkeeping
-//! pr-link                   -> dropped: metadata about a PR the session opened
+//! pr-link                   -> pr: a PR this session opened (number, url, repository)
 //! summary                   -> dropped: resume-list title (pre-2.1 transcripts)
 //! result                    -> delegated to `normalize_claude` (SDK-only in practice)
 //! ```
@@ -63,7 +63,10 @@ const DROPPED_TYPES: &[&str] = &[
     "file-history-delta",
     "worktree-state",
     "relocated",
-    "pr-link",
+    // **`pr-link` is deliberately absent.** It was dropped here for the same reason the entries
+    // around it are, and that was wrong for this one: the record is the only GitHub datum the
+    // product has, and dropping it made a session that opened three PRs indistinguishable from one
+    // that opened none. It is classified by `pr_link_record` instead. See `EventKind::Pr`.
     "summary",
 ];
 
@@ -112,10 +115,75 @@ fn classify_record(
         // Not written to transcript files by any observed version; kept so a line that *is* an SDK
         // message still normalizes the way the live adapter does.
         Some("result") => normalize_claude(rec),
+        // Named before the `DROPPED_TYPES` arm below, which is the whole point: this one used to be
+        // *in* that list.
+        Some("pr-link") => pr_link_record(rec),
         Some(kind) if DROPPED_TYPES.contains(&kind) => Vec::new(),
         Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(rec)),
         None => unclassified_record(SCOPE, line, "undefined", opts, Some(rec)),
     }
+}
+
+/// A `pr-link` record — a pull request this session opened
+/// `{sessionId, prNumber, prUrl, prRepository}` — as an `EventKind::Pr`.
+///
+/// **Every field is read defensively, and that is not boilerplate.** The record is vendor-written
+/// text off a disk, so a field may be missing, of the wrong JSON type, or a number where a string
+/// was expected, and the line must still normalize rather than being thrown away whole. It is
+/// therefore read field by field and each one is dropped on its own; an event with only a number,
+/// which no real transcript produces but a truncated one could, is still worth more than nothing.
+///
+/// A record carrying **none** of the four becomes an empty `data` object rather than being
+/// silently dropped, matching how every other arm here treats a thin record: the event is a fact
+/// ("a pr-link line was here"), and a consumer checking for `number` finds it absent. Dropping it
+/// would make an unreadable PR indistinguishable from no PR, which is the defect this whole change
+/// exists to undo.
+fn pr_link_record(rec: &Value) -> Vec<NormalizedEvent> {
+    let mut data = serde_json::Map::new();
+    // **Both ends of the range are checked, and both are the schema's rather than this file's.**
+    // `as_u64` accepts `0`, which `PrData`'s `positive()` refuses; and it accepts values above
+    // `Number.MAX_SAFE_INTEGER`, which the generated Rust `Option<i64>` holds fine and a JavaScript
+    // consumer silently rounds. Emitting either would put a value on the wire that every consumer
+    // has to defend against rather than one that is simply absent. `PR_NUMBER_MAX` mirrors
+    // `packages/protocol/src/events.ts`; the two must move together.
+    const PR_NUMBER_MAX: u64 = 9_007_199_254_740_991; // Number.MAX_SAFE_INTEGER
+    if let Some(number) = rec
+        .get("prNumber")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0 && *n <= PR_NUMBER_MAX)
+    {
+        data.insert("number".to_owned(), json!(number));
+    }
+    // The URL is copied verbatim, including a scheme the protocol's `PrData` would refuse. That is
+    // deliberate: this layer normalizes what the vendor wrote and the schema is what validates, so
+    // a `file:` URL reaches a consumer that rejected it at the parse rather than being rewritten
+    // here into something that looks checked. `normalize.test.ts` pins the sharp case.
+    if let Some(url) = rec
+        .get("prUrl")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        data.insert("url".to_owned(), json!(url));
+    }
+    if let Some(repository) = rec
+        .get("prRepository")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        data.insert("repository".to_owned(), json!(repository));
+    }
+    // **`vendorSessionId`, not `sessionId`.** The vendor's own field is `sessionId` and CADRE has
+    // a `sessionId` of its own meaning something else; the two are structurally identical strings,
+    // so the wrong name would read as CADRE's handle and typecheck. The daemon spells this idea
+    // `vendor_session_id` (`crates/cadred/src/transcripts.rs`) and this follows it.
+    if let Some(session_id) = rec
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        data.insert("vendorSessionId".to_owned(), json!(session_id));
+    }
+    vec![NormalizedEvent::new(EventKind::Pr, Value::Object(data))]
 }
 
 fn blocks_of(rec: &Value) -> &[Value] {
@@ -356,6 +424,89 @@ mod tests {
             let line = json!({ "type": kind, "payload": { "a": 1 } }).to_string();
             assert!(normalize(&line).is_empty(), "{kind} must be dropped");
         }
+    }
+
+    /// **This test is the one that used to be missing, and its absence was the bug.**
+    ///
+    /// The test above iterates `DROPPED_TYPES` itself, so deleting a member from that list is
+    /// *silent* — the loop simply runs one fewer time and still passes. That is exactly how
+    /// `pr-link` came to be dropped for a year: nothing anywhere asserted what it should have
+    /// become, so nothing failed when it became nothing. A named test with a literal record is
+    /// what stops the same thing happening to the next entry.
+    #[test]
+    fn pr_link_becomes_a_pr_event_rather_than_being_dropped() {
+        let line = json!({
+            "type": "pr-link",
+            "sessionId": "s",
+            "prNumber": 1207,
+            "prUrl": "https://github.com/o/r/pull/1207",
+            "prRepository": "o/r",
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Pr);
+        assert_eq!(
+            events[0].data,
+            json!({ "number": 1207, "url": "https://github.com/o/r/pull/1207", "repository": "o/r", "vendorSessionId": "s" })
+        );
+    }
+
+    #[test]
+    fn pr_link_reads_each_field_on_its_own() {
+        // A transcript is vendor-written text off a disk, so every one of these is a real shape a
+        // truncated or hand-edited line produces. None of them may cost the whole record.
+        let partial = normalize(&json!({ "type": "pr-link", "prNumber": 42 }).to_string());
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].data, json!({ "number": 42 }));
+
+        // Nothing at all: still an event. The line is a fact, and "a pr-link was here with no
+        // fields" is a different answer from "this session opened no PR" — which is the
+        // distinction the drop used to erase.
+        let empty = normalize(&json!({ "type": "pr-link" }).to_string());
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].kind, EventKind::Pr);
+        assert_eq!(empty[0].data, json!({}));
+
+        // Wrong types, one field at a time. `prNumber` as a string and a fractional value are
+        // both refused because the schema says `int().positive()`, so emitting either would put a
+        // value on the wire that a consumer has to defend against instead of one that is absent.
+        let wrong = normalize(
+            &json!({ "type": "pr-link", "prNumber": "1207", "prUrl": 12, "prRepository": "o/r" })
+                .to_string(),
+        );
+        assert_eq!(wrong[0].data, json!({ "repository": "o/r" }));
+        for bad in [json!(0), json!(-3), json!(1.5)] {
+            let out = normalize(&json!({ "type": "pr-link", "prNumber": bad }).to_string());
+            assert_eq!(out[0].data, json!({}), "prNumber {bad} must be refused");
+        }
+        // **Above `Number.MAX_SAFE_INTEGER` too, and this one is not obvious.** The generated Rust
+        // field is an `Option<i64>`, so it holds this value exactly and would happily pass it on —
+        // while every JavaScript consumer rounds it on arrival, turning PR 9007199254740993 into
+        // 9007199254740992 without anything reporting a problem. The two normalizers must agree
+        // with each other *and* with the schema, so the bound is enforced at both ends.
+        let huge = normalize(
+            &json!({ "type": "pr-link", "prNumber": 9_007_199_254_740_993_u64 }).to_string(),
+        );
+        assert_eq!(huge[0].data, json!({}), "an unsafe integer must be refused");
+        let largest = normalize(
+            &json!({ "type": "pr-link", "prNumber": 9_007_199_254_740_991_u64 }).to_string(),
+        );
+        assert_eq!(
+            largest[0].data,
+            json!({ "number": 9_007_199_254_740_991_u64 }),
+            "the boundary itself is representable and must survive"
+        );
+    }
+
+    #[test]
+    fn pr_link_copies_a_url_verbatim_even_when_the_schema_would_refuse_it() {
+        // Deliberate: this layer normalizes what the vendor wrote and `PrData` is what validates,
+        // on the far side. Rewriting the scheme here would make a checked URL indistinguishable
+        // from one this file quietly repaired.
+        let out =
+            normalize(&json!({ "type": "pr-link", "prUrl": "file:///etc/passwd" }).to_string());
+        assert_eq!(out[0].data, json!({ "url": "file:///etc/passwd" }));
     }
 
     #[test]

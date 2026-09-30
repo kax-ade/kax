@@ -1770,6 +1770,19 @@ export function eventsToMessages(
         break;
       }
 
+      case "pr": {
+        // **No row yet, deliberately.** The event exists so a session's pull requests are
+        // *available*; rendering them is the consumer's job, and the consumer is not this file.
+        // Two are already planned and both read the event rather than the transcript: the
+        // session Summary's git section and the git plugin, which read `PrData` off the event
+        // stream. Drawing a row here as well would put the same PR on the screen twice, in the
+        // one place (scrollback) that the design moved the git context *out* of.
+        //
+        // Named rather than left to `default` so the `never` fence below still covers every kind.
+        // See `store/session-prs.ts`, which is the surface that does read it today.
+        break;
+      }
+
       case "agent_question": {
         // **No row, on purpose.** The card above the composer is the live surface for as long as
         // the question is open, and `question_answered` leaves the record afterwards. A row here

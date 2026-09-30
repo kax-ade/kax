@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { PrData } from "@cadre/protocol";
 import { normalizeClaudeTranscriptLine } from "./normalize.js";
 
 /**
@@ -439,10 +440,6 @@ describe("normalizeClaudeTranscriptLine", () => {
         { type: "worktree-state", worktreeSession: { worktreeName: "archive-acl-recovery-fixes", originalBranch: "main" }, sessionId: "s" },
       ],
       ["relocated", { type: "relocated", sessionId: "s", relocatedCwd: "C:\\x\\.claude\\worktrees\\y" }],
-      [
-        "pr-link",
-        { type: "pr-link", sessionId: "s", prNumber: 1207, prUrl: "https://github.com/o/r/pull/1207", prRepository: "o/r" },
-      ],
       ["summary", { type: "summary", summary: "Rust port evaluation", leafUuid: "u" }],
       [
         "attachment",
@@ -464,6 +461,86 @@ describe("normalizeClaudeTranscriptLine", () => {
         expect(seen).toEqual([]);
       });
     }
+  });
+
+  describe("pr-link (kept, as a pr event)", () => {
+    it("emits the whole record as one pr event", () => {
+      // The shape is the real one, captured from Claude Code 2.1.x — the same literal that used to
+      // sit in the `bookkeeping` array above, where the assertion was that nothing came out.
+      const events = normalizeClaudeTranscriptLine(
+        line({ type: "pr-link", sessionId: "s", prNumber: 1207, prUrl: "https://github.com/o/r/pull/1207", prRepository: "o/r" }),
+      );
+      expect(events).toEqual([
+        {
+          kind: "pr",
+          data: { number: 1207, url: "https://github.com/o/r/pull/1207", repository: "o/r", vendorSessionId: "s" },
+        },
+      ]);
+    });
+
+    it("does not report the record as unknown", () => {
+      // The other half of the old assertion, kept because it is a separate claim: a kept record
+      // must not *also* arrive at `onUnknown` and be drawn twice by a client that renders both.
+      const seen: string[] = [];
+      normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: 1 }), { onUnknown: (t) => seen.push(t) });
+      expect(seen).toEqual([]);
+    });
+
+    it("keeps a pr with only some of its fields", () => {
+      // A transcript is vendor-written text, so each field is read on its own. A number with no
+      // URL is thinner, not unusable, and dropping the line would hide a PR that really opened.
+      expect(normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: 42 }))).toEqual([
+        { kind: "pr", data: { number: 42 } },
+      ]);
+    });
+
+    it("emits a pr event even when every field is absent", () => {
+      // The line is a fact in its own right. An empty payload means a consumer checking `number`
+      // finds it absent — which is a different answer from "this session opened no PR", and the
+      // distinction is the whole reason this record is no longer dropped.
+      expect(normalizeClaudeTranscriptLine(line({ type: "pr-link" }))).toEqual([
+        { kind: "pr", data: {} },
+      ]);
+    });
+
+    it("refuses a number that is not a positive integer rather than coercing it", () => {
+      // The schema declares `int().positive()`, so a zero, a negative or a fraction would be
+      // rejected downstream. Refusing it here is what keeps the event honest: its absence explains
+      // itself, while a `-1` on the wire is a value a consumer would have to defend against.
+      expect(normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: 0, prUrl: "https://github.com/o/r/pull/1" }))).toEqual([
+        { kind: "pr", data: { url: "https://github.com/o/r/pull/1" } },
+      ]);
+      expect(normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: -3 }))).toEqual([
+        { kind: "pr", data: {} },
+      ]);
+      expect(normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: 1.5 }))).toEqual([
+        { kind: "pr", data: {} },
+      ]);
+    });
+
+    it("copies a URL verbatim, including a scheme the protocol refuses", () => {
+      // **Deliberate, and the sharpest case here.** This layer normalizes what the vendor wrote;
+      // `PrData` is what validates it, at the parse, on the far side. Rewriting the scheme here
+      // would mean a consumer could no longer tell a URL the schema checked from one this file
+      // quietly repaired — and a `file:` URL reaches a clickable surface if anything trusts the
+      // adapter instead of the schema.
+      const events = normalizeClaudeTranscriptLine(
+        line({ type: "pr-link", prUrl: "file:///etc/passwd", prNumber: 7 }),
+      );
+      expect(events).toEqual([{ kind: "pr", data: { number: 7, url: "file:///etc/passwd" } }]);
+      // And the schema is what refuses it, which is the claim above.
+      expect(PrData.safeParse(events[0].data).success).toBe(false);
+      expect(PrData.safeParse({ url: "https://github.com/o/r/pull/7" }).success).toBe(true);
+    });
+
+    it("ignores a field of the wrong JSON type instead of dropping the record", () => {
+      // `prNumber` as a string and `prUrl` as a number: neither is what the vendor writes, but a
+      // truncated or hand-edited line is exactly where this happens, and the rest of the record is
+      // still readable.
+      expect(
+        normalizeClaudeTranscriptLine(line({ type: "pr-link", prNumber: "1207", prUrl: 12, prRepository: "o/r" })),
+      ).toEqual([{ kind: "pr", data: { repository: "o/r" } }]);
+    });
   });
 
   describe("unclassified records", () => {

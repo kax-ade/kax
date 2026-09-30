@@ -165,5 +165,20 @@ export const EventKind = z.enum([
    * subagent-tagged event does.
    */
   "subagent",
+  /**
+   * A pull request this session opened — see {@link PrData}.
+   *
+   * Claude writes a `pr-link` record carrying `{sessionId, prNumber, prUrl, prRepository}` when a
+   * PR it opened is recognised, and the adapter **discarded it** in both normalizers, so a session
+   * that had opened one read exactly like a session that never had. The fact arrives in the
+   * transcript that is already being read, so it costs no network call, no credential and no rate
+   * limit — unlike `vcs.remote.prs`, which asks `gh` what is open now and is silent when `gh` is
+   * absent. That one describes the branch; this one describes the session.
+   *
+   * **Additive, never a replacement**, unlike `plan`/`goal`/`mcp_status`. Those carry a whole roster
+   * because a vendor reports one, so the newest event is the state. This is one PR, once: a session
+   * that opens three emits three, and a reader keeps the set rather than the last one.
+   */
+  "pr",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

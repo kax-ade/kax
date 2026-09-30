@@ -2449,7 +2449,8 @@
         "goal",
         "loop",
         "mcp_status",
-        "subagent"
+        "subagent",
+        "pr"
       ]
     },
     "FileEntryStatus": {
@@ -7200,6 +7201,32 @@
         "version",
         "yankedAt"
       ],
+      "additionalProperties": true
+    },
+    "PrData": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^https?:\\/\\/"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "vendorSessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
       "additionalProperties": true
     },
     "Presence": {
