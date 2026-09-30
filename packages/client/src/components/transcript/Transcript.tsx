@@ -661,7 +661,7 @@ function AssistantMessage() {
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
       {answers ? (
-        <MessageActions messageId={id} side="assistant" text={messageText(content)} pinned />
+        <MessageActions messageId={id} side="assistant" text={messageText(content)} />
       ) : null}
     </MessagePrimitive.Root>
   );
