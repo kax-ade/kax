@@ -78,6 +78,63 @@ export type PluginMachineBridgeMethodHandler = (
   context: PluginBridgeCallContext,
 ) => Promise<unknown> | unknown;
 
+/**
+ * What a method does to the world, for the delegation rule (D4).
+ *
+ * `"read"` is the default and the common case. `"confirm"` marks a method the host must **not** run
+ * on the strength of the frame's word: it renders its own confirmation — in the host document, with
+ * the plugin's name and the exact effect — and calls the handler only once a person has answered.
+ *
+ * The rule this exists for is delegation, not privilege. A plugin runs with the signed-in user's own
+ * permissions, so the risk is not that it can do something the user cannot; it is that it can do
+ * something the user never saw. Anything that types into a session, writes to the machine or sends
+ * data off it therefore needs a gesture in UI the plugin cannot draw, spoof or suppress.
+ *
+ * Required on every `plugin.data.*` registration, because an unclassified data method would be the
+ * hole the rule leaks through — see `pluginDataEffect`.
+ */
+export type PluginEffectClass = "read" | "confirm";
+
+/**
+ * What the host is asked to confirm, before a `"confirm"`-class method runs.
+ *
+ * Everything the surface needs to name the actor and the effect, and nothing that would let it
+ * decide the answer: the identity is the bridge's own (so the surface names the plugin the call
+ * really came from), and `params` is passed through for display only — the host never parses it to
+ * decide anything, exactly as the frame's own `input` is round-tripped unread elsewhere.
+ */
+export interface PluginConfirmRequest {
+  /**
+   * A per-call token, so a surface can key its own bookkeeping on the question rather than on the
+   * method: two calls of one method can be open at different times and a dialog must not confuse
+   * them. Minted by the bridge, never by the frame.
+   */
+  readonly nonce: string;
+  readonly pluginId: string;
+  readonly contributionId: string;
+  readonly instanceId: string;
+  readonly machineId?: string;
+  readonly sessionId?: string;
+  readonly method: string;
+  readonly params: unknown;
+  readonly effect: PluginEffectClass;
+}
+
+/**
+ * The host's confirmation surface, as the bridge sees it.
+ *
+ * Returns the answer, and the answer may be a promise -- the same `boolean | Promise<boolean>` shape
+ * `PluginHostRuntime.sendInput` already has, and for the same reason: the question is drawn by a
+ * React component several renders up, so the answer arrives long after the call that raised it.
+ *
+ * The `signal` is the half that makes this a *gate* rather than a formality. The bridge aborts it
+ * whenever the authority behind the call goes away -- the frame is torn down, it reloads, the plugin
+ * is disabled -- so a question nobody can answer any more resolves rather than parking the dispatch.
+ * Without it the handler would still run after the wait, because the post-await check below only
+ * suppresses the *response*, and a suppressed response is not a prevented effect.
+ */
+export type PluginConfirmSurface = (request: PluginConfirmRequest, signal: AbortSignal) => boolean | Promise<boolean>;
+
 export interface PluginBridgeMethodRegistration {
   handler: PluginBridgeMethodHandler;
   /** Opt in to atomic binary input; still capped by the bridge's 32 MiB ceiling. */
@@ -86,6 +143,12 @@ export interface PluginBridgeMethodRegistration {
   retainOnReload?: boolean;
   /** Refused for a viewer who can only read the machine. Absent means every viewer may call it. */
   requiresWrite?: boolean;
+  /**
+   * The class of effect this method has. Absent means `"read"` for a method registered by a plugin's
+   * own bridge, and is **refused** for a `plugin.data.*` method, which must say. See
+   * {@link PluginEffectClass}.
+   */
+  effect?: PluginEffectClass;
 }
 
 /** One call the iframe side sends down the transferred port. */
@@ -244,6 +307,58 @@ export interface PluginBridgeBlobAck extends PluginBridgeCallOutcomeBase {
  * measured against regardless of which method it names.
  */
 export const PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES = 64 * 1024;
+
+/**
+ * What a refused confirmation becomes on the wire.
+ *
+ * Deliberately its own constant rather than collapsed into {@link PLUGIN_BRIDGE_GENERIC_FAILURE}:
+ * the frame is told only that its call did not produce an answer, as with every other refusal, but a
+ * test and a log can tell "the person said no" from "the host could not complete this" — and those
+ * are the two outcomes a plugin author most needs to distinguish while building against the API.
+ */
+export const PLUGIN_BRIDGE_CONFIRM_DENIED = "this call needs a confirmation in CADRE's own interface";
+
+/**
+ * The namespace a host-owned data method lives in.
+ *
+ * A method under this prefix is answered by the host from its own state or forwarded to a daemon on
+ * the identity's connection — never by the plugin's own service, which is what an unregistered
+ * method otherwise reaches (`forwardingRegistration`). Keeping the family named is what lets the
+ * dispatch refuse an unclassified member rather than default it: see `pluginDataEffect`.
+ */
+export const PLUGIN_DATA_PREFIX = "plugin.data.";
+
+/**
+ * The effect class of every `plugin.data.*` method this build knows, and **the whole of them**.
+ *
+ * A table rather than a field on each registration, because the class is a property of the *method*
+ * and not of who happened to register it: the data family is host-owned and its members are the same
+ * whichever plugin calls one. That is also what makes the refusal below total — a name that is not
+ * here is a name this build does not answer, so there is no path by which a plugin reaches an
+ * unclassified method and has it default to a read.
+ *
+ * Every member today is `"read"`. The family deliberately offers no method whose *purpose* is to
+ * send data anywhere, and none that types into a session or writes to the machine — those need the
+ * gesture, and the first of them (`sendInput`) is gated where it is performed.
+ */
+export const PLUGIN_DATA_EFFECTS: Readonly<Record<string, PluginEffectClass>> = {
+  "plugin.data.machine": "read",
+  "plugin.data.sessions.list": "read",
+  "plugin.data.sessions.summary": "read",
+  "plugin.data.sessions.events": "read",
+  "plugin.data.sessions.rounds": "read",
+  "plugin.data.sessions.subagents": "read",
+  "plugin.data.presence": "read",
+  "plugin.data.vcs.status": "read",
+  "plugin.data.vcs.summary": "read",
+  "plugin.data.vcs.diff": "read",
+  "plugin.data.vcs.remote": "read",
+};
+
+/** The declared class of a data method, or `undefined` when this build does not know the name. */
+export function pluginDataEffect(method: string): PluginEffectClass | undefined {
+  return Object.prototype.hasOwnProperty.call(PLUGIN_DATA_EFFECTS, method) ? PLUGIN_DATA_EFFECTS[method] : undefined;
+}
 
 /** How long a request may sit between being timestamped and being handled before it is stale. */
 export const PLUGIN_BRIDGE_REQUEST_TTL_MS = 30_000;
@@ -609,6 +724,19 @@ function forwardingRegistration(request: PluginBridgeCallRequest): PluginBridgeM
   };
 }
 
+/**
+ * Resolve `false` the moment `signal` aborts, and never otherwise.
+ *
+ * The other half of {@link PluginBridgeSession}'s confirm race: a promise that settles only on the
+ * abort, so a surface that ignores the signal cannot keep the dispatch open.
+ */
+function abortSignalFalse(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    signal.addEventListener("abort", () => resolve(false), { once: true });
+  });
+}
+
 function retainsLocalSnapshot(registration: PluginBridgeMethodRegistration): boolean {
   return registration.retainOnReload === true && !registration.requiresWrite
     && Number.isFinite(registration.inputBytesLimit) && (registration.inputBytesLimit ?? 0) > 0;
@@ -651,15 +779,40 @@ export class PluginBridgeSession {
    * function is one entry, which is the honest reading of "undo this one thing".
    */
   private readonly cleanups = new Set<() => void>();
+  /**
+   * Every confirmation currently open, so this session can cancel them when it ends.
+   *
+   * A **set**, not a single slot, and the difference is a real defect rather than tidiness: two
+   * calls can be awaiting answers at once (a frame dispatching a send while an earlier one is still
+   * being read), and one slot would have the second overwrite the first — after which a teardown
+   * would cancel only the newer one and leave the older handler to run against an authority that is
+   * gone. That is exactly the outcome this exists to prevent.
+   *
+   * Owned by the session for the same reason {@link blobs} is: the frame being torn down is the
+   * commonest way a confirmation ends.
+   */
+  private readonly confirmAborts = new Set<AbortController>();
 
   /**
    * @param canWrite Read **live**, on every mutating dispatch. See the module header for why this
    *   is a predicate rather than the boolean it used to be.
+   * @param confirm Raises the host's own confirmation for a `"confirm"`-class method and resolves
+   *   `true` when a person answered it. Absent means every `"confirm"` method is refused: a host
+   *   that cannot draw the gesture must not quietly run the effect.
    */
   constructor(
     private readonly identity: PluginBridgeIdentity,
     private readonly canWrite: () => boolean,
     private readonly now: () => number = Date.now,
+    private readonly confirm: PluginConfirmSurface | undefined = undefined,
+    /**
+     * The host's own data family, consulted between the registry and the service forward.
+     *
+     * A function rather than a registration because the family is keyed by nothing a plugin owns:
+     * it answers for every plugin, so there is no `(pluginId, contributionId, method)` triple to
+     * register it under. See `plugins/pluginDataBridge.ts`.
+     */
+    private readonly dataRegistration: ((request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined) | undefined = undefined,
   ) {}
 
   /**
@@ -675,7 +828,61 @@ export class PluginBridgeSession {
     this.disposed = true;
     this.seenNonces.clear();
     this.blobs.clear();
+    // The open confirmation is cancelled **before** the cleanups run. A person cannot gesture on
+    // behalf of a frame that is gone, so the honest resolution is a refusal -- and this is what
+    // stops the handler running at all, rather than running and having its answer discarded.
+    for (const abort of this.confirmAborts) abort.abort();
+    this.confirmAborts.clear();
     this.runCleanups();
+  }
+
+  /**
+   * Raise the host's confirmation for one call and resolve once a person has answered it.
+   *
+   * `false` -- never a hang -- when there is no surface to draw on, when the session is already
+   * disposed, or when the frame goes away while the question is open. A refusal is an ordinary
+   * outcome here rather than an error, which is what lets the dispatch treat "no" and "cancelled"
+   * alike.
+   *
+   * The identity on the request is the **bridge's**, so the surface names the plugin the call really
+   * came from; `params` rides along for display only and decides nothing.
+   */
+  private async confirmCall(request: PluginBridgeCallRequest): Promise<boolean> {
+    if (this.confirm === undefined || this.disposed) return false;
+    const abort = new AbortController();
+    this.confirmAborts.add(abort);
+    try {
+      /*
+        **Raced against the abort, not merely handed it.** The signal is offered to the surface so a
+        well-behaved one can close its dialog, but the bridge does not *depend* on the surface
+        noticing: a host component that unmounted without settling, or a surface written by somebody
+        who did not read this contract, would otherwise park the dispatch for ever. The race is what
+        makes "the frame is gone" and "the answer is no" the same fact at this layer, which is the
+        only reading under which the rule cannot be walked around by ignoring a signal.
+      */
+      const granted = await Promise.race([
+        Promise.resolve(this.confirm({
+          nonce: randomPluginToken(),
+          pluginId: this.identity.pluginId,
+          contributionId: this.identity.contributionId,
+          instanceId: this.identity.instanceId,
+          machineId: this.identity.machineId,
+          sessionId: this.identity.sessionId,
+          method: request.method,
+          params: request.params,
+          effect: "confirm",
+        }, abort.signal)).catch(() => false),
+        abortSignalFalse(abort.signal),
+      ]);
+      // A permission is granted by a person, not by a truthy value: anything but an explicit `true`
+      // -- `undefined` from a surface that forgot to return, a stray string -- is a refusal.
+      return granted === true && !abort.signal.aborted;
+    } catch {
+      // A surface that threw cannot have asked anybody, so the answer is no.
+      return false;
+    } finally {
+      this.confirmAborts.delete(abort);
+    }
   }
 
   /** Revoke every ordinary capability immediately; only opted-in complete local snapshots can drain. */
@@ -742,11 +949,22 @@ export class PluginBridgeSession {
     const refusal = this.guard(request);
     if (refusal) return refusal;
 
-    // A registered handler first; failing that, the daemon forward for a plugin with a service
-    // (`forwardingRegistration`). Neither, and the refusal names the method, which is not a leak:
-    // the frame chose the string. Note the identity handed to the handler below is `this.identity`,
-    // the one the guard matched the request against -- never the request's own fields.
+    /*
+      Three arms, in this order, and the order is load-bearing.
+
+      The registry first, so a plugin's own handler always wins -- which is what lets a bundled
+      plugin supersede a data method while the family is young. Then the host's own data family,
+      which is what makes `plugin.data.*` answerable for a third-party package with no client code:
+      the family is host-owned and has no plugin id to register under, so it lives here rather than
+      in the registry. Then the service forward, which is the only arm a plugin can reach on its own
+      behalf and is therefore last.
+
+      Neither of the first two, and the refusal names the method, which is not a leak: the frame
+      chose the string. Note the identity handed to the handler below is `this.identity`, the one the
+      guard matched the request against -- never the request's own fields.
+    */
     const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
+      ?? this.dataRegistration?.(request)
       ?? forwardingRegistration(request);
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
     if (this.reloading && (!retainsLocalSnapshot(registration) || request.bytes === undefined)) return undefined;
@@ -764,6 +982,53 @@ export class PluginBridgeSession {
     */
     const canWrite = !this.reloading && this.canWrite();
     if (registration.requiresWrite && !canWrite) return this.reject(request, "this machine is read-only for you");
+    /*
+      The delegation rule's gate (D4), and it sits here for the same reason `canWrite` does: it is
+      read once, at dispatch, from state the frame cannot reach, so the gate and the handler cannot
+      disagree about what was permitted.
+
+      A method whose class the host cannot name is **refused**, not defaulted. That is stricter than
+      the plugin-registered methods, which are host-written code and may reasonably default to
+      `"read"`; a `plugin.data.*` method is a third-party surface, and the one place an unclassified
+      default would hand a plugin an ungestured effect.
+
+      A `"confirm"` method does not run its handler here. `this.confirm` renders the host's own
+      confirmation and resolves once a person answers it -- so a refusal is an ordinary outcome, and
+      what the frame observes is the same generic failure any refused call produces.
+    */
+    /*
+      **The stricter of the two wins, and the registration comes first.** A registered handler is the
+      one that is actually about to run, so a handler that declares `effect: "confirm"` is confirmed
+      even when the method name is a data-family one that would otherwise be a read — otherwise the
+      registry arm's whole purpose (a bundled plugin superseding a family member) would come with a
+      quiet downgrade of that member's gate. Reading the table second means a registration can only
+      ever make a method *more* gated, never less.
+    */
+    const effect = registration.effect ?? pluginDataEffect(request.method);
+    if (effect === undefined && request.method.startsWith(PLUGIN_DATA_PREFIX)) {
+      return this.reject(request, `no effect class is declared for "${request.method}"`);
+    }
+    let confirmed = false;
+    if (effect === "confirm") {
+      const granted = await this.confirmCall(request);
+      if (!granted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
+      confirmed = true;
+      /*
+        Re-read the authorization **after** the wait, which the gate above could not do because it
+        runs synchronously before the handler. A person can walk away from a dialog while the
+        machine's role changes underneath it, and the earlier read is exactly the one that goes
+        stale -- the same argument `canWrite`'s own doc comment makes for reading live.
+      */
+      if (registration.requiresWrite && !this.canWrite()) return this.reject(request, "this machine is read-only for you");
+    }
+    /*
+      **The gap between the answer and the handler, closed.** `confirmCall` deletes its abort
+      controller in its `finally`, which runs a microtask before the awaiting continuation resumes
+      here — so a frame disposed in that window would be past {@link dispose}'s sweep and would still
+      reach the handler. A confirmation that outlived its authority must not run its effect, so this
+      re-reads the two facts `dispose` sets rather than relying on having been cancelled.
+    */
+    if (confirmed && (this.disposed || this.reloading)) return undefined;
 
     let result: unknown;
     try {
@@ -1099,6 +1364,13 @@ export function attachPluginBridge(
   identity: PluginBridgeIdentity,
   canWrite: () => boolean,
   options: PluginBridgeHostOptions = {},
+  /**
+   * Raise the host's own confirmation for an `effect: "confirm"` method. Absent refuses every such
+   * method, which is the safe direction: a host that cannot draw the gesture must not run the effect.
+   */
+  confirm?: PluginConfirmSurface,
+  /** The host's own `plugin.data.*` family. Absent refuses every member of it by name. */
+  dataRegistration?: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined,
 ): PluginBridgeHost {
   let session: PluginBridgeSession | undefined;
   let port: MessagePort | undefined;
@@ -1196,7 +1468,7 @@ export function attachPluginBridge(
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
     // must not post at all once that pair is no longer the live one.
-    const boundSession = new PluginBridgeSession(identity, canWrite);
+    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration);
     const boundPort = channel.port1;
     session = boundSession;
     port = boundPort;

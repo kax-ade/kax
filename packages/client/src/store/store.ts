@@ -335,6 +335,23 @@ export interface SessionState {
    */
   pluginWidgets: Record<string, PluginWidgetPrefs>;
   /**
+   * **Let installed plugins act without asking.**
+   *
+   * Off by default, and the name says what it does rather than what it is: with this on, a plugin's
+   * gated actions — typing into a session, writing to the machine, sending data off it — run without
+   * the confirmation the host would otherwise draw (see D4, `pluginBridge.ts`).
+   *
+   * It is **per user, not per plugin**, which is the honest shape of the choice: a per-plugin
+   * exemption would have to name plugins the user has not installed yet, and the thing being decided
+   * is whether *this person* wants to be asked, not whether *that plugin* is trustworthy.
+   *
+   * What it does **not** cover, and the Settings copy says so: a `node` service. A service is a child
+   * process of the daemon running with the daemon's own reach and no authorization of its own, so
+   * the gesture rule cannot bind it either way — see the packages spec and §6.1 of the panel/data
+   * design.
+   */
+  pluginConfirmationsOff: boolean;
+  /**
    * Which rounds of which conversations the reader has opened or folded **by hand**.
    *
    * Sparse and capped; see `roundMemory.ts` for why it stores disagreements with the default rather
@@ -1120,6 +1137,8 @@ export interface SessionState {
   seedInstalledPlugins(pluginIds: readonly string[]): void;
   /** Replace the widget preferences wholesale; `workbench/pluginWidgets.ts` is the only writer. */
   setPluginWidgets(prefs: Record<string, PluginWidgetPrefs>): void;
+  /** Turn the plugin-confirmation bypass on or off. See {@link SessionState.pluginConfirmationsOff}. */
+  setPluginConfirmationsOff(off: boolean): void;
   /**
    * Record the reader's expansion choice for one round, or withdraw it with `undefined`.
    *
@@ -1226,6 +1245,8 @@ interface PersistedSettings {
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
+  /** See {@link SessionState.pluginConfirmationsOff}. */
+  pluginConfirmationsOff: boolean;
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
@@ -1334,6 +1355,7 @@ function defaultSettings(): PersistedSettings {
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
     pluginWidgets: {},
+    pluginConfirmationsOff: false,
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
@@ -1787,6 +1809,12 @@ function parseSettings(raw: string | null | undefined): {
       pluginCatalogCheckedAt: timestampOrUndefined(persistedFields.pluginCatalogCheckedAt),
       // Same strictness: an experiment is on only when somebody literally switched it on.
       turnLockExperiment: persistedFields.turnLockExperiment === true,
+      /*
+        Same strictness, and it matters more here than for either neighbour: this is the switch that
+        removes a gate. A truthy reading of a hand-edited `"true"` would let every installed plugin
+        act without asking, so anything but a literal `true` is off.
+      */
+      pluginConfirmationsOff: persistedFields.pluginConfirmationsOff === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
@@ -2276,6 +2304,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     zeroPluginsSplitVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
+    pluginConfirmationsOff: s.pluginConfirmationsOff,
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
@@ -2655,6 +2684,7 @@ export function createSessionStore(options: {
     installedPlugins: initial.installedPlugins,
     disabledAppPlugins: initial.disabledAppPlugins,
     pluginWidgets: initial.pluginWidgets,
+    pluginConfirmationsOff: initial.pluginConfirmationsOff ?? false,
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
@@ -3798,6 +3828,11 @@ export function createSessionStore(options: {
     },
     setPluginWidgets: (prefs) => {
       set({ pluginWidgets: prefs });
+      saveSettings(currentSettings(get));
+    },
+    setPluginConfirmationsOff: (off) => {
+      if (get().pluginConfirmationsOff === off) return;
+      set({ pluginConfirmationsOff: off });
       saveSettings(currentSettings(get));
     },
     setMachineCollapsed: (machineId, collapsed) => {

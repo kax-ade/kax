@@ -7,7 +7,8 @@ import { samePluginScope, validPluginScope, type PluginScope } from "./pluginCon
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
-import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
+import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost, type PluginConfirmRequest } from "./pluginBridge.js";
+import { confirmPluginAction, pluginEffectLabelKey } from "../plugins/pluginConfirm.js";
 import { watchPluginFrameTheme } from "./pluginTokens.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
 import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
@@ -197,6 +198,43 @@ function frameKindOf(target: { machineId?: string; rosterMachineId?: string; plu
 function canWriteNow(target: PluginFrameTarget): boolean {
   return frameStatus(target) === "enabled"
     && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId, target.workspacePath, target.contextId) ?? false);
+}
+
+/**
+ * The display name of the plugin a call came from, for the confirmation to name.
+ *
+ * The roster's own title, falling back to the id: a person reading "Gear Zero Sync wants to send
+ * this into the chat" needs the name they installed, not a namespaced id, and a manifest that has
+ * not arrived yet is a reason to say the id rather than nothing. The id is always shown beside it
+ * (`PluginConfirmDialog`), so the fallback is not the only identification on screen.
+ */
+function pluginDisplayName(pluginId: string, machineId: string | undefined): string {
+  if (machineId === undefined) return pluginId;
+  const manifest = machinePlugin(machineId, pluginId)?.manifest;
+  return manifest?.name ?? pluginId;
+}
+
+/**
+ * The confirmation the host draws before a gated plugin action runs (D4).
+ *
+ * Two things happen here and **both are required**, which is why they are in one function rather
+ * than two call sites: the user-level bypass is consulted, and every other case goes to the host's
+ * own dialog. Returning `true` without asking is the bypass; returning `false` is a refusal, and the
+ * dispatcher treats it like any other.
+ *
+ * The bypass is read **live** from the store on every call, exactly as `canWrite` is: a setting that
+ * was turned on after a pane opened must take effect for the next action, and one that was turned
+ * off must stop the next action being silently allowed.
+ *
+ * `signal` is aborted when the frame goes away — a reload, a pane close, the plugin being disabled —
+ * which settles an open question as "no" rather than leaving the dispatching call parked.
+ */
+function confirmPluginCall(request: PluginConfirmRequest, signal: AbortSignal): Promise<boolean> | boolean {
+  if (pluginHostRuntime()?.pluginConfirmationsOff?.() === true) return true;
+  return confirmPluginAction(request, {
+    pluginName: pluginDisplayName(request.pluginId, request.machineId),
+    effectLabel: pluginEffectLabelKey(request.method),
+  }, signal);
 }
 
 /** Everything a frame must name to close **itself**, and nothing that would let it close another. */
@@ -631,7 +669,12 @@ export class PluginFrameController {
         if (this.iframe !== iframe) return;
         this.showNotice("The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.");
       },
-    });
+    },
+    // The delegation rule's two halves, both host-owned: the data family answers `plugin.data.*`
+    // for a plugin with no client code, and the confirm surface draws the gesture a gated method
+    // needs. Neither is reachable from the frame except by asking.
+    (request, signal) => confirmPluginCall(request, signal),
+    (request) => pluginHostRuntime()?.dataRegistration?.(request));
     /*
       Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
       the point: the frame's ability to close its own tab lasts exactly as long as the port it would

@@ -12,7 +12,7 @@ import { PluginInstallDialog } from "./PluginInstallDialog.js";
  * file exists to catch. See the assertion below for what stands behind it.
  */
 const PERMISSION_SENTENCE =
-  "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them; a service runs with the same access as the daemon.";
+  "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon.";
 
 function mount(source: PluginInstallRequestMsg) {
   const onConfirm = vi.fn();
