@@ -357,7 +357,11 @@ describe("transcript rendering", () => {
     expect(screen.getByText("[error] boom")).toBeDefined();
     expect(screen.getByText("[info] Permission requested for Bash")).toBeDefined();
     expect(screen.getByText("[info] Ada approved r-1")).toBeDefined();
-    expect(screen.getByText("[plan] 0/1")).toBeDefined();
+    // The plan is the one part whose renderer draws nothing (#1063): its rows live in the Summary
+    // card. What this test is for - that the part is *registered* - is held by the absence of the
+    // `DataFallback` row, which is what an unregistered part would draw instead.
+    expect(screen.queryByTestId("plan-part")).toBeNull();
+    expect(container.textContent).not.toContain("[cadre-plan]");
     expect(screen.getByText("Thinking")).toBeDefined();
     expect(screen.getByText("[info] Switched model to opus")).toBeDefined();
   });
@@ -513,28 +517,32 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * The plan's checklist lives in the Summary card (#1031); the scrollback keeps one line saying the
-   * plan moved and how far along it was, and not the entries, which would put the same list on
-   * screen twice.
+   * **The plan draws nothing in the transcript at all** (#1063). The Goals checklist and the
+   * progress it used to summarise are the Summary card's now, and the owner's follow-up was that the
+   * one surviving line - `[plan] 2/5` - was itself the frame to remove. Three plan shapes, because
+   * each took a different branch of the renderer it replaced: entries, all-completed entries, and a
+   * cleared plan.
    */
-  it("records a plan as one progress line, leaving the checklist to the Summary card", () => {
-    mount([
-      evt(0, "plan", {
-        entries: [
-          { content: "read the spec", priority: "medium", status: "completed" },
-          { content: "write the code", priority: "high", status: "in_progress" },
-          { content: "ship it", priority: "low", status: "from-a-newer-daemon" },
-        ],
-      }),
-    ]);
-    expect(screen.getByText("[plan] 1/3")).toBeDefined();
-    expect(screen.queryByText(/read the spec/)).toBeNull();
-    expect(screen.queryByText(/write the code/)).toBeNull();
-  });
-
-  it("says a plan was cleared rather than drawing an empty checklist", () => {
-    mount([evt(0, "plan", { entries: [] })]);
-    expect(screen.getByText("[plan] cleared")).toBeDefined();
+  it("draws no plan row, whatever the plan says", () => {
+    for (const entries of [
+      [
+        { content: "read the spec", priority: "medium", status: "completed" },
+        { content: "write the code", priority: "high", status: "in_progress" },
+        { content: "ship it", priority: "low", status: "from-a-newer-daemon" },
+      ],
+      [{ content: "only one", priority: "high", status: "completed" }],
+      [],
+    ]) {
+      const { container, unmount } = mount([evt(0, "plan", { entries })]);
+      expect(screen.queryByTestId("plan-part")).toBeNull();
+      expect(container.querySelector("[data-machinery-row='plan']")).toBeNull();
+      // Not a fallback row either: the part is registered and renders `null`.
+      expect(container.textContent).not.toContain("[cadre-plan]");
+      // And no checklist leaked into the scrollback in its place.
+      expect(screen.queryByText(/read the spec/)).toBeNull();
+      expect(screen.queryByText(/\[plan\]/)).toBeNull();
+      unmount();
+    }
   });
 
   /**
@@ -970,13 +978,18 @@ describe("transcript rendering", () => {
     for (const first of ["x", "y", "z", "w"]) expect(block.textContent).toContain(first.repeat(400));
     expect(block.className).toContain("whitespace-pre-wrap");
     expect(block.className).toContain("[overflow-wrap:anywhere]");
-    expect(block.className).toContain("overflow-x-hidden");
-    // 1,600 characters is past the cap, so it is bounded and offers the rest.
+    // 1,600 characters is past the fold, so it is clipped - never scrolled (#1064) - and offers the rest.
     expect(block.className).toContain("max-h-64");
+    expect(block.className).toContain("overflow-hidden");
+    expect(block.className).not.toMatch(/overflow-(y-)?(auto|scroll)/);
+    expect(block.hasAttribute("tabindex")).toBe(false);
     const more = container.querySelector<HTMLButtonElement>("[data-tool-output-toggle]")!;
     expect(more.textContent).toBe("Show full output");
     fireEvent.click(more);
+    // Unfolded: no cap at all, and `clip` rather than `hidden` - neither is a scroll box (#1064).
     expect(output()!.className).not.toContain("max-h-64");
+    expect(output()!.className).toContain("overflow-clip");
+    expect(output()!.className).not.toMatch(/overflow-(y-)?(auto|scroll)/);
   });
 
   it("folds a tool result onto its call and expands both halves together", () => {

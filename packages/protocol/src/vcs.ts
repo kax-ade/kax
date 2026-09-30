@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProjectId, WorktreeId, MachineId, Timestamp } from "./primitives.js";
+import { ProjectId, WorktreeId, MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 export const VcsIsolation = z.enum(["worktree", "workspace", "checkout", "clone", "none"]);
 export type VcsIsolation = z.infer<typeof VcsIsolation>;
@@ -102,3 +102,233 @@ export const FileStatusEntry = z.object({
   status: FileEntryStatus,
 });
 export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
+
+/* ------------------------------------------------------------------ *
+ * `vcs.summary`, `vcs.diff`, `vcs.remote` — a session's git info, read
+ * ------------------------------------------------------------------ */
+
+/**
+ * # What these three are
+ *
+ * The desktop client renders a session's git context — which repository it is sitting in, what
+ * branch, what is uncommitted, what the last commits were, what one change actually looks like, and
+ * whether the remote has an open pull request for this branch. All of it is read on the machine the
+ * session runs on, from the session's own cwd, and all three commands are addressed the same way:
+ * a session id, and nothing else. The daemon derives the directory.
+ *
+ * That is the same decision `session.taskOutput` makes and for the same reason: a client that sends
+ * a path can ask about any directory on the machine, while a client that sends a *session* can ask
+ * about exactly the directories its sessions are in. The one exception is {@link VcsDiffCmd}'s
+ * `target`, which does name a path — inside the session's own checkout, validated as described on
+ * that field.
+ *
+ * # Authorization is the machine's, unchanged from #867
+ *
+ * There is no per-session read gate here and these commands do not add one. The rule is the one
+ * every read on this surface already follows: **any machine role reads every session** — owner,
+ * collaborator and observer alike — and a relay principal holding *no* role is refused. See
+ * `crates/cadred/src/history.rs`'s header for why a second, per-session answer would only be a
+ * second thing to disagree with the first. "Someone who can read the session can read its git
+ * info" is therefore literally what is implemented, and nobody else can.
+ *
+ * # Additive, and silence is the older-daemon failure mode
+ *
+ * No `PROTOCOL_VERSION` bump, matching the twenty-odd schema changes before this one (`0.x`, daemon
+ * shipped bundled with the app). A daemon that predates these drops what it cannot parse, so the
+ * client's per-request deadline is what reports "this machine cannot show git info" — which is why
+ * every reply carries its `error` as a field rather than being dropped.
+ *
+ * # Not-a-repo is an answer, not an error
+ *
+ * {@link VcsSummaryResult.notRepo} exists so a directory that is simply not in a git repository
+ * reads as a fact about the session rather than as a failure — a session in `/tmp` is perfectly
+ * healthy, and a client that renders an error banner for it is wrong. A `git` that ran *and failed*
+ * inside a repository is the `error` field.
+ */
+
+/** The wire spellings of {@link VcsDiffCmd.target}'s prefix — see that field for the grammar. */
+export const VcsDiffTarget = z.enum(["worktree", "commit"]);
+export type VcsDiffTarget = z.infer<typeof VcsDiffTarget>;
+
+export const VcsCommit = z.object({
+  /** The full object name. */
+  sha: z.string(),
+  /** Git's own abbreviation, 7..12 characters — what a client shows. */
+  shortSha: z.string(),
+  subject: z.string(),
+  author: z.string(),
+  /** The committer date, ISO-8601. */
+  at: Timestamp,
+});
+export type VcsCommit = z.infer<typeof VcsCommit>;
+
+export const VcsChangeStatus = z.enum([
+  "modified", "added", "deleted", "renamed", "untracked", "conflicted",
+]);
+export type VcsChangeStatus = z.infer<typeof VcsChangeStatus>;
+
+export const VcsChange = z.object({
+  path: z.string(),
+  status: VcsChangeStatus,
+  /** Only for a rename: the name the file had. */
+  oldPath: z.string().optional(),
+  /**
+   * Line counts against `HEAD`, from `git diff --numstat` (worktree and index together).
+   *
+   * **Absent for a binary file and for an untracked one** — numstat prints `-` for the former and
+   * has no row at all for the latter, and both mean "there is no number", which is not the same as
+   * zero. A client that reads a missing count as `0` draws a wrong bar; one that omits it draws
+   * nothing, which is right.
+   */
+  added: z.number().int().nonnegative().optional(),
+  removed: z.number().int().nonnegative().optional(),
+  binary: z.boolean().optional(),
+});
+export type VcsChange = z.infer<typeof VcsChange>;
+
+export const VcsRepoSummary = z.object({
+  /** The basename of the *main* checkout's root — the repository's name, not the worktree's. */
+  repoName: z.string(),
+  /** Absolute path of the checkout the session is actually in. */
+  root: z.string(),
+  /** `""` when `HEAD` is detached; see {@link detachedSha}. */
+  branch: z.string(),
+  /** The abbreviated `HEAD` when the checkout is detached, and absent otherwise. */
+  detachedSha: z.string().optional(),
+  /** True when `root` is a **linked** worktree — a `git worktree add` checkout, not the main one. */
+  isWorktree: z.boolean(),
+  /** The main checkout's root, when {@link isWorktree}. */
+  mainRoot: z.string().optional(),
+  /** The full upstream ref (`origin/main`) when the branch tracks one. */
+  upstream: z.string().optional(),
+  /** Commits on this branch its upstream does not have. Absent with no upstream. */
+  ahead: z.number().int().nonnegative().optional(),
+  /** Commits on the upstream this branch does not have. Absent with no upstream. */
+  behind: z.number().int().nonnegative().optional(),
+  /** Newest first, capped by the daemon's `VCS_COMMIT_LIMIT`. */
+  commits: z.array(VcsCommit),
+  /** True when the cap cut commits off the end of {@link commits}. */
+  commitsTruncated: z.boolean().optional(),
+  /** Uncommitted changes, capped by the daemon's `VCS_CHANGE_LIMIT`. */
+  changes: z.array(VcsChange),
+  /** True when the cap cut changes off the end of {@link changes}. */
+  changesTruncated: z.boolean().optional(),
+});
+export type VcsRepoSummary = z.infer<typeof VcsRepoSummary>;
+
+export const VcsSummaryCmd = z.object({
+  type: z.literal("vcs.summary"),
+  requestId: RequestId,
+  sessionId: SessionId,
+});
+export type VcsSummaryCmdMsg = z.infer<typeof VcsSummaryCmd>;
+
+export const VcsSummaryResult = z.object({
+  type: z.literal("vcs.summary.result"),
+  requestId: RequestId,
+  sessionId: SessionId,
+  /** Absent means "nothing to say" — see {@link notRepo} and {@link error}. */
+  repo: VcsRepoSummary.optional(),
+  /**
+   * The session's cwd is not inside a git working tree. An **answer**, not a failure: the daemon
+   * ran `git rev-parse --is-inside-work-tree` and it said no, or the directory does not exist.
+   */
+  notRepo: z.boolean().optional(),
+  /** The daemon refused the caller, or `git` ran and failed. */
+  error: z.string().optional(),
+});
+export type VcsSummaryResultMsg = z.infer<typeof VcsSummaryResult>;
+
+export const VcsDiffCmd = z.object({
+  type: z.literal("vcs.diff"),
+  requestId: RequestId,
+  sessionId: SessionId,
+  /**
+   * `worktree:<path>` — that file's uncommitted changes, staged and unstaged, plus its whole
+   * content when it is untracked. `commit:<sha>` — every file that commit touched.
+   *
+   * The path is relative to the session's checkout (`git status`'s spelling) and the sha is a
+   * 7..40 character hex abbreviation. **Untrusted**: the daemon validates both before either
+   * reaches `git`, and refuses a target beginning with `-` outright, because git reads a leading
+   * dash as an option no matter where the argument sits (`--upload-pack=…` is a command to run).
+   * Paths go after a `--` separator as well; the validation is what also closes revision syntax,
+   * which `--` does not.
+   */
+  target: z.string().min(1),
+});
+export type VcsDiffCmdMsg = z.infer<typeof VcsDiffCmd>;
+
+export const VcsDiffFile = z.object({
+  path: z.string(),
+  status: VcsChangeStatus,
+  /** Only for a rename: the name the file had. */
+  oldPath: z.string().optional(),
+  added: z.number().int().nonnegative().optional(),
+  removed: z.number().int().nonnegative().optional(),
+  binary: z.boolean().optional(),
+  /**
+   * The file's unified diff, verbatim — `git diff` output with its `diff --git`/`---`/`+++`
+   * headers included. `""` for a binary file, whose content is not a patch.
+   */
+  patch: z.string(),
+});
+export type VcsDiffFile = z.infer<typeof VcsDiffFile>;
+
+export const VcsDiffResult = z.object({
+  type: z.literal("vcs.diff.result"),
+  requestId: RequestId,
+  sessionId: SessionId,
+  /** Echoed back verbatim, so a client with several diffs open can tell whose reply this is. */
+  target: z.string(),
+  files: z.array(VcsDiffFile),
+  /** The file cap or the patch-byte cap cut this reply short. */
+  truncated: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export type VcsDiffResultMsg = z.infer<typeof VcsDiffResult>;
+
+export const VcsRemoteCmd = z.object({
+  type: z.literal("vcs.remote"),
+  requestId: RequestId,
+  sessionId: SessionId,
+});
+export type VcsRemoteCmdMsg = z.infer<typeof VcsRemoteCmd>;
+
+export const VcsRemoteResult = z.object({
+  type: z.literal("vcs.remote.result"),
+  requestId: RequestId,
+  sessionId: SessionId,
+  /** The origin remote's URL, verbatim, when the repository has one. */
+  remoteUrl: z.string().optional(),
+  /** Parsed from {@link remoteUrl} when the host is GitHub, either spelling. */
+  github: z
+    .object({
+      owner: z.string(),
+      repo: z.string(),
+    })
+    .optional(),
+  /**
+   * Open pull requests on this repository whose head is the session's branch.
+   *
+   * Best-effort: present only when `gh` is installed *and* authenticated. Absent is not an error —
+   * see {@link unavailable}, and the client hides the section.
+   */
+  prs: z
+    .array(
+      z.object({
+        number: z.number().int(),
+        title: z.string(),
+        branch: z.string().optional(),
+        url: z.string(),
+      }),
+    )
+    .optional(),
+  /** `gh` is absent, unauthenticated, or the call failed or timed out. Not an error. */
+  unavailable: z.string().optional(),
+  /**
+   * The daemon refused the caller, or `git` ran and failed. Distinct from {@link unavailable},
+   * which describes a working repository whose *forge* could not be asked.
+   */
+  error: z.string().optional(),
+});
+export type VcsRemoteResultMsg = z.infer<typeof VcsRemoteResult>;

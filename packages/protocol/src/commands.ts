@@ -11,6 +11,7 @@ import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
+import { VcsDiffCmd, VcsRemoteCmd, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -1202,6 +1203,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // A window of a background shell's output, by session and task. Additive, with the same
   // older-daemon silence as `session.history`: the client's deadline reports it.
   SessionTaskOutputCmd,
+  // A session's git info: the repository, the branch, recent commits and uncommitted changes
+  // (`vcs.summary`); one target's diff (`vcs.diff`); and the origin remote with any open pull
+  // request for the branch (`vcs.remote`). Additive, with the same older-daemon silence.
+  VcsSummaryCmd,
+  VcsDiffCmd,
+  VcsRemoteCmd,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.

@@ -17,15 +17,16 @@ export const summary = {
     show: "Show the chat summary",
     hide: "Hide the chat summary",
     close: "Close the summary",
-    /** A chat that has produced nothing the card lists yet. */
-    empty: "The plan, subagents and files this chat produces will appear here.",
     /** The Claude CLI's overflow row under a long list: `↓ 3 more`. */
     more_one: "{{count}} more",
     more_other: "{{count}} more",
     less: "Show fewer",
   },
   plan: {
-    title: "Plan",
+    /** The agent's todo list. "Goals" is the owner's word for it (#1063). */
+    title: "Goals",
+    /** The section in a chat whose agent has not written a plan. */
+    empty: "No plan yet",
     /** `3/7` beside the title: completed over total. */
     progress: "{{done}}/{{total}}",
     /** Said to a screen reader after the task the agent is working on now. */
@@ -33,6 +34,7 @@ export const summary = {
   },
   subagents: {
     title: "Subagents",
+    empty: "No subagents",
     open: "Open {{name}} in the right panel",
     tokens: "{{count}} tokens",
     statusDone: "done",
@@ -42,10 +44,41 @@ export const summary = {
   },
   outputs: {
     title: "Outputs",
+    empty: "No files written yet",
     /** A file row: its diff, in the session's Review tab. */
     openDiff: "Open the changes to {{name}} in the Review tab",
     open: "Open {{name}} in the right panel",
     image: "image",
+  },
+  git: {
+    /** The section title: the checkout the session is working in. */
+    branchTitle: "Branch",
+    /** The session's folder is not a git repository, or the machine could not say. */
+    notRepo: "Not a git repository",
+    loading: "Reading git…",
+    /** The daemon refused or failed; `{{reason}}` is its message. */
+    failed: "Git status unavailable: {{reason}}",
+    /** `HEAD` points at a commit, not a branch. */
+    detached: "detached at {{sha}}",
+    /** A linked worktree, and the checkout it belongs to. */
+    worktreeOf: "worktree of {{repo}}",
+    /** Against the upstream: `↑2 ↓1`. Said in words to a screen reader. */
+    aheadBehind: "↑{{ahead}} ↓{{behind}}",
+    aheadBehindAria: "{{ahead}} ahead, {{behind}} behind {{upstream}}",
+    noUpstream: "no upstream",
+    refresh: "Refresh git status",
+    commitsTitle: "Commits",
+    noCommits: "No commits yet",
+    /** A commit row's tooltip and accessible name. */
+    openCommit: "Open commit {{sha}}: {{subject}}",
+    changesTitle: "Uncommitted changes",
+    clean: "Working tree clean",
+    openChange: "Open the uncommitted changes to {{name}}",
+    /** A binary file has no line counts. */
+    binary: "binary",
+    prsTitle: "Pull requests",
+    issuesTitle: "Issues",
+    openLink: "Open {{title}} on GitHub",
   },
   sources: {
     title: "Sources",

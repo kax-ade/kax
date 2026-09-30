@@ -17,7 +17,17 @@ export type ReviewScope =
   /** Every edit of the session. */
   | { kind: "session" }
   /** One tool call's edits. */
-  | { kind: "tool"; toolCallId: string };
+  | { kind: "tool"; toolCallId: string }
+  /**
+   * A git diff rather than a slice of the session's edits (#1063): `worktree:<path>` for a file's
+   * uncommitted changes, `commit:<sha>` for a commit.
+   *
+   * The one scope whose data does not come from the transcript, and it is still a scope rather than a
+   * second tab type because it is a diff of *this session's* checkout opened in *this session's*
+   * Review tab, by the same click that opens a turn's files. The view branches on `kind` once, where
+   * it decides which source to read.
+   */
+  | { kind: "diff"; target: string };
 
 export interface ReviewTarget {
   scope: ReviewScope;

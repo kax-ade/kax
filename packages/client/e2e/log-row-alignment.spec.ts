@@ -30,14 +30,23 @@ async function edgesIn(page: Page) {
         const box = el.getBoundingClientRect();
         return { left: Math.round(box.left), right: Math.round(box.right) };
       });
-    // The scroll box's content edge, not a bubble's — see `round-chrome.spec.ts` for why an
-    // assistant turn is the wrong ruler here.
+    /*
+      The column's content edge, not a bubble's — see `round-chrome.spec.ts` for why an assistant
+      turn is the wrong ruler here. Read from the box's *content* width rather than padding-right
+      alone: the margins are equal since #1063, and `getBoundingClientRect().right - paddingRight`
+      would be the column's right edge only while the two happened to agree.
+    */
     const view = document.querySelector("[data-transcript-viewport]")!;
-    const padding = Number.parseFloat(getComputedStyle(view).paddingRight);
+    const style = getComputedStyle(view);
+    const box = view.getBoundingClientRect();
+    /* The column is the scroll box's *content* box (#1063): both paddings are derived from the same
+       centring expression, the right one adding the card's reserve, so the box between them is
+       exactly `--chat-measure` (capped by `[&>*]:max-w-chat` when the panes are narrow). */
     return {
       rows: read("[data-machinery-row]"),
       runs: read("[data-tool-run]"),
-      column: Math.round(view.getBoundingClientRect().right - padding),
+      columnLeft: Math.round(box.left + Number.parseFloat(style.paddingLeft)),
+      column: Math.round(box.right - Number.parseFloat(style.paddingRight)),
     };
   });
 }
@@ -55,26 +64,32 @@ test.describe("machinery rows", () => {
     // One left edge for all of them, and it is the tool column's.
     expect(new Set(edges.rows.map((row) => row.left)).size).toBe(1);
     expect(edges.rows[0]!.left).toBe(edges.runs[0]!.left);
-    // And they reach the column's right edge rather than stopping at their own text.
+    /*
+      And they reach the column's right edge rather than stopping at their own text. Up to
+      `--chat-measure`, which is the column's own width: a row's box is `w-full` inside the content
+      box, and the content box is at most one measure wide.
+
+    */
+    const measure = await page.evaluate(() => {
+      const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--chat-measure")) * root;
+    });
+    const columnWidth = Math.min(edges.column - edges.columnLeft, Math.round(measure));
     for (const row of edges.rows) {
-      expect(Math.abs(row.right - edges.column)).toBeLessThanOrEqual(2);
+      expect(Math.abs(row.right - (edges.columnLeft + columnWidth))).toBeLessThanOrEqual(2);
     }
   });
 
   /**
-   * The plan is machinery too, and it was the worst offender: a five-line checklist whose own marks
-   * align beautifully down a left edge that was itself 310px adrift of the tool rows either side of
-   * it. Its own case because it is the row `session-log-levels-trace` does not contain.
+   * The plan used to be machinery too — a `[plan] 2/5` row on this edge. It draws nothing in the
+   * transcript now (#1063): the goals live in the Summary card only. Kept on the scenario that has a
+   * plan in its events, so the claim is "a plan exists and the transcript shows no frame for it".
    */
-  test("puts the plan block on the same edge as the tool rows around it", async ({ page }) => {
+  test("draws no plan row in the transcript, though the session has a plan", async ({ page }) => {
     await gotoScenario(page, "session-agent-working");
-    const edges = await edgesIn(page);
-
-    const plan = await page.locator('[data-machinery-row="plan"]').count();
-    expect(plan).toBe(1);
-    expect(edges.runs.length).toBeGreaterThan(0);
-    expect(new Set(edges.rows.map((row) => row.left)).size).toBe(1);
-    expect(edges.rows[0]!.left).toBe(edges.runs[0]!.left);
+    await expect(page.locator('[data-machinery-row="plan"], [data-testid="plan-part"]')).toHaveCount(0);
+    // No `DataFallback` for it either: the part is registered, it just renders nothing.
+    await expect(page.locator('[data-machinery-row="cadre-plan"]')).toHaveCount(0);
   });
 
   /**
@@ -114,12 +129,16 @@ test.describe("machinery rows", () => {
   });
 
   /**
-   * The same typography as a tool row, which is the other half of "the same format".
+   * One size down the edge, and monospace as it has always been.
    *
-   * Monospace was conditional before — a row whose phase this build has no sentence for got it, and
-   * every translated row did not — so the column mixed two faces at two sizes down a single edge.
+   * The face *was* tied to the tool row's target, back when that target was monospace; #1064 put
+   * every tool-use **title** in the page's face and left monospace to the card's contents, so the tie
+   * no longer exists to hold. A machinery row is not a tool title: it is a log line — a stack frame, an
+   * id, a raw payload — which is what monospace is for, so it keeps it. What the column still shares is
+   * the size, and the check below is what keeps this honest rather than a mirror of whatever the tool
+   * row happens to use.
    */
-  test("sets a log row in the same face and size as a tool row", async ({ page }) => {
+  test("sets a log row in monospace, at the tool row's size", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
     const type = await page.evaluate(() => {
       const of = (el: Element) => {
@@ -128,15 +147,10 @@ test.describe("machinery rows", () => {
       };
       return {
         row: of(document.querySelector("[data-machinery-row]")!),
-        // The monospace half of a tool row is its target — the command, the path. The verb beside it is
-        // prose, in the page's face, as Codex draws it (#1029).
         run: of(document.querySelector("[data-tool-run] [data-tool-target]")!),
       };
     });
-    expect(type.row.family).toBe(type.run.family);
     expect(type.row.size).toBe(type.run.size);
-    // Monospace, rather than "whatever the tool row happens to use" — which would pass if both
-    // regressed to the page's face together.
     expect(type.row.family).toMatch(/mono/i);
   });
 
@@ -213,17 +227,27 @@ test.describe("machinery rows", () => {
    * the page, so it keeps `Meta`. Asserted because "align the asides with the tool rows" read
    * literally would take this one with them, and nothing else would have noticed.
    */
-  test("leaves the time separator centred", async ({ page }) => {
+  test("leaves the time separator centred on the reading column", async ({ page }) => {
     await gotoScenario(page, "session-time-separators");
-    const gaps = await page.evaluate(() =>
-      [...document.querySelectorAll("[data-cadre-time-divider]")].map((el) => {
-        const box = el.getBoundingClientRect();
-        const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
-        return { left: Math.round(box.left - view.left), right: Math.round(view.right - box.right) };
-      }),
-    );
+    const gaps = await page.evaluate(() => {
+      /*
+        Against the **column**, not the viewport (#1063). The scroll box's paddings are no longer
+        symmetric - the right one carries the Summary card's reserve - so "centred in the viewport"
+        would have measured the gutter rather than the text. What a rule between two days is centred
+        on is the conversation it separates, which is the column.
+      */
+      const view = document.querySelector("[data-transcript-viewport]")!;
+      const style = getComputedStyle(view);
+      const box = view.getBoundingClientRect();
+      const left = box.left + Number.parseFloat(style.paddingLeft);
+      const right = box.right - Number.parseFloat(style.paddingRight);
+      return [...document.querySelectorAll("[data-cadre-time-divider]")].map((el) => {
+        const el_ = el.getBoundingClientRect();
+        return { left: Math.round(el_.left - left), right: Math.round(right - el_.right) };
+      });
+    });
     expect(gaps.length).toBeGreaterThan(0);
-    // Equal margins either side, within a pixel of rounding.
+    // Equal margins either side of the column, within a pixel of rounding.
     for (const gap of gaps) expect(Math.abs(gap.left - gap.right)).toBeLessThanOrEqual(1);
   });
 });

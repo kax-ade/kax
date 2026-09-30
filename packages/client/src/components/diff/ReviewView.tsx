@@ -24,6 +24,8 @@ import { setReviewTarget, useReviewTarget, type ReviewScope } from "../../diff/r
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
+import { useGitDiff } from "../git/useGitView.js";
+import { diffToFileDiffs, VCS_COMMIT_PREFIX, VCS_WORKTREE_PREFIX } from "../git/gitModel.js";
 
 export { useSessionEdits };
 
@@ -33,9 +35,16 @@ interface ResolvedScope {
   files: FileDiff[];
 }
 
-/** Resolve a scope against the session's edits. A turn that no longer exists falls back to "last". */
+/**
+ * Resolve a scope against the session's edits. A turn that no longer exists falls back to "last".
+ *
+ * A `diff` scope is not resolved here: its files come from the daemon (`vcs.diff`), which the caller
+ * reads instead, and passing one in yields no files rather than a wrong answer from the edits.
+ */
 export function resolveScope(edits: SessionEdits, scope: ReviewScope): ResolvedScope {
   switch (scope.kind) {
+    case "diff":
+      return { value: `diff:${scope.target}`, files: [] };
     case "session":
       // The turns' edits in the order they ran: re-aggregating each turn's *files* would replay a
       // rename chain out of order and merge two files into one.
@@ -76,7 +85,18 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
     return () => controller.detach(sessionId);
   }, [controller, sessionId, known]);
   const target = useReviewTarget(sessionId);
-  const { value, files } = resolveScope(edits, target.scope);
+  /*
+    A git scope reads the daemon instead of the transcript (#1063). The hook is called on every render
+    (rules of hooks) with an empty target when the tab is showing edits, and `enabled` keeps it from
+    asking: a session whose Review tab is open on a turn must make no `git` call at all.
+  */
+  const gitTarget = target.scope.kind === "diff" ? target.scope.target : "";
+  const git = useGitDiff(sessionId, gitTarget, gitTarget !== "");
+  const resolved = resolveScope(edits, target.scope);
+  const value = resolved.value;
+  // The daemon's answer when it has one; the resolved (empty) list while it is still coming, so the
+  // header counts do not jump when it lands.
+  const files = gitTarget === "" ? resolved.files : git.result === undefined ? resolved.files : diffToFileDiffs(git.result);
   const sum = totals(files);
   const toolStatus =
     target.scope.kind === "tool"
@@ -108,6 +128,10 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
   const scopeLabel = (() => {
     if (value === "session") return t("session.review.wholeSession");
     if (value.startsWith("tool:")) return t("session.review.toolCall");
+    // A git target, said in words: `worktree:src/app.ts` is the file's uncommitted changes;
+    // `commit:<sha>` is that commit's own message, which the answer carries.
+    if (gitTarget.startsWith(VCS_WORKTREE_PREFIX)) return t("session.review.uncommitted");
+    if (gitTarget.startsWith(VCS_COMMIT_PREFIX)) return t("session.review.commit");
     const key = value.slice("turn:".length);
     if (key === lastKey) return t("session.review.lastTurn");
     const turn = edits.turns.find((x) => x.key === key);
@@ -122,6 +146,7 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-review-view={sessionId}>
       <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-1.5 text-xs">
+        {gitTarget === "" ? (
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={t("session.review.scopeAria")}
@@ -147,6 +172,13 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        ) : (
+          // A git diff has no scopes to choose between; the label says which one is open, and the
+          // way back to the session's own edits is the card or the turn summary that opened it.
+          <span data-review-git-scope={gitTarget} className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium">
+            {scopeLabel}
+          </span>
+        )}
         <DiffCounts added={sum.added} removed={sum.removed} />
         <span className="ml-auto text-2xs text-muted-foreground">{t("session.review.fileCount", { count: files.length })}</span>
       </div>
@@ -156,8 +188,14 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
           {toolStatus === "failed" ? t("session.review.toolFailed") : t("session.review.toolPending")}
         </p>
       )}
-      <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto" data-review-files="">
-        {files.length === 0 ? (
+      <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto" data-review-files="" data-review-source={gitTarget === "" ? "edits" : "git"}>
+        {git.load === "loading" && gitTarget !== "" ? (
+          <p data-testid="review-git-loading" className="p-4 text-xs text-muted-foreground">{t("summary.git.loading")}</p>
+        ) : (git.error !== undefined || git.result?.error !== undefined) && gitTarget !== "" ? (
+          <p data-testid="review-git-error" className="p-4 text-xs text-destructive">
+            {t("summary.git.failed", { reason: git.error ?? git.result?.error ?? "" })}
+          </p>
+        ) : files.length === 0 ? (
           <p className="p-4 text-xs text-muted-foreground">{t("session.review.empty")}</p>
         ) : (
           files.map((file) => {

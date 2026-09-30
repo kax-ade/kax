@@ -1188,6 +1188,12 @@ pub enum ClientCommand {
     SessionHistoryCmd(SessionHistoryCmd),
     /// `type`: `session.taskOutput`
     SessionTaskOutputCmd(SessionTaskOutputCmd),
+    /// `type`: `vcs.summary`
+    VcsSummaryCmd(VcsSummaryCmd),
+    /// `type`: `vcs.diff`
+    VcsDiffCmd(VcsDiffCmd),
+    /// `type`: `vcs.remote`
+    VcsRemoteCmd(VcsRemoteCmd),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `machine.plugins.read`
@@ -1469,6 +1475,15 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("session.taskOutput") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputCmd)
                 .map_err(D::Error::custom),
+            Some("vcs.summary") => serde_json::from_value(value)
+                .map(Self::VcsSummaryCmd)
+                .map_err(D::Error::custom),
+            Some("vcs.diff") => serde_json::from_value(value)
+                .map(Self::VcsDiffCmd)
+                .map_err(D::Error::custom),
+            Some("vcs.remote") => serde_json::from_value(value)
+                .map(Self::VcsRemoteCmd)
+                .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
                 .map_err(D::Error::custom),
@@ -1727,6 +1742,12 @@ pub enum DaemonEvent {
     SessionBranchExportResult(SessionBranchExportResult),
     /// `type`: `session.taskOutput.result`
     SessionTaskOutputResult(SessionTaskOutputResult),
+    /// `type`: `vcs.summary.result`
+    VcsSummaryResult(VcsSummaryResult),
+    /// `type`: `vcs.diff.result`
+    VcsDiffResult(VcsDiffResult),
+    /// `type`: `vcs.remote.result`
+    VcsRemoteResult(VcsRemoteResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -1891,6 +1912,15 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.taskOutput.result") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputResult)
+                .map_err(D::Error::custom),
+            Some("vcs.summary.result") => serde_json::from_value(value)
+                .map(Self::VcsSummaryResult)
+                .map_err(D::Error::custom),
+            Some("vcs.diff.result") => serde_json::from_value(value)
+                .map(Self::VcsDiffResult)
+                .map_err(D::Error::custom),
+            Some("vcs.remote.result") => serde_json::from_value(value)
+                .map(Self::VcsRemoteResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -2397,6 +2427,8 @@ pub enum EventKind {
     McpStatus,
     #[serde(rename = "subagent")]
     Subagent,
+    #[serde(rename = "pr")]
+    Pr,
 }
 
 /// `#/$defs/FileEntryStatus`
@@ -6262,6 +6294,14 @@ pub enum PluginPermission {
     Storage,
     #[serde(rename = "downloads")]
     Downloads,
+    #[serde(rename = "panel")]
+    Panel,
+    #[serde(rename = "data:sessions")]
+    DataSessions,
+    #[serde(rename = "data:git")]
+    DataGit,
+    #[serde(rename = "data:files")]
+    DataFiles,
 }
 
 /// `#/$defs/PluginPlatform`
@@ -6525,6 +6565,22 @@ pub struct PluginYankResult {
     pub version: PluginVersion,
     #[serde(rename = "yankedAt")]
     pub yanked_at: Timestamp,
+}
+
+/// `#/$defs/PrData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PrData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub number: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub repository: Option<String>,
+    /// `format: uri` in the artifact — asserted by nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub url: Option<String>,
+    #[serde(rename = "vendorSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor_session_id: Option<String>,
 }
 
 /// `#/$defs/Presence`
@@ -11236,6 +11292,53 @@ pub struct VcsCapabilities {
     pub stage: bool,
 }
 
+/// `#/$defs/VcsChange`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub added: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub binary: Option<bool>,
+    #[serde(rename = "oldPath", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub old_path: Option<String>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub removed: Option<i64>,
+    pub status: VcsChangeStatus,
+}
+
+/// `#/$defs/VcsChangeStatus`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum VcsChangeStatus {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "renamed")]
+    Renamed,
+    #[serde(rename = "untracked")]
+    Untracked,
+    #[serde(rename = "conflicted")]
+    Conflicted,
+}
+
+/// `#/$defs/VcsCommit`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsCommit {
+    pub at: Timestamp,
+    pub author: String,
+    pub sha: String,
+    #[serde(rename = "shortSha")]
+    pub short_sha: String,
+    pub subject: String,
+}
+
 /// `#/$defs/VcsDescriptor`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -11247,6 +11350,74 @@ pub struct VcsDescriptor {
     pub kind: String,
     #[serde(rename = "refKind")]
     pub ref_kind: String,
+}
+
+/// `#/$defs/VcsDiffCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsDiffCmd {
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub target: String,
+    pub r#type: String,
+}
+
+impl VcsDiffCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.diff";
+}
+
+/// `#/$defs/VcsDiffFile`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsDiffFile {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub added: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub binary: Option<bool>,
+    #[serde(rename = "oldPath", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub old_path: Option<String>,
+    pub patch: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub removed: Option<i64>,
+    pub status: VcsChangeStatus,
+}
+
+/// `#/$defs/VcsDiffResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsDiffResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub files: Vec<VcsDiffFile>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub truncated: Option<bool>,
+    pub r#type: String,
+}
+
+impl VcsDiffResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.diff.result";
+}
+
+/// `#/$defs/VcsDiffTarget`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum VcsDiffTarget {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "commit")]
+    Commit,
 }
 
 /// `#/$defs/VcsHealth`
@@ -11273,6 +11444,140 @@ pub enum VcsIsolation {
     Clone,
     #[serde(rename = "none")]
     None,
+}
+
+/// `#/$defs/VcsRemoteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRemoteCmd {
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl VcsRemoteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.remote";
+}
+
+/// `#/$defs/VcsRemoteResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRemoteResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub github: Option<VcsRemoteResultGithub>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub prs: Option<Vec<VcsRemoteResultPrsItem>>,
+    #[serde(rename = "remoteUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub remote_url: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub unavailable: Option<String>,
+}
+
+impl VcsRemoteResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.remote.result";
+}
+
+/// `VcsRemoteResult.github`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRemoteResultGithub {
+    pub owner: String,
+    pub repo: String,
+}
+
+/// `VcsRemoteResult.prs[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRemoteResultPrsItem {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub branch: Option<String>,
+    pub number: i64,
+    pub title: String,
+    pub url: String,
+}
+
+/// `#/$defs/VcsRepoSummary`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRepoSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub ahead: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub behind: Option<i64>,
+    pub branch: String,
+    pub changes: Vec<VcsChange>,
+    #[serde(rename = "changesTruncated", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub changes_truncated: Option<bool>,
+    pub commits: Vec<VcsCommit>,
+    #[serde(rename = "commitsTruncated", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub commits_truncated: Option<bool>,
+    #[serde(rename = "detachedSha", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detached_sha: Option<String>,
+    #[serde(rename = "isWorktree")]
+    pub is_worktree: bool,
+    #[serde(rename = "mainRoot", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub main_root: Option<String>,
+    #[serde(rename = "repoName")]
+    pub repo_name: String,
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub upstream: Option<String>,
+}
+
+/// `#/$defs/VcsSummaryCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsSummaryCmd {
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl VcsSummaryCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.summary";
+}
+
+/// `#/$defs/VcsSummaryResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsSummaryResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "notRepo", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub not_repo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub repo: Option<VcsRepoSummary>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl VcsSummaryResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.summary.result";
 }
 
 /// `#/$defs/Vendor`

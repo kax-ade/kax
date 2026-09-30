@@ -43,8 +43,16 @@ import { useAnchoredToggle } from "./useAnchoredToggle.js";
  * Codex cuts long output lines at the card's edge and hangs a horizontal scrollbar under them, so the
  * end of a stderr line — usually the part that says what went wrong — is off screen. Every block in
  * this card wraps (`pre-wrap` keeps the indentation, `overflow-wrap: anywhere` breaks an unbroken
- * token such as a path or base64), and long output is bounded *vertically* instead: a height cap
- * with its own scroll, and a "Show full output" control that lifts it.
+ * token such as a path or base64), and long output is bounded *vertically* instead: folded behind a
+ * "Show full output" control, clipped rather than scrolled (#1064). Nothing in the card is a scroll
+ * container, so a wheel over an open card always scrolls the transcript.
+ *
+ * # Colour and type (#1064)
+ *
+ * A failure is red **only in its exit code** (the header's "Exit code 1" and the footer's verdict).
+ * The verb, the command, the icon and the card keep their success styling, so a failed row reads as a
+ * row with a red verdict, not as a red row. The whole header line is one font, the UI's sans: the
+ * target is not `font-mono` there. Monospace is for the card's contents only.
  *
  * Truncation happens in exactly one place, the **collapsed header**, where a line is one line by
  * design. The whole target is on the header's `title` (hover) and in the card (open).
@@ -142,11 +150,11 @@ export function TranscriptToolCall({
 
   const headerContent = (
     <>
-      <KindIcon kind={description.kind} running={running} failed={failed} />
+      <KindIcon kind={description.kind} running={running} />
       <span className="sr-only">{`${status}: `}</span>
       <span className="shrink-0 text-foreground/80">{verb}</span>
       {target === undefined ? null : (
-        <span data-tool-target className="min-w-0 truncate font-mono">
+        <span data-tool-target className="min-w-0 truncate">
           {target}
         </span>
       )}
@@ -189,7 +197,6 @@ export function TranscriptToolCall({
               className={cn(
                 "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground",
                 "hover:bg-accent/60 hover:text-foreground",
-                failed && "text-destructive/90",
                 FOCUS_RING_ROW,
               )}
             >
@@ -219,10 +226,7 @@ export function TranscriptToolCall({
         <div
           id={bodyId}
           data-tool-card
-          className={cn(
-            "mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border bg-muted/40",
-            failed ? "border-destructive/40" : "border-border",
-          )}
+          className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
         >
           <div className="flex min-w-0 items-baseline gap-2 px-3 pt-2 text-2xs text-muted-foreground">
             <span className="shrink-0 font-medium">{description.kind === "shell" ? t("session.tool.shell") : toolName}</span>
@@ -244,12 +248,7 @@ export function TranscriptToolCall({
               return Body === undefined ? null : <Body key={extension.id} call={view} />;
             })}
             {output.length > 0 ? (
-              <CappedBlock
-                text={output}
-                label={t("session.tool.output")}
-                linked
-                className={failed ? "text-destructive" : "text-muted-foreground"}
-              />
+              <CappedBlock text={output} label={t("session.tool.output")} linked className="text-muted-foreground" />
             ) : running ? null : (
               <p className="font-sans italic text-muted-foreground">{t("session.tool.noOutput")}</p>
             )}
@@ -260,6 +259,13 @@ export function TranscriptToolCall({
     </div>
   );
 }
+
+/**
+ * The fade over a clipped block's last lines, so a fold reads as a fold and not as the end. Only ever
+ * applied to a box that is measured as cut; the token word goes through `black` rather than a design
+ * token because a mask is an alpha channel, not a colour - it must be opaque where the text is.
+ */
+const MASK_FADE = "[mask-image:linear-gradient(to_bottom,black_75%,transparent)]";
 
 /** The card's last line: the verdict and the time, right-aligned as Codex draws "Exit code 1". */
 function CardFooter({
@@ -302,15 +308,19 @@ function Wrapped({ className, children }: { className?: string; children: ReactN
 }
 
 /**
- * Wrapped output under a height cap, with its own vertical scroll and a control that lifts the cap.
+ * Wrapped output, folded when it is long: no scroll of its own (#1064).
  *
- * The cap is always applied in CSS (`max-h-64`), because a dozen short lines can still wrap into
- * forty on a narrow pane; the *control* appears only when the text is long by count, which is the
- * part jsdom can check. `overflow-x-hidden` is belt and braces: with everything wrapping there is
- * nothing to scroll sideways, and the e2e wrap spec asserts it.
+ * It used to be capped at `max-h-64` with `overflow-y: auto`, and that inner scroll caught the wheel
+ * and fought the transcript's. Now a long block is **clipped** at the same height (`overflow:
+ * hidden`, which the wheel cannot scroll) under a fade, with "Show full output" to unfold it in
+ * place; everything else renders at its full height and the transcript does the scrolling.
  *
- * Focusable while capped, because a scroll region a keyboard cannot reach is one it cannot read
- * (axe `scrollable-region-focusable`).
+ * The fold is applied in CSS, because a dozen short lines can still wrap into forty on a narrow pane;
+ * the *control* appears when the text is long by count (what jsdom can check) or when the clipped box
+ * measurably overflows. Unfolded the block takes `overflow-clip`, not `hidden`: it carries no height
+ * cap, so there is nothing to clip, and `clip` - unlike `hidden` - neither creates a scroll container
+ * nor makes the element a focus target for a screen reader wandering its overflow. Both states are
+ * therefore "not a scroll box", which is what the wheel test asserts.
  */
 function CappedBlock({
   text,
@@ -327,9 +337,14 @@ function CappedBlock({
   const [full, setFull] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   /*
-    Whether the capped box really overflows, measured. The count below is what jsdom can see, but a
-    single 1,500-character line wraps past the cap in a narrow pane without being "long" by count, and
-    a capped box with no control to lift the cap would leave only the inner scroll.
+    Whether the folded box really overflows, measured. The count below is what jsdom can see, but a
+    single 1,500-character line wraps past the fold in a narrow pane without being "long" by count,
+    and a fold with no control to lift it would hide the rest outright.
+
+    The effect below returns early while the block is unfolded, and that is load-bearing rather than
+    an optimisation: measuring again there would measure the box we just uncapped, read back as
+    "fits", and take the control out from under the pointer that just used it - stranding a block that
+    is only "long" by measurement. The last *folded* reading is the one that stands.
   */
   const [overflows, setOverflows] = useState(false);
   useEffect(() => {
@@ -343,19 +358,22 @@ function CappedBlock({
     return () => observer.disconnect();
   }, [full, text]);
   const long = isLongOutput(text) || overflows;
+  const folded = long && !full;
   const lines = useMemo(() => outputLines(text), [text]);
   return (
     <div className="min-w-0">
       <div
         ref={box}
         data-tool-output
+        data-tool-output-folded={folded ? "" : undefined}
         role="region"
         aria-label={label}
-        tabIndex={full ? undefined : 0}
         className={cn(
-          "min-w-0 overflow-x-hidden whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
-          full ? undefined : "max-h-64 overflow-y-auto",
-          FOCUS_RING,
+          "min-w-0 whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
+          // Folded: clipped at the cap, never scrolled - and the fade only when the box is really
+          // cut, so a block that is "long" by count but fits under the cap does not end in a
+          // groundless shadow. Unfolded: no cap, so nothing is clipped, and no scroll box either.
+          full ? "overflow-clip" : cn("max-h-64 overflow-hidden", overflows && MASK_FADE),
           className,
         )}
       >
@@ -397,8 +415,11 @@ const KIND_ICONS: Record<ToolKind, LucideIcon> = {
   other: Wrench,
 };
 
-/** The kind's icon, or a spinner while the call is in flight. Decorative: the status is in words. */
-export function KindIcon({ kind, running, failed = false }: { kind: ToolKind; running: boolean; failed?: boolean }) {
+/**
+ * The kind's icon, or a spinner while the call is in flight. Decorative: the status is in words, and
+ * a failure's colour is the exit code's alone (#1064), so the icon looks the same either way.
+ */
+export function KindIcon({ kind, running }: { kind: ToolKind; running: boolean }) {
   if (running) {
     return (
       <LoaderCircle
@@ -409,7 +430,7 @@ export function KindIcon({ kind, running, failed = false }: { kind: ToolKind; ru
     );
   }
   const Icon = KIND_ICONS[kind];
-  return <Icon aria-hidden className={cn("h-3.5 w-3.5 shrink-0", failed ? "text-destructive" : "opacity-80")} />;
+  return <Icon aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-80" />;
 }
 
 function isOrphan(providerMetadata: unknown): boolean {

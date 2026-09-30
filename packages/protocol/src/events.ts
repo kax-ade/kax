@@ -22,7 +22,10 @@ import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
-import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
+import {
+  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
+  WorktreeInfo, WorktreeStatus,
+} from "./vcs.js";
 
 /**
  * The event vocabulary now lives in `event-kind.js`, and is re-exported here so that every
@@ -1286,6 +1289,92 @@ export const SubagentData = z.object({
 export type SubagentData = z.infer<typeof SubagentData>;
 
 /**
+ * The largest pull request number {@link PrData} accepts.
+ *
+ * `Number.MAX_SAFE_INTEGER`, because the two ends of this wire disagree about what a number is: the
+ * generated Rust field is an `Option<i64>`, which holds far more, while every TypeScript consumer
+ * holds a JS number. A value in `(2^53, i64::MAX]` would be normalized by the daemon, sent, and
+ * silently rounded on arrival — so the schema states the range both ends represent exactly, and
+ * both normalizers refuse a value outside it rather than passing one along to be corrupted.
+ *
+ * No real pull request is anywhere near it: GitHub's repository-scoped counters are six figures.
+ */
+export const PR_NUMBER_MAX = Number.MAX_SAFE_INTEGER;
+
+/**
+ * The `data` of a `pr` event — a pull request this session opened.
+ *
+ * ## Why this event exists at all
+ *
+ * Claude's transcript carries a `pr-link` record when a PR the session opened is recognised:
+ * `{sessionId, prNumber, prUrl, prRepository}`. CADRE's normalizer listed it under "dropped:
+ * metadata about a PR the session opened" — on both the TypeScript and the Rust side — so it was
+ * **read and thrown away**, and a session that had opened three PRs read exactly like a session
+ * that had opened none.
+ *
+ * That matters more than one field of bookkeeping usually would, because of **where the fact comes
+ * from**. It is read out of the vendor's own transcript: no network call, no credential and no rate
+ * limit, and it is recorded whether or not any tooling is installed on the machine.
+ *
+ * The daemon *does* have a second, richer PR surface — `vcs.remote.prs`, which asks the `gh` CLI for
+ * the branch's open pull requests — and the two are deliberately different questions. That one is
+ * live and forge-verified but needs `gh` installed *and* authenticated, and it reports what is open
+ * **now**. This one is session history: what this session opened, whenever it opened it, and
+ * whether or not the PR is still open. Neither is a substitute for the other.
+ *
+ * ## Numbers, and what is not modelled
+ *
+ * `number` and `url` are both optional because the record's own fields are: a transcript is
+ * vendor-written text, and one of these being absent is a thinner event rather than a reason to
+ * drop the whole line. A consumer that needs both must check both.
+ *
+ * `repository` is `owner/repo` as the vendor spelt it — **not parsed into an owner and a name**.
+ * The daemon's `vcs.remote` does parse a remote URL (`{owner, repo}`), and the two deliberately do
+ * not converge here: that one has a URL in a known shape to parse, while this is already a pair of
+ * strings the vendor chose, and splitting it would invent a validation the source never applied.
+ *
+ * ## What it is not
+ *
+ * Not a claim the PR still exists, is open, or belongs to this repository — a `pr-link` records
+ * what was true when the session opened it, and nothing here is re-checked. It is not a
+ * replacement event like {@link PlanData}: a session that opens three PRs emits three, and a reader
+ * keeps the set.
+ */
+export const PrData = z.object({
+  /**
+   * The PR's number, when the vendor recorded one. See {@link PR_NUMBER_MAX} for why it is capped.
+   */
+  number: z.number().int().positive().max(PR_NUMBER_MAX).optional(),
+  /**
+   * The PR's URL. `http`/`https` only, and length-capped.
+   *
+   * The scheme is pinned because this value reaches a clickable surface and it is vendor-written
+   * text off a disk: a `javascript:` or `file:` URL arriving through a field that reads like a link
+   * is the same class of problem {@link PluginInstallSourceUrl} refuses on the daemon side.
+   *
+   * **Who enforces it, stated honestly.** The normalizers copy the vendor's string verbatim (both
+   * of them, deliberately — see `pr_link_record`), and the generated Rust `PrData` does not check
+   * the pattern. What *does* enforce it is every TypeScript consumer that parses with this schema;
+   * `store/session-prs.ts` is the one today. A consumer that renders a `pr` event without parsing
+   * it first is holding an unvalidated vendor string and must check the scheme itself.
+   */
+  url: z.string().url().max(2048).regex(/^https?:\/\//).optional(),
+  /** `owner/repo`, as the vendor wrote it. */
+  repository: z.string().min(1).max(256).optional(),
+  /**
+   * The **vendor's** own session id, not CADRE's.
+   *
+   * Named to say whose it is, because the record's field is just `sessionId` and both this protocol
+   * and the daemon already have a `sessionId` meaning CADRE's handle. `SessionId` is an unbranded
+   * `z.string().min(1)`, so the two are structurally identical and a consumer reading
+   * `pr.sessionId` as CADRE's would typecheck while being wrong. The daemon spells the same idea
+   * `vendor_session_id` (`crates/cadred/src/transcripts.rs`); this follows it.
+   */
+  vendorSessionId: z.string().min(1).optional(),
+});
+export type PrData = z.infer<typeof PrData>;
+
+/**
  * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.
  *
  * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded
@@ -2198,6 +2287,12 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionBranchExportResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
+  // Additive, and by the same argument: a git summary, a diff or a remote nobody asked for is
+  // dropped, and a client that asked and got nothing learns from its own deadline that this
+  // machine cannot read git info — which only matters if the machine's daemon predates it.
+  VcsSummaryResult,
+  VcsDiffResult,
+  VcsRemoteResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked

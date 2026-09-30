@@ -1286,20 +1286,12 @@ export const session = {
      */
     bindingLost: "- lost {{lost}}",
     /**
-     * The two day words a time separator can use, and the frame it sets them in.
-     *
-     * **Only these three are translatable, and the rest of a separator deliberately is not.** The
-     * clock time, a weekday name and a full date all come out of `Intl` with the UI's locale, because
-     * no catalog can hold "4:12 PM" against "16:12" and a hand-written one is how a 24-hour locale
-     * ends up with a meridiem on it. "Today" and "Yesterday" are the two that genuinely are words.
-     *
-     * `timeOnDay` is a frame rather than a concatenation so a locale can order and join its two
-     * halves: English wants "Yesterday at 11:03 PM", Chinese wants them adjacent with no preposition
-     * between them at all.
+     * The one day word a time separator uses: the turn that is one day old. Every other day is named
+     * by `Intl` — a weekday inside the past week, a date beyond it, and nothing at all for today —
+     * because a clock time, a weekday name and a date are not translatable strings and no catalog
+     * can hold "4:12 PM" against "16:12". This is the one that genuinely is a word.
      */
-    timeToday: "Today",
     timeYesterday: "Yesterday",
-    timeOnDay: "{{day}} at {{time}}",
     /**
      * The machinery rows — one line each, drawn by `LogPart` under a `[level]` marker.
      *
@@ -1494,6 +1486,9 @@ export const session = {
     turn: "Turn {{number}}",
     wholeSession: "Whole session",
     toolCall: "One tool call",
+    /** A git scope (#1063): the file's uncommitted changes, or one commit. */
+    uncommitted: "Uncommitted changes",
+    commit: "Commit",
     fileCount_one: "{{count}} file",
     fileCount_other: "{{count}} files",
     countsAria: "{{added}} lines added, {{removed}} removed",

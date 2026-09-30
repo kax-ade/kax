@@ -135,6 +135,9 @@ function noopController(): Controller {
     writeMachineProviderExecutable: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     loadOlderHistory: vi.fn(async () => ({ fetched: 0, hasMore: false })),
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
+    readVcsSummary: vi.fn(async (sessionId: string) => ({ type: "vcs.summary.result" as const, requestId: "r", sessionId, notRepo: true })),
+    readVcsDiff: vi.fn(async (sessionId: string, target: string) => ({ type: "vcs.diff.result" as const, requestId: "r", sessionId, target, files: [] })),
+    readVcsRemote: vi.fn(async (sessionId: string) => ({ type: "vcs.remote.result" as const, requestId: "r", sessionId, unavailable: "gh is not installed" })),
     discoverProviderModels: vi.fn(async () => ({
       vendor: "claude" as const,
       profileId: "p1",

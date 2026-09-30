@@ -87,7 +87,10 @@ describe("a tool row", () => {
     expect(row.querySelector("[data-tool-failed]")?.textContent).toBe("Exit code 128");
     fireEvent.click(header(container));
     const card = container.querySelector("[data-tool-card]")!;
-    expect(card.className).toContain("border-destructive");
+    // The exit code is the only red (#1064): not the card's border, not the output, not the header.
+    expect(card.className).not.toContain("destructive");
+    expect(card.querySelector("[data-tool-output]")!.className).not.toContain("destructive");
+    expect(header(container).className).not.toContain("destructive");
     const exit = card.querySelector("[data-tool-exit]")!;
     expect(exit.textContent).toBe("Exit code 128");
     expect(exit.className).toContain("text-destructive");
@@ -95,6 +98,46 @@ describe("a tool row", () => {
     expect(card.querySelector("[data-tool-output]")?.textContent).toBe("fatal: not a git repository");
     // The two event stamps are two seconds apart, and that is the duration.
     expect(card.querySelector("[data-tool-footer]")?.textContent).toContain("2.0s");
+  });
+
+  /**
+   * The fold's control outlives the fold, and that is measured rather than counted (#1064).
+   *
+   * A block can be "long" only by measurement - short lines that wrap past the cap in a narrow pane -
+   * and then the control exists solely because the folded box was seen to be cut. If unfolding makes
+   * the block re-measure itself (an uncapped box "fits"), the control disappears under the pointer
+   * that just used it and the block is stranded open. jsdom has no layout, so the two heights are
+   * faked for the prototype: every element reports 400 over 100.
+   */
+  it("keeps the fold's control after unfolding, when only the measurement made it long", () => {
+    // Both live on `Element.prototype` in jsdom, which is where the real getters have to go back.
+    // The cap is what makes a box clip, so the fake `clientHeight` answers the class the block wears:
+    // content is 400 tall, a capped box shows 100 of it, an uncapped one is as tall as its content.
+    const scrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
+    const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+    Object.defineProperty(Element.prototype, "scrollHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(Element.prototype, "clientHeight", {
+      configurable: true,
+      get(this: Element) {
+        return this.className.includes("max-h-64") ? 100 : 400;
+      },
+    });
+    try {
+      const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "ok")]);
+      fireEvent.click(header(container));
+      const toggle = () => container.querySelector<HTMLButtonElement>("[data-tool-output-toggle]");
+      // Short by count, so this control is here on the strength of the measurement alone.
+      expect(toggle()).not.toBeNull();
+      fireEvent.click(toggle()!);
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelector("[data-tool-output]")?.className).not.toContain("max-h-64");
+      fireEvent.click(toggle()!);
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelector("[data-tool-output]")?.className).toContain("max-h-64");
+    } finally {
+      Object.defineProperty(Element.prototype, "scrollHeight", scrollHeight);
+      Object.defineProperty(Element.prototype, "clientHeight", clientHeight);
+    }
   });
 
   it("reads a Codex exec_command result's exit code out of its header block", () => {

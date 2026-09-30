@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { VcsCapabilities, VcsDescriptor, WorktreeStatus, WorktreeInfo, ProjectInfo, FileEntryStatus } from "./vcs.js";
+import {
+  ClientCommand, DaemonEvent, FileEntryStatus, ProjectInfo, VcsCapabilities, VcsChange, VcsDescriptor,
+  VcsDiffCmd, VcsDiffFile, VcsDiffResult, VcsRemoteResult, VcsRepoSummary, VcsSummaryResult,
+  WorktreeInfo, WorktreeStatus,
+} from "./index.js";
 
 const caps = {
   isolation: "worktree", branches: true, aheadBehind: true,
@@ -41,5 +45,137 @@ describe("vcs entities", () => {
   it("FileEntryStatus enum round-trips", () => {
     expect(FileEntryStatus.parse("modified")).toBe("modified");
     expect(FileEntryStatus.safeParse("nope").success).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * The session git reads
+ * ------------------------------------------------------------------ */
+
+describe("vcs summary / diff / remote", () => {
+  const commit = {
+    sha: "3b2d1cdf58f7247a26cd71fff82d547b2a579ff5",
+    shortSha: "3b2d1cd",
+    subject: "fix(protocol): an unknown enum degrades",
+    author: "Ada",
+    at: "2026-09-30T10:00:00+08:00",
+  };
+  const repo = {
+    repoName: "gear-cadre",
+    root: "/work/gear-cadre",
+    branch: "summary-git-width",
+    isWorktree: false,
+    commits: [commit],
+    changes: [{ path: "a.ts", status: "modified", added: 3, removed: 1 }],
+  };
+
+  it("parses a full summary", () => {
+    const parsed = VcsSummaryResult.parse({
+      type: "vcs.summary.result", requestId: "r1", sessionId: "s1", repo,
+    });
+    expect(parsed.repo?.commits[0].shortSha).toBe("3b2d1cd");
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.repo?.changesTruncated).toBeUndefined();
+  });
+
+  it("parses a detached worktree summary, and one with nothing in it", () => {
+    const detached = VcsRepoSummary.parse({
+      ...repo, branch: "", detachedSha: "3b2d1cd", isWorktree: true,
+      mainRoot: "/work/gear-cadre", upstream: "origin/main", ahead: 2, behind: 1,
+      commitsTruncated: true, changesTruncated: true,
+    });
+    expect(detached.branch).toBe("");
+    expect(detached.detachedSha).toBe("3b2d1cd");
+    expect(detached.mainRoot).toBe("/work/gear-cadre");
+
+    // Not a repo, and a refusal: both are answers, and neither carries a `repo`.
+    expect(VcsSummaryResult.parse({ type: "vcs.summary.result", requestId: "r1", sessionId: "s1", notRepo: true }).notRepo).toBe(true);
+    expect(VcsSummaryResult.parse({ type: "vcs.summary.result", requestId: "r1", sessionId: "s1", error: "no" }).repo).toBeUndefined();
+  });
+
+  it("keeps a change's counts absent when git has none to give", () => {
+    // An untracked file has no numstat row, and a binary one prints `-`: both mean "no number", and
+    // a client that read either as 0 would draw a bar it has no basis for.
+    const untracked = VcsChange.parse({ path: "new.ts", status: "untracked" });
+    expect(untracked.added).toBeUndefined();
+    expect(untracked.removed).toBeUndefined();
+    const binary = VcsChange.parse({ path: "blob.bin", status: "modified", binary: true });
+    expect(binary.added).toBeUndefined();
+    // A rename carries the name the file had.
+    const renamed = VcsChange.parse({ path: "b.ts", status: "renamed", oldPath: "a.ts", added: 0, removed: 0 });
+    expect(renamed.oldPath).toBe("a.ts");
+    expect(VcsChange.safeParse({ path: "a.ts", status: "bogus" }).success).toBe(false);
+  });
+
+  it("parses a diff, at both ends of its optional fields", () => {
+    const parsed = VcsDiffResult.parse({
+      type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "worktree:a.ts",
+      files: [{ path: "a.ts", status: "modified", added: 3, removed: 1, patch: "diff --git a/a.ts b/a.ts\n" }],
+    });
+    expect(parsed.files[0].patch).toContain("diff --git");
+    expect(parsed.truncated).toBeUndefined();
+    // A binary file's patch is "", and the schema says so rather than allowing it to be absent.
+    expect(VcsDiffFile.parse({ path: "b.bin", status: "added", binary: true, patch: "" }).patch).toBe("");
+    expect(VcsDiffResult.parse({ type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "commit:abc1234", files: [], truncated: true }).truncated).toBe(true);
+  });
+
+  it("parses a remote with and without a forge", () => {
+    const withPrs = VcsRemoteResult.parse({
+      type: "vcs.remote.result", requestId: "r1", sessionId: "s1",
+      remoteUrl: "git@github.com:AlayaGear/gear-cadre.git",
+      github: { owner: "AlayaGear", repo: "gear-cadre" },
+      prs: [{ number: 1063, title: "session git card", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1063" }],
+    });
+    expect(withPrs.github?.owner).toBe("AlayaGear");
+    expect(withPrs.prs?.[0].number).toBe(1063);
+
+    // A non-GitHub remote, and a missing or unauthenticated `gh`: neither is an error.
+    const plain = VcsRemoteResult.parse({
+      type: "vcs.remote.result", requestId: "r1", sessionId: "s1",
+      remoteUrl: "https://gitlab.com/o/r.git", unavailable: "gh is not available on this machine",
+    });
+    expect(plain.github).toBeUndefined();
+    expect(plain.unavailable).toBe("gh is not available on this machine");
+    expect(plain.error).toBeUndefined();
+    expect(VcsRemoteResult.parse({ type: "vcs.remote.result", requestId: "r1", sessionId: "s1" }).remoteUrl).toBeUndefined();
+  });
+
+  it("rejects an empty diff target", () => {
+    expect(VcsDiffCmd.safeParse({ type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "" }).success).toBe(false);
+  });
+
+  it("parses the three commands through ClientCommand", () => {
+    for (const cmd of [
+      { type: "vcs.summary", requestId: "r1", sessionId: "s1" },
+      { type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "worktree:src/main.rs" },
+      { type: "vcs.remote", requestId: "r1", sessionId: "s1" },
+    ]) {
+      expect(ClientCommand.parse(cmd)).toMatchObject(cmd);
+    }
+    // `sessionId` is required, which is what routes a command to the machine that owns it.
+    expect(ClientCommand.safeParse({ type: "vcs.summary", requestId: "r1" }).success).toBe(false);
+  });
+
+  it("parses the three results through DaemonEvent", () => {
+    for (const event of [
+      { type: "vcs.summary.result", requestId: "r1", sessionId: "s1", repo },
+      { type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "worktree:a.ts", files: [] },
+      { type: "vcs.remote.result", requestId: "r1", sessionId: "s1", remoteUrl: "https://example.test/r.git" },
+    ]) {
+      expect(DaemonEvent.parse(event).type).toBe(event.type);
+    }
+  });
+
+  it("strips an unknown extra field, as every schema here does", () => {
+    // The convention the whole artifact shares: an unknown key is *dropped*, not rejected — which
+    // is what lets a newer daemon add a field without an older client dropping the reply.
+    const parsed = VcsSummaryResult.parse({
+      type: "vcs.summary.result", requestId: "r1", sessionId: "s1", repo,
+      somethingFromTheFuture: 1,
+    });
+    expect(parsed).not.toHaveProperty("somethingFromTheFuture");
+    expect(DaemonEvent.parse({
+      type: "vcs.remote.result", requestId: "r1", sessionId: "s1", somethingFromTheFuture: 1,
+    })).not.toHaveProperty("somethingFromTheFuture");
   });
 });

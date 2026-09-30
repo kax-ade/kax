@@ -381,6 +381,16 @@ export const workspace = {
     permissionNetwork: "Network",
     permissionStorage: "Storage",
     permissionDownloads: "Downloads",
+    /*
+      The `data:*` and `panel` values are declared and shown here, and not yet enforced (see
+      `PluginPermission`'s comment). Each label says what the permission *reaches*, not that it was
+      checked: a chip reading "Session data" on a plugin that never asked is the disclosure working,
+      and a chip reading "Enforced" would be a promise this build does not keep.
+    */
+    permissionPanel: "Panels",
+    permissionDataSessions: "Session data",
+    permissionDataGit: "Git data",
+    permissionDataFiles: "File contents",
     kindEditor: "Editor",
     kindWidget: "Widget",
     kindTheme: "Theme",
@@ -438,8 +448,17 @@ export const workspace = {
     packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
     packageConfirmLeadFile: "CADRE will read and unpack it on {{machine}}.",
     packageConfirmSource: "Source",
+    /*
+      Three clauses, and the second is the one a reader would otherwise have to infer. The first
+      states the grant; the second states that the grant is a *disclosure* rather than a check, which
+      is the honest form of the owner's deferral and the sentence a person deciding whether to add a
+      package actually needs; the third is the service posture, unchanged. Naming the deferral here
+      rather than only in the spec is deliberate: a permission chip that the sentence does not
+      mention is a disclosure that did not happen, and a sentence that implied enforcement would be
+      worse than either.
+    */
     packageConfirmPermissions:
-      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.",
+      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them; a service runs with the same access as the daemon.",
     packageConfirmAdd: "Add",
     packageConfirmCancel: "Cancel",
     /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */

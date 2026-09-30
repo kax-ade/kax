@@ -1693,8 +1693,10 @@ function ScenarioOpenSummary({ children }: { children: ReactNode }) {
  * One or two chats seeded for the Summary card scenarios. The second chat, when asked for, is a
  * quieter one with only a plan: two panes that each have something to summarise, and neither pinned.
  */
-function seedSummaryChats(store: StoreApi<SessionState>, second: boolean): [string, string | undefined] {
+function seedSummaryChats(store: StoreApi<SessionState>, second: boolean, mock?: MockSessionTransport): [string, string | undefined] {
   const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+  // The git sections read the daemon (#1063); without this they would sit on "Reading git…".
+  if (mock !== undefined) answerVcs(mock, sessionId);
   seedSession(
     store,
     claudeSession("agent-summary-docs", "C:/work/cadre", {
@@ -2412,6 +2414,7 @@ function WorkbenchBoot({
   openSubagent,
   openShell,
   openReview,
+  openGitDiff,
   openToolDiff,
   openPlugin = false,
 }: {
@@ -2432,6 +2435,8 @@ function WorkbenchBoot({
   openShell?: { sessionId: string; taskId: string };
   /** Open this session's Review tab once the session is on screen, for `openSubagent`'s reason. */
   openReview?: { sessionId: string; path?: string; openScopeMenu?: boolean };
+  /** Click a git row in the Summary card and settle on its diff in the Review tab (#1063). */
+  openGitDiff?: "commit" | "worktree";
   /**
    * Open the last round's work, then the edit call whose header title contains `title`, and wait for
    * its inline diff to colour. With `openDiff`, press the row's "Open diff" button too.
@@ -2731,6 +2736,41 @@ function WorkbenchBoot({
           if (!document.querySelector('[role="menu"]')) throw new Error("openReview: the scope menu never opened");
           await sleep(300);
         }
+      }
+      if (openGitDiff !== undefined) {
+        /*
+          A git diff in the Review tab (#1063), through the card's own control rather than the
+          opener directly: the shot must show the card the reader clicked, and the section's rows are
+          the door. Waited on the *fetch* - the pane's file list is empty until `vcs.diff` answers -
+          which is the one difference from `openReview`, whose files come from the transcript.
+        */
+        const until = async (what: string, test: () => boolean): Promise<void> => {
+          for (let attempts = 0; attempts < 200 && !test(); attempts += 1) await sleep(25);
+          if (!test()) throw new Error(`openGitDiff: ${what}`);
+        };
+        const row = (): HTMLElement | undefined =>
+          document.querySelector<HTMLElement>(
+            openGitDiff === "commit" ? "[data-testid='summary-git-commit']" : "[data-testid='summary-git-change']",
+          ) ?? undefined;
+        /*
+          **The card first.** In buddy mode more than one panel is up, so the card starts behind the
+          header's list icon and its rows are not in the tree at all - an earlier cut clicked at a
+          selector that could never appear and hung the scenario. The toggle is the product's own
+          door, so opening it here is the same gesture a reader makes.
+        */
+        const toggle = document.querySelector<HTMLElement>("[data-testid='summary-toggle']");
+        if (toggle !== null && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+        // And the git read is a daemon round trip: the rows exist only once `vcs.summary` answers.
+        await until("the card's git section never drew a row", () => row() !== undefined);
+        row()!.click();
+        await until("the Review never listed the diff", () => {
+          const pane = document.querySelector("[data-cadre-review-pane] [data-review-file]");
+          return pane !== null && pane.textContent !== "";
+        });
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
       }
       if (openShell !== undefined) {
         // The same door a strip row uses. Waited on the *log* having text rather than on the pane
@@ -3402,6 +3442,13 @@ function workbenchScenario(
      */
     subagents?: boolean;
     /**
+     * Answer the git commands for the primary session, so the Summary card's git sections draw and a
+     * commit or a changed file can be opened into the Review tab (#1063). Opt-in like `subagents`.
+     */
+    vcs?: boolean;
+    /** With `vcs`, open a git diff in the Review tab before settling. */
+    openGitDiff?: "commit" | "worktree";
+    /**
      * With `subagents`, open the running child's tab the way a strip row does. A session id opens
      * that child instead (the `subagentOutcomes` one, say).
      */
@@ -3676,6 +3723,7 @@ function workbenchScenario(
       { kind: "assistant_text", data: { text: "A second conversation, open at the same time." } },
     ]);
   }
+  if (options.vcs) answerVcs(mock, "session-editor");
   if (options.subagents) {
     // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
     // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
@@ -3860,6 +3908,7 @@ function workbenchScenario(
               : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
             {...(options.openToolDiff ? { openToolDiff: options.openToolDiff } : {})}
+            {...(options.openGitDiff ? { openGitDiff: options.openGitDiff } : {})}
             {...(options.openReview
               ? { openReview: { sessionId: "session-editor", ...(options.openReview === true ? {} : options.openReview) } }
               : {})}
@@ -5409,10 +5458,10 @@ interface ArchivedScenarioFixture {
  * fixture is that the stamp survives the envelope.
  *
  * Absolute UTC literals rather than `dayAt`, which is the opposite choice from
- * `session-time-separators` and for the opposite reason: that fixture wants the `Today`/`Yesterday`
- * branch, which only exists inside a seven-day band, and this one wants the branch an *old*
- * conversation actually lands on — the `Intl` absolute date. A literal holds that still between two
- * captures where `dayAt` would not.
+ * `session-time-separators` and for the opposite reason: that fixture wants the relative branches —
+ * `Yesterday`, then a weekday — which only exist inside a seven-day band, and this one wants the
+ * branch an *old* conversation actually lands on: `Intl`'s plain date. A literal holds that still
+ * between two captures where `dayAt` would not.
  *
  * The first pair sits **~23½ hours** before the second rather than overnight, and that is
  * load-bearing: the divider is drawn in the *reader's* zone, so a pair a few hours apart across
@@ -6752,6 +6801,132 @@ function answerTaskOutput(mock: MockSessionTransport, sessionId: string, taskId:
         size: offset === undefined ? first.length : whole.length,
       } as never);
     }, 0);
+  };
+}
+
+/**
+ * A fake checkout behind `vcs.summary` / `vcs.diff` / `vcs.remote` (#1063).
+ *
+ * A scenario has no daemon and no disk, so the git sections would otherwise sit on "Reading git…"
+ * for the whole screenshot and every e2e assertion about them would be about a spinner. This answers
+ * the three commands the way a daemon does for a session in a repository: a branch with history and
+ * one uncommitted file, plus one open PR.
+ *
+ * Deterministic and fixture-shaped on purpose. The *correctness* of what git reports is the daemon's
+ * to prove (`crates/cadred/src/git_view.rs`, over a real temporary repository); what a scenario has
+ * to prove is that the card draws what the daemon sends, and for that a fixed answer is better than
+ * a real one - a screenshot must not depend on the checkout this repository happens to be in.
+ */
+function answerVcs(mock: MockSessionTransport, sessionId: string, notRepo = false): void {
+  const send = mock.send.bind(mock);
+  if (notRepo) {
+    /*
+      A folder that is not a git repository, which is an *answer* rather than a failure (#1063) and
+      draws no git sections at all. The case a scenario needs whenever its point is something else:
+      without an answer the card would sit on "Reading git…" for the whole screenshot.
+    */
+    (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+      send(command as never);
+      if (command.sessionId !== sessionId || command.type !== "vcs.summary") return;
+      setTimeout(() => {
+        mock.emit({ type: "vcs.summary.result", requestId: command.requestId, sessionId, notRepo: true } as never);
+      }, 0);
+    };
+    return;
+  }
+  const commits = [
+    { sha: "4f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", shortSha: "4f2a1c9", subject: "keep the session name draft while it is being edited", author: "Yihao Liu", at: "2026-09-29T09:12:00Z" },
+    { sha: "3e1b0d8c7a6f5e4d3c2b1a0f9e8d7c6b5a493827", shortSha: "3e1b0d8", subject: "fix(desktop): stop the plan frame drawing twice", author: "Yihao Liu", at: "2026-09-28T18:40:00Z" },
+    { sha: "2d0a9f7e6d5c4b3a29187f6e5d4c3b2a1908f7e6", shortSha: "2d0a9f7", subject: "feat(desktop): the Summary card, pinned beside the chat", author: "Yihao Liu", at: "2026-09-28T11:02:00Z" },
+  ];
+  const changes = [
+    { path: "packages/client/src/components/git/GitSections.tsx", status: "modified" as const, added: 42, removed: 3 },
+    { path: "packages/client/src/components/git/gitModel.ts", status: "modified" as const, added: 18, removed: 1 },
+    { path: "packages/client/src/components/summary/SectionKit.tsx", status: "added" as const, added: 96, removed: 0 },
+    { path: "docs/design-system.md", status: "modified" as const, added: 7, removed: 2 },
+    { path: "packages/client/screenshots/session-summary-card-wide.png", status: "untracked" as const },
+    { path: "crates/target/debug/cadre", status: "untracked" as const, binary: true },
+    { path: "packages/client/src/components/summary/SummaryCard.tsx", status: "modified" as const, added: 12, removed: 9 },
+  ];
+  const repo = {
+    repoName: "gear-cadre",
+    root: "C:/work/cadre",
+    branch: "summary-git-width",
+    isWorktree: true,
+    mainRoot: "C:/work/gear-cadre",
+    upstream: "origin/main",
+    ahead: 2,
+    behind: 1,
+    commits,
+    commitsTruncated: false,
+    changes,
+    changesTruncated: false,
+  };
+  const patch = [
+    "--- a/packages/client/src/components/git/GitSections.tsx",
+    "+++ b/packages/client/src/components/git/GitSections.tsx",
+    "@@ -1,4 +1,6 @@",
+    " /**",
+    "- * A session's git, as a card of its own.",
+    "+ * A session's git, as sections of the Summary card (#1063).",
+    "+ *",
+    "+ * **This file is the plugin boundary.**",
+    "  */",
+  ].join("\n");
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.sessionId !== sessionId) return;
+    if (command.type === "vcs.summary") {
+      setTimeout(() => {
+        mock.emit({ type: "vcs.summary.result", requestId: command.requestId, machineId: command.machineId, sessionId, repo } as never);
+      }, 0);
+      return;
+    }
+    if (command.type === "vcs.diff") {
+      const target = typeof command.target === "string" ? command.target : "";
+      /*
+        **A different answer per target**, so a spec that opens one commit or one file and asserts
+        what it sees can actually catch the wrong one being sent: a fixture that returned the same
+        files for every commit would pass whether or not the click carried the right sha.
+        (Raised by an independent review.)
+      */
+      const files = target.startsWith("commit:")
+        ? (() => {
+            const sha = target.slice("commit:".length);
+            const which = commits.find((commit) => commit.sha === sha);
+            return [
+              {
+                path: `packages/client/src/components/${which?.shortSha ?? sha}.tsx`,
+                status: "modified" as const,
+                added: 12,
+                removed: 9,
+                // The patch names the commit, so the pane's text is evidence of *which* commit.
+                patch: patch.replace("#1063", `${which?.shortSha ?? sha} (#1063)`),
+              },
+            ];
+          })()
+        : (() => {
+            const named = changes.find((change) => `worktree:${change.path}` === target) ?? changes[0]!;
+            return [{ ...named, patch: patch.replace("GitSections.tsx", named.path.split("/").at(-1) ?? named.path) }];
+          })();
+      setTimeout(() => {
+        mock.emit({ type: "vcs.diff.result", requestId: command.requestId, machineId: command.machineId, sessionId, target, files } as never);
+      }, 0);
+      return;
+    }
+    if (command.type === "vcs.remote") {
+      setTimeout(() => {
+        mock.emit({
+          type: "vcs.remote.result",
+          requestId: command.requestId,
+          machineId: command.machineId,
+          sessionId,
+          remoteUrl: "git@github.com:AlayaGear/gear-cadre.git",
+          github: { owner: "AlayaGear", repo: "gear-cadre" },
+          prs: [{ number: 1061, title: "Summary card: goals, subagents and git", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" }],
+        } as never);
+      }, 0);
+    }
   };
 }
 
@@ -8299,8 +8474,26 @@ export const SCENARIOS: Scenario[] = [
       + "command, the files and image the turn wrote, and the MCP servers. No plan or agent frame above "
       + "the composer.",
     render() {
-      const { store, controller } = createScenarioContext();
-      const [sessionId] = seedSummaryChats(store, false);
+      const { store, controller, mock } = createScenarioContext();
+      const [sessionId] = seedSummaryChats(store, false, mock);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-summary-card-empty",
+    title: "Session - the Summary card before the agent has done anything",
+    description:
+      "A chat one message old, in a wide panel: the card is pinned like any other, and each section "
+      + "says what it is waiting for - no plan yet, no subagents, no files written yet - rather than "
+      + "the card being absent or an empty box. The owner's rule: a card that comes and goes as the "
+      + "agent works cannot be found.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        { kind: "user_message", data: { text: "Add a retry to the upload path." } },
+      ]);
+      // The folder is not a repository, so no git sections - the card is about the three empty ones.
+      answerVcs(mock, sessionId, true);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -8311,8 +8504,8 @@ export const SCENARIOS: Scenario[] = [
       "The same chat in a 760px panel, below the breakpoint: the card is hidden by default and the list "
       + "icon in the header opens it as a popover over the transcript (opened here by clicking it).",
     render() {
-      const { store, controller } = createScenarioContext();
-      const [sessionId] = seedSummaryChats(store, false);
+      const { store, controller, mock } = createScenarioContext();
+      const [sessionId] = seedSummaryChats(store, false, mock);
       return renderComponent(
         store,
         controller,
@@ -8331,8 +8524,8 @@ export const SCENARIOS: Scenario[] = [
       "Multi-panel mode: two chat panels share the window, so neither pins its card however wide it is - "
       + "each shows only the header toggle, and opening one pane's card leaves the other's alone.",
     render() {
-      const { store, controller } = createScenarioContext();
-      const [first, second] = seedSummaryChats(store, true);
+      const { store, controller, mock } = createScenarioContext();
+      const [first, second] = seedSummaryChats(store, true, mock);
       return renderComponent(
         store,
         controller,
@@ -8739,22 +8932,28 @@ export const SCENARIOS: Scenario[] = [
      * - a **day divider** where the conversation was picked up the next morning, naming the day
      *   because that is the fact the reader does not have;
      * - a **gap divider** later the same day, printing the clock time *alone* — repeating "Today"
-     *   above every pause is the noise `session-model-switched` exists to have removed;
+     *   above every pause is the noise `session-model-switched` exists to have removed — and the
+     *   turn below it is *today*, which is the only case that prints no day word at all;
      * - a **tool call that ran for ninety minutes** with nothing between the call and its own
      *   output, because those are one thing and a separator through the middle of them would be a
      *   lie about what happened;
      * - and a **burst of three replies inside a minute** with nothing between them at all.
      *
-     * Timestamps come from `dayAt`, so the day words are `Yesterday`/`Today` rather than the
-     * absolute-date branch a fixture pinned to `FIXED_NOW` would always land on, and the clock times
-     * are identical between two captures.
+     * **Every divider here sits above a human turn**, which is #1062's rule: the agent's own
+     * messages carry no time, because a clock on that side reads as the agent's and the round header
+     * directly above already says when the turn ended. That is also what makes the ninety-minute run
+     * legible — the time comes back on the *prompt* that follows it, not on the answer.
+     *
+     * Timestamps come from `dayAt`, so the dividers land on the relative-day branches —
+     * `Yesterday`, and a weekday — rather than the absolute-date one a fixture pinned to
+     * `FIXED_NOW` would always take, and the clock times are identical between two captures.
      */
     id: "session-time-separators",
     title: "Session - the time between the runs",
     description:
-      "Centred, muted, in the same format as the rebind line. A day change names the day; a long "
-      + "pause inside one day gives the time alone. A tool call is never split from its own result, "
-      + "and a run of replies inside a minute is never split at all.",
+      "Centred, muted, above a human turn and never above the agent's. A turn from an earlier day "
+      + "names it; one from today gives the clock time alone. A tool call is never split from its "
+      + "own result, and a run of replies inside a minute is never split at all.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", [
@@ -13146,6 +13345,38 @@ export const SCENARIOS: Scenario[] = [
       + "Neither is a sidebar row - they are reached from here and from the previewer.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true });
+    },
+  },
+  {
+    id: "buddy-git-summary",
+    title: "Buddy - a chat whose Summary card carries its git",
+    description:
+      "A chat in a repository, its Summary card pinned beside the conversation: the branch and the "
+      + "worktree it belongs to, the branch's recent commits, the files the working tree has changed "
+      + "with their counts, and the pull request open for this branch. Clicking a commit or a changed "
+      + "file opens its diff in the Review tab beside the chat.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true });
+    },
+  },
+  {
+    id: "buddy-git-commit-review",
+    title: "Buddy - a commit opened from the Summary card",
+    description:
+      "The same chat with a commit's diff open in the Review tab: the commit's own files and patch, "
+      + "through the same renderer the agent's edits use, reached from a commit row in the card.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "commit" });
+    },
+  },
+  {
+    id: "buddy-git-change-review",
+    title: "Buddy - an uncommitted file opened from the Summary card",
+    description:
+      "The same chat with one file's uncommitted changes open in the Review tab, reached from a row "
+      + "of the card's Uncommitted changes section.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "worktree" });
     },
   },
   {

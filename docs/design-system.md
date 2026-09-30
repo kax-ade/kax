@@ -84,12 +84,20 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
+- **Chat measure:** `--chat-measure` (`46rem`) is the widest the chat's text column runs. The
+  transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
+  and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
+  runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
+  below; the composer still uses its own `max-w-2xl`, which is deliberately narrower.
 - **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1100px) wide,
   with no other chat panel on screen, pins the Summary card (18rem, `w-72`) beside the text column.
   The transcript's scroll box then reserves `SUMMARY_CARD_RESERVE_REM` on the right, through the
-  `--summary-card-reserve` property, so the text never runs under the card. Any narrower panel shows
-  the card as a popover instead. The width is measured on the panel with a `ResizeObserver`, never on
-  the window. The constants are in `components/summary/summaryModel.ts`.
+  `--summary-card-reserve` property. **The reserve is set for as long as the panel is wide, open or
+  closed** (#1063): the column centres in what is left of the gutter, so toggling the card moves no
+  line of text. Setting it only while the card was open made closing it widen every line, which is
+  the defect the owner reported. Any narrower panel shows the card as a popover instead. The width
+  is measured on the panel with a `ResizeObserver`, never on the window. The constants are in
+  `components/summary/summaryModel.ts`, and `e2e/chat-measure.spec.ts` holds both halves.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.
@@ -109,12 +117,20 @@ A tool call in the chat is one quiet line: an icon for the kind of tool, a past-
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
 line, or pressing Enter or Space on it, opens a card with the command or input, the output and the
-status (the exit code, and the duration when it is known). A failure is shown in words as well as in
-`destructive`. Consecutive calls fold under a group line, "Ran N commands" (or "Used N tools" when
-they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
+status (the exit code, and the duration when it is known). A failure is shown in words, and its exit
+code ("Exit code 1") is the only `destructive` text on the row. Consecutive calls fold under a group
+line, "Ran N commands" (or "Used N tools" when they are mixed). The components are `ToolCall.tsx` and
+`ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
 - **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **One font on the title line.** The verb and the target ("Ran", then the command) are both the
+  UI's `font-sans`, for every kind and for the group line; `font-mono` is for the card's contents
+  only (the `$ command`, the input, the output, a diff). `e2e/tool-row-style.spec.ts` checks the
+  computed `font-family`.
+- **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
+  of a failed call look the same as a successful call's. Only the exit code on the line and in the
+  footer (and a group's "some failed") is `destructive`.
 - **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
   header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
   count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
@@ -122,8 +138,15 @@ they are mixed). The components are `ToolCall.tsx` and `ToolRun.tsx` in
   thought among the calls, in the order they happened, as the usual three-line thinking block
   that opens to its full text. The full latest thought is also on the header's hover.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
-  `[overflow-wrap:anywhere]`. Long output is capped at `max-h-64` with its own vertical scroll, plus
-  a "Show full output" control. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+  `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
+- **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
+  fights the transcript's scroll, so no element in a tool card may compute `overflow-y: auto` or
+  `scroll`. Long output is **folded**: clipped at `max-h-64` with `overflow: hidden` and a fade,
+  plus a "Show full output" control that unfolds it in place. The one sideways scroll left is an
+  inline diff's (`DiffBlock`), for a code line wider than the card, and it sets `overflow-y-hidden`
+  because `overflow-x: auto` on its own computes the other axis as `auto` too.
+  `e2e/tool-row-scroll.spec.ts` sends wheel events over an open card and checks that the transcript
+  moved and nothing inside the card did.
 
 Other features draw on a call through two slots, declared in `toolRowSlots.tsx`, rather than by
 editing the row. To add one, append a `ToolRowExtension` to `DEFAULT_TOOL_ROW_EXTENSIONS`; tests
@@ -138,9 +161,10 @@ The one registered today is chat images (`chatImages/toolRowImages.tsx`), which 
 images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
 `Body` of its open card.
 
-The diff work registers one: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
+The diff work registers two: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit
 call's compact inline diff as its `Body` (with `replacesInput`), and its `+a −b` and an "Open diff"
-button as `HeaderActions`, which opens the Review tab scoped to that call.
+button as `HeaderActions`, which opens the Review tab scoped to that call. `TOOL_ROW_WRITE_DIFF` does
+the same for `Write` but keeps the raw input, because a patch shows only part of the file.
 
 `matches(call)` picks the calls an extension applies to, from the `ToolCallView` it is given
 (`kind`, `toolName`, `input`, `filePath`, `output`, `running`, `failed`, `exitCode`).
@@ -148,11 +172,82 @@ button as `HeaderActions`, which opens the Review tab scoped to that call.
 The shipped extension is `SUBAGENT_TOOL_ROW` (`SubagentOpenAction.tsx`): on an `agent` call whose
 child session the roster holds, an open icon that puts the subagent's transcript in a tab.
 
+## The Summary card
+
+One card per chat panel, at its top right below the header (#1031, #1063). It is an `aside` pinned
+beside the text column in a wide panel, a popover from the header's list icon otherwise
+(`components/summary/SummaryCard.tsx`, `useSummaryCard.ts`). The width token and the gutter that
+keeps the column still are in "Shape and density" above.
+
+**It is shown whether or not it has content.** A chat where nothing has happened yet pins the card
+and each core section carries one muted line saying what it is waiting for (`summary.plan.empty`,
+`summary.subagents.empty`, `summary.outputs.empty`). The owner asked for this directly: an empty
+card is more useful than a card that appears and disappears as the agent works, and a card that is
+absent cannot be found. Background commands and Sources have no useful empty state - most chats
+never start either - and keep appearing only when they have rows.
+
+It is a list of sections rather than one component per feature. A section draws through the card's
+own kit (`components/summary/SectionKit.tsx`: `Section`, `Row`, `Overflow`) and is added to
+`SummaryBody`, not to a registry: the sections are not pluggable, the **git** ones are (below).
+
+- **Goals** - the plan (`board.ts`'s newest checklist), with the current task highlighted.
+- **Subagents** - every agent the chat started, running first (`useSessionSubagents`).
+- **Background commands** - shells the agent left running.
+- **Outputs** - files and images the chat wrote, from the diff model.
+- **Sources** - MCP servers in use.
+- **Git** - the branch, worktree, commits and uncommitted changes of the session's checkout.
+
+### The git sections are a plugin boundary
+
+`components/git/GitSections.tsx` is one component taking a **session id** and reading the daemon
+through `useGitView.ts` (`vcs.summary`, `vcs.diff`, `vcs.remote`). It shares the card's kit and
+nothing else: no prop the card computes, no import of the card's internals, no store slice of its
+own, and the theme only through tokens. That is deliberate, so that moving the whole feature into a
+plugin later - `plugins/`, `@cadre/plugin-frame-runtime`, the plugin host - is a **move** rather
+than a rewrite. The card renders it through a `git` slot (`<GitSections sessionId={id} />`), which
+is the seam a plugin host would fill instead. Whether it *should* move is a separate question,
+raised on #1063.
+
+Data comes from the **daemon on the session's machine**, never from the webview: the daemon
+resolves the session's own directory and runs `git` there. Who may read it follows #867 - anyone
+with a role on the machine may read any session on it (and so its checkout), and a relay caller
+with no role is refused.
+## The transcript's time line
+
+Above a **human turn**, and never above the agent's: a centred, muted separator saying when that turn
+was said (#1062). It is `Meta`, the same aside primitive the rebind row uses — `text-xs
+text-muted-foreground`, centred, capped at `min(75ch, 92%)`, and marked `data-cadre-time-divider`.
+
+The form narrows as the turn gets older, which is the same rule the round header's outcome follows:
+
+| when | renders |
+|---|---|
+| today | `14:32` |
+| yesterday | `Yesterday 14:32` |
+| inside the past week | `Tuesday 14:32` |
+| older | `Sep 27, 14:32` (`9月27日 14:32` in zh-CN) |
+
+**A turn carries one only when the reader came back to it**: the prompt after a gap of more than an
+hour, or the first prompt of a new calendar day. Nothing sits above the transcript's first turn —
+a separator separates, and above the first one there is nothing on the other side (#447).
+
+**The clock and the date are `Intl`'s, with the UI's locale handed to it explicitly**; only
+`Yesterday` is a catalog word. A clock reading is not a translatable string, and `undefined` falls
+back to the *host* locale, which renders a Chinese UI's times in English on an English machine and
+passes every English test while doing it. See `TimeDividerPart` in
+`packages/client/src/components/transcript/parts.tsx`.
+
 ## Per-turn summary
 
 The end of an assistant turn has one area for what the turn left behind: `TurnSummary` in
 `packages/client/src/components/transcript/TurnSummary.tsx`. `RoundBlock` mounts it after the reply
-and outside the round's fold, so it stays on screen when a finished turn folds its work away.
+and outside the round's fold, so it stays on screen when a finished turn folds its work away — and
+**after every part of the reply**, so a section can never stand in for content the reader has not
+seen. That ordering is load-bearing: the round's own message decides what is a section's business by
+classifying its parts (`rounds.ts` `planAgentRun`), and a part it mistakes for *work* is folded away
+with the tool calls. A `data-*` aside arriving after the closing paragraph — Claude Code writes an
+`away_summary` minutes after a turn ends — used to do exactly that (#1062). Only a **tool call**
+means work, whatever follows it.
 
 It is a list of sections, not a component each feature edits. To add one, append a
 `TurnSummarySection` to `TURN_SUMMARY_SECTIONS`:

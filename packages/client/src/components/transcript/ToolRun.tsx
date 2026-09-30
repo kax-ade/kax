@@ -112,11 +112,11 @@ export function ToolRun({
             className={cn(
               "h-3.5 w-3.5 shrink-0",
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
-              failed && !inFlight && "text-destructive",
             )}
           />
           {/* Only the label truncates. The count and the failure words sit outside it, so a narrow
-              pane cuts the thought first and never leaves the red as the only sign of a failure. */}
+              pane cuts the thought first. The failure words are the only red on the line (#1064): the
+              icon and the label keep a successful group's styling. */}
           <span data-tool-run-label className={cn("min-w-0 truncate", label !== undefined && "italic")}>
             {label ?? fallback}
           </span>
