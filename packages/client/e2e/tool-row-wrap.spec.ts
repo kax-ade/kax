@@ -38,11 +38,13 @@ for (const scenario of ["tool-rows", "tool-rows-narrow"]) {
   });
 }
 
-test("a long output is capped with its own scroll, and the cap lifts on request", async ({ page }) => {
+test("a long output is folded without a scroll of its own, and unfolds on request", async ({ page }) => {
   await gotoScenario(page, "tool-rows");
   const output = page.locator('[data-tool-call="exec_command"] [data-tool-output]');
-  const capped = await output.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  const capped = await output.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight, y: getComputedStyle(el).overflowY }));
   expect(capped.scroll).toBeGreaterThan(capped.client);
+  // Clipped, not scrolled (#1064): a `hidden` box is not something the wheel can move.
+  expect(capped.y).toBe("hidden");
   await page.locator('[data-tool-call="exec_command"] [data-tool-output-toggle]').click();
   const lifted = await output.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
   expect(lifted.scroll).toBeLessThanOrEqual(lifted.client);

@@ -17,6 +17,11 @@ import { languageOfPath, useTokenizedLines } from "../../diff/highlight.js";
  * (an indented line that wraps looks like two statements), and a panel that scrolls sideways as a
  * whole loses the file headers off screen.
  *
+ * `overflow-y-hidden` is not decoration: `overflow-x: auto` alone makes the browser compute the other
+ * axis as `auto` too, and this block sits inside a tool card in the transcript, where a vertical
+ * scroll container would catch the wheel (#1064). The block is as tall as its rows, so nothing is
+ * clipped; only the sideways scroll is left, and only on a line wider than the block.
+ *
  * # Size
  *
  * Rows are capped (`maxRows`) with a "show more" row, rather than virtualised: a turn's diff is
@@ -64,7 +69,7 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   const hidden = expanded.length - shown.length;
 
   return (
-    <div className={cn("overflow-x-auto", className)} data-diff-block="">
+    <div className={cn("overflow-x-auto overflow-y-hidden", className)} data-diff-block="">
       <div className="w-max min-w-full font-mono text-xs leading-5">
         {shown.map((row, i) => {
           switch (row.type) {
