@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   ClientCommand, DaemonEvent, FileEntryStatus, ProjectInfo, VcsCapabilities, VcsChange, VcsDescriptor,
   VcsDiffCmd, VcsDiffFile, VcsDiffResult, VcsRemoteResult, VcsRepoSummary, VcsSummaryResult,
+  VCS_DIFF_MAX_BYTES_BRIDGE, VCS_DIFF_MAX_BYTES_DEFAULT, VCS_DIFF_MAX_BYTES_MAX,
   WorktreeInfo, WorktreeStatus,
 } from "./index.js";
 
@@ -177,5 +178,64 @@ describe("vcs summary / diff / remote", () => {
     expect(DaemonEvent.parse({
       type: "vcs.remote.result", requestId: "r1", sessionId: "s1", somethingFromTheFuture: 1,
     })).not.toHaveProperty("somethingFromTheFuture");
+  });
+
+  describe("the diff byte budget", () => {
+    // `vcs.diff` serves two transports whose ceilings are an order of magnitude apart, so the
+    // budget is a field rather than a constant. These pin the three numbers that make it work.
+    it("takes a caller-declared budget, and its absence means the default", () => {
+      const bare = VcsDiffCmd.parse({ type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "worktree:a.ts" });
+      expect(bare.maxBytes).toBeUndefined();
+
+      const named = VcsDiffCmd.parse({
+        type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "worktree:a.ts",
+        maxBytes: VCS_DIFF_MAX_BYTES_BRIDGE,
+      });
+      expect(named.maxBytes).toBe(VCS_DIFF_MAX_BYTES_BRIDGE);
+    });
+
+    it("refuses a budget above the ceiling, below one, or not an integer", () => {
+      const of = (maxBytes: unknown) =>
+        VcsDiffCmd.safeParse({ type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "worktree:a.ts", maxBytes }).success;
+      expect(of(VCS_DIFF_MAX_BYTES_MAX)).toBe(true);
+      expect(of(VCS_DIFF_MAX_BYTES_MAX + 1)).toBe(false);
+      // A caller cannot ask for a megabyte by sending one — the schema is the clamp.
+      expect(of(8 * 1024 * 1024)).toBe(false);
+      expect(of(0)).toBe(false);
+      expect(of(-1)).toBe(false);
+      expect(of(1.5)).toBe(false);
+      expect(of("1024")).toBe(false);
+    });
+
+    it("keeps the bridge budget below the ceiling, and the default at it", () => {
+      // The bridge number is *below* the bridge's own 64 KiB envelope on purpose: the bound is
+      // measured on the whole envelope, which carries the request id, the session id, the echoed
+      // target and every file's metadata around its patches. A request asking for exactly 64 KiB
+      // would be refused for the JSON wrapping the patches, which the caller cannot see coming.
+      expect(VCS_DIFF_MAX_BYTES_BRIDGE).toBeLessThan(64 * 1024);
+      expect(VCS_DIFF_MAX_BYTES_DEFAULT).toBe(VCS_DIFF_MAX_BYTES_MAX);
+    });
+
+    it("round-trips the reply's own account of what the budget cut", () => {
+      const cut = VcsDiffResult.parse({
+        type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "commit:abc1234",
+        files: [{ path: "a.ts", status: "modified", patch: "" }],
+        truncated: true,
+        patchOmittedFiles: 1,
+      });
+      expect(cut.truncated).toBe(true);
+      expect(cut.patchOmittedFiles).toBe(1);
+      // The file keeps its row and its metadata; only the patch is gone. That is the distinction
+      // the field's name exists to carry — a caller draws the file list and marks this one.
+      expect(cut.files[0].path).toBe("a.ts");
+      expect(cut.files[0].patch).toBe("");
+
+      // Absent means nothing was cut by bytes, which is the common case.
+      const whole = VcsDiffResult.parse({
+        type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "worktree:a.ts", files: [],
+      });
+      expect(whole.patchOmittedFiles).toBeUndefined();
+      expect(whole.truncated).toBeUndefined();
+    });
   });
 });

@@ -150,6 +150,37 @@ export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
 export const VcsDiffTarget = z.enum(["worktree", "commit"]);
 export type VcsDiffTarget = z.infer<typeof VcsDiffTarget>;
 
+/**
+ * Ceiling on one diff reply's patch budget, and the default when the caller names none.
+ *
+ * `vcs.diff` serves **two very different transports**, and the number that is right for one is
+ * wrong for the other, so the caller declares which it wants:
+ *
+ * - the **desktop client** reads a diff to draw a file list and a patch viewer, over a relay frame
+ *   that carries 1 MiB and a WebRTC path that chunks. 512 KiB is generous and the built-in Review
+ *   tab renders it;
+ * - a **plugin** reads one through the frame bridge, whose result bound is 64 KiB and is a hard
+ *   refusal rather than a chunk (`PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES`). A reply between the two is
+ *   returned to the daemon, sent across the relay to the client, and then thrown away by the bridge
+ *   — a full round trip for an answer that cannot be delivered.
+ *
+ * So the budget is a field rather than a constant, exactly as `session.history`'s `maxBytes` is
+ * (`packages/protocol/src/history.ts`), and for the same reason: what a page may carry is the
+ * caller's question, not the daemon's.
+ */
+export const VCS_DIFF_MAX_BYTES_MAX = 512 * 1024;
+export const VCS_DIFF_MAX_BYTES_DEFAULT = 512 * 1024;
+
+/**
+ * What one plugin-bridge reply can carry, and therefore what a plugin should ask for.
+ *
+ * Below the bridge's own bound on purpose rather than equal to it: the bound is measured on the
+ * **whole envelope**, which includes the `requestId`, the session id, the echoed `target` and every
+ * file's metadata around its patch. A request that asked for exactly the bridge's limit would still
+ * be refused for the JSON wrapping the patches, which is a failure the caller cannot see coming.
+ */
+export const VCS_DIFF_MAX_BYTES_BRIDGE = 48 * 1024;
+
 export const VcsCommit = z.object({
   /** The full object name. */
   sha: z.string(),
@@ -255,6 +286,15 @@ export const VcsDiffCmd = z.object({
    * which `--` does not.
    */
   target: z.string().min(1),
+  /**
+   * Bytes of patch this reply may carry, across every file. Clamped to
+   * {@link VCS_DIFF_MAX_BYTES_MAX}, and {@link VCS_DIFF_MAX_BYTES_DEFAULT} when absent.
+   *
+   * A caller that names one is choosing a transport, not tuning a preference — see
+   * {@link VCS_DIFF_MAX_BYTES_MAX} for why the desktop client's answer and a plugin's are different
+   * numbers. Absent means the default, so an older caller and a newer daemon still agree.
+   */
+  maxBytes: z.number().int().min(1).max(VCS_DIFF_MAX_BYTES_MAX).optional(),
 });
 export type VcsDiffCmdMsg = z.infer<typeof VcsDiffCmd>;
 
@@ -281,8 +321,30 @@ export const VcsDiffResult = z.object({
   /** Echoed back verbatim, so a client with several diffs open can tell whose reply this is. */
   target: z.string(),
   files: z.array(VcsDiffFile),
-  /** The file cap or the patch-byte cap cut this reply short. */
+  /**
+   * The file cap or the patch-byte cap cut this reply short.
+   *
+   * `true` means **there is more to read**, and a caller that wants it must ask again for a narrower
+   * target — one file, or another commit. That is the pagination contract, and it is deliberately
+   * not a cursor: a diff is addressed by `target`, so the caller narrows the question rather than
+   * resuming a stream, and the daemon keeps no state between the two calls.
+   */
   truncated: z.boolean().optional(),
+  /**
+   * How many of {@link files} have **no patch** because the byte budget ran out.
+   *
+   * Named `patchOmittedFiles` and not `omittedFiles` deliberately: the files themselves are all
+   * still in the array with their path, status and line counts, and only their patch is gone — so
+   * "omitted files" would read as "files missing from `files`", which is the opposite of what
+   * happens. A caller can render the full file list and mark this many as "patch not loaded".
+   *
+   * It is the count that distinguishes the two ways a reply gets cut, which is why it exists at all:
+   * {@link VcsDiffFile} rows absent past `VCS_DIFF_FILE_LIMIT` mean *more files exist* and the
+   * caller should narrow the commit; this many patchless rows mean *the budget was too small* and
+   * the caller should narrow the file — ask again with a bigger budget, or one file at a time.
+   * Both set {@link truncated}. Absent when the bytes cut nothing, which is the common case.
+   */
+  patchOmittedFiles: z.number().int().nonnegative().optional(),
   error: z.string().optional(),
 });
 export type VcsDiffResultMsg = z.infer<typeof VcsDiffResult>;

@@ -12038,6 +12038,11 @@
         "target": {
           "type": "string",
           "minLength": 1
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
         }
       },
       "required": [
@@ -12106,6 +12111,10 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "patchOmittedFiles": {
+          "type": "integer",
+          "minimum": 0
         },
         "error": {
           "type": "string"

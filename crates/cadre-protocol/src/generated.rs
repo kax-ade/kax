@@ -11357,6 +11357,8 @@ pub struct VcsDescriptor {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VcsDiffCmd {
+    #[serde(rename = "maxBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_bytes: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(rename = "sessionId")]
@@ -11396,6 +11398,8 @@ pub struct VcsDiffResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
     pub files: Vec<VcsDiffFile>,
+    #[serde(rename = "patchOmittedFiles", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub patch_omitted_files: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(rename = "sessionId")]
