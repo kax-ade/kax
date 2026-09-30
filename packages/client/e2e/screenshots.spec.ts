@@ -181,3 +181,53 @@ for (const mode of ["light", "dark"]) for (const width of [1280, 720]) {
     await page.screenshot({ path: `screenshots/plugin-polish-${mode}-${width}.png` });
   });
 }
+
+/*
+  The message action row (#1079): the reported bug was that it was only on screen under the pointer,
+  so the shot that shows the fix has to be a *hover*, and the other two states a reader reaches the
+  row by - keyboard focus, and neither. Both themes, because the row rests at `muted-foreground` and
+  that is a colour which has a different contrast floor on each.
+
+  `message-actions-narrow` is captured above with the others, at the scenario's own width; the
+  tooltip states are taken at a narrow viewport too, because "not clipped by the gutter" is a claim
+  about the case where there is a gutter to be clipped by.
+*/
+for (const mode of ["light", "dark"]) {
+  test(`captures message-actions-tooltip-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 800 });
+    await gotoScenario(page, "message-actions-narrow", { query: { mode } });
+    const copy = page.locator("[data-message-actions='user']").first().getByTestId("message-copy");
+    await copy.hover();
+    // The label is delayed on purpose; wait for it rather than photographing the delay.
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.screenshot({ path: `screenshots/message-actions-tooltip-${mode}.png`, fullPage: false });
+  });
+
+  test(`captures message-actions-focus-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 800 });
+    await gotoScenario(page, "message-actions-narrow", { query: { mode } });
+    const copy = page.locator("[data-message-actions='user']").first().getByTestId("message-copy");
+    await copy.focus();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.screenshot({ path: `screenshots/message-actions-focus-${mode}.png`, fullPage: false });
+  });
+}
+
+/*
+  The row in Chinese (#1079): the tooltip is the surface whose text length changes most with the
+  locale, and the backend's own long form is a full sentence -- so this is where an unclipped label
+  has the least room and the wrap bound has to hold.
+*/
+test("captures message-actions-tooltip-zh", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+    Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
+    Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
+  });
+  await page.setViewportSize({ width: 720, height: 800 });
+  await gotoScenario(page, "message-actions-narrow");
+  await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
+  await page.locator("[data-message-actions='user']").first().getByTestId("message-branch").hover();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await page.screenshot({ path: "screenshots/message-actions-tooltip-zh.png", fullPage: false });
+});

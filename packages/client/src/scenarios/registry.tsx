@@ -1210,6 +1210,39 @@ function ScenarioTypeaheadMenu({
 }
 
 /**
+ * A prompt long enough to wrap down a narrow transcript, for the action-row shots (#1079).
+ *
+ * Real prose rather than a repeated word: the case the row has to survive is a prompt that *wraps*,
+ * and a wall of one token would exercise a different layout (a single unbreakable line) than the
+ * multi-line prompt the owner is actually typing.
+ */
+const LONG_PROMPT =
+  "The transcript is the whole product and I keep losing my place in it. Scroll to the answer I "
+  + "was reading when I switched to the editor, keep the agent's work rows folded while I read, and "
+  + "put the file each tool touched on the row itself rather than behind a disclosure, because the "
+  + "disclosure is what I am clicking and then scrolling away from.\n\n"
+  + "While you are in there, the timestamps are doing two jobs at once and neither well. A turn "
+  + "wants one time, at the start, and the tool rows under it want durations rather than clock "
+  + "readings - I cannot tell a slow command from a fast one by comparing two absolute times I would "
+  + "have to remember.\n\n"
+  + "Do not change the fold rule for the closing message; that one is right.";
+
+/**
+ * A transcript holding exactly one long prompt, and nothing else (#1079).
+ *
+ * No assistant turn: the subject is the row under the prompt, and an agent answer below it would
+ * push the prompt up the pane and make the two screenshots harder to compare than they need to be.
+ * `content` is what the row's Copy copies, so the shot's prompt and its clipboard text are the one
+ * string.
+ */
+function messageActionsTranscript(text: string): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text } },
+  ];
+}
+
+/**
  * A transcript with the answer's **Branch in new chat** pressed, so the dialog it opens is the shot
  * (#1027). Pressed through the real button, like `ScenarioOpenUserCard`, so the wiring from a message
  * to the pane's dialog is what is photographed rather than a dialog rendered on its own.
@@ -14819,12 +14852,69 @@ export const SCENARIOS: Scenario[] = [
     id: "branch-message-actions",
     title: "Branch in new chat - the message action row",
     description:
-      "A conversation with the icon row under the agent's answer (#1027): Copy, and Branch in new "
-      + "chat. The row rests under the answer; under a prompt it comes up on hover.",
+      "A conversation with the icon row under both messages (#1027, #1079): Copy, and Branch in "
+      + "new chat. Since #1079 both rows are always drawn, and a real tooltip names each button.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-at-rest",
+    title: "Message actions - both rows always drawn (#1079)",
+    description:
+      "The reported bug: the Copy and Branch icons under a prompt used to be `opacity-0` until a "
+      + "hover, which left them unfindable and reflowed the message as they appeared. Both rows are "
+      + "now drawn from the first paint and rest at muted-foreground, lifting to foreground on hover.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-at-rest-dark",
+    title: "Message actions - the same, dark (#1079)",
+    description:
+      "The always-drawn action rows on a dark palette, where a muted rest state has a different "
+      + "contrast floor to clear than it does on the light one.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-long-prompt",
+    title: "Message actions - under a long, multi-line prompt (#1079)",
+    description:
+      "The row has to survive a prompt that fills the transcript. A wrapped, multi-line prompt is "
+      + "the case where a hover-revealed row reflowed the most, and where a `title=` tooltip on the "
+      + "last line of the bubble had the least room to be read.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store, "session-claude", messageActionsTranscript(LONG_PROMPT));
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-narrow",
+    title: "Message actions - a narrow pane (#1079)",
+    description:
+      "The same long prompt in a 22rem pane, which is what a split editor hands this surface. The "
+      + "action row wraps rather than widening the message, and the tooltip leaves the transcript's "
+      + "overflow to be drawn by the portal - so it is readable rather than clipped by the gutter.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-claude", messageActionsTranscript(LONG_PROMPT));
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full border-x border-border" style={{ width: "22rem" }}>
+          <SessionPanel sessionId={sessionId} />
+        </div>,
+      );
     },
   },
   {
