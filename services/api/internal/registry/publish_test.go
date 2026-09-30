@@ -216,6 +216,8 @@ func assertRefused(t *testing.T, err error, mentions ...string) {
 const (
 	frameEntry   = "frame/hello.html"
 	serviceEntry = "service/hello.mjs"
+	sectionEntry = "frame/hello.section.html"
+	viewEntry    = "frame/hello.view.html"
 )
 
 // manifestFields is the fixture manifest as data, so a test can change one field and re-serialise.
@@ -239,6 +241,17 @@ func manifestFields() map[string]any {
 				"runtime": "node", "entry": serviceEntry,
 				"methods": []any{map[string]any{"name": "greet", "access": "read"}},
 				"scope":   map[string]any{"min": "app", "max": "session"},
+			},
+			// The two panel kinds. Both name a frame document, so both are held to it.
+			map[string]any{
+				"kind": "panelSection", "id": "cadre.hello.section", "title": "Hello",
+				"panel": "summary", "entry": sectionEntry,
+				"scope": map[string]any{"min": "app", "max": "session"},
+			},
+			map[string]any{
+				"kind": "panelView", "id": "cadre.hello.view", "title": "Hello",
+				"entry": viewEntry,
+				"scope": map[string]any{"min": "app", "max": "session"},
 			},
 		},
 	}
@@ -296,6 +309,8 @@ func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 		{name: "manifest.json", body: manifest},
 		{name: frameEntry, body: []byte("<!doctype html><title>hello</title>")},
 		{name: serviceEntry, body: []byte("export const greet = () => \"hi\";\n")},
+		{name: sectionEntry, body: []byte("<!doctype html><title>section</title>")},
+		{name: viewEntry, body: []byte("<!doctype html><title>view</title>")},
 		{name: "icon.svg", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
 	}
 }
@@ -874,7 +889,7 @@ func TestPublishRefusesAManifestThatDisagreesWithTheRoute(t *testing.T) {
 }
 
 func TestPublishRefusesAFileTheManifestNamesAndTheArchiveLacks(t *testing.T) {
-	for _, missing := range []string{frameEntry, serviceEntry} {
+	for _, missing := range []string{frameEntry, serviceEntry, sectionEntry, viewEntry} {
 		t.Run(missing, func(t *testing.T) {
 			fixture := openPublish(t, "publish_missing_file")
 			manifest := manifestJSON(t, manifestFields())
@@ -1266,4 +1281,80 @@ func sortedNames(files map[string][]byte) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// checkNamedFiles, without a database.
+//
+// The publish flow's own coverage of this rule needs Postgres (`openPublish`), so it skips wherever
+// DATABASE_URL is unset -- which is exactly the machine a publisher-facing refusal is least likely
+// to be checked on. The function is a pure function of a manifest and a file map, so holding it
+// here costs nothing and runs everywhere. It is the registry's mirror of the daemon's
+// `validate_package`: a kind that names a frame document and is not walked here is a package this
+// service publishes and no CADRE can load.
+func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
+	files := map[string][]byte{frameEntry: nil, sectionEntry: nil, viewEntry: nil}
+	cases := []struct {
+		name string
+		// Built by the same helper the rest of this file uses, so the fixture cannot describe a
+		// contribution the routes would not.
+		contribution []map[string]any
+		wantErr      string
+	}{
+		{
+			name:         "an editor's document",
+			contribution: []map[string]any{{"kind": "editor", "id": "a", "entry": frameEntry}},
+		},
+		{
+			name:         "a widget's document",
+			contribution: []map[string]any{{"kind": "widget", "id": "a", "entry": frameEntry}},
+		},
+		{
+			// The two panel kinds. Each names a `frame/<name>.html` exactly as an editor does, so
+			// each is held to it; before this the registry published a package whose section had no
+			// document and the daemon then refused to load it.
+			name:         "a panel section's document",
+			contribution: []map[string]any{{"kind": "panelSection", "id": "a", "panel": "summary", "entry": sectionEntry}},
+		},
+		{
+			name:         "a panel view's document",
+			contribution: []map[string]any{{"kind": "panelView", "id": "a", "entry": viewEntry}},
+		},
+		{
+			name:         "a panel section whose document the archive lacks",
+			contribution: []map[string]any{{"kind": "panelSection", "id": "a", "panel": "summary", "entry": "frame/absent.html"}},
+			wantErr:      "frame/absent.html is missing from the package",
+		},
+		{
+			name:         "a panel view whose document the archive lacks",
+			contribution: []map[string]any{{"kind": "panelView", "id": "a", "entry": "frame/absent.html"}},
+			wantErr:      "frame/absent.html is missing from the package",
+		},
+		{
+			// A theme names no file, and neither does `icon`. Neither may be asked for one.
+			name:         "a theme, which names nothing",
+			contribution: []map[string]any{{"kind": "theme", "id": "a"}},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest, err := readManifest(manifestJSON(t, map[string]any{
+				"id": testPluginID, "name": "Hello", "version": testVersion,
+				"engines": map[string]any{"cadre": ">=0.2.0"}, "permissions": []any{},
+				"contributions": testCase.contribution,
+			}))
+			if err != nil {
+				t.Fatalf("readManifest: %v", err)
+			}
+			err = checkNamedFiles(manifest, files)
+			if testCase.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, testCase.wantErr)
+			}
+		})
+	}
 }

@@ -254,6 +254,8 @@ export const workspace = {
     kindWidget: "小组件",
     kindTheme: "主题",
     kindService: "服务",
+    kindPanelSection: "面板区段",
+    kindPanelView: "面板视图",
     applyTheme: "应用",
     applyThemeAria: "应用“{{theme}}”主题",
     themeApplied: "已应用",

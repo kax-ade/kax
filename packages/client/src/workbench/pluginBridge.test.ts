@@ -1248,6 +1248,127 @@ describe("attachPluginBridge", () => {
     document.body.removeChild(iframe);
   });
 
+  it("hands the frame the host's resolved design tokens, read from the document", () => {
+    const iframe = fakeIframe();
+    const contentWindow = iframe.contentWindow!;
+    const posted: MessageEvent[] = [];
+    const originalPostMessage = contentWindow.postMessage.bind(contentWindow);
+    contentWindow.postMessage = ((...args: Parameters<typeof originalPostMessage>) => {
+      posted.push({ data: args[0] } as MessageEvent);
+      return originalPostMessage(...args);
+    }) as typeof contentWindow.postMessage;
+
+    // What `theme/apply.ts` writes: inline custom properties on the document element. A frame is an
+    // opaque origin and cannot read one, so this is the only way it can be styled like the host.
+    const root = document.documentElement;
+    const previous = { background: root.style.getPropertyValue("--background"), radius: root.style.getPropertyValue("--radius") };
+    root.style.setProperty("--background", "#123456");
+    root.style.setProperty("--radius", "7px");
+
+    try {
+      const host = attachPluginBridge(iframe, IDENTITY, () => true);
+      iframe.dispatchEvent(new Event("load"));
+
+      const init = posted[0]!.data as { tokens?: { colors: Record<string, string>; shape: Record<string, string>; mode: string } };
+      expect(init.tokens).toBeDefined();
+      expect(init.tokens!.colors.background).toBe("#123456");
+      expect(init.tokens!.shape.radius).toBe("7px");
+      expect(["light", "dark"]).toContain(init.tokens!.mode);
+
+      host.dispose();
+    } finally {
+      root.style.setProperty("--background", previous.background);
+      root.style.setProperty("--radius", previous.radius);
+      document.body.removeChild(iframe);
+    }
+  });
+
+  it("pushes a token change to a live frame without rebuilding it", async () => {
+    const iframe = fakeIframe();
+    const { port } = capturePostedPort(iframe);
+    const received: unknown[] = [];
+    const host = attachPluginBridge(iframe, IDENTITY, () => true);
+    iframe.dispatchEvent(new Event("load"));
+
+    // Received on the *frame's* end, which is the only place that settles whether this reaches a
+    // plugin at all -- `contentWindow.postMessage` is not the path a push takes.
+    const framePort = await port;
+    framePort.onmessage = (event: MessageEvent) => { received.push(event.data); };
+    framePort.start();
+
+    const root = document.documentElement;
+    const previous = root.style.getPropertyValue("--background");
+    root.style.setProperty("--background", "#abcdef");
+    try {
+      host.pushTokens();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({ type: "cadre-plugin-bridge.tokens" });
+      // The re-read is the point: the value is the one the document has *now*, not the one `init`
+      // carried to this frame when it was granted.
+      expect((received[0] as { tokens: { colors: Record<string, string> } }).tokens.colors.background).toBe("#abcdef");
+
+      // No second grant: the message rides the port the frame already holds, which is why it is a
+      // separate kind rather than another `init`.
+      expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    } finally {
+      root.style.setProperty("--background", previous);
+      host.dispose();
+      document.body.removeChild(iframe);
+    }
+  });
+
+  it("pushes a locale change to a live frame, so a frame does not have to be reopened", async () => {
+    const iframe = fakeIframe();
+    const { port } = capturePostedPort(iframe);
+    const previousLanguage = document.documentElement.lang;
+    document.documentElement.lang = "en";
+    const host = attachPluginBridge(iframe, IDENTITY, () => true);
+    iframe.dispatchEvent(new Event("load"));
+    const framePort = await port;
+    const received: unknown[] = [];
+    framePort.onmessage = (event: MessageEvent) => { received.push(event.data); };
+    framePort.start();
+
+    document.documentElement.lang = "zh-CN";
+    try {
+      host.pushLocale();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(received).toEqual([{ type: "cadre-plugin-bridge.locale.changed", locale: "zh-CN" }]);
+    } finally {
+      document.documentElement.lang = previousLanguage;
+      host.dispose();
+      document.body.removeChild(iframe);
+    }
+  });
+
+  it("drops a push once the channel is gone, rather than posting into nothing", () => {
+    const iframe = fakeIframe();
+    const contentWindow = iframe.contentWindow!;
+    const posted: MessageEvent[] = [];
+    const originalPostMessage = contentWindow.postMessage.bind(contentWindow);
+    contentWindow.postMessage = ((...args: Parameters<typeof originalPostMessage>) => {
+      posted.push({ data: args[0] } as MessageEvent);
+      return originalPostMessage(...args);
+    }) as typeof contentWindow.postMessage;
+
+    // Before the grant there is no port to post on: a pane that reconciles on a theme change while
+    // its frame is still loading must not throw.
+    const host = attachPluginBridge(iframe, IDENTITY, () => true);
+    expect(() => host.pushTokens()).not.toThrow();
+    expect(() => host.pushLocale()).not.toThrow();
+    iframe.dispatchEvent(new Event("load"));
+    expect(posted).toHaveLength(1);
+
+    // And after the document is revoked, the authority the port carried is gone with it.
+    iframe.dispatchEvent(new Event("load"));
+    expect(() => host.pushTokens()).not.toThrow();
+    expect(posted).toHaveLength(1);
+
+    host.dispose();
+    document.body.removeChild(iframe);
+  });
+
   it("revokes the channel on a later load and never grants the replacement document", async () => {
     registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),

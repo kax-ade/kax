@@ -664,7 +664,10 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 	for index, contribution := range manifest.Contributions {
 		where := fmt.Sprintf("contributions[%d] (%s)", index, contribution.ID)
 		switch contribution.Kind {
-		case "editor", "widget":
+		// Every kind that names a frame document. A `panelSection` or a `panelView` left out is a
+		// package the registry publishes and a daemon then refuses to load -- the exact mismatch
+		// this function exists to prevent.
+		case "editor", "widget", "panelSection", "panelView":
 			if contribution.Entry != nil {
 				named = append(named, *contribution.Entry)
 			}

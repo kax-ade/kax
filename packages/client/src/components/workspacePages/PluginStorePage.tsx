@@ -73,8 +73,19 @@ const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manife
 type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
+/**
+ * The two contribution kinds that open a right-panel tab through the same resolver: an `editor` and
+ * a `panelView`. Everything the Store does with one -- whether it may be offered, which anchor to
+ * open it at, what its label is -- applies to the other, because the tab is the same tab.
+ */
+type TabContribution = Extract<Contribution, { kind: "editor" | "panelView" }>;
+const isTabContribution = (contribution: Contribution): contribution is TabContribution =>
+  contribution.kind === "editor" || contribution.kind === "panelView";
+
 const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
   editor: "workspace.pluginStore.kindEditor",
+  panelView: "workspace.pluginStore.kindPanelView",
+  panelSection: "workspace.pluginStore.kindPanelSection",
   widget: "workspace.pluginStore.kindWidget",
   theme: "workspace.pluginStore.kindTheme",
   service: "workspace.pluginStore.kindService",
@@ -389,7 +400,7 @@ function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: strin
   </label>;
 }
 
-const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
+const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "panelView", "panelSection", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
 /** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
@@ -1055,7 +1066,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * lives on this page's machine, else on the machine alone -- and `openPlugin` fills in a project
    * from the active project's checkouts here, asking which when several could serve.
    */
-  async function openEditor(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
+  async function openEditor(plugin: PluginState, editor: TabContribution) {
     if (!machineId) return;
     const requestedFrom = getWorkspaceRoute();
     const mine = generation.current;
@@ -1218,9 +1229,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
 
   const machineName = machine?.name || machineId || t("workspace.home.thisMachine");
 
-  const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
-    (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
-  );
+  const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(isTabContribution);
   /** A service declares what runs it; only a Node service is short of anything when the machine has no Node. */
   const needsNode = (plugin: PluginState) =>
     nodeRuntime !== undefined
@@ -1228,7 +1237,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editors = plugin.manifest.contributions.filter(isTabContribution);
     const editor = editors[0];
     const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
     /*

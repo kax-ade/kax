@@ -1,0 +1,182 @@
+/**
+ * The two panel contribution kinds, end to end: a `panelSection` in the Summary card's host-drawn
+ * chrome, a `panelView` as a real right-panel tab, and the theme/locale contract both read.
+ *
+ * The fixture is a package the client owns (`src/scenarios/pluginPanelFixture.ts`) because
+ * `plugins/` is a submodule whose PRs live in another repo, and what these cases are about is the
+ * *host* half. Its document speaks the bridge protocol directly rather than importing the runtime:
+ * a fixture that imported `@cadre/plugin-frame-runtime` would be asserting that repo's behaviour,
+ * and what is under test here is what the host must send.
+ *
+ * The frame writes what it received onto its own DOM, so these read the contract off the document
+ * the frame actually built. `contentFrame()` crosses into a frame Playwright drives through CDP
+ * rather than through the DOM, so it works on a sandbox with no `allow-same-origin` -- and the
+ * sandbox is asserted as unchanged, because the whole point of sending tokens as data is that the
+ * boundary was never opened.
+ */
+import { expect, test } from "./_fixtures.js";
+import { gotoScenario, reloadWorkbenchForRestore } from "./_ready.js";
+
+/** The Summary-card section the fixture contributes, as the host labels it. */
+const SECTION = "[data-cadre-plugin-section='cadre.panel-fixture:cadre.panel-fixture.commits']";
+
+/** Every sandboxed plugin frame on the page, whichever surface it is in. */
+const frames = (page: import("@playwright/test").Page) => page.locator("iframe[title='Fixture commits'], iframe[title='Fixture commit']");
+
+/** The fixture's own root element, inside whichever frame. */
+function fixture(page: import("@playwright/test").Page) {
+  return page.locator("iframe[title='Fixture commits']").contentFrame().locator("[data-cadre-fixture]");
+}
+
+/**
+ * Make sure the card is on screen.
+ *
+ * Waits for the toggle's own answer rather than guessing from the scenario: a wide panel pins the
+ * card **open**, so a bare click would close it -- but whether it is open yet depends on the panel
+ * having been measured, which a `ResizeObserver` does a frame after the page says it is ready.
+ * Reacting to `aria-expanded` is what makes this correct at both ends of that race.
+ */
+async function openSummary(page: import("@playwright/test").Page): Promise<void> {
+  const toggle = page.getByTestId("summary-toggle");
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute("aria-expanded") !== "true") {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  await expect(page.getByTestId("summary-card")).toBeVisible();
+}
+
+test.describe("plugin panel section", () => {
+  test("draws a section inside the Summary card, in host chrome, and collapses it", async ({ page }) => {
+    await gotoScenario(page, "panel-sections");
+    await openSummary(page);
+
+    // The host draws the seam, the title row and the icon; the frame is the body only.
+    const section = page.locator(SECTION);
+    await expect(section).toBeVisible();
+    await expect(section.locator("h3")).toContainText("Fixture commits");
+    // Drawn after every built-in section, which is the host-fixed rule.
+    const ids = await page.locator("[data-summary-section]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-summary-section")));
+    expect(ids.at(-1)).toBe("plugin:cadre.panel-fixture:cadre.panel-fixture.commits");
+
+    // A sandboxed frame, in the section, with the sandbox unchanged by any of this.
+    const frame = section.locator("iframe");
+    await expect(frame).toHaveCount(1);
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(fixture(page)).toBeVisible();
+
+    // `sizeHint: "compact"` is what makes the host draw a collapse control at all.
+    const collapse = page.getByTestId("summary-section-toggle-cadre.panel-fixture-cadre.panel-fixture.commits");
+    await expect(collapse).toHaveAttribute("aria-expanded", "true");
+    await collapse.click();
+
+    // The title row stays and the frame goes: a hidden-but-live frame would keep the MessagePort
+    // that is its authority to call host methods.
+    await expect(section.locator("h3")).toBeVisible();
+    await expect(section.locator("iframe")).toHaveCount(0);
+    await expect(collapse).toHaveAttribute("aria-expanded", "false");
+    await page.screenshot({ path: "screenshots/plugin-section-collapsed.png" });
+
+    await collapse.click();
+    await expect(section.locator("iframe")).toHaveCount(1);
+    await page.screenshot({ path: "screenshots/plugin-section-expanded.png" });
+  });
+});
+
+test.describe("plugin panel view", () => {
+  test("opens as a right-panel tab and comes back from a reload", async ({ page }) => {
+    await gotoScenario(page, "panel-sections");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    // Opened through the same resolver an editor uses, via the Plugin Store's own action -- whose
+    // label names the *plugin*, not the contribution (`workspace.pluginStore.openAria`).
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(layout.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    await expect(frames(page)).toHaveCount(1);
+    await page.screenshot({ path: "screenshots/plugin-panel-view.png" });
+
+    // A restored tab comes back through the persisted ref, live -- its machine and roster are here.
+    // `reloadWorkbenchForRestore` rather than a bare `reload()`: the scenario has to be re-entered
+    // with `restore=1`, and the handle is not published until the page is ready.
+    await reloadWorkbenchForRestore(page);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after.filter((group) => group.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    expect(await page.locator("iframe[title='Fixture commit']").count()).toBe(1);
+  });
+
+  test("editor tabs still work beside it", async ({ page }) => {
+    // The regression this guards: generalising the resolver for `panelView` must not disturb the
+    // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
+    await gotoScenario(page, "buddy-plugin-pane");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+  });
+});
+
+test.describe("the frame theme and locale contract", () => {
+  test("a frame starts with the host's tokens, and a theme switch pushes new ones", async ({ page }) => {
+    await gotoScenario(page, "panel-sections");
+    await openSummary(page);
+
+    const frame = fixture(page);
+    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+    const light = await frame.getAttribute("data-cadre-fixture-background");
+    expect(light).toMatch(/^#/);
+    // The token set is the design system's, not the host's whole computed style.
+    expect(await frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
+    expect(await frame.getAttribute("data-cadre-fixture-radius")).not.toBe("");
+    expect(await frame.getAttribute("data-cadre-fixture-font")).not.toBe("");
+    expect(await frame.getAttribute("data-cadre-fixture-body-size")).toBe("0.875rem");
+
+    // Switch the theme the way the app does, then wait for the push. `applyTheme` rewrites the
+    // document; the frame is an opaque origin and can only learn about it from the host.
+    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("dark"));
+    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("dark");
+    expect(await frame.getAttribute("data-cadre-fixture-background")).not.toBe(light);
+    await page.screenshot({ path: "screenshots/plugin-section-dark.png" });
+
+    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("light"));
+    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
+  });
+
+  /**
+   * A frame's locale follows the host's, without a reopen.
+   *
+   * The host language here is the *browser's*: `i18n/bootstrap` follows it while the setting is
+   * `system`, and it is what `documentElement.lang` carries -- which is what a fresh grant reads and
+   * what pushes a change. The defect this is the test for is in the runtime's own doc comment
+   * ("reopen the pane after changing the host language"), so no reopen happens anywhere here.
+   */
+  test.describe("under a Chinese UI", () => {
+    test.use({ locale: "zh-CN" });
+
+    test("a locale change reaches a running frame without a reopen", async ({ page }) => {
+      await gotoScenario(page, "panel-sections");
+      await openSummary(page);
+
+      const frame = fixture(page);
+      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+      // The locale the host document had when this frame was granted.
+      expect(await frame.getAttribute("data-cadre-fixture-locale")).toBe("zh-CN");
+      // Shot *before* the switch: a screenshot taken after it could not show the Chinese UI the
+      // case is about, and the harness requires both locales to be looked at.
+      await page.screenshot({ path: "screenshots/plugin-section-zh-CN.png" });
+
+      await page.evaluate(() => window.__cadreWorkbench!.setLocale("en"));
+      await expect.poll(() => frame.getAttribute("data-cadre-fixture-locale")).toBe("en");
+      expect(await frame.getAttribute("data-cadre-fixture-locale-pushes")).toBe("1");
+      // Still the same frame: the push rides the port the frame already holds, rather than the
+      // frame being rebuilt with a new grant.
+      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+    });
+  });
+});

@@ -396,6 +396,8 @@ export const workspace = {
     kindWidget: "Widget",
     kindTheme: "Theme",
     kindService: "Service",
+    kindPanelSection: "Panel section",
+    kindPanelView: "Panel view",
     /** Beside a theme contribution in the drawer: make it this window's theme (and take its fonts). */
     applyTheme: "Apply",
     applyThemeAria: "Apply the {{theme}} theme",

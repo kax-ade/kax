@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { useRef, useState } from "react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 
 const openedSubagent = vi.hoisted(() => vi.fn(async (_id: string) => {}));
 vi.mock("../openSubagent.js", async (importOriginal) => ({
@@ -160,6 +160,17 @@ afterEach(() => {
 
 const card = () => screen.queryByTestId("summary-card");
 const toggle = () => screen.getByTestId("summary-toggle");
+
+/**
+ * Make sure the card is on screen, whichever shell the mode chose.
+ *
+ * A wide panel pins it **open** by default, so clicking the toggle there would close it -- which is
+ * how a test asserting on its contents ends up looking at a null card. This clicks only when there
+ * is nothing to click at.
+ */
+function openCard(): void {
+  if (card() === null) fireEvent.click(toggle());
+}
 
 describe("the Summary card's modes", () => {
   it("is pinned open by default in a wide panel of its own", () => {
@@ -412,5 +423,133 @@ describe("opening what the Summary card lists", () => {
 
     fireEvent.click(screen.getByTestId("summary-source"));
     expect(onOpenMcp).toHaveBeenCalled();
+  });
+});
+
+/**
+ * A contributed section: a plugin's frame inside the card, in host-drawn chrome.
+ *
+ * The frame itself cannot load in jsdom (the loader, the port and the document read are all
+ * `pluginBridge.test.ts`'s and `pluginPane.test.ts`'s business). What this case is about is the
+ * *card's* half: that a `panelSection` in the roster becomes a section, that the host draws its
+ * chrome rather than the plugin, and that collapsing it takes the frame host away -- which is what
+ * tears a frame down, since a hidden-but-live frame would keep the port that is its authority.
+ */
+describe("a contributed section", () => {
+  const SECTION = {
+    kind: "panelSection", panel: "summary", id: "acme.notes.commits", title: "Commits",
+    entry: "frame/notes.html", scope: { min: "session", max: "session" }, sizeHint: "compact",
+  };
+  const manifest = (contribution: unknown): PluginManifestMsg => ({
+    id: "acme.notes", name: "Notes", version: "1.0.0", engines: { cadre: "*" },
+    permissions: [], contributions: [contribution],
+  } as unknown as PluginManifestMsg);
+
+  /**
+   * A store whose machine reports this plugin. `enabled` is the *machine's* answer and the
+   * installed record is the person's, so both are set: that pairing is the two enablement layers a
+   * section goes through, and setting only one would let a broken offer rule pass.
+   */
+  function seeded(contribution: unknown, enabled = true) {
+    const store = createSessionStore();
+    store.setState({ installedPlugins: ["acme.notes"] });
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [{ manifest: manifest(contribution), enabled }],
+    }]);
+    return store;
+  }
+
+  it("draws a panelSection from the roster, in the host's chrome, beside the built-in ones", () => {
+    mount({ store: seeded(SECTION) });
+    openCard();
+
+    const node = card()!.querySelector("[data-cadre-plugin-section]");
+    expect(node).not.toBeNull();
+    expect(node!.getAttribute("data-cadre-plugin-section")).toBe("acme.notes:acme.notes.commits");
+    // The host draws the title row, so the section cannot look unlike a built-in one.
+    expect(node!.querySelector("h3")!.textContent).toContain("Commits");
+    // And it is in the same list as the built-ins, drawn after every one of them.
+    const ids = [...card()!.querySelectorAll("[data-summary-section]")].map((n) => n.getAttribute("data-summary-section"));
+    expect(ids.at(-1)).toBe("plugin:acme.notes:acme.notes.commits");
+  });
+
+  it("is absent while the machine has the plugin off, and appears when it turns it on", () => {
+    mount({ store: seeded(SECTION, false) });
+    openCard();
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).toBeNull();
+
+    cleanup();
+    mount({ store: seeded(SECTION) });
+    openCard();
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
+  });
+
+  it("collapses to its title row and takes the frame host away with it", () => {
+    mount({ store: seeded(SECTION) });
+    openCard();
+    const section = () => card()!.querySelector("[data-cadre-plugin-section]")!;
+    expect(section().querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+
+    // `sizeHint: "compact"` is what makes the control exist at all.
+    const collapse = within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(collapse);
+
+    // The title row stays -- the section is still findable -- and the body does not. A hidden-but-
+    // live frame would keep its MessagePort, which is the authority to call host methods.
+    expect(section().querySelector("h3")!.textContent).toContain("Commits");
+    expect(section().querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+    expect(within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits")
+      .getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("has no collapse control when the manifest asks for full room", () => {
+    const { sizeHint: _dropped, ...noHint } = SECTION;
+    mount({ store: seeded(noHint) });
+    openCard();
+    const section = card()!.querySelector("[data-cadre-plugin-section]") as HTMLElement;
+    expect(within(section).queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits")).toBeNull();
+  });
+
+  it("opens a section again when a roster update takes its collapse control away", async () => {
+    // The reader's collapse state is keyed by section id and outlives a roster write, so a section
+    // re-declared from `compact` to `full` would stay collapsed with no control to expand it --
+    // a section the reader can never get back. The card derives `collapsed` from what the manifest
+    // says now, so the two cannot disagree.
+    const store = seeded(SECTION);
+    mount({ store });
+    openCard();
+    const collapse = () => screen.queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
+    fireEvent.click(collapse()!);
+    expect(collapse()!.getAttribute("aria-expanded")).toBe("false");
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+
+    // The machine re-reports the same plugin with the section asking for full room.
+    const { sizeHint: _dropped, ...full } = SECTION;
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [{ manifest: manifest(full), enabled: true }],
+    }]);
+    // The store notifies synchronously; the section list is derived in a memo, so the re-render is
+    // the next commit.
+    await tick();
+
+    // No control, and therefore no collapse: the body is back.
+    expect(collapse()).toBeNull();
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+  });
+
+  it("draws in a chat where nothing else has happened, beside the built-ins' own empty lines", () => {
+    // The counterpart to #1063's always-present sections: the card shows itself and says what each
+    // built-in is waiting for, and a contributed section draws with them rather than only in a chat
+    // that already has content. A section gated on the built-ins having something to say would be
+    // one a reader could never reach in a fresh session -- which is where they would most want it.
+    mount({ store: seeded(SECTION), events: [evt(1, "user_message", { text: "hi" })] });
+    openCard();
+    // The three always-present built-ins draw their "nothing yet" lines...
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']").length).toBeGreaterThan(0);
+    // ...and the contributed section is there with them.
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
   });
 });

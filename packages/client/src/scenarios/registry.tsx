@@ -40,6 +40,7 @@ import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
+import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
@@ -267,6 +268,20 @@ declare global {
        * frame document comes from the asset source (`scenarios/main.tsx`).
        */
       setPluginFrameLoader(state: PluginFrameLoaderState): void;
+      /**
+       * Test hook: switch the app's colour mode, exactly as the Appearance setting does.
+       *
+       * `theme/apply.ts` rewrites the resolved tokens on the document from this, which is the one
+       * change a plugin frame cannot see for itself -- so this is how the theme-push contract is
+       * exercised against a *running* frame rather than against a freshly-granted one.
+       */
+      setThemeMode(mode: "light" | "dark"): void;
+      /**
+       * Test hook: change the host UI language, as the Appearance setting does. It sets `lang` on
+       * the document, which is both what a newly-granted frame reads and what pushes a change to a
+       * running one.
+       */
+      setLocale(locale: "en" | "zh-CN"): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -3067,6 +3082,12 @@ function WorkbenchBoot({
           store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
         setPluginFrameLoader: setPluginFrameLoaderForTest,
+        setThemeMode(mode) {
+          store.getState().setThemeMode(mode);
+        },
+        setLocale(locale) {
+          store.getState().setLocale(locale);
+        },
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
@@ -3504,6 +3525,12 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    /**
+     * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
+     * one right-panel view. It is the only package here that exercises the two panel kinds, because
+     * `plugins/` is a submodule and the host half of those kinds is what it exists to test.
+     */
+    panelFixtureEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
@@ -3561,7 +3588,13 @@ function workbenchScenario(
     store.getState().applyEvent({ type: "session.list.result", sessions: options.mirroredSessions });
   }
   if (options.pluginEnabled) {
-    const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+    // The panel fixture is not a bundled package, so it joins the roster here rather than in
+    // `BUNDLED_PLUGIN_ROSTER` -- which parses every entry with the wire schema and must keep
+    // describing exactly what the app ships.
+    const roster = options.panelFixtureEnabled === true
+      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture()]
+      : BUNDLED_PLUGIN_ROSTER;
+    const enabled = roster.map((plugin) => ({
       ...plugin,
       enabled: plugin.manifest.id === "cadre.asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "cadre.desktop-pet")
@@ -3571,7 +3604,8 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
-        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets"),
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
+        || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -13585,6 +13619,39 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-sections",
+    title: "Plugin panel section and panel view",
+    description:
+      "A client-owned fixture package with one Summary-card section and one right-panel view. The "
+      + "section is a sandboxed frame inside host-drawn chrome -- the host owns the seam, the title "
+      + "row, the icon and the collapse -- and the view opens as a real workbench tab. Both read "
+      + "the host's resolved design tokens and its locale off the bridge.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-sections-dark",
+    title: "Plugin panel section and panel view (dark)",
+    description:
+      "The same fixture under the dark tokens. The e2e spec pairs this scenario with a zh-CN browser "
+      + "locale (`test.use`), which is the pair the theme and locale contract exists for: a frame can "
+      + "read neither off the host document.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
       });
     },
   },

@@ -41,7 +41,7 @@ pub struct ServiceSpec {
     /// own refusals ("… is turned off on this machine.") use, so one plugin is called one thing.
     pub name: String,
     /// Every contribution id a call may address -- the service's own and the plugin's UI ones
-    /// (editors, widgets), in manifest order. A call from an editor tab names the editor, not the
+    /// (editors, widgets, panel sections and panel views), in manifest order. A call from an editor tab names the editor, not the
     /// service. A theme is **not** here: nothing calls a theme, and `contribution_scope` has no
     /// scope for one, so admitting its id would be a call the scope fence never sees.
     pub contribution_ids: Vec<String>,
@@ -88,6 +88,10 @@ impl ServiceSpec {
                 PluginContribution::PluginContributionEditor(c) => Some(c.id.clone()),
                 PluginContribution::PluginContributionWidget(c) => Some(c.id.clone()),
                 PluginContribution::PluginContributionService(c) => Some(c.id.clone()),
+                // A panel section and a panel view are UI frames a call may come from, exactly as
+                // an editor is, so their ids are admitted for the same reason.
+                PluginContribution::PluginContributionPanelSection(c) => Some(c.id.clone()),
+                PluginContribution::PluginContributionPanelView(c) => Some(c.id.clone()),
                 PluginContribution::PluginContributionTheme(_) => None,
             })
             .collect();

@@ -67,6 +67,19 @@ pub fn contribution_scope(manifest: &PluginManifest, contribution_id: &str) -> O
             {
                 Some(service.scope.clone())
             }
+            // The two panel arms declare a `scope` as well, and this is the fence that reads it:
+            // omitting them here would answer "no scope" for an id that has one, which is a fence
+            // that silently stops fencing rather than one that refuses.
+            PluginContribution::PluginContributionPanelSection(section)
+                if section.id == contribution_id =>
+            {
+                Some(section.scope.clone())
+            }
+            PluginContribution::PluginContributionPanelView(view)
+                if view.id == contribution_id =>
+            {
+                Some(view.scope.clone())
+            }
             _ => None,
         })
 }
