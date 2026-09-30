@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   ClientCommand, DaemonEvent, FileEntryStatus, ProjectInfo, VcsCapabilities, VcsChange, VcsDescriptor,
   VcsDiffCmd, VcsDiffFile, VcsDiffResult, VcsRemoteResult, VcsRepoSummary, VcsSummaryResult,
-  VCS_DIFF_MAX_BYTES_BRIDGE, VCS_DIFF_MAX_BYTES_DEFAULT, VCS_DIFF_MAX_BYTES_MAX,
+  VCS_DIFF_FILE_OFFSET_MAX, VCS_DIFF_MAX_BYTES_BRIDGE, VCS_DIFF_MAX_BYTES_DEFAULT, VCS_DIFF_MAX_BYTES_MAX,
   WorktreeInfo, WorktreeStatus,
 } from "./index.js";
 
@@ -216,16 +216,53 @@ describe("vcs summary / diff / remote", () => {
       expect(VCS_DIFF_MAX_BYTES_DEFAULT).toBe(VCS_DIFF_MAX_BYTES_MAX);
     });
 
+    it("carries a file offset for paging a large commit, bounded like the budget", () => {
+      // Absent means the first page — what an older caller and an older daemon both mean.
+      const bare = VcsDiffCmd.parse({ type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "commit:abc1234" });
+      expect(bare.fileOffset).toBeUndefined();
+
+      const second = VcsDiffCmd.parse({
+        type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "commit:abc1234", fileOffset: 50,
+      });
+      expect(second.fileOffset).toBe(50);
+
+      const of = (fileOffset: unknown) =>
+        VcsDiffCmd.safeParse({ type: "vcs.diff", requestId: "r1", sessionId: "s1", target: "commit:abc1234", fileOffset }).success;
+      expect(of(0)).toBe(true);
+      expect(of(VCS_DIFF_FILE_OFFSET_MAX)).toBe(true);
+      // A position, not a way to make the daemon count to a number of a caller's choosing.
+      expect(of(VCS_DIFF_FILE_OFFSET_MAX + 1)).toBe(false);
+      expect(of(-1)).toBe(false);
+      expect(of(1.5)).toBe(false);
+    });
+
+    it("reports a total, so a caller knows when paging is finished", () => {
+      const page = VcsDiffResult.parse({
+        type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "commit:abc1234",
+        files: [{ path: "a.ts", status: "modified", patch: "x" }],
+        totalFiles: 51,
+        truncated: true,
+      });
+      expect(page.totalFiles).toBe(51);
+      expect(page.files).toHaveLength(1);
+      // Absence means unknown, not zero — an older daemon omits it, and a failure reply has no
+      // total to give, so a caller pages on a short page instead of on this number.
+      const legacy = VcsDiffResult.parse({
+        type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "commit:abc1234", files: [],
+      });
+      expect(legacy.totalFiles).toBeUndefined();
+    });
+
     it("round-trips the reply's own account of what the budget cut", () => {
       const cut = VcsDiffResult.parse({
         type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "commit:abc1234",
         files: [{ path: "a.ts", status: "modified", patch: "" }],
         truncated: true,
-        patchOmittedFiles: 1,
+        patchTruncatedFiles: 1,
       });
       expect(cut.truncated).toBe(true);
-      expect(cut.patchOmittedFiles).toBe(1);
-      // The file keeps its row and its metadata; only the patch is gone. That is the distinction
+      expect(cut.patchTruncatedFiles).toBe(1);
+      // The file keeps its row and its metadata; only its patch is short. That is the distinction
       // the field's name exists to carry — a caller draws the file list and marks this one.
       expect(cut.files[0].path).toBe("a.ts");
       expect(cut.files[0].patch).toBe("");
@@ -234,7 +271,7 @@ describe("vcs summary / diff / remote", () => {
       const whole = VcsDiffResult.parse({
         type: "vcs.diff.result", requestId: "r1", sessionId: "s1", target: "worktree:a.ts", files: [],
       });
-      expect(whole.patchOmittedFiles).toBeUndefined();
+      expect(whole.patchTruncatedFiles).toBeUndefined();
       expect(whole.truncated).toBeUndefined();
     });
   });

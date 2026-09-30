@@ -146,6 +146,16 @@ export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
  * inside a repository is the `error` field.
  */
 
+/**
+ * The largest file offset {@link VcsDiffCmd.fileOffset} accepts.
+ *
+ * A bound rather than a bare `nonnegative()` because the offset is a caller-supplied integer that
+ * reaches a `skip` — an unbounded one is a number the daemon would have to iterate to, and no real
+ * commit has anywhere near this many files (the largest public trees are in the low hundreds of
+ * thousands). It exists to keep the field a *position* rather than a way to make the daemon count.
+ */
+export const VCS_DIFF_FILE_OFFSET_MAX = 1_000_000;
+
 /** The wire spellings of {@link VcsDiffCmd.target}'s prefix — see that field for the grammar. */
 export const VcsDiffTarget = z.enum(["worktree", "commit"]);
 export type VcsDiffTarget = z.infer<typeof VcsDiffTarget>;
@@ -172,12 +182,24 @@ export const VCS_DIFF_MAX_BYTES_MAX = 512 * 1024;
 export const VCS_DIFF_MAX_BYTES_DEFAULT = 512 * 1024;
 
 /**
- * What one plugin-bridge reply can carry, and therefore what a plugin should ask for.
+ * What a plugin should ask for when it reads a diff through the frame bridge.
  *
- * Below the bridge's own bound on purpose rather than equal to it: the bound is measured on the
- * **whole envelope**, which includes the `requestId`, the session id, the echoed `target` and every
- * file's metadata around its patch. A request that asked for exactly the bridge's limit would still
- * be refused for the JSON wrapping the patches, which is a failure the caller cannot see coming.
+ * # A heuristic, and it is stated as one rather than sold as a guarantee
+ *
+ * Two measurements disagree, and neither is the other's unit. This budget bounds the **raw UTF-8
+ * bytes of the patches** the daemon assembles. The bridge bounds `JSON.stringify(result)` — the
+ * whole serialised reply, in which every `"` inside a patch becomes `\"` and every newline becomes
+ * `\n` (`pluginBridge.ts`, `jsonByteLength`). A patch of nothing but quotes or backslashes therefore
+ * serialises to roughly **twice** its byte count before a single filename is added, so no constant
+ * here can be a proof of delivery: 48 KiB is chosen to leave room for the ordinary case, not to
+ * make the exceptional one impossible.
+ *
+ * # What to do when it is refused anyway
+ *
+ * The refusal is the bridge's generic failure, which tells the caller nothing about size — so a
+ * plugin that gets one for a large diff should retry with a smaller budget rather than assume the
+ * read failed. That is the recovery path, and it is why the number is a *default to start from*
+ * rather than a limit that must be right the first time.
  */
 export const VCS_DIFF_MAX_BYTES_BRIDGE = 48 * 1024;
 
@@ -295,6 +317,21 @@ export const VcsDiffCmd = z.object({
    * numbers. Absent means the default, so an older caller and a newer daemon still agree.
    */
   maxBytes: z.number().int().min(1).max(VCS_DIFF_MAX_BYTES_MAX).optional(),
+  /**
+   * Skip this many files before the reply starts — how a capped `commit:<sha>` is continued.
+   *
+   * **Only meaningful for a commit**, which is the one target that can carry more files than one
+   * reply holds. A `worktree:<path>` names a single file, so an offset against one is ignored
+   * rather than refused: the caller asked for a thing that exists, and the offset is not a wrong
+   * path, only a field that does not apply.
+   *
+   * This is the continuation the {@link VcsDiffResult.truncated} doc used to promise without
+   * providing. A caller that gets `truncated` back asks again with
+   * `fileOffset: previous + files.length`, and stops when the offsets add up to
+   * {@link VcsDiffResult.totalFiles}. Nothing is kept between the calls, so the two pages are
+   * consistent only if the commit did not move — which it cannot, being immutable.
+   */
+  fileOffset: z.number().int().nonnegative().max(VCS_DIFF_FILE_OFFSET_MAX).optional(),
 });
 export type VcsDiffCmdMsg = z.infer<typeof VcsDiffCmd>;
 
@@ -322,29 +359,51 @@ export const VcsDiffResult = z.object({
   target: z.string(),
   files: z.array(VcsDiffFile),
   /**
-   * The file cap or the patch-byte cap cut this reply short.
+   * This reply does not carry everything the target has.
    *
-   * `true` means **there is more to read**, and a caller that wants it must ask again for a narrower
-   * target — one file, or another commit. That is the pagination contract, and it is deliberately
-   * not a cursor: a diff is addressed by `target`, so the caller narrows the question rather than
-   * resuming a stream, and the daemon keeps no state between the two calls.
+   * Two different shortfalls share this flag, and {@link totalFiles} tells them apart:
+   *
+   * - **More files than the reply holds.** {@link files} is a window starting at the request's
+   *   {@link VcsDiffCmd.fileOffset}, and asking again with `fileOffset + files.length` returns the
+   *   next page. This is the continuation, and it works because a commit is immutable: the two
+   *   pages describe the same tree even though the daemon kept nothing between the calls.
+   * - **A patch larger than the byte budget.** The file's patch is a prefix and there is no
+   *   offset *within* a patch, so asking again returns the same prefix. A caller with a larger
+   *   transport asks for a larger budget; one without renders what it got. Nothing here can
+   *   continue a single patch, and pretending otherwise would be the defect this doc used to have.
    */
   truncated: z.boolean().optional(),
   /**
-   * How many of {@link files} have **no patch** because the byte budget ran out.
+   * How many files the target has, **before** the file cap and before {@link VcsDiffCmd.fileOffset}.
    *
-   * Named `patchOmittedFiles` and not `omittedFiles` deliberately: the files themselves are all
-   * still in the array with their path, status and line counts, and only their patch is gone — so
-   * "omitted files" would read as "files missing from `files`", which is the opposite of what
-   * happens. A caller can render the full file list and mark this many as "patch not loaded".
-   *
-   * It is the count that distinguishes the two ways a reply gets cut, which is why it exists at all:
-   * {@link VcsDiffFile} rows absent past `VCS_DIFF_FILE_LIMIT` mean *more files exist* and the
-   * caller should narrow the commit; this many patchless rows mean *the budget was too small* and
-   * the caller should narrow the file — ask again with a bigger budget, or one file at a time.
-   * Both set {@link truncated}. Absent when the bytes cut nothing, which is the common case.
+   * The denominator: a caller pages until `fileOffset + files.length >= totalFiles`, and can say
+   * "showing 50 of 51" meanwhile. Absent on an older daemon and on a failure reply — so a caller
+   * that needs it must treat its absence as "unknown", not as zero, and fall back to paging until
+   * a short page arrives.
    */
-  patchOmittedFiles: z.number().int().nonnegative().optional(),
+  totalFiles: z.number().int().nonnegative().optional(),
+  /**
+   * How many of {@link files} the byte budget **cut into or emptied**.
+   *
+   * Not "patchless files", which is what an earlier name and an earlier sentence claimed: the
+   * budget cuts on a byte offset, so the file that crosses it keeps a **prefix** of its patch and
+   * every file after it gets none. Both are counted, because both mean the same thing to a caller —
+   * *this row's patch is incomplete* — and a count that included only the emptied ones would report
+   * `0` for a single file that was cut in half, which is the case that most needs saying.
+   *
+   * So the honest reading is "this many rows have a patch you cannot trust as whole". The rows are
+   * all still present with their path, status and line counts, so a caller renders the list and
+   * marks these — which is also why the count is aggregate rather than a list of indices: a diff is
+   * a display, and "which rows are short" is derivable from the patches themselves (`""` or a cut
+   * tail) even though it is not derivable from this number alone.
+   *
+   * It is the count that distinguishes the two ways a reply is cut, which is why it exists:
+   * {@link VcsDiffFile} rows **absent** past `VCS_DIFF_FILE_LIMIT` mean *more files exist* and the
+   * caller should ask for a narrower commit; this count above zero means *the budget was too small*
+   * and the caller should narrow the file. Both set {@link truncated}. Absent when bytes cut
+   * nothing, which is the common case — and note that an older daemon omits it even when it did.
+   */
+  patchTruncatedFiles: z.number().int().nonnegative().optional(),
   error: z.string().optional(),
 });
 export type VcsDiffResultMsg = z.infer<typeof VcsDiffResult>;
