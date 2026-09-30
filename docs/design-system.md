@@ -261,8 +261,7 @@ It is a list of sections, not a component each feature edits. To add one, append
   section has nothing to say about. A turn where every section returns `null` draws nothing, not
   even a gap (`empty:hidden`).
 - **`order`** leaves gaps: `10` is the edited-files card (`components/diff/TurnEditsCard.tsx`), `20`
-  is the generated images, `30` is the subagents the turn ran (`transcript/TurnSubagents.tsx`). Pick
-  a number between two to sit between them.
+  is the generated images. Pick a number between two to sit between them.
 - A section is a card of its own: `rounded-md border border-border bg-card`, a `font-medium` title,
   and actions as `Button size="xs"`.
 

@@ -951,6 +951,8 @@ export const session = {
     stopAria: "Stop this subagent",
     background: "Send to background",
     backgroundAria: "Move this subagent to the background, so the parent's turn carries on without waiting",
+    waiting_one: "Waiting for {{count}} background agent to finish",
+    waiting_other: "Waiting for {{count}} background agents to finish",
     statusCompleted: "completed",
     statusCancelled: "cancelled",
     /** The action on a subagent's row, on its tool row, and in the list: opens its tab beside the chat. */

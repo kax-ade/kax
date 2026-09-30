@@ -2421,6 +2421,7 @@ function WorkbenchBoot({
   markdownSideBySide = false,
   markdownScrollLine,
   pressSplitEditor = false,
+  pressWaitingRow = false,
   pressMcpStrip = false,
   chooseFile = false,
   openSearch = false,
@@ -2466,6 +2467,8 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
   /** Press VS Code's Split Editor button once everything else has settled. */
   pressSplitEditor?: boolean;
+  /** Press the "Waiting for N background agents" row so the capture shows its expansion. */
+  pressWaitingRow?: boolean;
   /** Press the MCP strip above the composer, and settle on the column it opens. */
   pressMcpStrip?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
@@ -2802,6 +2805,20 @@ function WorkbenchBoot({
         await buddyLayoutSettled();
         await nextFrame();
         await nextFrame();
+      }
+      if (pressWaitingRow) {
+        // Pressed **after everything else has settled**: the row mounts with the last chunk of the
+        // transcript, so a click that lands mid-boot is undone when the view re-renders under it.
+        // Bounded, and it throws rather than shooting a closed row and calling it expanded.
+        let opened = false;
+        for (let attempt = 0; attempt < 60 && !opened; attempt += 1) {
+          const row = document.querySelector<HTMLElement>("[data-testid='waiting-agents'] button");
+          if (row === null) throw new Error("pressWaitingRow: no waiting-agents row in the transcript");
+          if (row.getAttribute("aria-expanded") !== "true") row.click();
+          await nextFrame();
+          opened = document.querySelector("[data-waiting-agent]") !== null;
+        }
+        if (!opened) throw new Error("pressWaitingRow: the row did not open");
       }
       if (pressSplitEditor) {
         // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
@@ -3480,6 +3497,13 @@ function workbenchScenario(
      * human. For the per-turn "Subagents (N)" list and a finished subagent's tab (#1035).
      */
     subagentOutcomes?: boolean;
+    /**
+     * Three agents Claude launched into the background, all still running: the transcript shows the
+     * CLI's "Waiting for N background agents to finish" row (#1082).
+     */
+    backgroundAgents?: boolean;
+    /** With `backgroundAgents`, press the waiting row so it is captured expanded. */
+    pressWaitingRow?: boolean;
     /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
     edits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
@@ -3705,6 +3729,16 @@ function workbenchScenario(
             { kind: "subagent" as const, data: { subagentId: "a1d1f8561a527f516", toolCallId: "toolu_sub_a", status: "running", totalTokens: 48200, lastToolName: "Edit", canStop: true, canBackground: true } },
           ]
         : []),
+      ...(options.backgroundAgents
+        ? [
+            { kind: "assistant_text" as const, data: { text: "Three refactors in flight. I'll carry on with the parser while they finish." } },
+            // The live reports (#1054), as the pump writes them: a whole snapshot per agent, marked
+            // `background` because the spawning call returned without waiting for it.
+            { kind: "subagent" as const, data: { subagentId: "bg-godel", toolCallId: "toolu_bg_1", status: "running", background: true, name: "Godel", agentType: "general-purpose", description: "Port the shell subsystem", totalTokens: 131_400, durationMs: 24 * 60_000 + 54_000, lastToolName: "Edit", canStop: true } },
+            { kind: "subagent" as const, data: { subagentId: "bg-mcclintock", toolCallId: "toolu_bg_2", status: "running", background: true, name: "McClintock", agentType: "general-purpose", description: "Locating user_block in claude/normalize.rs", totalTokens: 81_500, durationMs: 23 * 60_000, lastToolName: "Grep", canStop: true } },
+            { kind: "subagent" as const, data: { subagentId: "bg-tesla", toolCallId: "toolu_bg_3", status: "completed", background: true, name: "Tesla", agentType: "Explore", description: "Audit the transcript for plan frames", totalTokens: 37_700, durationMs: 8 * 60_000 + 34_000, summary: "Found 14 frames with no plan" } },
+          ]
+        : []),
       ...(options.shells
         ? [
             // The real shapes: a `Bash` run in the background, its result naming the task, and for
@@ -3799,6 +3833,23 @@ function workbenchScenario(
       { kind: "user_message", data: { text: "Write the migration for the parent column." } },
       { kind: "assistant_text", data: { text: "Done - one additive ALTER TABLE, guarded for reruns." } },
     ]);
+  }
+  if (options.backgroundAgents) {
+    // The running ones as child sessions, so the row's Open has somewhere to go.
+    for (const [index, id] of ["bg-godel", "bg-mcclintock"].entries()) {
+      seedSession(
+        store,
+        claudeSession(`agent-${id}`, EDITOR_CWD, {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 2,
+          parentSessionId: "session-editor", parentToolCallId: `toolu_bg_${index + 1}`,
+          name: id === "bg-godel" ? "Port the shell subsystem" : "Locating user_block", state: "alive", startedAt: minutesAgo(25),
+          tracked: false,
+        }),
+      );
+      seedTranscript(store, `agent-${id}`, [
+        { kind: "assistant_text", data: { text: id === "bg-godel" ? "Moving the shell exec path onto the ported PTY." : "Grepping the normalizer for the block boundary." } },
+      ]);
+    }
   }
   if (options.subagentOutcomes) {
     // The completed child, adopted by discovery like the ones above, with a transcript shaped like a
@@ -3954,6 +4005,7 @@ function workbenchScenario(
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
+            pressWaitingRow={options.pressWaitingRow === true}
             pressMcpStrip={options.pressMcpStrip}
             chooseFile={options.chooseFile}
             openSearch={options.openSearch}
@@ -13506,6 +13558,44 @@ export const SCENARIOS: Scenario[] = [
       + "running time; an observer of the parent would see neither.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: "agent-a1d1f8561a527f516" });
+    },
+  },
+  {
+    id: "buddy-waiting-agents",
+    title: "Buddy - waiting for background agents (light)",
+    description:
+      "A chat that launched three agents into the background, two of them still running. Below the "
+      + "answer, the CLI's own line: \"Waiting for 2 background agents to finish\", opening to each "
+      + "agent's status, running time, tokens and a Stop, with a row per agent (#1082).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", backgroundAgents: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-open",
+    title: "Buddy - waiting for background agents, expanded (light)",
+    description: "The same turn with the row opened, listing every background agent it started.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", backgroundAgents: true, pressWaitingRow: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-dark",
+    title: "Buddy - waiting for background agents (dark)",
+    description:
+      "A chat that launched three agents into the background, two of them still running. Below the "
+      + "answer, the CLI's own line: \"Waiting for 2 background agents to finish\", opening to each "
+      + "agent's status, running time, tokens and a Stop, with a row per agent (#1082).",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", backgroundAgents: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-open-dark",
+    title: "Buddy - waiting for background agents, expanded (dark)",
+    description: "The same turn with the row opened, listing every background agent it started.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", backgroundAgents: true, pressWaitingRow: true });
     },
   },
   {

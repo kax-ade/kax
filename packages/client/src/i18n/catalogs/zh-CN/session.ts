@@ -442,6 +442,8 @@ export const session = {
     stopAria: "停止此子代理",
     background: "转到后台",
     backgroundAria: "将此子代理转到后台，父对话的本轮无需等待它",
+    waiting_one: "正在等待 {{count}} 个后台代理完成",
+    waiting_other: "正在等待 {{count}} 个后台代理完成",
     statusCompleted: "已完成",
     statusCancelled: "已取消",
     openInPanel: "打开",
