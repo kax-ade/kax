@@ -925,7 +925,11 @@ describe("project AI delivery", () => {
       expect(pluginAgentTarget()).toBeUndefined();
       await allowSend();
       expect(await allowed).toBe(true);
-      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests");
+      // The attribution rides the send, so the transcript names the plugin that composed the turn.
+      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests", {
+        pluginId: ASSET_STUDIO_PLUGIN_ID,
+        contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+      });
     } finally { host.dispose(); }
   });
 
@@ -937,7 +941,10 @@ describe("project AI delivery", () => {
     try {
       expect(await host.runtime.sendInput(IDENTITY, "run the tests")).toBe(true);
       expect(pluginConfirmPending()).toBeUndefined();
-      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests");
+      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests", {
+        pluginId: ASSET_STUDIO_PLUGIN_ID,
+        contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+      });
     } finally { host.dispose(); }
   });
 

@@ -161,7 +161,12 @@ pub(crate) struct Session {
 }
 
 /// One message waiting for a turn boundary.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `PartialEq` and not `Eq`, because `plugin_origin` carries the protocol's generated struct and the
+/// generator emits `PartialEq` alone (the codebase's convention for a schema-derived type). Nothing
+/// here needs total equality — the comparisons are test assertions and a same-author check — so the
+/// honest derive is the one the fields actually satisfy.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct QueuedMessage {
     /// Unique within this session, and **minted here rather than taken from `clientMsgId`**: the
     /// queue is shared state that any member may name, so a client-side counter is not a namespace
@@ -171,6 +176,14 @@ pub(crate) struct QueuedMessage {
     pub name: String,
     pub text: String,
     pub at: String,
+    /// The plugin whose turn this is, when one asked for it — see `SessionInput.plugin_origin`.
+    ///
+    /// **Carried, because the queue is a delay and not a different kind of send.** The GUI always
+    /// sets `queueWhenBusy`, so a plugin's message into a *busy* session takes this path on the
+    /// ordinary case, not an edge one; dropping the origin here would attribute a plugin's turn to
+    /// the person whose connection it arrived on, which is exactly the failure the protocol field
+    /// exists to prevent.
+    pub plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
 }
 
 /// How many messages one session will hold for a turn boundary.
@@ -549,6 +562,7 @@ impl Session {
         name: &str,
         text: &str,
         at: &str,
+        plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
     ) -> Result<(), QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
             return Err(QueueRefusal::TooMany);
@@ -569,6 +583,7 @@ impl Session {
             name: name.to_string(),
             text: text.to_string(),
             at: at.to_string(),
+            plugin_origin,
         });
         Ok(())
     }

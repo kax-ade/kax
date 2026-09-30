@@ -34,6 +34,7 @@ fn input(user: (&str, &str), text: &str, msg_id: &str, mentions: Vec<MentionRef>
         client_msg_id: msg_id.to_string(),
         mentions,
         queue_when_busy: false,
+        plugin_origin: None,
     })
 }
 

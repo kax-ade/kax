@@ -219,8 +219,15 @@ export interface PluginHostDeps {
    * `StoreApi<SessionState>` satisfies it. The subscription cancels sends when access is lost.
    */
   store: { getState(): PluginWriteState; subscribe?(listener: (state: PluginWriteState) => void): () => void };
-  /** The controller's own `sendInput`: what `host.sendAgent` types into the session. */
-  sendInput(sessionId: string, text: string): void;
+  /**
+   * The controller's own `sendInput`: what `host.sendAgent` types into the session.
+   *
+   * The last argument is the attribution a plugin's turn carries — see
+   * `SessionInput.pluginOrigin`. It is optional so the composer's own call sites (and every test)
+   * keep their existing shape, and it is passed only by the two paths that type on a plugin's
+   * behalf.
+   */
+  sendInput(sessionId: string, text: string, pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
   /** The same per-machine filesystem seam the Explorer uses. */
   fileSystemFor(machineId: string): FileSystem | undefined;
   /** Reuse the composer's filesystem staging path for a plugin's PNG attachment. */
@@ -475,7 +482,21 @@ function hostConfirmNonce(): string {
         // Re-checked after the wait, exactly as the bridge re-reads its own authorization: the
         // person can answer a dialog while the session they are answering about goes away.
         if (live.aborted || !canSend(identity, sessionId)) return false;
-        sendInput(sessionId, text);
+        /*
+          **The attribution the plugin's turn carries.** Built here from the bridge's own identity —
+          never from anything the frame sent — so what the transcript names is the plugin the call
+          really came from, and the same value the confirmation just showed the person.
+        */
+        sendInput(sessionId, text, {
+          pluginId: identity.pluginId,
+          contributionId: identity.contributionId,
+          ...(identity.machineId === undefined
+            ? {}
+            : (() => {
+                const name = machinePlugin(identity.machineId, identity.pluginId)?.manifest.name;
+                return name === undefined ? {} : { name };
+              })()),
+        });
         return true;
       }, signal);
     },

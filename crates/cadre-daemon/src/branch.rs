@@ -632,6 +632,9 @@ impl SessionManager {
                 text: branch.follow_up.unwrap_or_default(),
                 r#type: SessionInput::TYPE.to_owned(),
                 user_id: who.user_id,
+                // A branch's seed is CADRE's own, not a plugin's: there is no plugin to attribute
+                // it to, and inventing one would put a name on a turn nobody asked for.
+                plugin_origin: None,
             };
             self.input(input, ctx, false).await;
             // Refused before it was logged (a turn held elsewhere, say): the seed is no longer

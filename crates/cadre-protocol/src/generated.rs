@@ -658,6 +658,8 @@ pub enum AutomationOrigin {
     GoalContinuation,
     /// `loop_fire`
     LoopFire,
+    /// `plugin`
+    Plugin,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -670,7 +672,7 @@ pub enum AutomationOrigin {
 
 impl AutomationOrigin {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire"];
+    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -678,6 +680,7 @@ impl AutomationOrigin {
         match self {
             Self::GoalContinuation => "goal_continuation",
             Self::LoopFire => "loop_fire",
+            Self::Plugin => "plugin",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -694,6 +697,7 @@ impl From<String> for AutomationOrigin {
         match value.as_str() {
             "goal_continuation" => Self::GoalContinuation,
             "loop_fire" => Self::LoopFire,
+            "plugin" => Self::Plugin,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -6614,6 +6618,19 @@ pub struct PluginThemeSurface {
     pub pop_shadow: Option<PluginThemeLength>,
 }
 
+/// `#/$defs/PluginTurnOrigin`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginTurnOrigin {
+    #[serde(rename = "contributionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub contribution_id: Option<PluginContributionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+}
+
 /// `#/$defs/PluginUnpublishResult`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -9061,6 +9078,8 @@ pub struct SessionInput {
     pub client_msg_id: ClientMsgId,
     #[serde(default = "default_session_input_mentions")]
     pub mentions: Vec<MentionRef>,
+    #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
     #[serde(rename = "sessionId")]
@@ -11341,6 +11360,8 @@ pub struct UserMessageData {
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub origin: Option<AutomationOrigin>,
+    #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_origin: Option<PluginTurnOrigin>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
