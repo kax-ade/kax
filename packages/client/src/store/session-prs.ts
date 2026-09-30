@@ -15,10 +15,15 @@
  *
  * # Why the schema is applied here rather than trusted
  *
- * `data` is `unknown` on the wire, and this payload is vendor-written text off a disk. `PrData`
- * is the same schema the daemon and any plugin parse with, so applying it here is what makes the
- * three agree about what a usable PR is — in particular that `url`, when present, is `http`/`https`
- * and not a scheme a click would hand to another handler.
+ * `data` is `unknown` on the wire, and this payload is vendor-written text off a disk. `PrData` is
+ * what makes a usable PR a *checked* thing rather than a hopeful one — in particular that `url`,
+ * when present, is `http`/`https` and not a scheme a click would hand to another handler.
+ *
+ * **This function is where that check happens for a client reader**, and saying so is the point:
+ * the daemon forwards the event without parsing it, the generated Rust `PrData` does not apply the
+ * URL pattern, and the normalizers copy the vendor's string verbatim. A future consumer that reads
+ * a `pr` event without going through this schema is holding unvalidated text and needs its own
+ * check — anything less would be a claim about a guarantee nobody made.
  */
 
 import { PrData, type PrData as Pr, type SessionEventMsg } from "@cadre/protocol";
@@ -34,12 +39,42 @@ export interface SessionPr {
 }
 
 /**
+ * The identity a PR is de-duplicated on: **the most specific thing the payload actually carries**.
+ *
+ * Every field on `PrData` is optional, because a transcript is vendor-written text and a thin
+ * `pr-link` is still a fact. That makes the key a three-step fallback rather than a format string,
+ * and each step exists because the one above it can be absent:
+ *
+ * 1. `repository#number` — the real identity, and the only one that distinguishes two PRs in
+ *    different repositories that happen to share a number.
+ * 2. `url` — when there is a number but no repository. A URL names a PR uniquely, so this is a
+ *    sound key; without it, `o/a#7` and `o/b#7` would fold together again, which is the bug the
+ *    first review found and this completes the fix for.
+ * 3. `seq:<n>` — when there is neither. Two *different* events are then two different PRs, and the
+ *    same event replayed still folds, which is the property de-duplication is for.
+ *
+ * The `seq:` prefix is load-bearing: without it a bare sequence would collide with a small PR
+ * number, folding a numbered PR together with an unnumbered one.
+ */
+function prKey(pr: Pr, seq: number): string {
+  if (pr.number !== undefined) {
+    if (pr.repository !== undefined) return `${pr.repository}#${pr.number}`;
+    if (pr.url !== undefined) return pr.url;
+    // A number and nothing else: the number alone is the best identity available, and a collision
+    // here means two events claiming the same PR number with no way to tell them apart — which is
+    // the same PR by every field either of them carries.
+    return `#${pr.number}`;
+  }
+  return pr.url ?? `seq:${seq}`;
+}
+
+/**
  * Every pull request this session opened, oldest first.
  *
- * **Oldest first, and de-duplicated by number.** A window can replay the same event — the daemon's
- * ring is per connection and a reconnect re-sends what the client missed — so the same `pr-link`
- * can arrive twice, and a list that grew a duplicate on every reconnect would be worse than
- * useless. The first occurrence wins, which keeps the position stable: a late replay of an old
+ * **Oldest first, and de-duplicated by {@link prKey}.** A window can replay the same event — the
+ * daemon's ring is per connection and a reconnect re-sends what the client missed — so the same
+ * `pr-link` can arrive twice, and a list that grew a duplicate on every reconnect would be worse
+ * than useless. The first occurrence wins, which keeps the position stable: a late replay of an old
  * event does not reorder a list a person is reading.
  *
  * A `pr` event whose payload the schema refuses is **skipped**, not thrown on: one malformed line
@@ -54,17 +89,7 @@ export function sessionPrs(events: readonly SessionEventMsg[]): SessionPr[] {
     if (event.event.kind !== "pr") continue;
     const parsed = PrData.safeParse(event.event.data);
     if (!parsed.success) continue;
-    // **The key is `repository#number`, not `number`.** A session's checkout can move between
-    // repositories over its life — a rewind, a re-clone, a nested repo — so `o/a#7` and `o/b#7` are
-    // two different pull requests that a bare number would fold into one, making `latestPr` return
-    // the wrong one. The repository alone is not enough either: one repository has many PRs.
-    //
-    // **The `seq:` prefix is load-bearing.** A payload with no number is keyed by its sequence, and
-    // without the prefix `{number: 2}` and `{seq: 2}` would collide — a numbered PR and an unnumbered
-    // one folded together, which is the same class of bug as the one above.
-    const key = parsed.data.number === undefined
-      ? `seq:${event.seq}`
-      : `${parsed.data.repository ?? ""}#${parsed.data.number}`;
+    const key = prKey(parsed.data, event.seq);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ pr: parsed.data, seq: event.seq, at: event.ts });

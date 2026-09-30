@@ -1312,11 +1312,15 @@ export const PR_NUMBER_MAX = Number.MAX_SAFE_INTEGER;
  * **read and thrown away**, and a session that had opened three PRs read exactly like a session
  * that had opened none.
  *
- * That matters more than one field of bookkeeping usually would, because it is the only GitHub
- * datum in the whole product. There is no `GITHUB_TOKEN`, no `octokit` and no `api.github.com`
- * anywhere in the tree, and the design deliberately leaves the "whose credential is it" question
- * unanswered rather than answering it by accident. This fact needs none of that: it is already in
- * the transcript being read, so it costs no network call, no credential and no rate limit.
+ * That matters more than one field of bookkeeping usually would, because of **where the fact comes
+ * from**. It is read out of the vendor's own transcript: no network call, no credential and no rate
+ * limit, and it is recorded whether or not any tooling is installed on the machine.
+ *
+ * The daemon *does* have a second, richer PR surface — `vcs.remote.prs`, which asks the `gh` CLI for
+ * the branch's open pull requests — and the two are deliberately different questions. That one is
+ * live and forge-verified but needs `gh` installed *and* authenticated, and it reports what is open
+ * **now**. This one is session history: what this session opened, whenever it opened it, and
+ * whether or not the PR is still open. Neither is a substitute for the other.
  *
  * ## Numbers, and what is not modelled
  *

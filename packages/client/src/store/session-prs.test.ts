@@ -13,7 +13,7 @@ function prEvent(seq: number, data: unknown, ts = "2026-09-30T10:00:00Z"): Sessi
   } as unknown as SessionEventMsg;
 }
 
-const full = { number: 1207, url: "https://github.com/o/r/pull/1207", repository: "o/r", sessionId: "s" };
+const full = { number: 1207, url: "https://github.com/o/r/pull/1207", repository: "o/r", vendorSessionId: "s" };
 
 describe("sessionPrs", () => {
   it("reads pr events and ignores every other kind", () => {
@@ -73,6 +73,29 @@ describe("sessionPrs", () => {
     expect(list).toHaveLength(2);
     expect(list[0].pr.number).toBe(2);
     expect(list[1].pr.number).toBeUndefined();
+  });
+
+  it("falls back to the URL when a number has no repository", () => {
+    // **The second review's finding, and it is the first fix's own gap.** `repository` is optional
+    // on the schema, so keying `repository#number` with an empty repository put two different PRs
+    // numbered 7 back on the same key — the bug the first fix removed, reachable again through a
+    // thinner payload. A URL names a PR uniquely, so it is the next best identity.
+    const events = [
+      prEvent(1, { number: 7, url: "https://github.com/o/a/pull/7" }),
+      prEvent(2, { number: 7, url: "https://github.com/o/b/pull/7" }),
+    ];
+    const list = sessionPrs(events);
+    expect(list).toHaveLength(2);
+    expect(latestPr(events)?.pr.url).toBe("https://github.com/o/b/pull/7");
+  });
+
+  it("falls back to the sequence when a payload carries neither a number nor a URL", () => {
+    // Nothing identifies the PR, so the only thing left is that these are *different events*. The
+    // `seq:` prefix keeps that space disjoint from the numbered one.
+    const events = [prEvent(5, { repository: "o/a" }), prEvent(6, { repository: "o/b" })];
+    expect(sessionPrs(events)).toHaveLength(2);
+    // And the same event twice is still one PR — the property de-duplication exists for.
+    expect(sessionPrs([prEvent(7, {}), prEvent(7, {})])).toHaveLength(1);
   });
 
   it("still folds a genuine replay of the same PR", () => {
