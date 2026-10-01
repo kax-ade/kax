@@ -202,6 +202,7 @@ export function pluginEffectLabelKey(method: string): PluginEffectLabelKey {
     case "scene.improve":
       return "plugin.confirm.effectSendInput";
     case "help.attachment.save":
+    case "host.bytes.put":
     case "resource.save":
     case "document.save":
       return "plugin.confirm.effectWriteFile";
