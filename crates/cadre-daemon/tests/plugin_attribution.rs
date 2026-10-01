@@ -13,17 +13,19 @@
 
 mod common;
 
-use cadre_protocol::generated::{
-    ClientCommand, EventKind, PluginTurnOrigin, SessionInput,
-};
 use cadre_daemon::NormalizedEvent;
+use cadre_protocol::generated::{ClientCommand, EventKind, PluginTurnOrigin, SessionInput};
 use common::{quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::{json, Value};
 
 /// The event data of the session's one `user_message`.
 fn user_message_data(h: &Harness) -> Value {
     let events = h.out.session_events(EventKind::UserMessage);
-    assert_eq!(events.len(), 1, "one turn was sent, so one user_message: {events:?}");
+    assert_eq!(
+        events.len(),
+        1,
+        "one turn was sent, so one user_message: {events:?}"
+    );
     events[0].event.data.clone().unwrap_or(Value::Null)
 }
 
@@ -99,7 +101,10 @@ async fn a_plugins_turn_is_attributed_in_the_transcript() {
     // The **identity**, which is what a reader needs to know *which* plugin. Both halves: the id is
     // what anything checkable keys on, the name is what a person recognises.
     assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"));
-    assert_eq!(data["pluginOrigin"]["contributionId"], json!("cadre.example.view"));
+    assert_eq!(
+        data["pluginOrigin"]["contributionId"],
+        json!("cadre.example.view")
+    );
     assert_eq!(data["pluginOrigin"]["name"], json!("Example Plugin"));
     // Still the person's turn as far as authorship goes — a plugin acts *as* them — which is the
     // reason the two fields exist rather than one replacing the other.
@@ -112,7 +117,10 @@ async fn a_plugins_turn_is_attributed_in_the_transcript() {
 async fn a_persons_turn_carries_no_plugin_attribution() {
     let (h, _queue) = live().await;
     h.manager
-        .handle(human_input("hello"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .handle(
+            human_input("hello"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
         .await;
     h.settle().await;
 
@@ -120,8 +128,14 @@ async fn a_persons_turn_carries_no_plugin_attribution() {
     assert_eq!(data["text"], json!("hello"));
     // Neither key at all — not `origin: null`, not `pluginOrigin: {}`. A reader that checks for the
     // key's presence (which is the cheap check, and the one a renderer will do) must find nothing.
-    assert!(data.get("origin").is_none(), "no origin on a human turn: {data}");
-    assert!(data.get("pluginOrigin").is_none(), "no pluginOrigin on a human turn: {data}");
+    assert!(
+        data.get("origin").is_none(),
+        "no origin on a human turn: {data}"
+    );
+    assert!(
+        data.get("pluginOrigin").is_none(),
+        "no pluginOrigin on a human turn: {data}"
+    );
     h.manager.stop_all().await;
 }
 
@@ -142,7 +156,10 @@ async fn an_unnamed_plugin_is_still_attributed_by_id() {
     let data = user_message_data(&h);
     assert_eq!(data["origin"], json!("plugin"));
     assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.anonymous"));
-    assert!(data["pluginOrigin"].get("name").is_none(), "no invented name: {data}");
+    assert!(
+        data["pluginOrigin"].get("name").is_none(),
+        "no invented name: {data}"
+    );
     h.manager.stop_all().await;
 }
 
@@ -201,10 +218,22 @@ async fn a_reattaching_client_sees_the_attribution() {
     h.settle().await;
 
     let replayed = replay.session_events(EventKind::UserMessage);
-    assert_eq!(replayed.len(), 1, "the replay carries the turn: {replayed:?}");
+    assert_eq!(
+        replayed.len(),
+        1,
+        "the replay carries the turn: {replayed:?}"
+    );
     let data = replayed[0].event.data.clone().unwrap_or(Value::Null);
-    assert_eq!(data["origin"], json!("plugin"), "a second viewer sees the class");
-    assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"), "and the identity");
+    assert_eq!(
+        data["origin"],
+        json!("plugin"),
+        "a second viewer sees the class"
+    );
+    assert_eq!(
+        data["pluginOrigin"]["pluginId"],
+        json!("cadre.example"),
+        "and the identity"
+    );
     h.manager.stop_all().await;
 }
 
@@ -249,10 +278,7 @@ async fn a_queued_plugin_turn_keeps_its_attribution_when_it_flushes() {
 
     // Flush it: the next turn boundary releases what waited.
     h.manager
-        .handle(
-            human_input("go"),
-            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
-        )
+        .handle(human_input("go"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
         .await;
     h.settle().await;
 
@@ -267,7 +293,15 @@ async fn a_queued_plugin_turn_keeps_its_attribution_when_it_flushes() {
         .find(|data| data["text"] == json!("second"))
         .unwrap_or_else(|| panic!("the queued turn is in the transcript: {turns:?}"));
     // The attribution survived the wait, and it is *this* plugin's rather than the flushing one's.
-    assert_eq!(queued["origin"], json!("plugin"), "the wait preserved the class: {queued}");
-    assert_eq!(queued["pluginOrigin"]["pluginId"], json!("cadre.other"), "and the identity");
+    assert_eq!(
+        queued["origin"],
+        json!("plugin"),
+        "the wait preserved the class: {queued}"
+    );
+    assert_eq!(
+        queued["pluginOrigin"]["pluginId"],
+        json!("cadre.other"),
+        "and the identity"
+    );
     h.manager.stop_all().await;
 }

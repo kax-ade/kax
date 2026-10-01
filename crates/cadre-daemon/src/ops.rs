@@ -1672,10 +1672,15 @@ impl SessionManager {
                     });
                     if busy {
                         let now = state.now();
-                        let queued = state
-                            .sessions
-                            .get_mut(&session_id)
-                            .map(|s| s.enqueue(&who.user_id, &who.name, &command.text, &now, command.plugin_origin.clone()));
+                        let queued = state.sessions.get_mut(&session_id).map(|s| {
+                            s.enqueue(
+                                &who.user_id,
+                                &who.name,
+                                &command.text,
+                                &now,
+                                command.plugin_origin.clone(),
+                            )
+                        });
                         match queued {
                             Some(Ok(())) => {
                                 // **D4 applies to a queued message too.** The badge tracks whether
