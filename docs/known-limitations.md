@@ -187,6 +187,25 @@ reading in full rather than skimming:
   section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
   reading the same data through the public API, and it is not on by default. Turning the plugin on
   adds its section; it does not remove the built-in one, and turning it off does not either.
+- **A panel section is always a plain iframe, and a panel view cannot say what it is showing.** Two
+  gaps in the panel API itself, both recorded here because a plugin author meets them by writing
+  against the schema rather than by reading a changelog:
+  - **A section has no `native` mode.** The `panelSection` arm used to declare a `frame` field —
+    `{"kind":"panelSection","frame":"native"}` — which validated and was then read by nothing: the
+    section rendered as an ordinary sandboxed iframe, with no signal that the request had been
+    ignored. **A field a host silently drops is worse than one that does not exist**, because the
+    author gets a successful parse and no behaviour. The field is gone, so a manifest that still
+    declares it parses with `frame` **stripped**, exactly as any unknown key is: an installed package
+    keeps loading, and the section is an iframe. A `panelView` and an editor do still honour
+    `native`.
+  - **A panel view cannot carry an input, and a frame cannot ask the host to open another one.** The
+    arm's documentation used to promise that a view "carries an opaque, plugin-defined input string
+    the frame may change by asking the host to open another instance of it". Neither is implemented:
+    there is no `input` on the arm and no open message a frame can send. So a view opens on the
+    contribution's own identity and cannot say *which* commit, PR or asset it is about — the
+    "click a commit, open that commit" path the two panel kinds were designed to enable does not
+    work yet. The design for it is recorded as **unbuilt** rather than withdrawn. A frame also still
+    cannot open an external URL, so a link is copyable text rather than a link.
 
 ## Limits a relay sets
 
