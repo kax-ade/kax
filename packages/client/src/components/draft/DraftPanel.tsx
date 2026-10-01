@@ -480,8 +480,9 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         {/*
           One bordered block holding the field, the chips and the controls, and the ring is on the
           block rather than the field: the card *is* the input, which is what stops four dropdowns
-          under a text box from reading as a form. `max-w-2xl` is the same measure the transcript
-          gives a message, so the two composers line up.
+          under a text box from reading as a form. `max-w-2xl` (42rem) is this screen's own width: there is
+          no transcript here to line up with, unlike the session composer, which takes the chat's
+          column (`chat-column`, #1085).
 
           `COMPOSER_CARD` rather than the classes written out here, because the live session's
           composer is now this same card and the two must not drift; see `composer-chrome.ts`. It also
