@@ -74,3 +74,33 @@ test("a package with no glyph of its own draws the icon file its machine holds",
   // And every other card, whose manifest does name a glyph, still draws it rather than a file.
   await expect(catalog.locator('img[data-testid="plugin-icon-image"]')).toHaveCount(1);
 });
+
+/*
+  A package that *arrived* and could not be read, which is not the same list as a directory the
+  daemon refused -- and used to be no list at all.
+
+  It renders through the real tolerant reader path: the scenario seeds the store's `pluginsUnreadable`
+  exactly as `MachinePluginsResult.unreadable` fills it, and the client that refused a contribution
+  kind is the client that says so. The two producers share one section because to a person they are
+  one fact, and the reader-side rows carry **no Delete**: this page never learned a directory for
+  them, so a button could only refuse.
+*/
+test("a package the client could not read is named, with no directory to delete", async ({ page }) => {
+  await gotoScenario(page, "plugin-store-not-loaded");
+  const section = page.getByRole("region", { name: "Not loaded" });
+  await expect(section).toBeVisible();
+  // The daemon's two directories and the reader's three entries, in one list.
+  const rows = section.getByRole("listitem");
+  await expect(rows).toHaveCount(5);
+  // The category in the reader's own language, not a raw enum member.
+  await expect(section.getByText("Made for a newer version of CADRE — update to read this package.")).toBeVisible();
+  await expect(section.getByText("This package's manifest could not be read.")).toBeVisible();
+  await expect(section.getByText("This package is missing a file its manifest names.")).toBeVisible();
+  // Named by what the failed document gave up, down to the last resort.
+  await expect(section.getByText("Timeline", { exact: true })).toBeVisible();
+  await expect(section.getByText("cadre.timeline", { exact: true })).toBeVisible();
+  await expect(section.getByText("A plugin", { exact: true })).toBeVisible();
+  // Only the daemon's rows offer Delete -- two of them, and nothing on the reader's three.
+  await expect(rows.nth(0).getByRole("button")).toHaveCount(0);
+  await expect(section.getByRole("button", { name: /Delete/ })).toHaveCount(2);
+});

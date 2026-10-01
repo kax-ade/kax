@@ -92,6 +92,7 @@ export function createLocalPluginController(
       supportsProjectContext: result.supportsProjectContext,
       supportedLevels: result.supportedLevels,
       broken: result.broken ?? [],
+      unreadable: result.unreadable ?? [],
       installing: result.installing ?? [],
     }, "local");
   }
@@ -111,6 +112,7 @@ export function createLocalPluginController(
       supportsProjectContext: result.supportsProjectContext,
       supportedLevels: result.supportedLevels,
       broken: result.broken ?? [],
+      unreadable: result.unreadable ?? [],
       installing: result.installing ?? [],
       installed: result.installed,
     };

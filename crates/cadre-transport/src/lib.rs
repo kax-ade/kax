@@ -70,7 +70,8 @@ pub use client::{
     DEFAULT_CONNECT_TIMEOUT_MS,
 };
 pub use frame::{
-    decode_client_frame, decode_daemon_frame, encode_client_command, encode_daemon_event,
+    decode_client_frame, decode_daemon_event_tolerant, decode_daemon_frame, encode_client_command,
+    encode_daemon_event,
 };
 pub use host::{
     BinaryFrameMessage, CallerIdentity, EventHandler, ReplyChannel, ReplyContext, SessionHost,

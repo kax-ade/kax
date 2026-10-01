@@ -284,7 +284,20 @@ export const workspace = {
      * read as the Store losing it.
      */
     notLoaded: "Not loaded",
-    notLoadedLead: "Package directories on {{machine}} that could not be loaded.",
+    notLoadedLead: "Packages on {{machine}} that could not be loaded or read.",
+    /*
+      A package that arrived and could not be read, named for what went wrong rather than for what
+      it is. The categories are the closed `PluginUnreadableReason` set; `unreadableUnknownContribution`
+      is the one that says "a newer CADRE would read this", which is a thing a person can act on,
+      where the others are usually a package's own defect. `unreadableUnknown` is the name of last
+      resort, for an entry whose manifest failed before it could say which plugin it was.
+    */
+    unreadableUnknown: "A plugin",
+    unreadableUnknownContribution: "Made for a newer version of CADRE — update to read this package.",
+    unreadableMalformedManifest: "This package's manifest could not be read.",
+    unreadableMissingFile: "This package is missing a file its manifest names.",
+    unreadableIncompatibleEngines: "This package needs a different version of CADRE.",
+    unreadableOther: "This package could not be read.",
     filterAria: "Filter by contribution type",
     filterAll: "All",
     catalogSection: "Official plugins",

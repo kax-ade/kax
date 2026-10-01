@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { z } from "zod";
 import {
   MachinePluginState,
+  MachinePluginUnreadable,
   MachinePluginsAssetReadCmd,
   MachinePluginsInstallCmd,
   MachinePluginsReadCmd,
@@ -19,6 +20,7 @@ import {
   PluginPackageDirectory,
   PluginPermission,
   PluginResult,
+  PluginUnreadableReason,
   PluginScope,
   validatePluginManifest,
   validateUninstall,
@@ -133,31 +135,38 @@ describe("PluginContribution", () => {
   });
 
   /**
-   * The forward-compatibility wall, pinned rather than assumed.
+   * The union is still closed, and the roster no longer is.
    *
    * `PluginContribution` is a `z.discriminatedUnion` on `kind`, so an arm this build does not have
-   * is a **hard parse failure**, not an inert object -- and because it sits inside
-   * `PluginManifest.contributions` inside `MachinePluginState[]`, one unreadable arm takes the whole
-   * `machine.plugins.result` with it. `decodeDaemonFrame` then returns `null` and the transport
-   * drops the frame in silence (`packages/transport/src/client.ts`), so every plugin on that
-   * machine disappears from the Store rather than one section failing to render.
+   * is a **hard parse failure**, not an inert object. That has not changed and is deliberate: the
+   * member list is what this *build* knows, and a schema that shrugged at an unknown arm could not
+   * tell it from a typo. What changed is where the failure is allowed to land.
    *
-   * That is a *deliberate* consequence of the closed-union policy, not an accident: `version.ts`
-   * refuses a differing minor at the handshake while the protocol is 0.x precisely because zod
-   * failures are silent drops. What the policy does not do is cover a manifest that reaches an
-   * older client by some other route -- a relay hop, a cached roster, an installed package whose
-   * `engines.cadre` range admits this build. This case exists so the day the two arms are *used*,
-   * someone reading this file sees the trade rather than rediscovering it from a Store that is
-   * quietly empty. Lifting it means either a minor bump with the daemon withholding the arms from
-   * a peer that cannot read them, or making the arms tolerant of each other.
+   * It used to land on the whole `machine.plugins.result` -- one unreadable arm took the entire
+   * `MachinePluginState[]` with it, `decodeDaemonFrame` returned `null`, and the transport dropped
+   * the frame in silence (`packages/transport/src/client.ts`), so **every** plugin on that machine
+   * disappeared from the Store rather than one contribution failing to render. That was measured,
+   * not assumed, and pinned here as the policy working as designed.
+   *
+   * It is not the design any more. `decodeDaemonEventTolerant` reads the roster per entry: the arm
+   * is dropped, the rest of its package is kept, and the drop is reported with a category
+   * (`MachinePluginUnreadable`) so the Store says what went missing. The reason is the one a policy
+   * has to answer for: a third-party install is live, and "one bad manifest takes out every plugin
+   * on the machine" is a failure whose blast radius grows with how many plugins a person has.
+   *
+   * The strict schema is still the wall it was -- the asserts below are what an unwrapped `parse`
+   * does, and they must keep doing it, because that is what the *daemon* and the *registry* still
+   * refuse a package by. Only the reader of a list is tolerant. The repair itself is covered in
+   * `envelope.test.ts`, where the reader lives.
    */
-  it("voids the surrounding roster array, not just one entry, when a build does not know an arm", () => {
+  it("still refuses an unknown arm at the schema, while the roster reader keeps the packages around it", () => {
     const roster = [
       { manifest: { contributions: [editorContribution] }, enabled: true },
       { manifest: { contributions: [{ ...sectionContribution, kind: "panelSectionFromTheFuture" }] }, enabled: true },
     ];
+    // The wall, unchanged: a bare array of the closed union refuses the unknown kind.
     expect(z.array(z.object({ manifest: z.object({ contributions: z.array(PluginContribution) }) })).safeParse(roster).success).toBe(false);
-    // The same roster without the arm a newer build sent parses: the wall is the unknown *kind*.
+    // And a roster without it parses, so the failure is the unknown *kind* and nothing else.
     expect(z.array(z.object({ manifest: z.object({ contributions: z.array(PluginContribution) }) }))
       .safeParse([roster[0]]).success).toBe(true);
   });
@@ -398,6 +407,32 @@ describe("the roster and the asset read", () => {
       installing: ["b"],
     });
     expect(result.success).toBe(true);
+  });
+
+  /**
+   * A category this build has not heard of must not cost the roster -- the whole reason the enum is
+   * open rather than closed.
+   *
+   * Both fields carrying it ride a message a *newer daemon* produces, so a closed enum there would
+   * be the defect this change fixes reintroduced by the field added to fix it: one new word in a
+   * `broken[].category` fails `MachinePluginBroken`, then the `broken` array, then the whole
+   * `machine.plugins.result` -- and every plugin on the machine disappears from the Store. Pinned
+   * here because "we used `openEnum`" is a property of an expression, not of the message.
+   */
+  it("carries an unreadable category a newer daemon invented rather than refusing the roster", () => {
+    const category = "signature-mismatch";
+    expect(MachinePluginUnreadable.safeParse({ pluginId: "a", reason: category }).success).toBe(true);
+    expect(PluginUnreadableReason.parse(category)).toBe(category);
+    const result = MachinePluginsResult.safeParse({
+      type: "machine.plugins.result",
+      machineId: "m",
+      plugins: [],
+      broken: [{ directory: "a/1.0.0", reason: "the signature does not match", category }],
+      unreadable: [{ pluginId: "b", reason: category }],
+    });
+    expect(result.success).toBe(true);
+    // And a known member still lands as itself, so the tolerance did not cost the vocabulary.
+    expect(PluginUnreadableReason.parse("incompatible-engines")).toBe("incompatible-engines");
   });
 
   it("reports only the icon file the daemon saw, and only the two root names", () => {
