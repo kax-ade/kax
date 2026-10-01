@@ -93,15 +93,21 @@ had any of them keeps them.
 Installing third-party code is the largest thing on this page, so the limits that remain are worth
 reading in full rather than skimming:
 
-- **Permissions are declared and shown at install, and not enforced.** A manifest lists what it
-  wants; the Store shows you the list; and CADRE does not yet check that list when the plugin calls
-  something. **A plugin that declares no `data:*` permission can still read session and git data.**
-  The one exception is `downloads`, which changes the frame's sandbox and is the only value this
-  build acts on mechanically. Treat the permission list as a disclosure, not as a fence — which is
-  what the install screen's own sentence says.
-- **A plugin runs with your permissions, and that is the whole of its authority.** It acts over
-  your signed-in connection, as you. There is no separate plugin identity, no per-plugin account, and
-  nothing that would let a plugin do less than you can.
+- **Permissions are declared and not enforced.** A manifest lists what it wants, and CADRE does not
+  check that list when the plugin calls something. **A plugin that declares no `data:*` permission
+  can still read session and git data.** The one exception is `downloads`, which changes the frame's
+  sandbox and is the only value this build acts on mechanically.
+- **The permission list is shown *after* install, not before.** Adding a package confirms the
+  **source** — the path or URL, verbatim — plus one fixed sentence about the posture below, because
+  the manifest is inside an archive nothing has opened yet. The list of what the plugin declares
+  appears on the package's row in the Store once it is on the machine. So the order is: add, then
+  read what you added, then disable it if you do not like the answer.
+- **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
+  declares the level it may stand at — machine, project or session — and that is checked on every
+  open, so a session-bound section cannot read another session. That is a real bound. It is not the
+  same thing as the declared permissions above, which are not enforced at all.
+- **A plugin runs with your permissions.** It acts over your signed-in connection, as you. There is
+  no separate plugin identity and no per-plugin account.
 - **A third-party plugin can read session and git data through the data API.** That is the family of
   reads the API was built for, and the panel kinds exist to display it. The API cannot *send* data
   anywhere — there is no webhook method, no upload, no GitHub write — but that is a statement about
@@ -109,12 +115,15 @@ reading in full rather than skimming:
   runs a background service has the machine itself.
 - **The gesture rule covers what a plugin asks the host to do, and not a background service.** When
   a plugin types into a chat or writes to your machine, CADRE asks you first and shows you what it
-  is about to do. **A plugin that runs a `node` service is not covered by that**: the service is a
-  child process of the engine, running as the engine's user with no sandbox and no way to check who
-  called it, and it can write and transmit without ever raising the confirmation. The install screen
-  says so. You can turn the confirmations off entirely under **Settings › Experiments › Let plugins
-  act without asking**; that skips the question, not the record — a turn a plugin sends is still
-  attributed.
+  is about to do — **once per plugin per chat**, after which you can choose "Allow for this chat"
+  and it stops asking for that plugin in that conversation; the dialog still shows the first
+  request in full. **A plugin that runs a `node` service is not covered by any of that**: the
+  service is a child process of the engine, running as the engine's user with no sandbox. The engine
+  does authorize each call it forwards to the service — the plugin's own scope, and the caller's
+  share role — but the service's process has the machine, and nothing records *which* plugin asked
+  once the call is inside it. The install screen says so. You can turn the confirmations off
+  entirely under **Settings › Experiments › Let plugins act without asking**; that skips the
+  question, not the record — a turn a plugin sends into a chat is still attributed.
 - **The registry checks a package's integrity, not who published it.** A download is verified
   against a SHA-256 the registry serves, so a corrupted or substituted *transfer* is caught. The
   registry computes that digest itself from the bytes it stores, and **no package carries a
@@ -124,9 +133,10 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
-- **The git panel is a plugin too.** The session Summary card's git section is `cadre.git-panel`,
-  reading through the same API a third party would use. It is the first consumer of that API, which
-  is why the limits above are known rather than assumed.
+- **The git panel is a plugin, and the built-in one is still there.** The session Summary card's git
+  section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
+  reading the same data through the public API, and it is not on by default. Turning the plugin on
+  adds its section; it does not remove the built-in one, and turning it off does not either.
 
 ## Limits a relay sets
 
