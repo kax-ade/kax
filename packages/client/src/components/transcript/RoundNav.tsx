@@ -42,6 +42,7 @@ const REVEAL_TIMEOUT_MS = 2_000;
 export function RoundNav({
   rounds,
   runningKey,
+  sessionId,
   frameRef,
   onReveal,
 }: {
@@ -56,6 +57,13 @@ export function RoundNav({
   rounds: readonly RoundStub[];
   /** The round that is live, so its dot can pulse. `undefined` when nothing is running. */
   runningKey: string | undefined;
+  /**
+   * Which conversation this rail indexes.
+   *
+   * Carried only so the {@link jumped} override can expire with the conversation it was made in: a
+   * pane retargeted at another session must not keep a marker for a round that was never in it.
+   */
+  sessionId: string;
   /**
    * The element holding this rail *and* the scroll box, from which the scroll box is resolved.
    *
@@ -74,7 +82,63 @@ export function RoundNav({
   onReveal: (index: number) => void;
 }) {
   const tr = useT();
-  const current = useRoundInView(frameRef, rounds);
+  const spy = useRoundInView(frameRef, rounds);
+  /**
+   * The round the reader last **navigated to**, which outranks the spy until they scroll again.
+   *
+   * The spy answers "which round is on screen", and for the newest round those are different
+   * questions — see {@link scrollToRound}: its top is placed as near the top of the pane as the
+   * content allows, so a short last round sits in the spy's top band only by accident, and at the
+   * end of the conversation the marker stays on some *earlier* round the reader has already left.
+   * A rail whose dot did not light on the click it just received reads as a control that did
+   * nothing, which is half of what this was reported as.
+   *
+   * Cleared on the reader's own scroll, and deliberately not on every `scroll` event: this rail
+   * *causes* scrolls, so a blanket listener would cancel the override with the smooth scroll it is
+   * standing in for. A wheel, a drag or a key is the reader taking the wheel back — the same
+   * distinction `useAnchoredToggle` draws, and the same four events.
+   */
+  const [jumped, setJumped] = useState<{ session: string; key: string } | undefined>(undefined);
+  /*
+    **The listeners, bound to the scroll box and not re-bound per round.**
+
+    On the frame rather than on `rounds`, so a streamed token does not unbind and rebind four
+    listeners on every event.
+
+    **Two commits, not one, and the second is not redundant.** `RoundNav` renders *beside* the frame
+    in the same commit, so the ref is already populated when this effect runs — but the viewport is
+    resolved by a query *inside* that subtree, and on the first render of a pane the assistant-ui
+    viewport mounts in the same pass. A single attempt that found nothing would leave the rail
+    without listeners for the life of the pane, and the only thing that would stop is the reader's
+    scroll taking the marker back. Retried on the next commit, which costs one `querySelector` once.
+  */
+  const [bound, setBound] = useState(false);
+  useEffect(() => {
+    const viewport = viewportOf(frameRef.current);
+    if (viewport === null) {
+      // Re-run this effect next commit; guarded so a transcript with no viewport cannot loop.
+      if (!bound) setBound(true);
+      return undefined;
+    }
+    // `pointerdown`, not `click`: the reader has taken the wheel back the moment they press, and a
+    // click that follows a drag starts with the same press.
+    const release = () => setJumped((held) => (held === undefined ? held : undefined));
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const name of events) viewport.addEventListener(name, release, { passive: true });
+    return () => {
+      for (const name of events) viewport.removeEventListener(name, release);
+    };
+    // `bound` is read only to re-run the lookup once; it changes at most once per pane.
+  }, [frameRef, bound]);
+  /*
+    Only while it still names a round that is on the rail. A jump to a round that has since left
+    the conversation — the window retargeted under a live session, a `session.history` page
+    arriving with a different head — would otherwise mark nothing, and the spy would be the better
+    answer for every other round.
+  */
+  const current = (jumped !== undefined && jumped.session === sessionId && rounds.some((round) => round.key === jumped.key)
+    ? jumped.key
+    : undefined) ?? spy;
   /**
    * A jump whose target was not in the document yet, retried once it is.
    *
@@ -175,10 +239,13 @@ export function RoundNav({
                   the previous one. Raised by a second independent review pass.
                 */
                 setPending(undefined);
+                setJumped({ session: sessionId, key: round.key });
                 return;
               }
               // Above the window, so there is nothing to scroll to yet. Mount back to it and let the
-              // effect above finish the jump on the commit that puts it in the document.
+              // effect above finish the jump on the commit that puts it in the document. The marker
+              // follows here too, so the rail answers the click while the round is still arriving.
+              setJumped({ session: sessionId, key: round.key });
               onReveal(round.index);
               setPending(round.key);
             }}
@@ -237,11 +304,51 @@ function scrollToRound(viewport: HTMLElement | null, key: string): boolean {
   */
   for (const element of viewport.querySelectorAll<HTMLElement>("[data-round]")) {
     if (element.getAttribute("data-round") !== key) continue;
-    // `start`, so the round's prompt lands at the top of the pane rather than just inside it.
-    // Guarded because jsdom does not implement it, and a rail click must not throw in a unit test.
-    if (typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "start", behavior: "smooth" });
-    }
+    /*
+      **This element's own scroll, and not `scrollIntoView`.** Two reasons, and each on its own is
+      enough:
+
+      - `scrollIntoView` scrolls **every** scrollable ancestor, not just this box. That is how a
+        last-dot click came to move the app shell — see the `relative` on the viewport in
+        `Transcript.tsx` for the whole mechanism. Containing the escapees removes that particular
+        cause, but the cascade is a property of the API and would come back the moment anything
+        above this box could scroll.
+      - It has no idea where the end of the conversation is, and it says so in the wrong place for
+        the one round where it matters. See below.
+
+      Guarded because jsdom implements neither, and a rail click must not throw in a unit test.
+    */
+    if (typeof viewport.scrollTo !== "function") return true;
+    /*
+      **Where an anchor would put it: this round's top at the pane's top** — measured rather than
+      read off `offsetTop`, which is relative to the nearest positioned ancestor and so silently
+      changes meaning with the viewport's own `position`.
+    */
+    const top = element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+    /*
+      **Clamped to the end of the content.**
+
+      The newest round is the one round whose top cannot reach the top of the pane: there is less
+      than a pane's worth of conversation below it. There is also nothing *to* read below the last
+      round, so the useful anchor there is the end of the conversation — it is the live end, and it
+      is where the reader's attention already is.
+
+      **The clamp is intent, not mechanism, and saying otherwise would overstate it.** Removing it
+      changes nothing observable: a scroll offset past the end is clamped by the browser to
+      `scrollHeight - clientHeight` regardless, which was measured by deleting this and re-running
+      the spec (all four cases still green). It is written out because "go to the round's top" is the
+      wrong *statement* for the last round — the next reader should not have to know that the
+      platform silently corrects it — and because the scroll spy's answer depends on where the pane
+      ends up rather than on what was asked for.
+
+      Written as a clamp rather than as "is this the last round" for the same reason: content changes
+      under the click (the window mounts a round a commit later, a live round grows between the press
+      and the scroll), and `scrollHeight` is read at the moment of the scroll, so one expression holds
+      for the newest round, for the frame in which it is not yet the newest, and for any other round
+      with less than a pane below it.
+    */
+    const limit = viewport.scrollHeight - viewport.clientHeight;
+    viewport.scrollTo({ top: Math.min(Math.max(0, top), limit), behavior: "smooth" });
     return true;
   }
   return false;
