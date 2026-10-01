@@ -5,9 +5,12 @@
  * # Two shells, one body
  *
  * - **Wide** (a panel of its own, at or above `SUMMARY_CARD_BREAKPOINT_PX`): pinned in the panel's
- *   top-right corner below the header, beside the text column rather than over it — the transcript's
- *   scroll box gives up `SUMMARY_CARD_RESERVE_REM` on the right while it is open (see
- *   {@link summaryReserveStyle}). Open by default, closable from its own ✕ or the header toggle.
+ *   top-right corner below the header, **floating over the margin beside the text column**. The
+ *   column is centred on the pane and knows nothing about the card — it neither narrows nor shifts
+ *   to make room, which is the owner's correction of 2026-10-01: "the chat should be in the middle
+ *   and do not consider the width of the panel. the panel should be like a floating panel". The
+ *   breakpoint is derived from that margin, so where the card pins it has 300px of empty space to
+ *   sit in. Open by default, closable from its own ✕ or the header toggle.
  * - **Narrow** (a smaller panel, or one of several): a popover from the header's toggle, laid over
  *   the transcript. Closed by default; Esc, the toggle or a click outside closes it. The popover
  *   primitive owns dismissal and focus: focus moves into the card when the toggle opened it, and
@@ -55,6 +58,8 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
 import { MoreAgents, Overflow, Row, Section } from "./SectionKit.js";
 import { planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
+import { LoopControls, LoopFacts, type LoopHandlers } from "../transcript/AutomationSection.js";
+import { automationOf, type LoopRow } from "../transcript/automation.js";
 import { describeActivity } from "../transcript/ActivityLine.js";
 import { sessionActivity } from "../transcript/activity.js";
 import { elapsedMs, formatElapsed } from "../transcript/elapsed.js";
@@ -63,7 +68,6 @@ import { mcpStatusOf, sortForDisplay, type McpServerRow } from "../transcript/mc
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { shellStatusLabel } from "../transcript/shellStatus.js";
 import {
-  SUMMARY_CARD_RESERVE_REM,
   sessionBoard,
   sessionOutputs,
   subagentGroups,
@@ -80,16 +84,19 @@ import type { SummaryCardState } from "./useSummaryCard.js";
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
 export const SUMMARY_CARD_TESTID = "summary-card";
 
-/**
- * The style the transcript area takes in wide mode: a custom property the scroll box's padding reads
- * (`Transcript.tsx`). Set whether the card is open **or closed** (#1063): the gutter is the card's
- * whenever the panel is wide enough to pin it, so toggling the card never changes the text column's
- * width or left edge. `undefined` in narrow mode, where the card is a popover over the transcript.
- */
-export function summaryReserveStyle(state: SummaryCardState): CSSProperties | undefined {
-  if (state.mode !== "wide") return undefined;
-  return { ["--summary-card-reserve" as string]: `${SUMMARY_CARD_RESERVE_REM}rem` };
-}
+/*
+  **There is no `summaryReserveStyle` any more, and its absence is the design** (owner, 2026-10-01:
+  "the chat should be in the middle and do not consider the width of the panel. the panel should be
+  like a floating panel"). It published `--summary-card-reserve` so the transcript's scroll box could
+  hold a gutter open for the card, which is what made the text sit off-centre.
+
+  The card floats over the margin beside a column centred on the pane, so **nothing in the column's
+  geometry mentions the card** - not its width, not whether it is open, not the panel's mode. Closing
+  the card cannot move a line of text, by construction rather than by a rule that has to keep being
+  right, which is why there is no function left to keep honest. A future change that wants the column
+  to make room for the card has to reintroduce this deliberately, and `e2e/transcript-rounds.spec.ts`
+  asserts the two margins are equal precisely so that it does not happen by accident.
+*/
 
 // ---------------------------------------------------------------------------------------------
 // The popover's root and the header toggle
@@ -159,6 +166,16 @@ export interface SummaryCardProps {
   readonly onOpenDiff?: (sessionId: string, path: string) => void | Promise<void>;
   /** Open an image in a right-panel tab (#1045). */
   readonly onOpenImage?: (image: GalleryImage) => void | Promise<void>;
+  /**
+   * Change the session's loop status (#1063): the `Loop` section's pause, resume and stop.
+   *
+   * Injected rather than read from the store here, which is how every other control in this card
+   * reaches the daemon: the card is a pure view of `content`, and a section that called the
+   * controller itself would be a second path from a card to a command. `SessionPanel` passes
+   * `controller.setLoopStatus` bound to this session, the same three calls the strip above the
+   * composer used to make for itself.
+   */
+  readonly onLoopStatus?: (status: "paused" | "active" | "cleared") => void;
   /**
    * The git sections (#1063), rendered by the caller - `<GitSections sessionId=… />` in the app. A
    * slot rather than an import so the card does not depend on the git boundary, which is meant to be
@@ -266,6 +283,14 @@ export interface SummaryContent {
   readonly subagents: readonly SummarySubagent[];
   readonly outputs: readonly SummaryOutput[];
   readonly servers: readonly McpServerRow[];
+  /**
+   * The session's standing automation (#1063), or `undefined` for a session that has none.
+   *
+   * Here rather than derived in the section because the *card* has to know whether there is a loop
+   * before it can choose between the section's body and its empty state, and deriving it twice would
+   * be two answers to the same question.
+   */
+  readonly loop: LoopRow | undefined;
 }
 
 /**
@@ -279,6 +304,8 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
   // Same memo bargain as the board had: `insertBySeq` returns the same array when nothing changed.
   const board = useMemo(() => sessionBoard(events), [events]);
   const outputs = useMemo(() => sessionOutputs(events), [events]);
+  // The loop, from the same derivation the composer's strip reads (#1063).
+  const loop = useMemo(() => automationOf(events).loop, [events]);
   const mcp = useMemo(() => mcpStatusOf(events), [events]);
   const roster = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const transcripts = useSessionState((s) => s.transcripts);
@@ -293,8 +320,8 @@ export function useSummaryContent(sessionId: string, events: readonly SessionEve
     [runs, roster, transcripts],
   );
   return useMemo(
-    () => ({ board, subagents, outputs, servers: mcp === undefined ? [] : sortForDisplay(mcp.servers) }),
-    [board, subagents, outputs, mcp],
+    () => ({ board, subagents, loop, outputs, servers: mcp === undefined ? [] : sortForDisplay(mcp.servers) }),
+    [board, subagents, loop, outputs, mcp],
   );
 }
 
@@ -306,6 +333,7 @@ function SummaryBody({
   onOpenShell = openShell,
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
+  onLoopStatus = () => {},
   git,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
@@ -354,20 +382,47 @@ function SummaryBody({
     node rather than a component: a `Component` field would be a fresh closure per render, which is
     a new element *type* and would remount the section -- see `summarySections.ts`.
   */
-  const builtinSections: SummarySection[] = [
-    {
-      kind: "builtin", id: "plan", order: SUMMARY_SECTION_ORDER.plan,
-      node: hasPlan(board)
-        ? <PlanSection plan={board.plan!} />
-        : <EmptySection id="plan" title={t("summary.plan.title")} line={t("summary.plan.empty")} />,
-    },
-    {
+  /*
+    **Goals, Loop and Subagents are drawn only when they have something in them** (owner, 2026-10-01:
+    "if goal / loop / subagent are empty, hide this section in the panel").
+
+    This reverses #1063, which showed all three with a quiet "No plan yet" line because the owner had
+    asked for the card to be drawn in a brand-new chat. What that produced in practice is a card of
+    three empty states in every fresh chat, which is chrome saying nothing three times over - so the
+    sections are conditional now and an idle card is a short one. `Shells` and `Sources` were already
+    conditional for the same reason; `Outputs` keeps its empty line because a chat that has written
+    nothing yet is exactly the case its line is about, and it is the one section whose emptiness is
+    the reader's next question.
+  */
+  const builtinSections: SummarySection[] = [];
+  if (hasPlan(board)) {
+    builtinSections.push({ kind: "builtin", id: "plan", order: SUMMARY_SECTION_ORDER.plan, node: <PlanSection plan={board.plan!} /> });
+  }
+  /*
+    The loop (#1063), between the plan and the subagents. `AutomationSection` supplies both halves -
+    `LoopFacts` for this body, `LoopControls` for the title row - so the facts and the three controls
+    are stated once for the card and cannot drift from each other. Absent rather than empty, like the
+    two sections beside it.
+  */
+  if (content.loop !== undefined) {
+    builtinSections.push({
+      kind: "builtin", id: "loop", order: SUMMARY_SECTION_ORDER.loop,
+      node: (
+        <LoopSection
+          row={content.loop}
+          onPause={() => onLoopStatus("paused")}
+          onResume={() => onLoopStatus("active")}
+          onStop={() => onLoopStatus("cleared")}
+        />
+      ),
+    });
+  }
+  if (subagents.length > 0) {
+    builtinSections.push({
       kind: "builtin", id: "subagents", order: SUMMARY_SECTION_ORDER.subagents,
-      node: subagents.length > 0
-        ? <SubagentsSection sessionId={sessionId} rows={subagents} onOpen={openSubagentRow} />
-        : <EmptySection id="subagents" title={t("summary.subagents.title")} line={t("summary.subagents.empty")} />,
-    },
-  ];
+      node: <SubagentsSection sessionId={sessionId} rows={subagents} onOpen={openSubagentRow} />,
+    });
+  }
   if (board.shells.length > 0) {
     builtinSections.push({ kind: "builtin", id: "shells", order: SUMMARY_SECTION_ORDER.shells, node: <ShellsSection sessionId={sessionId} rows={board.shells} onOpen={onOpenShell} /> });
   }
@@ -440,6 +495,38 @@ function EmptySection({ id, title, line }: { id: SummarySectionId; title: string
       <p data-testid="summary-section-empty" className="px-1 pb-1 text-xs text-muted-foreground">
         {line}
       </p>
+    </Section>
+  );
+}
+
+/**
+ * The session's loop (#1063), the `Loop` section.
+ *
+ * The controls go in `Section`'s **`aside`** — the title row, where Goals keeps its `2/5` — rather
+ * than in the body. They wrapped to a second line there: the facts line already fills a 288px card,
+ * and a two-button control after it overflowed. On the title row they sit opposite the title, which
+ * is also where a reader looks for "act on this section".
+ *
+ * The body is `LoopFacts`, and the three handlers are `onLoopStatus`'s rather than a direct
+ * controller call, so the card stays a view of `content`: see {@link SummaryCardProps.onLoopStatus}.
+ */
+function LoopSection({ row, onPause, onResume, onStop }: { row: LoopRow } & LoopHandlers) {
+  const t = useT();
+  return (
+    <Section
+      id="loop"
+      title={t("summary.loop.title")}
+      aside={<LoopControls row={row} onPause={onPause} onResume={onResume} onStop={onStop} />}
+    >
+      <div
+        role="note"
+        data-testid="summary-loop"
+        aria-label={t("session.automation.loopAria")}
+        // Wraps: the prompt is a sentence and refuses to fit one line of a 288px card.
+        className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 py-1 text-xs"
+      >
+        <LoopFacts row={row} />
+      </div>
     </Section>
   );
 }

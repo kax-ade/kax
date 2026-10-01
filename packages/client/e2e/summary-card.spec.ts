@@ -79,12 +79,17 @@ test.describe("the Summary card", () => {
     await gotoScenario(page, "session-summary-card-empty");
     await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
     await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "true");
+    /*
+      **Outputs alone.** Goals, Loop and Subagents have nothing in this scenario and are hidden
+      (owner, 2026-10-01: "if goal / loop / subagent are empty, hide this section in the panel"),
+      which is a reversal of the always-present sections #1063 shipped. Outputs keeps its empty line:
+      a chat that has written nothing yet is what that line is about, and it is the one section whose
+      emptiness is the reader's next question.
+    */
     const sections = await page
       .locator(`${card} [data-summary-section]`)
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-summary-section")));
-    expect(sections).toEqual(["plan", "subagents", "outputs"]);
-    await expect(page.locator(`${card} [data-summary-section='plan']`)).toContainText("No plan yet");
-    await expect(page.locator(`${card} [data-summary-section='subagents']`)).toContainText("No subagents");
+    expect(sections).toEqual(["outputs"]);
     await expect(page.locator(`${card} [data-summary-section='outputs']`)).toContainText("No files written yet");
     // And below the breakpoint it is still hidden until asked for, empty or not.
     await page.setViewportSize({ width: 900, height: 900 });
@@ -140,7 +145,8 @@ test.describe("the Summary card", () => {
   });
 
   test("is hidden in each of two panes side by side, however wide, and each pane opens its own", async ({ page }) => {
-    await page.setViewportSize({ width: 2400, height: 900 });
+    // 2800, not 2400: two panes of 1400 clear the 1384 breakpoint individually. See the assertion below.
+    await page.setViewportSize({ width: 2800, height: 900 });
     await gotoScenario(page, "session-summary-card-multi");
     const toggles = page.locator(toggle);
     await expect(toggles).toHaveCount(2);
@@ -149,9 +155,20 @@ test.describe("the Summary card", () => {
       await expect(toggles.nth(index)).toHaveAttribute("data-mode", "narrow");
       await expect(toggles.nth(index)).toHaveAttribute("aria-expanded", "false");
     }
-    // Each pane is above the breakpoint on its own: the second pane is what keeps the cards hidden.
+    /*
+      Each pane is above the breakpoint on its own: the second pane is what keeps the cards hidden.
+
+      **The width asserted has to be the real breakpoint, not a remembered 1100.** It was 1100 while
+      the column reserved a gutter; since 2026-10-01 the card pins only where the margin beside the
+      centred column holds it, which is `SUMMARY_CARD_BREAKPOINT_PX` = 1384. Two panes at 2400px are
+      1200px each - *below* that - so with the old literal this case would still have passed while
+      no longer testing what it says: the cards would be hidden for being too narrow rather than for
+      having a neighbour, which is the single-panel rule and not this one.
+
+      1400 per pane puts them back above it: 2800px, two panes of 1400.
+    */
     const widths = await page.locator("[role='log']").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
-    for (const width of widths) expect(width).toBeGreaterThanOrEqual(1100);
+    for (const width of widths) expect(width, "each pane must clear the breakpoint on its own").toBeGreaterThanOrEqual(1384);
 
     await toggles.nth(1).click();
     await expect(page.locator(card)).toHaveCount(1);

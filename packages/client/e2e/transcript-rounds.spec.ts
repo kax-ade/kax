@@ -46,14 +46,15 @@ test.describe("transcript rounds", () => {
   test("gives the message column a margin on both sides, and both speakers the same one", async ({ page }) => {
     await gotoScenario(page, "session-rounds");
     /*
-      **The margins are not equal, and that is now the rule (#1063).** The right padding carries the
-      Summary card's reserve on top of the centring margin, so the column is the box between them and
-      the card's gutter sits outside it. The reserve is set by the panel's *mode*, not by whether the
-      card is open, so closing the card does not take the gutter away - which is the point of the
-      change: opening and closing it must move no text.
+      **The two margins are equal, and the column is centred on the pane** (owner, 2026-10-01: "the
+      chat should be in the middle and do not consider the width of the panel. the panel should be
+      like a floating panel").
 
-      What the two margins still have in common, and what this case is about, is that they centre the
-      column: `left === right - reserve`, and the column between them is one `--chat-measure` at most.
+      The right padding used to carry the Summary card's reserve on top of the centring margin, so
+      the column was visibly off-centre and the card held a gutter of its own. The card floats over
+      the margin now and the column knows nothing about it, so both sides are the same expression —
+      which is also why opening or closing the card cannot move a line of text: there is no term in
+      this arithmetic for the card to appear in.
     */
     const scroll = await box(viewport(page));
     const padding = await viewport(page).evaluate((el) => {
@@ -61,14 +62,19 @@ test.describe("transcript rounds", () => {
       return {
         left: Number.parseFloat(style.paddingLeft),
         right: Number.parseFloat(style.paddingRight),
-        // The property is in rem; the margins are computed px.
         reserve: (Number.parseFloat(style.getPropertyValue("--summary-card-reserve")) || 0) *
           Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       };
     });
     expect(padding.left).toBeGreaterThan(16);
-    // The column is centred: the right margin is the left one plus the card's gutter, and nothing else.
-    expect(padding.right).toBeCloseTo(padding.left + padding.reserve, 0);
+    /*
+      The premise, asserted rather than assumed: the card contributes no gutter at all. Without this
+      the equality below could pass with a reserve that cancelled itself out, and a reintroduced
+      reserve is exactly the regression this case exists to catch.
+    */
+    expect(padding.reserve).toBe(0);
+    // The column is centred: both margins are the same, to the sub-pixel.
+    expect(padding.right).toBeCloseTo(padding.left, 0);
 
     /*
       Requirement 2, as a measurement rather than as a class name: the agent's text and the human's

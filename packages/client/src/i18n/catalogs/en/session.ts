@@ -1009,7 +1009,6 @@ export const session = {
     durationMinutesOnly: "{{minutes}}m",
     durationHoursOnly: "{{hours}}h",
     loopAria: "the session's loop",
-    loop: "Loop",
     every: "every {{duration}}",
     /** Dynamic mode before the agent has chosen a delay: it fires as soon as the session is idle. */
     selfPaced: "self-paced",
@@ -1017,7 +1016,13 @@ export const session = {
     fired_one: "fired {{count}}×",
     fired_other: "fired {{count}}×",
     firedOf: "fired {{count}}/{{max}}×",
-    setBy: "· set by {{who}}",
+    /**
+     * No leading `·`: the caller joins this into a `·`-separated line (`AutomationSection`). The
+     * strip used to lay these out as separate flex items, so the separator had to be part of the
+     * string; folding them into one line made it a doubled `· ·`, which is what the first cut of
+     * that line printed.
+     */
+    setBy: "set by {{who}}",
     pause: "Pause the loop",
     resume: "Resume the loop",
     stop: "Stop the loop",

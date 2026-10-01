@@ -1670,16 +1670,17 @@ export function TranscriptThread({
         */
         /*
           **A fixed text column (#1063).** The column is `--chat-measure` wide (a design token,
-          `styles.css`) and the reader's text never runs past it. The geometry - both paddings, the
-          reserve and the `> *` cap - is `chat-column` in `styles.css` now, because the composer's
-          dock takes the same class and the two must not be able to disagree about where the column
-          is (#1085). What was here was the same expression written out as two arbitrary values.
+          `styles.css`) and the reader's text never runs past it. The geometry - both paddings and
+          the `> *` cap - is `chat-column` in `styles.css` now, because the composer's dock takes the
+          same class and the two must not be able to disagree about where the column is (#1085). What
+          was here was the same expression written out as two arbitrary values.
 
-          **`--summary-card-reserve` is set by the *mode*, not by whether the card is open**
-          (`summaryReserveStyle`). That is the owner's complaint answered: opening and closing the
-          card changes neither margin, so no line of text moves - in a wide pane the gutter is
-          reserved either way, and in a narrow or multi-panel one the card is a popover over the
-          transcript and the reserve is unset entirely.
+          **The column is centred on the pane and the Summary card floats over the margin beside
+          it** (owner, 2026-10-01: "the chat should be in the middle and do not consider the width of
+          the panel. the panel should be like a floating panel"). The scroll box used to read a
+          `--summary-card-reserve` property to hold a gutter open for the card, which is what put the
+          text off-centre; it reads nothing about the card now, so opening or closing the card cannot
+          move a line of text - by construction, rather than by a rule that has to keep being right.
         */
         className="relative chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
       >

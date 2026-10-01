@@ -25,23 +25,50 @@ import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
  * The panel width at and above which the card is pinned beside the text column by default.
  *
  * The one breakpoint of the card, and a design token (`docs/design-system.md`, "Shape and density").
- * Kept at 1100px with the fixed chat measure (#1063): `--chat-measure` (46rem, 736px) plus
- * {@link SUMMARY_CARD_RESERVE_REM} (324px) plus the 1rem margin either side is 1092px, so at the
- * breakpoint the column is still its full measure beside the card. Below it the card would squeeze
- * the conversation, so it becomes a popover over it instead.
+ *
+ * **Derived from the margin, because the card floats** (owner, 2026-10-01: "the chat should be in the
+ * middle and do not consider the width of the panel. the panel should be like a floating panel").
+ * The column is centred on the pane and no longer reserves a gutter, so the space the card may
+ * occupy is whatever margin the centring leaves: `(pane - --chat-measure) / 2` on each side, less the
+ * floor margin `chat-column` keeps. The card needs {@link SUMMARY_CARD_WIDTH_REM} plus its own
+ * {@link SUMMARY_CARD_INSET_REM} inset out of that margin, and {@link SUMMARY_CARD_GAP_REM} of air
+ * between the two.
+ *
+ * **The number below is a literal, and the pieces do not compute it.** An earlier draft of this
+ * comment claimed writing the breakpoint "as a sum of the pieces" kept it from drifting; it does
+ * not, and cannot without reading `--chat-measure` out of CSS at runtime. What the constants beside
+ * it *are* used for is narrower: `SUMMARY_CARD_WIDTH_REM` is the card's width and the others are
+ * stated for a reader. **Changing `--chat-measure`, the card's width or the root font size means
+ * changing this literal by hand**, and `e2e/composer-column.spec.ts` and `summary-card.spec.ts`
+ * assert the modes at widths that would notice. (An independent review caught the false claim.)
+ *
+ * `--chat-measure` is 46rem (736px) and the root font size is 16px, so the margin reaches the card
+ * at 736 + 2 × (288 + 12 + 24) = 1384px. This 1384px replaces the old 1100, which was measured
+ * against the reserve rather than the margin - and the old breakpoint is now genuinely too small: at
+ * 1100 the margin is (1100 - 736) / 2 = 182px, less than the card's 300px, so a card pinned there
+ * would sit on the text.
  */
-export const SUMMARY_CARD_BREAKPOINT_PX = 1100;
+export const SUMMARY_CARD_BREAKPOINT_PX = 1384;
 
 /** The card's width, in rem. `w-72` in Tailwind's scale — the popover primitive's own width. */
 export const SUMMARY_CARD_WIDTH_REM = 18;
 /** Its inset from the panel's top-right corner, in rem (`top-3 right-3`). */
 export const SUMMARY_CARD_INSET_REM = 0.75;
-/** The gap between the text column and the card in wide mode, in rem. */
+/** The air kept between the text column and the card while it is pinned, in rem. */
 export const SUMMARY_CARD_GAP_REM = 1.5;
-/** What the transcript's scroll box gives up on the right while the card is pinned beside it. */
-export const SUMMARY_CARD_RESERVE_REM = SUMMARY_CARD_WIDTH_REM + SUMMARY_CARD_INSET_REM + SUMMARY_CARD_GAP_REM;
 
-/** `wide`: pinned beside the text column. `narrow`: a popover over the transcript. */
+/**
+ * The gutter the transcript's scroll box gives up on the right while the card is pinned.
+ *
+ * **Zero, and kept as a named constant rather than deleted** so the places that still read the
+ * custom property (`transcript-rounds.spec.ts`, the card's own tests) keep a value to assert against
+ * and the intent stays legible: the column is centred on the pane and the card floats over the
+ * margin beside it, so there is nothing to reserve. It is *not* a leftover of the reserve design -
+ * that would have made the text off-centre, which is the defect this replaced.
+ */
+export const SUMMARY_CARD_RESERVE_REM = 0;
+
+/** `wide`: pinned in the margin beside the centred text column. `narrow`: a popover over it. */
 export type SummaryCardMode = "wide" | "narrow";
 
 /**
@@ -95,6 +122,7 @@ export function loadSummaryCardPrefs(raw: unknown): SummaryCardPrefs {
  */
 export const SUMMARY_SECTION_IDS = [
   "plan",
+  "loop",
   "subagents",
   "shells",
   "outputs",
