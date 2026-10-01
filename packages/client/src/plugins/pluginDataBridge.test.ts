@@ -405,3 +405,198 @@ describe("routing", () => {
     expect(page.events).toHaveLength(1);
   });
 });
+
+/**
+ * `#1120`: the redaction is a property of the **family**, not of the branch a member happens to be
+ * answered on.
+ *
+ * The defect these cases pin down was not "a missing `case`" — it was that the projection lived on
+ * one of the two `return`s in `answer`, so the daemon-sourced members skipped it by position. A test
+ * that only checked `vcs.summary` would pass again after any future member was added on the other
+ * branch, which is why the last two cases here ask the question of the *table* rather than of a
+ * single member.
+ */
+describe("redaction covers both sources", () => {
+  /** A daemon answer carrying the absolute paths `vcs.summary` really returns. */
+  const HOME = process.platform === "win32" ? "C:\\Users\\someone" : "/Users/someone";
+  const summaryResult = {
+    type: "vcs.summary.result" as const,
+    requestId: "r-1",
+    sessionId: SESSION,
+    repo: {
+      repoName: "gear-cadre",
+      root: `${HOME}/gear/gear-cadre`,
+      branch: "main",
+      isWorktree: true,
+      mainRoot: `${HOME}/gear/gear-cadre`,
+      commits: [],
+      changes: [{ path: "crates/cadred/src/git_view.rs", status: "modified" }],
+    },
+  };
+
+  it("redacts a daemon-sourced read's absolute paths, which the forwarded branch used to skip", async () => {
+    /*
+      The whole finding, end to end. `root` and `mainRoot` are documented as absolute
+      (`packages/protocol/src/vcs.ts`) and `vcs.summary` is forwarded, so before the fix this call
+      handed a plugin the reader's home directory while `sessions.summary` — client-sourced, and
+      redacted — withheld it. Both are asserted here so the asymmetry itself is the test.
+    */
+    const dependencies = deps({ readVcsSummary: async () => summaryResult });
+    const summary = await call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, dependencies) as
+      { repo: { root: string; mainRoot?: string; changes: { path: string }[] } };
+
+    expect(summary.repo.root).toBe("…/gear-cadre");
+    expect(summary.repo.mainRoot).toBe("…/gear-cadre");
+    expect(JSON.stringify(summary)).not.toContain(HOME);
+    // The repository-relative path beside them is **untouched**, and that is the assertion that
+    // stops a future "redact every path" from corrupting a git answer rather than withholding one.
+    expect(summary.repo.changes[0]?.path).toBe("crates/cadred/src/git_view.rs");
+  });
+
+  it("redacts a client-sourced vcs.status, which no branch covered at all", async () => {
+    /*
+      `vcs.status` is client-sourced, so the daemon branch was never its problem: the old `switch`
+      simply had no case for it. Its rows carry `WorktreeInfo.path`, which is the checkout directory.
+      Note the two arms answer **different cardinalities** — `sessionId` gives one `PluginWorktree`,
+      `projectId` gives the project's list — and both are driven, because a fix written against one
+      shape is exactly how the other stays leaking.
+    */
+    const worktree = await call(PLUGIN_DATA_METHODS.vcsStatus, { sessionId: SESSION }, deps()) as { path: string; files: { path: string }[] };
+    expect(worktree.path).toBe("…/w-1");
+    // The changed-file rows are git-relative (`git status` from the root): left alone, as above.
+    expect(worktree.files[0]?.path).toBe("a.ts");
+    const byProject = await call(PLUGIN_DATA_METHODS.vcsStatus, { projectId: "p-1" }, deps()) as { path: string }[];
+    expect(byProject[0]?.path).toBe("…/w-1");
+  });
+
+  it("leaves a relative value alone even where the field name is a path one", async () => {
+    /*
+      Guards the guard. The key list is by *name*, so a machine whose answer has a relative value
+      under a path-named key must pass through — otherwise `redactedPath` would fold `src/a.rs` into
+      `…/a.rs`, which is a wrong answer wearing the costume of a privacy fix.
+    */
+    const relative = deps({ readVcsSummary: async () => ({
+      ...summaryResult,
+      repo: { ...summaryResult.repo, root: "gear-cadre", mainRoot: "gear-cadre" },
+    }) });
+    const summary = await call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, relative) as { repo: { root: string } };
+    expect(summary.repo.root).toBe("gear-cadre");
+  });
+
+  it("redacts a local clone's origin, which is a filesystem path rather than a URL", async () => {
+    /*
+      Found by the independent review of this change, and it is the case the first version of the fix
+      missed: `VcsRemoteResult.remoteUrl` is the origin **verbatim** (`git remote get-url origin`),
+      and a repository cloned from another directory on the same machine has a *path* there --
+      `/Users/someone/code/x.git`, or the same behind `file://`. Redacting every remote would corrupt
+      the ordinary GitHub case; redacting none leaks the layout. So the decision is per value.
+
+      A network remote is asserted **unchanged** in the same case, because that is the half a
+      later "redact everything" would break and nothing else here would notice.
+    */
+    const cases: [string, string][] = [
+      [`${HOME}/code/x.git`, "…/x.git"],
+      [`file://${HOME}/code/x.git`, "file://…/x.git"],
+      ["C:\\code\\x.git", "…/x.git"],
+      // The four an independent review of this fix found, each a way the first version leaked or
+      // mis-folded. They are here rather than in a separate case because they are the same question:
+      // what does this string name, and is the tree above it the machine's?
+      //
+      // A `file://` URL may percent-encode its separators, and git accepts one. Folding the raw
+      // string finds no `/` to split on and returns it whole, tree intact.
+      // Built from the placeholder rather than spelled out, so the encoded separators are the only
+      // thing new about it -- and so the repo's public-scrub gate reads a placeholder, not a user.
+      // A POSIX path whatever the host, because percent-encoding is a `file:` URL spelling and this
+      // case is about the encoding rather than about the platform's own separators.
+      [`file:///${encodeURIComponent("Users/someone/code/x.git")}`, "file://…/x.git"],
+      // A Windows `file:` spelling puts the drive where a naive split looks for an authority, so the
+      // "host" it keeps is the user's home directory.
+      ["file://C:\\Users\\someone/code/x.git", "file://…/x.git"],
+      // A drive letter matches `scheme://` too, and a bypass is worse than a leak: the value is left
+      // exactly as it was *because* it looked like a network URL.
+      ["C://Users/someone/code/x.git", "…/x.git"],
+      // An SCP-style remote has no `//` at all, and is a host rather than a path.
+      ["github.com:o/r.git", "github.com:o/r.git"],
+    ];
+    for (const [remote, expected] of cases) {
+      const dependencies = deps({ readVcsRemote: async () => ({
+        type: "vcs.remote.result", requestId: "r", sessionId: SESSION, remoteUrl: remote,
+      }) });
+      const answer = await call(PLUGIN_DATA_METHODS.vcsRemote, { sessionId: SESSION }, dependencies) as { remoteUrl?: string };
+      expect(answer.remoteUrl, remote).toBe(expected);
+    }
+
+    // The network spellings, verbatim -- `https://`, an SCP-style host, and a bare `ssh://`.
+    for (const remote of [
+      "https://github.com/o/r.git",
+      "git@github.com:o/r.git",
+      "ssh://git@github.com/o/r.git",
+      // A *host's* path is not the machine's, however much it looks like one.
+      "https://example.test/Users/someone/code/x.git",
+    ]) {
+      const dependencies = deps({ readVcsRemote: async () => ({
+        type: "vcs.remote.result", requestId: "r", sessionId: SESSION, remoteUrl: remote,
+      }) });
+      const answer = await call(PLUGIN_DATA_METHODS.vcsRemote, { sessionId: SESSION }, dependencies) as { remoteUrl?: string };
+      expect(answer.remoteUrl, remote).toBe(remote);
+    }
+  });
+
+  it("drives every member and finds no absolute path in any answer it can reach", async () => {
+    /*
+      Drives every member through the *public* entry and walks the answer recursively, requiring
+      every path-named field it finds not to be absolute.
+
+      **What this does and does not establish, stated because an earlier version of this comment
+      claimed more.** It does not catch a member the author forgot to add to
+      `PLUGIN_DATA_REDACTIONS`: such a member falls through to `redactionFor`'s default and is
+      redacted anyway, so the case would pass. That gap is closed by the **type** — the annotated
+      `Record<PluginDataMethod, …>` fails to compile on an omission — and not by this test, which is
+      why the two are worth having together rather than either alone. What this case *does* catch is
+      a member whose redaction is declared but ineffective (a path under a key the walk does not
+      consider a path, a value nested where `redactEntry` does not reach), and it is where the
+      `vcs.status` half of `#1120` was found.
+
+      The walk is by field *name*, mirroring `redactEntry`'s own rule, so it asserts the property the
+      fix actually has rather than a coincidence of one member's shape. `remoteUrl` is checked by the
+      case above instead: a URL is the remote's, not the checkout's, and folding
+      `https://github.com/o/r.git` would corrupt the answer rather than withhold anything. `error` is
+      a stated gap — see `redactEntry`'s comment.
+
+      The walk is by field *name*, mirroring `redactEntry`'s own rule, so it asserts the property the
+      fix actually has rather than a coincidence of one member's shape. `remoteUrl` is deliberately
+      not one of the names: a URL is the remote's, not the checkout's, and folding
+      `https://github.com/o/r.git` to `…/r.git` would corrupt the answer rather than withhold
+      anything about the machine.
+    */
+    const PATH_KEYS = ["cwd", "repoRoot", "path", "root", "mainRoot"] as const;
+    const absolutePathsIn = (value: unknown, trail: string): string[] => {
+      if (Array.isArray(value)) return value.flatMap((entry, index) => absolutePathsIn(entry, `${trail}[${index}]`));
+      if (value === null || typeof value !== "object") return [];
+      return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => [
+        ...(PATH_KEYS.includes(key as (typeof PATH_KEYS)[number])
+          && typeof child === "string" && /^([\\/]|[A-Za-z]:[\\/])/.test(child) ? [`${trail}.${key}=${child}`] : []),
+        ...absolutePathsIn(child, `${trail}.${key}`),
+      ]);
+    };
+
+    const probe = deps({
+      readVcsSummary: async () => summaryResult,
+      readVcsRemote: async () => ({ type: "vcs.remote.result", requestId: "r", sessionId: SESSION, remoteUrl: "https://github.com/o/r.git" }),
+      readVcsDiff: async () => ({
+        type: "vcs.diff.result", requestId: "r", sessionId: SESSION, target: "commit:deadbee",
+        files: [{ path: "crates/cadred/src/git_view.rs", status: "modified", patch: "diff --git a/x b/x" }],
+      }),
+    });
+    for (const method of Object.values(PLUGIN_DATA_METHODS)) {
+      // `vcs.diff` is the one member whose params name a target the family refuses to guess; every
+      // other member is driven exactly as a frame drives it.
+      const params = method === PLUGIN_DATA_METHODS.vcsDiff
+        ? { sessionId: SESSION, target: "commit:deadbee" }
+        : { sessionId: SESSION };
+      const answer = await call(method, params, probe);
+      const leaked = absolutePathsIn(answer ?? null, method);
+      expect(leaked, `${method} answers with an absolute path: ${leaked.join(", ")}`).toEqual([]);
+    }
+  });
+});
