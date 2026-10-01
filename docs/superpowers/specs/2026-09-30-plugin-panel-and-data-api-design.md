@@ -37,6 +37,7 @@ Every PR named here is merged on `main` as of 2026-10-01; the phases are §9's.
 | **P2** | `plugin.data.*`, the selector layer, the new permissions, the delegation rule (§5, §6) | **#1069** (permissions + selector layer), **#1082** (the data bridge and the gesture rule), **#1090** (the `AutomationOrigin`/`SessionInput` attribution change, owner answer 4), **#1091** (fix-forward: #1088 moved a signature while #1090 was in flight) |
 | **D5 / D6** | `pr-link` un-dropped; the `vcs.diff` byte budget; the git panel as a plugin (§7, §8) | **#1071** (the `pr` event), **#1083** (a `vcs.diff` caller declares its byte budget), **#1089** (the client passes it through), **#1095** (the host registers the frame and pins the submodule), and `AlayaGear/gear-cadre-plugins` **#5** (the plugin itself) |
 | **roster tolerance** | The roster degrades **per entry** rather than voiding the whole list (§3.2) | **#1101** |
+| **attribution** | `host.sendImage` loses the `pluginOrigin` the text path sends — the gap §11.3 recorded as defect 3. Both senders now share one funnel | **#1112** |
 
 Two things are **outstanding**, and both are named rather than implied:
 
@@ -1476,13 +1477,17 @@ otherwise believe a claim the code does not make:
 2. **An older engine** — the stamp rides the message, so an engine that predates the field drops it
    and records an ordinary turn. Attribution needs both ends updated. `docs/known-limitations.md`
    now records both of these, where the design only recorded the first.
-3. **`host.sendImage` does not attribute its turn, and this is a defect rather than a limit.** The
-   image path stages bytes and then calls `sendInput` **without** the `pluginOrigin` argument that
-   the text path builds from the bridge's identity (`hostInstall.ts`, the two `sendInput` calls in
-   the same file). So an image-send turn is unattributed whether or not a confirm was shown, and
-   whether or not the bypass is on. No bundled plugin calls it today, which is why it has not been
-   seen; it is a one-argument fix and it is filed rather than left to be discovered. **The design's
-   claim was about the protocol, and the protocol is right — the caller is what is wrong.**
+3. **`host.sendImage` did not attribute its turn — fixed, and the fix is structural.** The image
+   path staged its bytes and then called `sendInput` **without** the `pluginOrigin` argument that
+   the text path built from the bridge's identity (`hostInstall.ts`, the two `sendInput` calls in
+   the same file). So an image-send turn was unattributed whether or not a confirm was shown, and
+   whether or not the bypass was on. No bundled plugin calls it today, which is why it was never
+   seen. **The one-argument repair was not the one taken.** It is the *shape* that failed — the
+   origin was an argument each send site had to remember, and one did not — so both senders now go
+   through a single `sendPluginTurn`, which builds the origin from the bridge's own identity and is
+   the only way a turn leaves that module. A third sender would have nothing to pass and nothing to
+   omit, which is what stops this from recurring on the next message path. **The design's claim was
+   about the protocol, and the protocol was right — the caller was what was wrong.**
 
 Two consequences the design had left open, now closed:
 

@@ -56,9 +56,10 @@ These are either absent or switched off in this release:
   the composer asks for one and nothing is sent.
 - **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
 - **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
-  sends a message into a chat, the turn is stamped with the plugin's id and marked machine-authored:
-  the transcript, and so every viewer and every restart, shows that a plugin composed it rather than
-  a person. Two situations do not:
+  sends a message into a chat — typed text, or an image it staged into your workspace and sent with
+  the prompt — the turn is stamped with the plugin's id and marked machine-authored: the transcript,
+  and so every viewer and every restart, shows that a plugin composed it rather than a person. Two
+  situations do not:
   - **An older engine.** The stamp rides the message, so an engine that predates the field drops it
     and records an ordinary turn. Attribution needs both ends updated.
   - **An archive.** An archive is the vendor's own transcript file copied byte for byte, and the

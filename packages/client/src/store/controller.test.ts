@@ -350,6 +350,31 @@ describe("controller", () => {
     expect((cmd as { clientMsgId: string }).clientMsgId.length).toBeGreaterThan(0);
   });
 
+  it("carries a plugin's attribution onto the wire, and says nothing for a person's turn", () => {
+    /*
+      **The leg between the host and the daemon, which nothing else covers.**
+
+      `hostInstall`'s cases prove the host *passes* an origin to the controller and the daemon's
+      prove the daemon *records* one, but both stop at a stub in the middle: a controller that
+      accepted the argument and dropped it on the way to `session.input` would leave a transcript
+      full of unattributed plugin turns with every test in the repo still green. The attribution is
+      only real if it reaches the wire, which is what this asserts.
+    */
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    controller.sendInput("s-1", "draw a knight", undefined, origin);
+    controller.sendInput("s-1", "hello");
+    const inputs = engine.sent.filter((c) => c.type === "session.input");
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).toMatchObject({ pluginOrigin: origin });
+    // Absence rather than `undefined`: a reader checks for the key, so a human turn must not carry
+    // one at all -- the same rule the daemon's `plugin_attribution` cases hold the event to.
+    expect(inputs[1]).not.toHaveProperty("pluginOrigin");
+  });
+
   it("decide sends a permission.decision", () => {
     const store = createSessionStore();
     store.getState().setUserId("tester");

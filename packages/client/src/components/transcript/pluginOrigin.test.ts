@@ -45,6 +45,25 @@ describe("a plugin's turn, as the transcript sees it", () => {
     expect(custom["pluginOrigin"]).toEqual(PLUGIN satisfies CadrePluginOrigin);
   });
 
+  it("tells an image turn apart by its stamp, not by the paths in its text", () => {
+    /*
+      **The two image turns are textually identical, and only one of them is a plugin's.**
+
+      `host.sendImage` stages the bytes and sends the prompt plus the staged paths; the composer does
+      the same thing for a person who drags a picture in (`withAttachments`). So the *only* thing
+      that separates a plugin's screenshot from the person's is the stamp -- and a "fix" that read
+      the attachment paths in the text to decide would attribute a person's own pasted picture to a
+      plugin. This pins the discriminator to the metadata in both directions.
+    */
+    const paths = "\n\n/workspace/game/.cadre/attachments/20261001-hero.png";
+    const pluginTurn = customOf([userMessage({ origin: "plugin", pluginOrigin: PLUGIN, text: `Improve this sprite${paths}` })]);
+    expect(pluginTurn["pluginOrigin"]).toEqual(PLUGIN satisfies CadrePluginOrigin);
+    // The same words and the same paths, with no stamp: a person's turn, and it must carry nothing.
+    const personTurn = customOf([userMessage({ text: `Improve this sprite${paths}` })]);
+    expect(personTurn["automationOrigin"]).toBeUndefined();
+    expect(personTurn["pluginOrigin"]).toBeUndefined();
+  });
+
   it("carries the class even when the identity cannot be read", () => {
     /*
       **The regression this pins.** These were one `if`/`else if`: a `{"origin": "plugin"}` whose
