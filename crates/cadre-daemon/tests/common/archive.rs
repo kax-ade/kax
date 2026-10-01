@@ -787,6 +787,13 @@ impl PtyChannel for FakePty {
 struct PtySession {
     queue: cadre_daemon::testing::EventQueue,
     pty: Option<Arc<dyn PtyChannel>>,
+    /// Every text this session was asked to send, in order.
+    ///
+    /// The **carry** a `pty` send prepends (a held exchange, or a queue inherited across a rebind) is
+    /// built in the daemon and handed to `send`, not written to the terminal, so it is invisible to
+    /// [`FakePty::written`] — which is what raw typing goes through. Recorded here so a test can tell
+    /// what the daemon *asked the CLI to submit* from what a client typed at the bridge.
+    sent: Arc<Mutex<Vec<String>>>,
     /// What `send` refuses with, when it refuses. A `pty` adapter's type-ahead cap is the real
     /// one, and it is the case that matters: a refusal the agent recovers from, on a session
     /// whose turn is genuinely running.
@@ -804,7 +811,8 @@ struct PtySession {
 
 #[async_trait::async_trait]
 impl AgentSession for PtySession {
-    async fn send(&self, _text: &str) -> Result<(), AgentError> {
+    async fn send(&self, text: &str) -> Result<(), AgentError> {
+        self.sent.lock().unwrap().push(text.to_string());
         match &self.send_error {
             Some(message) => Err(AgentError::new(message.clone())),
             None => Ok(()),
@@ -858,6 +866,8 @@ pub struct PtyAdapter {
     queues: Mutex<Vec<cadre_daemon::testing::EventQueue>>,
     /// Set by [`PtyAdapter::refusing_sends`].
     send_error: Mutex<Option<String>>,
+    /// Shared with every session this adapter starts; see [`PtySession::sent`].
+    sends: Arc<Mutex<Vec<String>>>,
 }
 
 impl PtyAdapter {
@@ -876,6 +886,7 @@ impl PtyAdapter {
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
             send_error: Mutex::new(None),
+            sends: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -900,6 +911,7 @@ impl PtyAdapter {
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
             send_error: Mutex::new(None),
+            sends: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -918,6 +930,7 @@ impl PtyAdapter {
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
             send_error: Mutex::new(None),
+            sends: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -945,6 +958,17 @@ impl PtyAdapter {
     ///
     /// If nothing has been started yet — a test that drives a terminal before there is one is
     /// asserting against a session that does not exist.
+    /// Every text a session of this adapter was asked to `send`, across all its bindings.
+    ///
+    /// Distinct from [`FakePty::written`], which is what reached the *terminal*: a `pty` send's
+    /// carry is composed in the daemon and handed to `send`, and this double's `send` does not write
+    /// it to the pty. Use this to assert what the CLI was asked to submit.
+    #[must_use]
+    pub fn sent(&self) -> Vec<String> {
+        self.sends.lock().unwrap().clone()
+    }
+
+    /// The terminal the current binding is running on.
     #[must_use]
     pub fn pty(&self) -> Arc<FakePty> {
         Arc::clone(
@@ -1012,6 +1036,7 @@ impl AgentAdapter for PtyAdapter {
             vendor_session_id: Arc::clone(&self.vendor_session_id),
             on_stop: self.on_stop.lock().unwrap().clone(),
             send_error: self.send_error.lock().unwrap().clone(),
+            sent: Arc::clone(&self.sends),
         };
         Ok(StartedAgent {
             session: Arc::new(session),

@@ -25,6 +25,7 @@ import {
   PLUGIN_BRIDGE_BINARY_RESULT,
   PLUGIN_BRIDGE_DOCUMENT_FAILED,
   PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT,
+  PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
   PLUGIN_BRIDGE_LOADED_TIMEOUT_MS,
   PluginBridgeSession,
   PLUGIN_DATA_PREFIX,
@@ -46,6 +47,7 @@ import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../p
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
 import type { PluginContributionMsg, PluginManifestMsg } from "@cadre/protocol";
+import { declaresDataPermission } from "./pluginFrames.js";
 
 afterEach(() => {
   resetPluginBridgeMethods();
@@ -1115,7 +1117,9 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const hostCall = vi.fn(async () => "service");
     setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
     const family = vi.fn(() => ({ handler: () => "from the host" }));
-    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family);
+    // The manifest must declare a data permission or the #1113 gate refuses before either arm runs,
+    // which would prove nothing about *which* arm answered.
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family, undefined, () => true);
     const answer = await session.handle(forwardRequest({ method: `${PLUGIN_DATA_PREFIX}sessions.list` }));
     // The family answered it, in its own words -- so the test establishes *which* arm produced the
     // answer rather than only that a result came back.
@@ -1141,7 +1145,9 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const hostCall = vi.fn(async () => "service");
     setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
     const family = vi.fn(() => undefined);
-    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family);
+    // Declares the permission, so what this case reaches is the *namespace* rule rather than the
+    // #1113 gate — the two refusals are adjacent at dispatch and must not be confused for each other.
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family, undefined, () => true);
     const answer = await session.handle(forwardRequest({ method: "plugin.data.notOurs" }));
     expect(answer).toMatchObject({ type: "cadre-plugin-bridge.error" });
     expect((answer as { message?: string }).message).toMatch(/no effect class is declared/);
@@ -1355,6 +1361,145 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const outcome = await session.handle(forwardRequest({ bytes: bytes(8, 1) }));
     expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: "binary input is not permitted or exceeds the method limit" });
     expect(call).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The declared-permission gate on the data family (#1113): a manifest that declares no `data:*`
+ * permission is refused every `plugin.data.*` method, whichever arm of the lookup would have
+ * answered it.
+ *
+ * The finding this closes is the one case where the install screen's list was not merely
+ * incomplete but *wrong*: a plugin showing no data chip read everything the family offers. The
+ * cases below are written against the three arms separately, because "the gate is at dispatch" is
+ * the whole claim and an arm that got past it would be the gate not existing.
+ *
+ * What is deliberately **not** asserted here is member-level enforcement: `data:git` alone still
+ * reaches `plugin.data.sessions.*`. That residual is stated on `declaresDataPermission`, in
+ * `docs/known-limitations.md`, and in the PR, and one case below pins it so a later change to it is
+ * a decision rather than a drift.
+ */
+describe("PluginBridgeSession data-permission gate", () => {
+  /** The family's own answer, so a case can tell the gate from the arm behind it. */
+  const family = () => ({ handler: () => "from the host" });
+
+  function requestData(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
+    return request({ method: "plugin.data.sessions.list", nonce: `data-${String(Math.random())}`, ...over });
+  }
+
+  it("refuses every member of the family when the manifest declares no data permission", async () => {
+    for (const method of Object.keys(PLUGIN_DATA_EFFECTS)) {
+      const handler = vi.fn(() => "from the host");
+      const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, () => ({ handler }), undefined, () => false);
+      const answer = await session.handle(requestData({ method }));
+      expect(answer, method).toMatchObject({
+        type: "cadre-plugin-bridge.error",
+        message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
+      });
+      // The handler never ran: the refusal is before the arm, not a discarded answer from it.
+      expect(handler, method).not.toHaveBeenCalled();
+      session.dispose();
+    }
+  });
+
+  it("names the missing declaration, which is the refusal a plugin author can act on", async () => {
+    // Every other refusal here is about the host's state -- the identity, the clock, the replay
+    // window -- or collapses to `PLUGIN_BRIDGE_GENERIC_FAILURE` because a handler's text could carry
+    // a token. This one is about the package's own manifest, which its author controls, and it
+    // carries nothing the frame did not send. A sandboxed frame with no way to see the install
+    // screen has nowhere else to learn it.
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
+    const answer = await session.handle(requestData());
+    expect((answer as { message?: string }).message).toContain("data:sessions");
+    expect((answer as { message?: string }).message).toContain("data:git");
+    session.dispose();
+  });
+
+  it("admits the family on any one declared data permission, and does not check which", async () => {
+    /*
+      The residual, pinned rather than left to be rediscovered: `data:git` alone reaches
+      `plugin.data.sessions.list`. This is **not** a gap this change leaves by accident — enforcing
+      the members individually is the deferral the owner took (spec §5.3), and narrowing it here
+      would be enforcement by the back door under a rule about the empty case. A later change to it
+      should have to delete this case.
+    */
+    for (const permission of ["data:sessions", "data:git", "data:files"] as const) {
+      // `declaresDataPermission` is what the host passes; the session reads only its answer, so the
+      // case drives the same predicate the pane does.
+      const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => declaresDataPermission([permission]));
+      const answer = await session.handle(requestData({ method: "plugin.data.sessions.list" }));
+      expect(answer, permission).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
+      session.dispose();
+    }
+  });
+
+  it("does not count `panel` alone, which is about rendering rather than reading", async () => {
+    // `panel` carries no data reach of its own — `PluginPermission`'s own comment says so — so a
+    // manifest declaring it and nothing else is refused exactly like one declaring nothing.
+    expect(declaresDataPermission(["panel"])).toBe(false);
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => declaresDataPermission(["panel", "storage", "network", "downloads"]));
+    expect(await session.handle(requestData())).toMatchObject({
+      type: "cadre-plugin-bridge.error",
+      message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
+    });
+    session.dispose();
+  });
+
+  it("gates a registered handler too, so the registry arm is not a way past the rule", async () => {
+    /*
+      The obvious hole, and the reason the gate tests the *method the frame named* rather than
+      "whichever arm the lookup chose": the registry is consulted first, so a check written beside
+      the family fallback would leave a plugin's own registration as an ungated path to a family
+      member. The frame cannot register one from inside its sandbox — the only registrations are
+      client-side — but a bundled plugin superseding a member (the registry arm's stated purpose)
+      must not be a quieter route to the same data, and a check that has to reason about which arm
+      it is sitting behind will eventually reason wrongly.
+    */
+    const handler = vi.fn(() => "ours");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.sessions.list", { handler });
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
+    expect(await session.handle(requestData())).toMatchObject({
+      type: "cadre-plugin-bridge.error",
+      message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
+    });
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("refuses the family when the host cannot answer the question at all", async () => {
+    // Absent is a refusal and not an admission: a host that cannot say whether the manifest declared
+    // a data permission must not answer "yes" on the plugin's behalf. This is what makes the
+    // predicate's absence the safe direction rather than an oversight, and it is the state every
+    // older wiring and every test harness that does not care about this rule is in.
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family);
+    expect(await session.handle(requestData())).toMatchObject({
+      type: "cadre-plugin-bridge.error",
+      message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
+    });
+    session.dispose();
+  });
+
+  it("leaves every method outside the family alone", async () => {
+    // The gate is the data family's, and `plugin.data.` is the whole of the namespace: a plugin that
+    // declared nothing still reaches its own methods, which is the ordinary case for the bundled
+    // plugins that ship a manifest with no data permission at all.
+    registerGenerate(() => ({ ok: true }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
+    expect(await session.handle(request())).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    session.dispose();
+  });
+
+  it("reads the declaration live, so a roster write lands on the next call", async () => {
+    // `canWrite`'s reason: a manifest re-read under an open frame must take effect on the next call
+    // rather than on the next frame. The predicate is consulted per call, never captured.
+    let declared = false;
+    const asked: number[] = [];
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => { asked.push(1); return declared; });
+    expect(await session.handle(requestData())).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    declared = true;
+    expect(await session.handle(requestData())).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
+    expect(asked).toHaveLength(2);
+    session.dispose();
   });
 });
 
@@ -2058,6 +2203,17 @@ it("binds a project-only call and blob to the exact directory and connection", a
  * a way for the test to be flaky.
  */
 describe("the effect class and the data family", () => {
+  /**
+   * The data-permission predicate every case here needs to get *past* the #1113 gate.
+   *
+   * This block is about the effect rule and the family's dispatch arm, both of which sit **behind**
+   * the declared-permission gate — so a case that left the predicate out would be refused before
+   * reaching what it is testing, and would fail for a reason that has nothing to do with its
+   * subject. Declaring the permission here is what keeps each case about its own rule; the gate
+   * itself is tested in its own block above, including the absent case.
+   */
+  const declaresData = (): boolean => true;
+
   it("refuses a data method whose class the host cannot name", async () => {
     /*
       An unclassified `plugin.data.*` method is refused rather than defaulted, and this is the case
@@ -2067,9 +2223,13 @@ describe("the effect class and the data family", () => {
     */
     const handler = vi.fn(() => "ok");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.unknown", { handler });
-    const session = new PluginBridgeSession(IDENTITY, () => true);
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, undefined, undefined, declaresData);
     const answer = await session.handle(request({ method: "plugin.data.unknown" }));
     expect(answer?.type).toBe("cadre-plugin-bridge.error");
+    // The *namespace* rule, named: with the declaration satisfied this case must reach the effect
+    // check rather than stop at the #1113 gate, or it would be asserting nothing about the effect
+    // rule it is named for.
+    expect((answer as { message?: string }).message).toMatch(/no effect class is declared/);
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
   });
@@ -2078,7 +2238,7 @@ describe("the effect class and the data family", () => {
     const handler = vi.fn(() => "typed");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
     const surface = vi.fn();
-    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     const answer = session.handle(request({ method: "plugin.data.gated" }));
     // Raised, and nothing has run: the question is the gate, not a log line beside it.
     expect(surface).toHaveBeenCalledTimes(1);
@@ -2095,7 +2255,7 @@ describe("the effect class and the data family", () => {
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
     let resolveConfirm: ((granted: boolean) => void) | undefined;
     const surface = vi.fn(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }));
-    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, surface, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     const answer = session.handle(request({ method: "plugin.data.gated" }));
     expect(handler).not.toHaveBeenCalled();
     resolveConfirm!(true);
@@ -2109,7 +2269,9 @@ describe("the effect class and the data family", () => {
     // the rule exists to prevent, so a missing surface is a refusal rather than a pass-through.
     const handler = vi.fn(() => "typed");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
-    const session = new PluginBridgeSession(IDENTITY, () => true);
+    // The registration is present and the declaration is satisfied, so what refuses here is the
+    // *absent surface* and not the #1113 gate or the lookup — the check this case is named for.
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
@@ -2118,7 +2280,7 @@ describe("the effect class and the data family", () => {
   it("harvests a truthy answer as a refusal, since a permission is granted by a person and not by a value", async () => {
     const handler = vi.fn(() => "typed");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
-    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, () => "yes" as never, () => ({ handler, effect: "confirm" }));
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, () => "yes" as never, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
@@ -2137,7 +2299,7 @@ describe("the effect class and the data family", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, (_r, signal) => {
       signals.push(signal);
       return new Promise<boolean>(() => {});   // never answered; only the abort can settle it
-    }, () => ({ handler, effect: "confirm" }));
+    }, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     const answer = session.handle(request({ method: "plugin.data.gated" }));
     expect(signals).toHaveLength(1);
     expect(signals[0]!.aborted).toBe(false);
@@ -2163,7 +2325,7 @@ describe("the effect class and the data family", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, (_r, signal) => {
       signals.push(signal);
       return new Promise<boolean>(() => {});
-    }, () => ({ handler, effect: "confirm" }));
+    }, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     const first = session.handle(request({ method: "plugin.data.gated", nonce: "n-a" }));
     const second = session.handle(request({ method: "plugin.data.gated", nonce: "n-b" }));
     expect(signals).toHaveLength(2);
@@ -2178,7 +2340,7 @@ describe("the effect class and the data family", () => {
     const handler = vi.fn(() => "ours");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, `${PLUGIN_DATA_PREFIX}sessions.list`, { handler });
     const family = vi.fn(() => ({ handler: () => "host" }));
-    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family);
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, declaresData);
     await session.handle(request({ method: `${PLUGIN_DATA_PREFIX}sessions.list` }));
     expect(handler).toHaveBeenCalledTimes(1);
     expect(family).not.toHaveBeenCalled();

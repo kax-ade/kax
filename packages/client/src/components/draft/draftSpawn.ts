@@ -6,7 +6,7 @@ import type {
   Vendor,
   WorktreeInfo,
 } from "@cadre/protocol";
-import type { FirstIntent } from "../../store/controller.js";
+import type { FirstIntent, FirstMessage } from "../../store/controller.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { normalizePath } from "../machine-overview.js";
@@ -249,7 +249,7 @@ export interface DraftSpawnController {
     vendor: Vendor,
     args: Record<string, unknown>,
     machineId?: string,
-    firstMessage?: string,
+    firstMessage?: FirstMessage,
     firstIntent?: FirstIntent,
   ): void;
 }
@@ -326,7 +326,12 @@ export async function sendDraft(params: {
   const target = draftTarget(projectId, folder.project, runIn);
   // Five arguments or six, never a trailing `undefined`: a command and a message are different
   // spawns, and the call should read that way at the seam a test asserts on.
-  if (firstIntent === undefined) controller.spawnTo(target, draft.vendor, args, machineId, text);
+  //
+  // The message goes as a `FirstMessage` and **with no origin**, which is right rather than merely
+  // convenient: this is the human draft composer, so there is no plugin to name. A plugin that ever
+  // starts a chat supplies one through the same field — see `FirstMessage` in `store/controller.ts`
+  // (#1110). `text` is `""` on the command arm, which is already excluded by the branch.
+  if (firstIntent === undefined) controller.spawnTo(target, draft.vendor, args, machineId, { text: text ?? "" });
   else controller.spawnTo(target, draft.vendor, args, machineId, undefined, firstIntent);
 }
 

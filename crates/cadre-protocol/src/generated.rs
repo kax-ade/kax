@@ -7883,6 +7883,8 @@ pub struct QueueEntry {
     pub at: Timestamp,
     pub id: QueuedMessageId,
     pub name: DisplayName,
+    #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_origin: Option<PluginTurnOrigin>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,

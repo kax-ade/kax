@@ -2195,17 +2195,19 @@ impl State {
         }
         let (composed, joined) = crate::queue::compose(queued);
         for (message, part) in queued.iter().zip(&composed) {
-            let mut data = json!({
-                "userId": message.user_id, "name": message.name, "text": part.text,
-            });
             // **The attribution survives the queue**, which is the ordinary path for a plugin's
             // send: the GUI always asks the daemon to queue, so a message into a busy session waits
             // here before it is logged. Dropping it would attribute the turn to the person whose
-            // socket it arrived on — the exact failure `SessionInput.plugin_origin` prevents.
-            if let Some(origin) = &message.plugin_origin {
-                data["origin"] = json!(crate::automation::ORIGIN_PLUGIN);
-                data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
-            }
+            // socket it arrived on — the exact failure `SessionInput.plugin_origin` prevents. The
+            // payload comes from `user_message_author` for the same reason as the other two emit
+            // sites: the keys are one statement, and a caller should not be able to write one
+            // without the other (#1110).
+            let mut data = crate::automation::user_message_author(
+                &message.user_id,
+                &message.name,
+                &part.text,
+                message.plugin_origin.as_ref(),
+            );
             if let Some(chars) = part.injected_chars() {
                 data["fullText"] = json!(part.sent);
                 data["injected"] = json!([{
@@ -2244,6 +2246,29 @@ impl State {
         self.reply(ctx, DaemonEvent::QueueState(event));
     }
 
+    /// The session's queue, as every viewer sees it.
+    ///
+    /// **The origin is published here as well as on the flush**, and the two are not redundant:
+    /// this is the payload a client renders *while the message waits*, and the wait is the whole
+    /// window in which a plugin's turn can be misattributed on screen — for a plugin's send it is
+    /// the ordinary case rather than a race, because the GUI always asks the daemon to queue. See
+    /// `QueueEntry.pluginOrigin`. The flush's copy (`emit_queued`) is what lands in the numbered
+    /// stream, which is what carries the attribution to another viewer and through an in-memory
+    /// replay; this one is what the strip draws.
+    ///
+    /// **"Survives a restart" is not true of this daemon, and an earlier version of this comment
+    /// said it was.** The stamp lives on the event, and the event lives in the session's in-memory
+    /// ring — which a cold start does not have. A conversation rediscovered from disk is rebuilt
+    /// from the *vendor's* transcript (`cadred/src/history.rs`), and that normalizer has nowhere to
+    /// put either key, exactly like the archive case `docs/known-limitations.md` records. So the
+    /// stamp survives a rebind, a re-attach and a second viewer, and it is lost when the session is
+    /// reconstructed from the vendor's file after the daemon has forgotten it. Closing that means
+    /// persisting our own events rather than re-deriving them, which is a different change from
+    /// this one; it is named here and in the limitations page rather than implied away.
+    ///
+    /// Broadcast and replayed on attach through the same builder, so a viewer who connects while a
+    /// plugin's message is waiting sees it correctly attributed too — the second-viewer case, which
+    /// is the one the whole attribution guarantee exists for.
     fn queue_state(&self, session_id: &str) -> Option<QueueState> {
         let session = self.sessions.get(session_id)?;
         Some(QueueState {
@@ -2258,6 +2283,7 @@ impl State {
                     name: message.name.clone(),
                     text: message.text.clone(),
                     at: message.at.clone(),
+                    plugin_origin: message.plugin_origin.clone(),
                 })
                 .collect(),
         })

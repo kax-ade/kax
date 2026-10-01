@@ -55,16 +55,43 @@ These are either absent or switched off in this release:
 - **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
   the composer asks for one and nothing is sent.
 - **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
-- **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
+- **A plugin's turn is attributed on a best-effort basis, and three cases lose it.** When a plugin
   sends a message into a chat — typed text, or an image it staged into your workspace and sent with
   the prompt — the turn is stamped with the plugin's id and marked machine-authored: the transcript,
-  and so every viewer and every restart, shows that a plugin composed it rather than a person. Two
-  situations do not:
-  - **An older engine.** The stamp rides the message, so an engine that predates the field drops it
-    and records an ordinary turn. Attribution needs both ends updated.
+  and so every viewer, shows that a plugin composed it rather than a person. That
+  covers the whole of the turn's life, **including the ways it can fail to arrive**: a message that
+  sits in the send queue behind a busy session is drawn as the plugin's while it waits, and one that
+  is refused, or stranded by a lost connection, is reported as the plugin's rather than handed to
+  you as a draft you never typed. Two exceptions, and both are about the notice rather than the
+  record:
+  - The notice is **one per chat**, so a message that failed while you were already holding a failed
+    one keeps the notice **you** already had — your words, rather than a sentence about the plugin's.
+  - When several plugins' messages are stranded together, **the first is named and the rest are
+    not**. One notice, one sentence.
+  **One destination is refused rather than attributed:** a plugin's message *typed into a terminal*
+  is declined rather than accepted and shown as yours. A message there that names a colleague is a
+  different thing and is accepted as everywhere else — it is held for that person rather than typed
+  into the CLI, so there is no terminal turn for the stamp to be missing from. You see the refusal; the plugin's own call
+  does not, because a plugin's send is acknowledged when the app dispatches it rather than when the
+  engine accepts it, and closing that gap is a change to the plugin API's contract rather than to
+  attribution.
+  Three situations still lose the stamp. **Two of them are one fact** — the stamp lives on CADRE's
+  own record of the turn, so anywhere a turn is rebuilt from the vendor's file instead, it is gone —
+  and the third is different:
   - **An archive.** An archive is the vendor's own transcript file copied byte for byte, and the
     vendor's format has nowhere to record who called CADRE's plugin API, so an archived session
     shows the turn as an ordinary one.
+  - **A turn read back out of the vendor's file.** When CADRE rebuilds a chat after it has forgotten
+    it — the engine restarted and the session read back from the transcript — the same thing
+    happens: the vendor's file has the words and not who composed them. This is about the daemon
+    having forgotten the session, not about the app being closed. **It also happens without a
+    restart**, when you scroll back further than CADRE still remembers: older history is read from
+    the same vendor-backed file, so a turn paged in from the very start of a long chat can come back
+    unattributed while the rest of it is still stamped. Making this survive means storing CADRE's own
+    events rather than re-deriving them, which is not built.
+  - **An older engine.** Different cause, same result: the stamp rides the message, so an engine
+    that predates the field drops it on live input and records an ordinary turn. This one needs both
+    ends updated, and it applies to a turn that was never on disk at all.
 
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the
@@ -94,10 +121,27 @@ had any of them keeps them.
 Installing third-party code is the largest thing on this page, so the limits that remain are worth
 reading in full rather than skimming:
 
-- **Permissions are declared and not enforced.** A manifest lists what it wants, and CADRE does not
-  check that list when the plugin calls something. **A plugin that declares no `data:*` permission
-  can still read session and git data.** The one exception is `downloads`, which changes the frame's
-  sandbox and is the only value this build acts on mechanically.
+- **Permissions are declared, and only one of them is enforced.** A manifest lists what it wants, and
+  for most of that list CADRE does not check it when the plugin calls something. The exception is
+  the `data:*` family, and it is narrow: **a plugin that declares *no* `data:*` permission at all is
+  refused every `plugin.data.*` method**, so the plugin showing no data chip on its Store row cannot
+  reach the session-and-git read API. What is still not enforced is *which* of them it declared: a
+  manifest listing only `data:git` can also call `plugin.data.sessions.*`. So the list is a disclosure
+  that is now true about the one thing it most looked like a promise about — a plugin that reads
+  through that API says so — and still not a per-method gate. `downloads` is the other value this
+  build acts on mechanically, by changing the frame's sandbox.
+
+  **The gate is on `plugin.data.*`, and a plugin can carry its own bridge.** A bundled plugin whose
+  frame calls host methods this build compiled for it — the Desktop Pet reading the active chat to
+  choose what to say, the 3D previewer reading a model file out of the checkout — is not going
+  through that API at all, and a manifest declaring nothing does not stop it. Those methods are the
+  host's code, written for that one plugin and reachable only by it, so this is a statement about
+  what the `data:*` gate covers rather than a hole in it: **what the feature removal above closes is
+  the shared read API, not every way a bundled package reads something.**
+- **A plugin that declares `panel` and nothing else is treated as one that declared no data
+  permission.** `panel` is about drawing a surface inside a host panel; it carries no data reach of
+  its own, so a section that declares only `panel` is refused the `data:*` family exactly like a
+  manifest with an empty list.
 - **The permission list is shown *after* install, not before.** Adding a package confirms the
   **source** — the path or URL, verbatim — plus one fixed sentence about the posture below, because
   the manifest is inside an archive nothing has opened yet. The list of what the plugin declares
@@ -105,15 +149,20 @@ reading in full rather than skimming:
   read what you added, then disable it if you do not like the answer.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
-  open, so a session-bound section cannot read another session. That is a real bound. It is not the
-  same thing as the declared permissions above, which are not enforced at all.
+  open, so a session-bound section cannot read another session. That is a real bound, and it is the
+  one that keeps a session-bound section off another session's data. It is not the same thing as
+  the declared permissions above, which are enforced only as far as "did this plugin declare a
+  `data:*` at all".
 - **A plugin runs with your permissions.** It acts over your signed-in connection, as you. There is
   no separate plugin identity and no per-plugin account.
 - **A third-party plugin can read session and git data through the data API.** That is the family of
-  reads the API was built for, and the panel kinds exist to display it. The API cannot *send* data
-  anywhere — there is no webhook method, no upload, no GitHub write — but that is a statement about
-  the API rather than a sandbox. A frame's own network reach is **unresolved**, and a plugin that
-  runs a background service has the machine itself.
+  reads the API was built for, and the panel kinds exist to display it. **A plugin declaring at least
+  one `data:*` permission is answered by every method in the family**, so a plugin that declared only
+  `data:git` still reads session transcripts — the declaration says a plugin may read data, not which
+  data. What the family does check is that the plugin declared something: a manifest with no `data:*`
+  is refused every member of it. The API cannot *send* data anywhere — there is no webhook method, no
+  upload, no GitHub write — but that is a statement about the API rather than a sandbox. A frame's own
+  network reach is **unresolved**, and a plugin that runs a background service has the machine itself.
 - **The gesture rule covers what a plugin asks the host to do, and not a background service.** When
   a plugin types into a chat or writes to your machine, CADRE asks you first and shows you what it
   is about to do — **once per plugin per chat**, after which you can choose "Allow for this chat"

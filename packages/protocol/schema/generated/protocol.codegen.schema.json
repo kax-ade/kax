@@ -8289,6 +8289,9 @@
         },
         "at": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "pluginOrigin": {
+          "$ref": "#/$defs/PluginTurnOrigin"
         }
       },
       "required": [

@@ -58,7 +58,7 @@ import {
   setPluginFrameLoaderForTest,
 } from "./pluginFrameLoader.js";
 import { resetPluginAssetsForTest, setPluginAssetSource, type PluginAssetSource } from "./pluginAssets.js";
-import { registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
+import { PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED, registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginTabState } from "./pluginRestore.js";
 
@@ -443,13 +443,13 @@ describe("PluginFrameController", () => {
    * `undefined` for silence, which is a real answer here rather than a flake: a disposed bridge has
    * closed its end, and "no reply" is exactly what the frame of a torn-down tab observes.
    */
-  async function call(frame: LoadedFrame, nonce: string): Promise<unknown> {
+  async function call(frame: LoadedFrame, nonce: string, method = "generate"): Promise<unknown> {
     const reply = new Promise<unknown>((resolve) => {
       frame.port.onmessage = (event) => resolve(event.data);
       setTimeout(() => resolve(undefined), 20);
     });
     // `init` spread first, so its own `type` cannot survive into the call it is lending identity to.
-    frame.port.postMessage({ ...frame.init, type: "cadre-plugin-bridge.call", nonce, ts: Date.now(), method: "generate" });
+    frame.port.postMessage({ ...frame.init, type: "cadre-plugin-bridge.call", nonce, ts: Date.now(), method });
     return reply;
   }
 
@@ -963,6 +963,59 @@ describe("PluginFrameController", () => {
       type: "cadre-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
+    controller.dispose();
+  });
+
+  /*
+    The declared-permission gate (#1113), end to end through the pane.
+
+    `pluginBridge.test.ts` proves the rule at dispatch; what this proves is the **wiring** — that the
+    predicate the pane hands the bridge is the *frame's own manifest*, read from the gating machine's
+    roster through the same `frameManifest` resolution every other question about this frame goes
+    through. A gate that is correct and wired to the wrong manifest, or to none, would pass every
+    case in that file and refuse nothing here.
+  */
+  it("refuses the data family for a frame whose manifest declares no data permission", async () => {
+    // Asset Studio declares `network`, `storage` and `downloads` — and no `data:*`, which is the
+    // ordinary shape for a bundled package. It is refused the family while its own methods work,
+    // which is the case the rule exists for.
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    installRuntime(() => true);
+    const { controller } = mountInDocument();
+    controller.setTarget(TARGET);
+    await settle();
+    const frame = await loadFrame(controller.frame!);
+
+    expect(await call(frame, "n-data", "plugin.data.sessions.list")).toMatchObject({
+      type: "cadre-plugin-bridge.error",
+      message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
+    });
+    // Its own method is untouched: the gate is the data family's, not the plugin's.
+    expect(await call(frame, "n-own")).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    controller.dispose();
+  });
+
+  it("reads the declaration from the roster as it stands, so a re-read manifest takes effect", async () => {
+    // The predicate is read live, on the call, and not captured when the frame was built. A roster
+    // write that changes the declaration therefore lands on the next call under the *same* frame —
+    // which is what makes this a rule about the manifest rather than about the frame's lifetime.
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    // A family on the seam, so the case that declares the permission reaches a result rather than
+    // stopping at "no handler registered" — the gate is before the lookup, so the two are distinct
+    // and a passing case has to show which one it got.
+    installRuntime(() => true, { dataRegistration: () => ({ handler: () => "from the host" }) });
+    const { controller } = mountInDocument();
+    controller.setTarget(TARGET);
+    await settle();
+    const frame = await loadFrame(controller.frame!);
+    expect(await call(frame, "n-before", "plugin.data.sessions.list")).toMatchObject({ message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED });
+
+    // The same frame, after the machine reports a manifest that declares one.
+    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.editor"], ["network", "data:git"])]);
+    await settle();
+    expect(await call(frame, "n-after", "plugin.data.sessions.list")).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
     controller.dispose();
   });
 

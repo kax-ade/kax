@@ -68,6 +68,60 @@ pub const ORIGIN_GOAL_CONTINUATION: &str = "goal_continuation";
 /// class the transcript dispatches on.
 pub const ORIGIN_PLUGIN: &str = "plugin";
 
+/// The payload of a `user_message` **this daemon writes itself**, author and attribution included.
+///
+/// **One funnel, for every payload that can carry a plugin's claim.** Three sites emit a
+/// `user_message` from the daemon rather than from an agent *and* can be reached by a command a
+/// plugin sent: the ordinary `sdk` send (`ops.rs`), the flush of the send queue
+/// (`state.rs::emit_queued`), and a turn held behind an `@`-mention (`ops.rs`). Each used to spell
+/// its own payload out with `json!`, and each therefore had its own chance to omit the attribution —
+/// which is not hypothetical: the audit behind #1110 found four paths that had, and the independent
+/// plugin-API review (#1114) found this very emit among them. Those three now arrive here, and the
+/// attribution is an argument they cannot pass a turn without thinking about.
+///
+/// **Those three are the plugin-capable ones, not every `user_message` this daemon writes.** A
+/// loop's fire (`automation_ops.rs`) builds its own payload with `json!`, and correctly so: its
+/// origin is always `loop_fire`, no plugin can reach it, and there is no `pluginOrigin` for it to
+/// carry. It is named here because an earlier version of this comment called the three exhaustive,
+/// which they are not.
+///
+/// **What that does not enforce, stated because an earlier version of this comment overclaimed it.**
+/// This is a function, not a constructor: a fourth site could still build a `json!` payload by hand
+/// and write `userId` itself. What it buys is that omitting the origin is now *visible* at the call
+/// site — `user_message_author(user, name, text, None)` names its own absence, where a hand-built
+/// object simply never mentioned it — and that the three sites that exist cannot drift apart from
+/// each other. A type-level guarantee would need the emit path to take this struct rather than a
+/// `Value`, which is a larger change than this fix.
+///
+/// The two attribution keys are written **together or not at all**, because they are one statement:
+/// `origin` is the class a transcript dispatches on, `pluginOrigin` is *which* plugin. A payload
+/// with the class and no identity renders as "composed by a plugin we cannot name", which is the
+/// honest reading of a malformed identity — so a serialisation that fails writes `null` here rather
+/// than dropping the key.
+///
+/// A `None` origin leaves both keys **absent**, never `null`, because absence is what every reader
+/// is written against: a turn with no `origin` is a person's, and one whose `origin` is a string
+/// this build cannot name — an open enum's own forward compatibility — still reads as
+/// machine-composed. An empty or `null` `origin` is neither: `convert.ts` requires a non-empty
+/// string, so that shape reads as a person's turn with a stray key beside it. **Not because every reader checks for the key's
+/// presence** — an earlier version of this comment said that and it is not true. `convert.ts`
+/// validates a non-empty string and dispatches on its value, and it reads `pluginOrigin.pluginId`
+/// rather than the key's existence. Absence is the shape the protocol asks for, which is a
+/// statement about the emitter rather than about every consumer.
+pub(crate) fn user_message_author(
+    user_id: &str,
+    name: &str,
+    text: &str,
+    plugin_origin: Option<&cadre_protocol::generated::PluginTurnOrigin>,
+) -> Value {
+    let mut data = json!({ "userId": user_id, "name": name, "text": text });
+    if let Some(origin) = plugin_origin {
+        data["origin"] = json!(ORIGIN_PLUGIN);
+        data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
+    }
+    data
+}
+
 /// How far along a loop is. Mirrors the protocol's `LoopStatus`, minus the open-enum tail: a status
 /// this engine *stores* is one it minted, so there is no unknown case to preserve here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

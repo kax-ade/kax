@@ -149,6 +149,23 @@ export interface SendFailure {
    * absent means it never left, which is the only case the connection can be blamed for.
    */
   reason?: string;
+  /**
+   * The plugin that composed the turn, already resolved to a sentence — see `controller.ts`'s
+   * failure paths.
+   *
+   * **Present for any notice about a plugin's message, including one that also carries a draft.**
+   * The two are not exclusive, and an earlier version of this comment said they were: a disconnect
+   * can strand a person's message and a plugin's at once, and that recovery deliberately reports
+   * both in one notice — the draft is the reader's own words and says nothing about who composed
+   * them, while this names the plugin whose message was lost beside it. What *is* exclusive is the
+   * narrower claim this field was introduced for: a notice whose only subject is a plugin's turn
+   * carries no `draft`, because handing that text back would invite the reader to resend somebody
+   * else's words as their own (#1110).
+   *
+   * A resolved string rather than the raw origin, because the controller is not a component and
+   * resolves every `what`/`reason` at the moment it records one — see `spawn.sendFailure`.
+   */
+  plugin?: string;
 }
 
 /**
@@ -2384,6 +2401,24 @@ function sameTransportInfo(a: TransportInfo | undefined, b: TransportInfo | unde
 }
 
 /**
+ * Do two queue entries carry the same plugin attribution?
+ *
+ * Field by field rather than by identity, because the two sides come from two separate `queue.state`
+ * payloads: the daemon rebuilds the struct on every broadcast (`state.rs::queue_state`), so even an
+ * unchanged queue arrives as a fresh object and a reference comparison would report a change every
+ * time. `undefined` and `undefined` match, which is the ordinary case — almost every queued message
+ * is a person's.
+ *
+ * Only the three fields the protocol declares, and no deep equality: an extra key a newer daemon
+ * sends is not something this build can render, so it must not be something that makes the strip
+ * re-render either.
+ */
+function samePluginOrigin(a: QueueEntry["pluginOrigin"], b: QueueEntry["pluginOrigin"]): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.pluginId === b.pluginId && a.contributionId === b.contributionId && a.name === b.name;
+}
+
+/**
  * An ISO timestamp as milliseconds, with anything unparseable and anything absent reading as the
  * epoch - so a malformed `ts` can never displace a watermark that parses.
  */
@@ -3087,10 +3122,15 @@ export function createSessionStore(options: {
       // queued into, and writing it would publish a new Map identity per turn boundary.
       if (held === undefined && entries.length === 0) return s;
       // Value equality by id, so a re-broadcast of the same queue does not re-render the strip.
+      // The attribution is compared as well as the text, and **not** comparing it was a real
+      // defect: a queue that was re-broadcast with the same ids and the same words but a different
+      // origin would have been treated as unchanged, so a plugin's stamp added by a daemon that had
+      // not published it before would never reach the strip (#1110).
       if (
         held !== undefined &&
         held.length === entries.length &&
-        held.every((entry, i) => entry.id === entries[i]?.id && entry.text === entries[i]?.text)
+        held.every((entry, i) => entry.id === entries[i]?.id && entry.text === entries[i]?.text
+          && samePluginOrigin(entry.pluginOrigin, entries[i]?.pluginOrigin))
       ) {
         return s;
       }
