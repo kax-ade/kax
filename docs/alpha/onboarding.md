@@ -82,16 +82,20 @@ If you have time, please also try these:
   There are no server-side archives in the alpha. If that machine's CADRE state is wiped,
   or the machine is lost, the session cannot be recovered from anywhere. Keep anything that
   matters in your repository, as you would without CADRE.
-- **Approvals only reach CADRE if the agent asks.** If your Claude settings let the CLI
-  approve its own actions (for example `"defaultMode": "bypassPermissions"`, or
-  `acceptEdits`, in `~/.claude/settings.json`), Claude never asks. CADRE then has nothing to
-  route to you or your teammates, and **nothing warns you** that approvals were skipped.
-  Check that setting before you invite someone to approve tool calls. DESIGN.md §10 has
-  the detail.
+- **Approvals only reach CADRE if the agent asks.** CADRE starts Claude with the vendor's settings
+  file switched off entirely, so a `"defaultMode": "bypassPermissions"` in `~/.claude/settings.json`
+  does **not** silently ungate a CADRE session — the file is read only for the three credential
+  variables the `settings-file` auth mode names. What can still take the gate away is a **managed
+  policy** or a self-approving flag on the CLI, and CADRE reports that in the session when it
+  detects it. It cannot detect everything: an `--allowedTools` entry self-approves the tools it
+  names while the resolved mode still reads `default`, so read that report rather than assuming
+  silence means nobody is being asked. DESIGN.md §10 has the detail.
 - **Hidden or experimental in this build:** terminal (PTY) mode, switching a live session to
   another vendor, and dynamic loops are hidden. **Gemini** is experimental. Turn-lock is an
-  experiment. Most studio plugins are off by default. Third-party plugins cannot be
-  installed.
+  experiment. Most studio plugins are off by default. **Third-party plugins can be installed** —
+  from a file, a directory, a URL or the registry's catalog — and their declared permissions are
+  shown at install but **not enforced**, so read [known limitations](../known-limitations.md#plugins)
+  before adding one.
 - **This is an alpha.** Expect rough edges and the occasional restart. Accounts and data on the
   hosted relay are backed up. The [known-issues page](./known-issues.md) lists what we
   already know about.
