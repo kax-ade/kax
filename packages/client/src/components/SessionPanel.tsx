@@ -63,6 +63,7 @@ import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 import { buttonVariants } from "./ui/button.js";
 import { SessionEnhancePrompt } from "./EnhancePrompt.js";
+import { useTranscriptGutter } from "./transcript/useTranscriptGutter.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
@@ -1344,6 +1345,8 @@ export function SessionPanel({
     count as a chat panel on screen.
   */
   const [panelElement, setPanelElement] = useState<HTMLDivElement | null>(null);
+  /** The transcript's scrollbar, which the dock gives up on the right so the two columns end together (#1085). */
+  const transcriptGutter = useTranscriptGutter(panelElement);
   const summaryContent = useSummaryContent(sessionId, events);
   const summary = useSummaryCard(kind === "chat" ? panelElement : null);
   const summaryToggle = useRef<HTMLButtonElement>(null);
@@ -1912,9 +1915,14 @@ export function SessionPanel({
 
           `summaryReserveStyle` again, because the reserve is inherited from the transcript's wrapper
           and this is its sibling, not its child. Set by *mode*, like the transcript's, so toggling the
-          card moves neither the text nor the field.
+          card moves neither the text nor the field. `--chat-dock-scrollbar` is the transcript's
+          classic scrollbar, which comes out of its column and not out of this one
+          (`useTranscriptGutter`).
         */}
-        <div className="chat-column chat-dock" style={summaryReserveStyle(summary)}>
+        <div
+          className="chat-column chat-dock"
+          style={{ ...summaryReserveStyle(summary), ["--chat-dock-scrollbar" as string]: `${transcriptGutter}px` }}
+        >
         {/*
           The question card, above the permission bar for the same reason the bar sits here at all:
           it is the thing being waited on, and it must not scroll away. Both can be present — an

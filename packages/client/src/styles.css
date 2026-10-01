@@ -91,6 +91,18 @@
   :has([data-round-nav]) ~ .chat-dock {
     --chat-dock-lead: 1.75rem;
   }
+  /*
+    And the other edge: a classic scrollbar (WebView2, WebKitGTK) is drawn inside the transcript's
+    scroll box and comes out of its column, so the dock gives up the same width on the right.
+    `--chat-dock-scrollbar` is measured, not assumed - `useTranscriptGutter` - because the bar is
+    there only while the transcript overflows and is zero wherever scrollbars overlay.
+  */
+  .chat-dock {
+    padding-right: calc(
+      max(1rem, calc((100% - var(--chat-measure) - var(--summary-card-reserve, 0px)) / 2)) +
+        var(--summary-card-reserve, 0px) + var(--chat-dock-scrollbar, 0px)
+    );
+  }
 }
 
 @layer base {
