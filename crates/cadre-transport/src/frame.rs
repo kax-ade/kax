@@ -286,8 +286,7 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
                 continue;
             }
             unreadable_arms += 1;
-            let reason = contribution_kind_of(contribution)
-                .unwrap_or(PluginUnreadableReason::MalformedManifest);
+            let reason = contribution_reason(contribution);
             if dropped.iter().any(|seen| seen.reason == reason) {
                 continue;
             }
@@ -322,9 +321,18 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
         // named, so a person sees *which* contributions went missing rather than only that the
         // package did.
         if unreadable_arms > 0 && !any_kept {
+            let unreadable = if manifest.is_some_and(manifest_shell_reads) {
+                dropped
+            } else {
+                vec![unreadable_for(
+                    identity.0.as_deref(),
+                    identity.1.as_deref(),
+                    PluginUnreadableReason::MalformedManifest,
+                )]
+            };
             return ReadEntry {
                 state: None,
-                unreadable: dropped,
+                unreadable,
             };
         }
     }
@@ -334,19 +342,29 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
     // that decodes, with every contribution in it readable, leaves the entry wrapper as the only
     // thing that could have failed, and claiming the manifest could not be read would have the card
     // say something false about a document this reader just read. Mirrors the TypeScript.
-    let manifest_readable = entry
-        .get("manifest")
+    //
+    // **Asked in three steps, and the middle one is `#1119`.** A manifest that does not decode may
+    // have failed because it is *newer* rather than because it is broken, and the two are told apart
+    // by whether it decodes once every unknown closed-enum member is swapped for a known one
+    // (`manifest_is_from_a_newer_build`). The `permissions` list is the case that matters in practice:
+    // it is the manifest's own field, so the contribution walk above never sees it, and a package
+    // declaring a permission from a newer build was reported as a malformed manifest.
+    let manifest = entry.get("manifest");
+    let manifest_readable = manifest
         .is_some_and(|manifest| serde_json::from_value::<PluginManifest>(manifest.clone()).is_ok());
+    let reason = if manifest_readable {
+        PluginUnreadableReason::Other
+    } else if manifest.is_some_and(manifest_is_from_a_newer_build) {
+        PluginUnreadableReason::UnknownContribution
+    } else {
+        PluginUnreadableReason::MalformedManifest
+    };
     ReadEntry {
         state: None,
         unreadable: vec![unreadable_for(
             identity.0.as_deref(),
             identity.1.as_deref(),
-            if manifest_readable {
-                PluginUnreadableReason::Other
-            } else {
-                PluginUnreadableReason::MalformedManifest
-            },
+            reason,
         )],
     }
 }
@@ -358,6 +376,248 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
 fn contribution_kind_of(raw: &Value) -> Option<PluginUnreadableReason> {
     let kind = raw.as_object()?.get("kind")?.as_str()?;
     (!is_known_contribution_kind(kind)).then_some(PluginUnreadableReason::UnknownContribution)
+}
+
+/// Why an arm this build could not decode is unreadable: `unknown-contribution` for one a newer
+/// build would read, `malformed-manifest` for one this build reads and this document breaks
+/// (`#1119`). Port of `envelope.ts::contributionReason`, which carries the full argument.
+///
+/// # The test is a counterfactual, not a search
+///
+/// "Does the arm contain a string this build does not know" is the wrong question: an editor missing
+/// its `title` *and* carrying `frame: "webview2"` is broken on every build. So each unknown member of
+/// a closed enum the arm declares is replaced with one this build knows, and the arm is decoded
+/// again. If it then decodes, the newer members were the whole of what was wrong; if not, something
+/// else is broken and `malformed-manifest` stands. Only a **string** is ever replaced, so a wrong
+/// type at an enum site (`frame: ["webview2"]`) survives and keeps the document malformed. Nothing is
+/// accepted on the strength of the substituted value: it decides a label for an entry that is dropped
+/// either way.
+///
+/// **One known divergence from the TypeScript.** The generated types are shape-only (this module's
+/// header), so a refinement, a pattern or a length the TypeScript enforces -- `min <= max`, the
+/// `frame/*.html` grammar, a non-empty title -- is not a defect to this decoder. An arm newer *and*
+/// broken in one of those ways reads `unknown-contribution` here and `malformed-manifest` there. It
+/// is the header's stated gap rather than a new one, and the label is the harmless way to be wrong.
+fn contribution_reason(raw: &Value) -> PluginUnreadableReason {
+    // The `kind` first, and on its own: a contribution with no kind at all is a manifest that
+    // forgot a required field, not one from the future.
+    if let Some(reason) = contribution_kind_of(raw) {
+        return reason;
+    }
+    let Some(sites) = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(arm_enum_sites)
+    else {
+        return PluginUnreadableReason::MalformedManifest;
+    };
+    let decodes_once_repaired = with_known_members(raw, sites)
+        .is_some_and(|repaired| serde_json::from_value::<PluginContribution>(repaired).is_ok());
+    if decodes_once_repaired {
+        PluginUnreadableReason::UnknownContribution
+    } else {
+        PluginUnreadableReason::MalformedManifest
+    }
+}
+
+/// One place a closed enum sits: a path of object keys (`"*"` = each entry of a list), the members
+/// this build knows, and the member a substitute takes.
+///
+/// The substitute is the first member except for `scope.max`, which stands in as the deepest level
+/// so the `min <= max` rule cannot fail on the substitute rather than on the document.
+type EnumSite = (
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static str,
+);
+
+const SCOPE_LEVELS: &[&str] = &["app", "machine", "project", "session"];
+const SCOPE_MIN: EnumSite = (&["scope", "min"], SCOPE_LEVELS, "app");
+const SCOPE_MAX: EnumSite = (&["scope", "max"], SCOPE_LEVELS, "session");
+const FRAME: EnumSite = (&["frame"], &["iframe", "native"], "iframe");
+const ICON_GLYPH: EnumSite = (
+    &["icon", "glyph"],
+    &[
+        "canvas",
+        "volume",
+        "interface",
+        "play",
+        "companion",
+        "theme",
+        "sync",
+        "help",
+        "library",
+    ],
+    "canvas",
+);
+const ICON_TONE: EnumSite = (
+    &["icon", "tone"],
+    &["violet", "emerald", "sky", "rose", "amber", "slate"],
+    "violet",
+);
+
+/// Every closed enum a contribution arm declares, **by kind** -- a field means something only on an
+/// arm that declares it (`density` beside an `editor` is an unknown key serde ignores). Transcribed
+/// from the artifact's six arm `$defs`, because the generated enums have no member iterator;
+/// `tests/roster_tolerance.rs` holds this table to the artifact, members included.
+fn arm_enum_sites(kind: &str) -> Option<&'static [EnumSite]> {
+    Some(match kind {
+        "editor" => &[SCOPE_MIN, SCOPE_MAX, FRAME],
+        "widget" => &[SCOPE_MIN, SCOPE_MAX],
+        "theme" => &[(
+            &["density"],
+            &["compact", "comfortable", "spacious"],
+            "compact",
+        )],
+        "service" => &[
+            SCOPE_MIN,
+            SCOPE_MAX,
+            (&["runtime"], &["node", "daemon"], "node"),
+            (&["methods", "*", "access"], &["read", "write"], "read"),
+        ],
+        "panelSection" => &[
+            (&["panel"], &["summary"], "summary"),
+            ICON_GLYPH,
+            ICON_TONE,
+            (&["sizeHint"], &["compact", "full"], "compact"),
+            SCOPE_MIN,
+            SCOPE_MAX,
+        ],
+        "panelView" => &[ICON_GLYPH, ICON_TONE, SCOPE_MIN, SCOPE_MAX, FRAME],
+        _ => return None,
+    })
+}
+
+/// The manifest's own closed enums: `permissions` (the review's first example, and the manifest's
+/// field rather than an arm's), `settings[].kind` (an inline enum), and the manifest's `icon`.
+const MANIFEST_ENUM_SITES: &[EnumSite] = &[
+    (
+        &["permissions", "*"],
+        &[
+            "network",
+            "storage",
+            "downloads",
+            "panel",
+            "data:sessions",
+            "data:git",
+            "data:files",
+        ],
+        "network",
+    ),
+    (
+        &["settings", "*", "kind"],
+        &["text", "secret", "select"],
+        "text",
+    ),
+    ICON_GLYPH,
+    ICON_TONE,
+];
+
+/// Both tables, for the fence in `tests/roster_tolerance.rs`. Not part of the decoding API.
+#[doc(hidden)]
+#[must_use]
+pub fn closed_enum_sites_for_test() -> (
+    Vec<(&'static str, &'static [EnumSite])>,
+    &'static [EnumSite],
+) {
+    let arms = [
+        "editor",
+        "widget",
+        "theme",
+        "service",
+        "panelSection",
+        "panelView",
+    ]
+    .into_iter()
+    .filter_map(|kind| arm_enum_sites(kind).map(|sites| (kind, sites)))
+    .collect();
+    (arms, MANIFEST_ENUM_SITES)
+}
+
+/// The same question for a whole manifest: would it decode with everything from a newer build set
+/// aside -- an arm whose `kind` this build lacks, and every unknown closed-enum member? Both count
+/// together, because a newer permission beside a newer-kind arm is one newer package. A defect no
+/// build would accept (a missing `engines`) is rescued by none of it. Mirrors `envelope.ts`.
+fn manifest_is_from_a_newer_build(raw: &Value) -> bool {
+    let Some(manifest) = raw.as_object() else {
+        return false;
+    };
+    let mut changed = false;
+    let mut next = Value::Object(manifest.clone());
+    if let Some(contributions) = manifest.get("contributions").and_then(Value::as_array) {
+        let mut repaired = Vec::with_capacity(contributions.len());
+        for contribution in contributions {
+            if contribution_kind_of(contribution).is_some() {
+                changed = true;
+                continue;
+            }
+            let sites = contribution
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(arm_enum_sites);
+            match sites.and_then(|sites| with_known_members(contribution, sites)) {
+                Some(fixed) => {
+                    changed = true;
+                    repaired.push(fixed);
+                }
+                None => repaired.push(contribution.clone()),
+            }
+        }
+        next["contributions"] = Value::Array(repaired);
+    }
+    let candidate = match with_known_members(&next, MANIFEST_ENUM_SITES) {
+        Some(fixed) => fixed,
+        None if changed => next,
+        None => return false,
+    };
+    serde_json::from_value::<PluginManifest>(candidate).is_ok()
+}
+
+/// Whether the manifest decodes **apart from its contributions**, its own newer members set aside:
+/// the every-arm-dropped branch asks this before reporting per-arm reasons, so an arm that is only
+/// from the future cannot excuse a manifest missing its `engines`.
+fn manifest_shell_reads(manifest: &Map<String, Value>) -> bool {
+    let mut shell = manifest.clone();
+    shell.insert("contributions".to_owned(), Value::Array(Vec::new()));
+    let shell = Value::Object(shell);
+    let candidate = with_known_members(&shell, MANIFEST_ENUM_SITES).unwrap_or(shell);
+    serde_json::from_value::<PluginManifest>(candidate).is_ok()
+}
+
+/// `raw` with every unknown member at `sites` replaced, or `None` when there was nothing to replace.
+fn with_known_members(raw: &Value, sites: &[EnumSite]) -> Option<Value> {
+    let mut out = raw.clone();
+    let mut changed = false;
+    for (path, known, stand_in) in sites {
+        replace_at(&mut out, path, &mut |value| {
+            if let Value::String(name) = value {
+                if !known.contains(&name.as_str()) {
+                    *value = Value::String((*stand_in).to_owned());
+                    changed = true;
+                }
+            }
+        });
+    }
+    changed.then_some(out)
+}
+
+/// Apply `replace` at `path` in place; a path that does not resolve changes nothing.
+fn replace_at(node: &mut Value, path: &[&str], replace: &mut dyn FnMut(&mut Value)) {
+    let Some((head, rest)) = path.split_first() else {
+        replace(node);
+        return;
+    };
+    if *head == "*" {
+        if let Value::Array(items) = node {
+            for item in items {
+                replace_at(item, rest, replace);
+            }
+        }
+        return;
+    }
+    if let Some(child) = node.as_object_mut().and_then(|map| map.get_mut(*head)) {
+        replace_at(child, rest, replace);
+    }
 }
 
 /// A dropped entry's id and name, when the manifest got far enough to have them.
