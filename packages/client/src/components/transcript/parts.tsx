@@ -30,7 +30,7 @@ import {
 } from "./convert.js";
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
-import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -519,57 +519,38 @@ const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
 
-/**
- * Where a typed prompt stops being a chat bubble and starts being a wall.
- *
- * Measured, not guessed. Over a real 46-turn transcript the largest human turns *after* injected
- * material is stripped are 499, 427, 358, 338 and 290 characters - every one of them genuinely
- * typed, so none carries the payload disclosure below, and every one of them buries the agent's
- * reply the reader is actually scrolling for. 290 is already too long, so the cutoff has to sit
- * under it; 240 is also about three lines at the bubble's own 75-character `MEASURE`, which makes
- * the collapsed form read as a preview rather than as a truncation artefact.
- *
- * Only human turns are clamped. Agent output is the thing people are here to read, and hiding it
- * behind a control would be a different bug with the same shape.
- */
-const PROMPT_PREVIEW_LIMIT = 240;
+/*
+  A human turn used to be clamped to a 240-character `previewOf` cut, behind a "Show the whole
+  prompt" toggle. **The owner removed it (2026-10-01): "always show full user prompt".** The
+  reasoning behind the constant is worth keeping because it is what would argue for bringing it
+  back, and because the number it cites is why a re-measure rather than the same 240 would be
+  needed: over a real 46-turn transcript the largest human turns *after* injected material is
+  stripped were 499, 427, 358, 338 and 290 characters.
+
+  What that got wrong is the thing the reader is doing. A transcript is read top-down as it
+  arrives, and the reader of a long prompt *is* its author: the wall is the message, and folding it
+  behind a control they must press on every turn costs more than the scroll it saves. The preview
+  also had to stay plain text rather than markdown - a cut at a character count lands inside an
+  unterminated fence or table often enough to matter - so expanding changed how the same words were
+  drawn. Now every human turn is markdown, at every length.
+*/
 
 /**
- * The first ~`PROMPT_PREVIEW_LIMIT` characters, cut at a word boundary when one is near enough.
+ * A human turn's text: a bubble, the whole prompt, over the one disclosure that must never be
+ * confused with the text itself.
  *
- * Two things it must not do. It must not collapse to a two-word preview when the budget holds no
- * whitespace at all (a pasted URL, a stack frame), so a boundary is only honoured in the last
- * third. And it must not cut an astral character in half: `String.prototype.slice` counts UTF-16
- * code units, so a boundary landing between a surrogate pair leaves a lone half that renders as a
- * replacement glyph - which is the one way a preview can show something the person did not type.
- */
-function previewOf(text: string): string {
-  const highSurrogate = text.charCodeAt(PROMPT_PREVIEW_LIMIT - 1);
-  const end = highSurrogate >= 0xd800 && highSurrogate <= 0xdbff ? PROMPT_PREVIEW_LIMIT - 1 : PROMPT_PREVIEW_LIMIT;
-  const slice = text.slice(0, end);
-  const boundary = slice.search(/\s+\S*$/);
-  const cut = boundary > PROMPT_PREVIEW_LIMIT * (2 / 3) ? boundary : end;
-  return `${text.slice(0, cut).trimEnd()}…`;
-}
-
-/**
- * A human turn's text: a bubble, clamped to a preview when it is long, over the two disclosures
- * that must never be confused with each other.
+ * **"What I typed" and "what the model received" are different questions**, and the second still
+ * has its own control - the `fullText` disclosure below, which appears only when the payload
+ * genuinely differs from the typed text (a slash command expanded, an AGENTS.md prepended) and
+ * which is the only thing that can answer "what was the agent actually sent". Collapsing the two
+ * into one control would re-create the bug where injected machine output reads as something a
+ * person said.
  *
- * **"What I typed" and "what the model received" are different questions**, so they keep different
- * controls. The *first* is this component's own show-more: the whole prompt is right there in the
- * bubble, just folded. The *second* is the `fullText` disclosure below, which appears only when
- * the payload genuinely differs from the typed text - a slash command expanded, an AGENTS.md
- * prepended - and which is the only thing that can answer "what was the agent actually sent".
- * Collapsing the two into one control would re-create the bug where injected machine output reads
- * as something a person said.
- *
- * Both sit *inside* the message's column, so a clamped bubble keeps the alignment and the measure
- * of an unclamped one: `UserMessage` aligns the column (`items-end` for the reader's own turns)
- * and every element here is bounded by `MEASURE`, the toggle included. Bounded, not fixed - a
- * bubble is still as wide as its content, and expanding a preview whose lines all happen to be
- * short can widen it. Nothing *moves*, which is the property that matters; the alternative (a
- * hard width on a chat bubble) would make every short turn a full-width slab.
+ * The first no longer has one: the prompt clamp was removed (#1078), so what is drawn here is the
+ * whole turn at every length, as markdown. `UserMessage` aligns the column (`items-end` for the
+ * reader's own turns) and every element here is bounded by `MEASURE`. Bounded, not fixed - a bubble
+ * is still as wide as its content, so a turn whose lines all happen to be short does not become a
+ * full-width slab. Nothing *moves* when a turn arrives, which is the property that matters.
  */
 export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => {
   const { mine } = useUserTurn();
@@ -577,7 +558,6 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
   const mentionsJson = useAuiState(selectMentionsJson);
-  const [expanded, setExpanded] = useState(false);
   /*
     Non-empty means this turn was addressed to a colleague and **withheld from the agent**. Parsed
     from the serialised selector above; the `catch` is not defensive dressing, it is what keeps a
@@ -609,7 +589,6 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
     [split.paths],
   );
   const attachedImages = useGalleryImages(attached);
-  const clampable = text.length > PROMPT_PREVIEW_LIMIT;
   return (
     <>
     {text.length > 0 || attachedImages.length === 0 ? (
@@ -631,27 +610,25 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
       )}
     >
       {/*
-        **The preview is plain text; the whole prompt is markdown.** Not an oversight - a preview
-        is a cut at a character count, and markdown is not a character-local grammar. Cutting at
-        240 characters lands inside an unterminated fence or table roughly as often as a long
-        prompt contains one, and an unterminated fence swallows everything after it: the preview
-        would render as a code block containing the rest of the message, which is a worse lie than
-        showing three backticks. Sanitizing the cut (closing whatever it opened) is the other
-        option and is strictly guesswork about text the reader has not asked to see yet.
+        **Every human turn is markdown now, at every length (#1078).** The branch that used to sit
+        here drew a `previewOf` cut as *plain text*, and not as an oversight: a cut at a character
+        count is not a character-local grammar, so cutting at 240 lands inside an unterminated fence
+        or table about as often as a long prompt contains one - and an unterminated fence swallows
+        everything after it, which is a worse lie than showing three backticks. Sanitizing the cut
+        was the other option and is strictly guesswork about text the reader has not asked to see.
 
-        The trade is that expanding changes how the same text is drawn. That is visible, one click
-        away, and honest; a silently mis-parsed preview is none of those.
+        With no cut there is no half-parsed markdown to avoid, so the two branches collapse into one
+        and the trade that comment recorded - expanding changed how the same text was drawn - is
+        gone with it.
       */}
-      {/* A held turn is drawn as **linked plain text, never markdown**. Two reasons, and the second
-          is the load-bearing one: the whole content of such a message is typically one sentence
-          addressed to a person, so markdown buys nothing; and a mention has to be an interactive
-          element at a known offset, which a markdown renderer is free to re-wrap, re-order or drop.
-          Handing those offsets to a renderer that may not honour them is how a link ends up over
-          the wrong words. */}
       {held ? (
+        // A held turn is drawn as **linked plain text, never markdown**. Two reasons, and the second
+        // is the load-bearing one: the whole content of such a message is typically one sentence
+        // addressed to a person, so markdown buys nothing; and a mention has to be an interactive
+        // element at a known offset, which a markdown renderer is free to re-wrap, re-order or drop.
+        // Handing those offsets to a renderer that may not honour them is how a link ends up over
+        // the wrong words.
         <MentionedText text={text} mentions={mentions} />
-      ) : clampable && !expanded ? (
-        previewOf(text)
       ) : (
         // See `BUBBLE_PROSE`: prose sets its own colour, and inside a filled bubble that is the
         // wrong one.
@@ -670,22 +647,6 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
           has not been told this", which is invisible and changes how the rest of the conversation
           should be read. */}
       {held ? <HeldNotice /> : null}
-      {clampable ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}
-          className={cn(
-            MEASURE,
-            "truncate rounded-sm px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
-            FOCUS_RING,
-          )}
-        >
-          {/* Counted in code points, not UTF-16 units: an emoji is one character to the person
-              who typed it, and `String.length` would report two. */}
-          {expanded ? "Show less" : `Show the whole prompt (${[...text].length.toLocaleString()} characters)`}
-        </button>
-      ) : null}
       {fullText.length > 0 ? (
         <div className={cn(MEASURE, "min-w-0 text-xs text-muted-foreground")}>
           <Disclosure

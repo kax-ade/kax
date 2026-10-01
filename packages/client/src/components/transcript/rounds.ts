@@ -766,8 +766,8 @@ const PROMPT_LINE_LIMIT = 120;
  * The prompt's first line, for a rail dot's name.
  *
  * Sliced in **code points**, so a prompt that opens with an emoji is not cut through a surrogate
- * pair — the same hazard `previewOf` in `parts.tsx` documents, and the same reason: half a pair
- * renders as a replacement glyph, which is the one way a preview shows something nobody typed.
+ * pair: half a pair renders as a replacement glyph, which is the one way a truncated string shows
+ * something nobody typed.
  */
 function firstLine(text: string): string {
   const line = (text.split("\n").find((candidate) => candidate.trim().length > 0) ?? "").trim();

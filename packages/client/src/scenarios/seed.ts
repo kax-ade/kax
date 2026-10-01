@@ -272,11 +272,14 @@ export function mirrorTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
- * One short prompt and one long one, so the clamp and the un-clamped case sit in a single shot.
+ * One short prompt and one long one, with an even longer agent reply between them.
  *
- * The long turn is 300-odd characters of ordinary typed prose, which is the shape the clamp exists
- * for: real transcripts run 290-499 characters with nothing injected, so they carry no payload
- * disclosure and simply bury the reply the reader came for.
+ * Both human turns render in full now (#1078, the owner: "always show full user prompt"). The long
+ * turn is 300-odd characters of ordinary typed prose, which is exactly the shape that used to fold:
+ * real transcripts run 290-499 characters with nothing injected, so they buried the reply the
+ * reader came for - and the owner's answer is that the wall is the message, so the transcript shows
+ * it whole. What the fixture still proves is the *other* half of the old rule: the agent's reply is
+ * longer than the prompt and is drawn whole too, in the same shot.
  */
 export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -288,12 +291,14 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
         userId: "gui-scenario",
         name: "You",
         /*
-          Long enough to clamp **at the full width of the pane**, which is what the measure is now:
-          a bubble is the pane less a gutter rather than a fixed 75-character column. At 384
-          characters this used to fold into a preview and stopped doing so the moment the measure
-          widened — the case survived, the fixture no longer reached it, and the test that reads
-          "expanded is taller than collapsed" went green-adjacent by measuring two identical boxes.
-          Sized against the 1280px viewport the suite runs at, with room to spare.
+          Long enough to have been clamped **at the full width of the pane**, which is what the
+          measure is now: a bubble is the pane less a gutter rather than a fixed 75-character
+          column. At 384 characters this folded into a preview until the measure widened, at which
+          point it stopped - the case survived, the fixture no longer reached it, and the test that
+          read "expanded is taller than collapsed" went green-adjacent by measuring two identical
+          boxes. That test is gone with the clamp (#1078); the length stays, so the scenario still
+          exercises a prompt several times taller than the short turn above it. Sized against the
+          1280px viewport the suite runs at, with room to spare.
         */
         text:
           "1. we should only show the files related to the current project in the file explorer. "
@@ -307,8 +312,8 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
           + "should change what the agent said, which I do want in full, however long it runs.",
       },
     },
-    // Longer than the clamp threshold on purpose: the agent's answer is what the reader is here
-    // for, so it must stay whole while the prompt above it folds. One shot shows both rules.
+    // Longer than the prompt above on purpose, and drawn whole too: the agent's answer is what the
+    // reader is here for, and one shot shows both rules.
     {
       kind: "assistant_text",
       data: {
@@ -1002,9 +1007,13 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
  * plus a turn carrying embedded HTML, which must appear as literal text rather than as markup or
  * as nothing at all.
  *
- * The human turns are here for the other half of the decision: the second one is over the
- * clamp threshold and opens a fence it never closes, which is the case that makes a
- * markdown-rendered *preview* impossible (see `PROMPT_PREVIEW_LIMIT` in `transcript/parts.tsx`).
+ * The human turns are here for the other half of the decision: the second one opens a fence it
+ * never closes, and is now drawn as markdown from the start (#1078 removed the clamp). It used to
+ * be the case that made a markdown-rendered *preview* impossible — the preview had to stay plain
+ * text, because a cut at 240 characters lands inside the fence and the code block swallows the rest
+ * of the prompt. With the cut gone there is no half-parsed form to avoid, and the turn renders
+ * exactly as the expanded one always did. What the fixture pins now is that an unterminated fence
+ * in a *human* turn is parsed rather than escaped, in the bubble's own prose colours.
  */
 export function markdownTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -1064,7 +1073,7 @@ export function markdownTranscriptSample(): SeedTranscriptEvent[] {
         name: "You",
         text:
           "Take the second one. For reference here is the query I was running when it happened, "
-          + "which is long enough to be clamped and opens a fence it never closes:\n\n"
+          + "which opens a fence it never closes:\n\n"
           + "```sql\nSELECT session_id, seq, ts, kind, length(payload) AS bytes\n"
           + "FROM session_events\nWHERE session_id = $1 AND seq BETWEEN $2 AND $3\n"
           + "ORDER BY seq ASC",
