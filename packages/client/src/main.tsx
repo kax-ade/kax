@@ -4,6 +4,7 @@ import React from "react";
 import { addFolder } from "./components/addFolder.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
 import { openPlugin } from "./components/openPlugin.js";
+import { setReviewTarget } from "./diff/reviewTarget.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
@@ -95,6 +96,54 @@ export function pluginDataReaders(controller: Pick<Controller,
     readVcsRemote: (sessionId: string) => controller.readVcsRemote(sessionId),
     readSessionHistory: (sessionId: string, before: string | undefined, maxBytes: number) =>
       controller.readSessionHistory(sessionId, before, maxBytes),
+  };
+}
+
+/**
+ * The `cadre-plugin-bridge.open` family's workbench half, as a named function so it can be tested.
+ *
+ * **The built-in git sections' own two calls, in their own order** (`components/git/GitSections.tsx`
+ * `defaultOpenDiff`): set the target first, then open the tab — the tab is one per session, so
+ * opening it first would show the previous diff for a frame.
+ *
+ * Deliberately **not** `components/openReview.ts`'s `openReview`, which does the same two things but
+ * catches the failure and reports it into the workbench's own problem store. A plugin's click needs
+ * the opposite: a failure has to reach the frame as a refusal, because a call that resolved while
+ * nothing opened is a plugin reporting a click it did not honour. Same calls, propagated error.
+ *
+ * **The limit of that claim, stated rather than implied.** Propagating the error covers the failures
+ * `openReviewEditor` actually throws. It does not cover the one it cannot report:
+ * `registerReviewPane`'s `open` calls `editorService.openEditor` without the
+ * `whenEditorPartVisible()` wait that `panes.tsx`'s `openSession` uses, and Monaco's service resolves
+ * `undefined` without opening anything when the editor part is not yet visible
+ * (`panes.tsx:1263-1268`). That is a property of the shared path, identical for the built-in git
+ * rows, and it is pre-existing rather than introduced here. Recorded instead of fixed, because
+ * changing when a Review tab opens would touch every caller of this path.
+ *
+ * Exported for `pluginDataReaders`' reason: an arrow that drops an argument still satisfies its
+ * type, and this is the seam where a wordless mismatch between the bridge's handler and the
+ * workbench's opener would be invisible.
+ *
+ * The two workbench calls arrive as arguments rather than being imported here, so a test can assert
+ * **their order** — which is the property, and the one a copy silently loses. The default is the
+ * real pair, lazily imported exactly as the built-in git section imports it.
+ */
+export function pluginOpeners(workbench?: {
+  setReviewTarget: typeof setReviewTarget;
+  openReviewEditor: (sessionId: string) => Promise<void>;
+}) {
+  const deps = workbench ?? {
+    setReviewTarget,
+    openReviewEditor: async (sessionId: string) => {
+      const { openReviewEditor } = await import("./workbench/reviewPane.js");
+      await openReviewEditor(sessionId);
+    },
+  };
+  return {
+    openReviewDiff: async (sessionId: string, target: string): Promise<void> => {
+      deps.setReviewTarget(sessionId, { scope: { kind: "diff", target } });
+      await deps.openReviewEditor(sessionId);
+    },
   };
 }
 
@@ -267,6 +316,7 @@ async function main(): Promise<void> {
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
     data: pluginDataReaders(controller),
+    open: pluginOpeners(),
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
     async chooseSyncFolder(identity, flow, environment, signal) {
       if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");

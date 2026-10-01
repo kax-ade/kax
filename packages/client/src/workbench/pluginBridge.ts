@@ -329,6 +329,22 @@ export const PLUGIN_BRIDGE_CONFIRM_DENIED = "this call needs a confirmation in C
 export const PLUGIN_DATA_PREFIX = "plugin.data.";
 
 /**
+ * The namespace the bridge's own **host-owned** methods live in, reserved for the same reason
+ * {@link PLUGIN_DATA_PREFIX} is and with a sharper consequence.
+ *
+ * A name under this prefix belongs to the host: `cadre-plugin-bridge.open` is answered by whichever
+ * arm serves it, and by **nothing a plugin registered**. The reservation is what makes that true
+ * even when no arm answers — the alternative is `forwardingRegistration`, which routes an
+ * unregistered call to the *calling plugin's own* `service`. For a data method that is merely
+ * wrong; here it would let a package answer a request to open a host surface on the host's behalf.
+ *
+ * `cadre-plugin-bridge.end` — the pagehide fence — already lives under this prefix and is checked
+ * before either arm, so the namespace is not new. This is the first name in it that is *dispatchable*
+ * rather than a fence, which is why the reservation has to be explicit.
+ */
+export const PLUGIN_BRIDGE_PREFIX = "cadre-plugin-bridge.";
+
+/**
  * The effect class of every `plugin.data.*` method this build knows, and **the whole of them**.
  *
  * A table rather than a field on each registration, because the class is a property of the *method*
@@ -813,6 +829,17 @@ export class PluginBridgeSession {
      * register it under. See `plugins/pluginDataBridge.ts`.
      */
     private readonly dataRegistration: ((request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined) | undefined = undefined,
+    /**
+     * The host's own `open` family, consulted **after** the data family and **before** the service
+     * forward.
+     *
+     * A function for {@link dataRegistration}'s reason, and the position is the load-bearing part:
+     * the method must answer for every plugin, so an unregistered `cadre-plugin-bridge.open` has to
+     * be caught here rather than falling to the forward — which routes a call to the *calling
+     * plugin's own* service, and would let a package answer a name the host owns. See
+     * `plugins/pluginBridgeOpen.ts`.
+     */
+    private readonly openRegistration: ((request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined) | undefined = undefined,
   ) {}
 
   /**
@@ -950,22 +977,39 @@ export class PluginBridgeSession {
     if (refusal) return refusal;
 
     /*
-      Three arms, in this order, and the order is load-bearing.
+      Four arms, in this order, and the order is load-bearing.
 
       The registry first, so a plugin's own handler always wins -- which is what lets a bundled
       plugin supersede a data method while the family is young. Then the host's own data family,
       which is what makes `plugin.data.*` answerable for a third-party package with no client code:
       the family is host-owned and has no plugin id to register under, so it lives here rather than
-      in the registry. Then the service forward, which is the only arm a plugin can reach on its own
-      behalf and is therefore last.
+      in the registry. Then the host's own open family, which is host-owned for the same reason and
+      must sit **before the forward** for a sharper one: the forward routes a call to the *calling
+      plugin's own* service, so a name the host owns that reached it would be a plugin answering on
+      the host's behalf. Then the service forward, which is the only arm a plugin can reach on its
+      own behalf and is therefore last -- and which is **skipped entirely** for a reserved
+      `cadre-plugin-bridge.*` name ({@link PLUGIN_BRIDGE_PREFIX}), so that namespace cannot be
+      reached even by a build that wired no arm.
 
-      Neither of the first two, and the refusal names the method, which is not a leak: the frame
+      None of the arms answering and the refusal names the method, which is not a leak: the frame
       chose the string. Note the identity handed to the handler below is `this.identity`, the one the
       guard matched the request against -- never the request's own fields.
     */
     const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
       ?? this.dataRegistration?.(request)
-      ?? forwardingRegistration(request);
+      ?? this.openRegistration?.(request)
+      /*
+        **A reserved name is never forwarded**, which is a property of the lookup rather than a check
+        after it: `forwardingRegistration` is not consulted at all for `cadre-plugin-bridge.*`. That
+        namespace is the host's, so a name in it that no arm answered is a host missing a wiring —
+        never a plugin's own method — and the forward would hand it to the *calling plugin's own*
+        service, letting a package answer a request to open a host surface. Refusing here is what
+        makes the namespace mean something on a build that wired no arm, the way `plugin.data.*` is
+        protected by the effect-class check below.
+
+        `cadre-plugin-bridge.end` never reaches this: the router consumes it as a fence first.
+      */
+      ?? (request.method.startsWith(PLUGIN_BRIDGE_PREFIX) ? undefined : forwardingRegistration(request));
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
     if (this.reloading && (!retainsLocalSnapshot(registration) || request.bytes === undefined)) return undefined;
     if (request.bytes !== undefined && (!(request.bytes instanceof ArrayBuffer)
@@ -1371,6 +1415,13 @@ export function attachPluginBridge(
   confirm?: PluginConfirmSurface,
   /** The host's own `plugin.data.*` family. Absent refuses every member of it by name. */
   dataRegistration?: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined,
+  /**
+   * The host's own `open` family. Absent refuses every member of it by name — which is the safe
+   * direction, but note the *unsafe* one it guards against: with no arm here an unregistered
+   * `cadre-plugin-bridge.open` would fall through to the service forward and reach the calling
+   * plugin's own service. See `plugins/pluginBridgeOpen.ts`.
+   */
+  openRegistration?: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined,
 ): PluginBridgeHost {
   let session: PluginBridgeSession | undefined;
   let port: MessagePort | undefined;
@@ -1468,7 +1519,7 @@ export function attachPluginBridge(
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
     // must not post at all once that pair is no longer the live one.
-    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration);
+    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration);
     const boundPort = channel.port1;
     session = boundSession;
     port = boundPort;

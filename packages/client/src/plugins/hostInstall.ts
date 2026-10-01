@@ -25,6 +25,7 @@ import {
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
 import { pluginDataRegistration, type PluginDataDeps } from "./pluginDataBridge.js";
+import { pluginBridgeOpenRegistration, type PluginOpenDeps } from "./pluginBridgeOpen.js";
 import { confirmPluginAction, pluginEffectLabelKey } from "./pluginConfirm.js";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
@@ -241,6 +242,16 @@ export interface PluginHostDeps {
    * uses. A second implementation here would be a second place for `#1007`'s routing bug to live.
    */
   data?: Omit<PluginDataDeps, "getState" | "isPluginInstalled">;
+  /**
+   * The workbench's own "open a git diff in the session's Review tab", for
+   * `cadre-plugin-bridge.open`.
+   *
+   * Forwarded rather than reimplemented, for `data`'s reason: the built-in git sections open a
+   * commit or a changed file through the same `setReviewTarget` + `openReviewEditor` pair, so a
+   * plugin's row and a built-in row land on the same tab showing the same thing. A second
+   * implementation here would be a second surface for the two to disagree on.
+   */
+  open?: PluginOpenDeps;
 }
 
 /** The live objects an installed host owns, handed back so a test can assert against them. */
@@ -256,6 +267,14 @@ export interface InstalledPluginHost {
    * install. See `plugins/pluginDataBridge.ts`.
    */
   readonly dataRegistration: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined;
+  /**
+   * The host's own `open` family, for the pane to hand to {@link attachPluginBridge}.
+   *
+   * Returned as a value for {@link dataRegistration}'s reason, and kept **separate** from it because
+   * the bridge consults the two at different arms — this one before the service forward. See
+   * `plugins/pluginBridgeOpen.ts`.
+   */
+  readonly openRegistration: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined;
   /**
    * Un-install all three seams (the runtime, the asset source and the widget-preference storage),
    * unregister every plugin's methods and dispose both clients.
@@ -282,6 +301,19 @@ const EMPTY_DATA_READERS: Omit<PluginDataDeps, "getState" | "isPluginInstalled">
 };
 
 /**
+ * The opener for a host built without one, on {@link EMPTY_DATA_READERS}' terms: a call **throws**
+ * rather than resolving.
+ *
+ * An open that resolved without opening anything would be indistinguishable, at the frame, from one
+ * that worked — the plugin would report a click it had honoured and the reader would see nothing
+ * happen, which is the failure this whole method exists to avoid. Throwing reaches the frame as the
+ * same generic refusal any failed call gets.
+ */
+const EMPTY_OPENERS: PluginOpenDeps = {
+  openReviewDiff: () => Promise.reject(new Error("opening a review is not wired in this build")),
+};
+
+/**
  * Build the production runtime, install it, and register Asset Studio's and UI Studio's methods
  * against the bridge.
  *
@@ -290,7 +322,7 @@ const EMPTY_DATA_READERS: Omit<PluginDataDeps, "getState" | "isPluginInstalled">
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -454,6 +486,18 @@ function hostConfirmNonce(): string {
       isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
     });
 
+  /**
+   * The host's own `open` family, as the bridge wants it: one function from a request to a
+   * registration, or `undefined` for a method this build does not answer.
+   *
+   * Built here rather than registered, for {@link dataRegistration}'s reason — it answers for every
+   * plugin, so it has no `(pluginId, contributionId, method)` triple to install under. Kept a
+   * **separate** function rather than folded into `dataRegistration` because the two sit at
+   * different arms: this one must be consulted before the service forward.
+   */
+  const openRegistration = (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined =>
+    pluginBridgeOpenRegistration(request, open ?? EMPTY_OPENERS);
+
   const runtime: PluginHostRuntime = {
     chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
     currentContextId: () => store.getState().active.contextId,
@@ -470,6 +514,7 @@ function hostConfirmNonce(): string {
     // the next action, in either direction.
     pluginConfirmationsOff: () => store.getState().pluginConfirmationsOff === true,
     dataRegistration,
+    openRegistration,
     // Any store change may move a machine or a chat; the pane compares the derived state and acts
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
@@ -644,6 +689,7 @@ function hostConfirmNonce(): string {
     transfers,
     runtime,
     dataRegistration,
+    openRegistration,
     dispose(): void {
       if (disposed) return;
       disposed = true;

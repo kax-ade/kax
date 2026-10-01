@@ -41,6 +41,7 @@ import {
   type PluginBridgeCallResult,
   type PluginBridgeIdentity,
 } from "./pluginBridge.js";
+import { PLUGIN_BRIDGE_OPEN_METHOD, pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
@@ -1164,6 +1165,123 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const refused = await session.handle(forwardRequest({ method: "status" }));
     expect(refused).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+    **The open family's arm, and the one hazard it exists to close.**
+
+    `cadre-plugin-bridge.open` is host-owned, so it must answer for every plugin — including one that
+    ships its own `service`. The service forward is the arm after it, and a forward routes a call to
+    the *calling plugin's own* service: so a name the host owns reaching it would be a plugin
+    answering on the host's behalf. These cases make the forward **reachable** rather than assume it
+    absent — the roster entry declares a `service` and a method of exactly that name — which is the
+    only way the assertion says anything about *which* arm ran.
+  */
+  it("answers cadre-plugin-bridge.open from the host, never from the plugin's own service", async () => {
+    setMachinePlugins("m", [{ manifest: serviceManifest(PLUGIN_BRIDGE_OPEN_METHOD), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+    const opener = vi.fn(() => Promise.resolve("from the host"));
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, undefined,
+      () => ({ effect: "read", handler: opener }));
+    const answer = await session.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD }));
+    // The host's opener answered it, in its own words -- so this establishes *which* arm produced
+    // the answer rather than merely that a result came back.
+    expect((answer as { result?: unknown }).result).toBe("from the host");
+    expect(opener).toHaveBeenCalledTimes(1);
+    expect(hostCall).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("refuses the open method when the host wired no opener, and never forwards it even with no arm at all", async () => {
+    /*
+      A host built without the opener must **refuse by name**, not fall through to the forward. The
+      fall-through is the dangerous outcome: with a service declared the plugin answers its own open
+      call, and the frame sees a success for a surface that never appeared.
+
+      The second half is the one that matters, and it is asserted rather than assumed: a session with
+      **no open arm at all** — a host that was never wired, or a future build that dropped it — must
+      still refuse, because the reservation is on the namespace rather than on any plugin's
+      behaviour. Without it this case forwarded to the plugin's own service, which is what the
+      reservation exists to stop; that was observed before it was fixed, and this is the test that
+      would go red if the guard were removed.
+    */
+    setMachinePlugins("m", [{ manifest: serviceManifest(PLUGIN_BRIDGE_OPEN_METHOD), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+
+    // No arm at all: the namespace reservation is the only thing standing between this call and
+    // the plugin's own service, and it produces the "no handler registered" refusal.
+    const unarmed = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+    expect(await unarmed.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD })))
+      .toMatchObject({ type: "cadre-plugin-bridge.error", message: `no handler registered for "${PLUGIN_BRIDGE_OPEN_METHOD}"` });
+
+    // The arm a real un-openered host wires — `pluginBridgeOpenRegistration` over the empty
+    // opener, *not* a stub returning `undefined`. The two are different answers and the difference
+    // is the point: an arm that claimed the name and failed says so generically, where no arm says
+    // "no handler registered". Using the real registration is what makes this case a statement
+    // about production rather than about a stand-in.
+    const wired = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, undefined,
+      (request) => pluginBridgeOpenRegistration(request, { openReviewDiff: () => Promise.reject(new Error("opening a review is not wired in this build")) }));
+    expect(await wired.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD })))
+      .toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+
+    // The plugin's own service was never asked, which is the property every case here is about.
+    expect(hostCall).not.toHaveBeenCalled();
+    unarmed.dispose();
+    wired.dispose();
+  });
+
+  it("does not forward a reserved bridge name, but still forwards other unregistered methods", async () => {
+    /*
+      The reservation is a property of the **namespace**, so it must not swallow ordinary methods.
+      `status` is a plugin's own and still reaches its service; a `cadre-plugin-bridge.*` name the
+      host does not answer is refused. Both in one case, because the failure mode of a too-broad
+      guard is exactly that it stops forwarding something it should.
+    */
+    setMachinePlugins("m", [{ manifest: serviceManifest("cadre-plugin-bridge.notOurs"), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    expect(await session.handle(forwardRequest({ method: "cadre-plugin-bridge.notOurs" })))
+      .toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(hostCall).not.toHaveBeenCalled();
+
+    expect(await session.handle(forwardRequest({ method: "status" })))
+      .toMatchObject({ type: "cadre-plugin-bridge.result", result: "service" });
+    expect(hostCall).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+
+  it("does not let one plugin's registration answer another plugin's call", async () => {
+    /*
+      The registry key is `(pluginId, contributionId, method)`, so an entry is private to the plugin
+      that made it — **and a registration is host code**, installed by a bridge module compiled for a
+      specific package. A third-party plugin has no client code, so it cannot install one at all;
+      what it *could* try is naming another plugin's id, which the key already refuses. This pins
+      that: a handler registered for `q` answers `q`, and `p`'s identical call reaches the host's own
+      arm instead.
+
+      The service forward is made reachable for `p` so that "`p` did not reach `q`'s handler" is not
+      an accident of there being no other arm to reach.
+    */
+    setMachinePlugins("m", [{ manifest: serviceManifest(PLUGIN_BRIDGE_OPEN_METHOD), enabled: true }]);
+    const hostCall = vi.fn(async () => "service");
+    setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
+    const theirs = vi.fn(() => "theirs");
+    registerPluginBridgeMethod("q", "q.editor", PLUGIN_BRIDGE_OPEN_METHOD, { handler: theirs });
+    const ours = vi.fn(() => "ours");
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, undefined,
+      () => ({ effect: "read", handler: ours }));
+
+    const answer = await session.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD }));
+    // `p`'s call reached the host's arm, not `q`'s handler and not `p`'s own service.
+    expect((answer as { result?: unknown }).result).toBe("ours");
+    expect(ours).toHaveBeenCalledTimes(1);
+    expect(theirs).not.toHaveBeenCalled();
+    expect(hostCall).not.toHaveBeenCalled();
+    session.dispose();
   });
 
   it("refuses when no roster has been read for the machine, and for a plugin the roster does not list", async () => {
