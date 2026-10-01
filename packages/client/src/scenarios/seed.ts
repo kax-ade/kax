@@ -865,10 +865,10 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
       data: {
         userId: "gui-scenario",
         name: "You",
-        text: "Have a look at packages/client/src/App.tsx and tell me where the guard went.",
+        text: "Have a look at packages/client/src/sample.ts and tell me where the guard went.",
       },
     },
-    { kind: "tool_call", data: { toolCallId: "f1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
+    { kind: "tool_call", data: { toolCallId: "f1", name: "Read", input: { file_path: "packages/client/src/sample.ts" } } },
     { kind: "tool_result", data: { toolCallId: "f1", output: "     1\timport { useMemo } from \"react\";" } },
     { kind: "tool_call", data: { toolCallId: "f2", name: "Grep", input: { pattern: "openFileEditor" } } },
     {
@@ -884,7 +884,7 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
       kind: "assistant_text",
       data: {
         text:
-          "The guard is in `packages/client/src/App.tsx:42`, and the helper it calls lives in "
+          "The guard is in `packages/client/src/sample.ts:42`, and the helper it calls lives in "
           + "packages/client/src/workbench/services.ts:889. I wrote the run up to "
           + "C:/Temp/cadre-scratch/report.md, which is outside the project.\n\n"
           + "Nothing else changed — the relay at relay.example.com is untouched, and the read/write "
@@ -893,6 +893,24 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
     },
     { kind: "tool_call", data: { toolCallId: "f3", name: "Edit", input: { file_path: "C:/Temp/cadre-scratch/report.md" } } },
     { kind: "tool_result", data: { toolCallId: "f3", output: "Updated 1 file" } },
+    /*
+      The paths that are *not* files, in the two largest families the harvest turned up — an HTTP
+      route, and a worktree directory that existed when it was written and a merge removed it. Both
+      are written exactly like the paths above, and neither may draw an underline: what decides is
+      the fixture filesystem the scenario installs, not what the words look like. `PreviewEmpty.tsx`
+      in the grep output above is the third state in one shot — a real file the fixture does not
+      hold, so it reads as prose even though its sibling on the line before it is a link.
+    */
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Unrelated, for comparison: the route is POST /auth/verify and it is handled at "
+          + "services/api/internal/server. The old checkout was at "
+          + "/work/cadre/.claude/worktrees/gone, which no longer exists. Version v0.2.19 ships "
+          + "console.log daemon.info .ts .",
+      },
+    },
   ];
 }
 

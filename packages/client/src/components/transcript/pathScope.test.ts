@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { classifyPath, containingFolder, resolveFilePath, type ScopeContext } from "./pathScope.js";
+import {
+  classifyPath,
+  containingFolder,
+  resolveCandidates,
+  resolveFilePath,
+  type ScopeContext,
+} from "./pathScope.js";
 
 const POSIX: ScopeContext = {
   cwd: "/work/cadre",
@@ -31,6 +37,77 @@ describe("resolveFilePath", () => {
   it("refuses a climb that escapes its own base rather than guessing", () => {
     expect(resolveFilePath({ path: "../../../../etc/hosts" }, { ...POSIX, cwd: "/work" }))
       .toBeUndefined();
+  });
+});
+
+/**
+ * The list a real check iterates.
+ *
+ * A reading problem needs more than one answer: the writer may be in a subdirectory of the project
+ * (`from src/a.ts, see b.ts`) and the file may be at the project root, and this client cannot ask
+ * which. So it asks the machine about each in turn, and the order is what it tries first.
+ */
+describe("resolveCandidates", () => {
+  it("returns the one absolute path, and nothing else, for an absolute reference", () => {
+    expect(resolveCandidates({ path: "/etc/hosts" }, POSIX)).toEqual(["/etc/hosts"]);
+  });
+
+  it("tries the cwd first, then every root, and de-duplicates", () => {
+    // `POSIX.cwd` is also `POSIX.roots[0].path`, so the worktree is the only additional candidate.
+    expect(resolveCandidates({ path: "src/App.tsx" }, POSIX)).toEqual([
+      "/work/cadre/src/App.tsx",
+      "/home/me/.cadre/worktrees/feat-a/src/App.tsx",
+    ]);
+  });
+
+  it("drops a candidate whose climb escapes that base, and keeps the others", () => {
+    /*
+      Three `..` climb past `/work/cadre` (two segments) and leave a surviving `..`, so that
+      candidate is refused — the case `resolveFilePath` has always guarded, and the reason the check
+      is for a surviving `..` rather than for the shape of the result. The same reference from the
+      worktree four levels deeper stays inside, and is still offered.
+
+      Note two `..` would *not* have been an escape from `/work/cadre` — it lands exactly on `/`, a
+      legitimate absolute path rather than a climb past the base, which `normalize` shows by leaving
+      nothing behind for the check to find.
+    */
+    const context: ScopeContext = {
+      cwd: "/work/cadre",
+      roots: [{ kind: "worktree", path: "/home/me/.cadre/worktrees/feat-a" }],
+    };
+    expect(resolveCandidates({ path: "../../../etc/hosts" }, context)).toEqual([
+      "/home/me/etc/hosts",
+    ]);
+    expect(resolveCandidates({ path: "../../etc/hosts" }, context)).toEqual([
+      "/etc/hosts",
+      "/home/me/.cadre/etc/hosts",
+    ]);
+  });
+
+  it("has nothing to offer a relative path when there is no cwd and no root", () => {
+    expect(resolveCandidates({ path: "src/App.tsx" }, { cwd: "", roots: [] })).toEqual([]);
+  });
+
+  /**
+   * `~` used to be refused outright — "nothing in this client knows the machine's home directory".
+   * That stopped being true when the provider started reading `fs.roots`, and these pin the two
+   * halves of the rule: a home-relative path resolves **against the machine's home and nowhere
+   * else** (not against cwd, which would be a guess), and with no home learned yet there is simply
+   * no candidate, so the path renders as prose.
+   */
+  it("resolves a home-relative path against the machine's home", () => {
+    const withHome: ScopeContext = { ...POSIX, home: "/home/me" };
+    expect(resolveCandidates({ path: "~/.cadre/config.json" }, withHome)).toEqual([
+      "/home/me/.cadre/config.json",
+    ]);
+    // A windows spelling of the same thing.
+    expect(resolveCandidates({ path: "~\\.cadre\\config.json" }, { ...withHome, home: "C:/Users/me" }))
+      .toEqual(["C:/Users/me/.cadre/config.json"]);
+  });
+
+  it("offers nothing for a home-relative path when the home is not known yet", () => {
+    expect(resolveCandidates({ path: "~/.cadre/config.json" }, POSIX)).toEqual([]);
+    expect(resolveCandidates({ path: "~/.cadre/config.json" }, { ...POSIX, home: "" })).toEqual([]);
   });
 });
 

@@ -23,8 +23,9 @@ describe("parseFileRef", () => {
     expect(parseFileRef("Cargo.toml")?.path).toBe("Cargo.toml");
   });
 
-  it("takes an absolute posix path with no extension", () => {
-    expect(parseFileRef("/etc/hosts")?.path).toBe("/etc/hosts");
+  it("takes an absolute posix path whose last segment is a file", () => {
+    expect(parseFileRef("/usr/share/dict/words.txt")?.path).toBe("/usr/share/dict/words.txt");
+    expect(parseFileRef("C:/work/out.log")?.path).toBe("C:/work/out.log");
   });
 
   it("takes a windows path, and does not read the drive as a url scheme", () => {
@@ -73,9 +74,90 @@ describe("parseFileRef", () => {
     expect(parseFileRef("cadre://join?relay=x")).toBeUndefined();
   });
 
-  it("rejects a home-relative path, which nothing here can resolve", () => {
-    expect(parseFileRef("~/.cadre/gui")).toBeUndefined();
-    expect(parseFileRef("~/notes.md")).toBeUndefined();
+  /**
+   * **Most of these four are the bug.** Every token here was harvested from a local transcript —
+   * `~/.claude/projects/**}{jsonl`, `~/.codex/sessions` — and each is a path the grammar used to
+   * underline and nothing on the machine could open. See the `filePaths.ts` module header for what
+   * the old rooted-path rule cost: 67% of absolute-path-shaped tokens in that corpus.
+   *
+   * The counts are the occurrences in the 160 largest transcripts there, which is why the ordering
+   * is what it is: these are not contrived, they are the most common things an agent writes.
+   */
+  it("rejects an http route, which is the largest family and is not a file", () => {
+    // 362, 190, 165, 126 and 100 occurrences respectively.
+    expect(parseFileRef("/auth/verify")).toBeUndefined();
+    expect(parseFileRef("/auth/login")).toBeUndefined();
+    expect(parseFileRef("/auth/register")).toBeUndefined();
+    expect(parseFileRef("/relay/v1")).toBeUndefined();
+    expect(parseFileRef("/enroll/machine")).toBeUndefined();
+    // And the route with a position-looking suffix, which the splitter must not rescue it with.
+    expect(parseFileRef("/users/:id/profile")).toBeUndefined();
+  });
+
+  it("rejects a directory, including one that really existed", () => {
+    // 735 occurrences of one worktree path like this — real when it was written, deleted by a merge.
+    expect(parseFileRef("/home/dev/proj/.claude/worktrees/summary-git-width")).toBeUndefined();
+    expect(parseFileRef("/work/cadre")).toBeUndefined();
+    expect(parseFileRef("packages/client/src/components")).toBeUndefined();
+  });
+
+  it("rejects shell and regex text that happens to be rooted", () => {
+    expect(parseFileRef("/^codex$/{buf=")).toBeUndefined();
+    expect(parseFileRef("/path/to/:placeholder")).toBeUndefined();
+  });
+
+  it("rejects the dotted identifiers a transcript is full of", () => {
+    // `log` is a real extension, so `console.log` stays linked — 49 occurrences, and it is the one
+    // member-access shape with a genuine file extension behind it.
+    expect(parseFileRef("socket.io")).toBeUndefined();
+    expect(parseFileRef("daemon.info")).toBeUndefined();
+    expect(parseFileRef("session.list.result")).toBeUndefined();
+    expect(parseFileRef("r.rect.d")).toBeUndefined();
+    // Even when it is a real filename shape, a bare `name.ext` of a language that is not one of
+    // ours stays out — `daemon.info` above, and this.
+    expect(parseFileRef("app.compiled")).toBeUndefined();
+  });
+
+  it("rejects a version number, whichever way it is spelled", () => {
+    expect(parseFileRef("1.2.3")).toBeUndefined();
+    expect(parseFileRef("v0.2.18")).toBeUndefined();
+    expect(parseFileRef("0.2.18,")).toBeUndefined();
+    expect(parseFileRef("v26.9.0")).toBeUndefined();
+    expect(parseFileRef("127.0.0.1")).toBeUndefined();
+  });
+
+  it("rejects an extension with no file under it", () => {
+    // `.ts`, `.rs`, `.go` — 785, 733 and 385 occurrences, and none of them a file. They are what
+    // an agent writes when it means "a TypeScript file", and the old bare-name rule linked them
+    // because `ts` is in the extension table.
+    expect(parseFileRef(".ts")).toBeUndefined();
+    expect(parseFileRef(".rs")).toBeUndefined();
+    expect(parseFileRef(".json")).toBeUndefined();
+  });
+
+  it("rejects a github import path, which has a known extension in the wrong place", () => {
+    expect(parseFileRef("github.com/AlayaGear/gear-cadre/services/api/internal/relay")).toBeUndefined();
+    expect(parseFileRef("github.com/a/b")).toBeUndefined();
+  });
+
+  it("still takes a dotfile, which is a name and not an extension", () => {
+    // 576 occurrences, and unlike `.ts` these are real: every Rust and Node project has one.
+    expect(parseFileRef(".env")?.path).toBe(".env");
+    expect(parseFileRef(".gitignore")?.path).toBe(".gitignore");
+    expect(parseFileRef("apps/web/.env")?.path).toBe("apps/web/.env");
+  });
+
+  it("takes a home-relative path, which is a path and is resolved against the machine's home", () => {
+    // It is a *candidate*; `pathScope` resolves it and `FileLink` checks whether it exists. The
+    // grammar's job is only to say that an agent wrote a path here.
+    expect(parseFileRef("~/.cadre/config.json")?.path).toBe("~/.cadre/config.json");
+    expect(parseFileRef("~/notes.md")?.path).toBe("~/notes.md");
+  });
+
+  it("rejects the tilde spellings nothing here can resolve", () => {
+    // A bare `~`, and `~user/…` which needs the machine's passwd database.
+    expect(parseFileRef("~")).toBeUndefined();
+    expect(parseFileRef("~someone/notes.md")).toBeUndefined();
   });
 
   it("rejects a run of separators", () => {
@@ -90,15 +172,15 @@ describe("parseFileRef", () => {
    * `remarkHtmlAsText` renders markup an agent emitted as literal text, so `</b>` arrives here as
    * the candidate `/b` — rooted, one segment. Linking it split the very text node that rule exists
    * to keep whole, and the transcript stopped showing `<b>markup</b>` as one string.
+   *
+   * The two-segment bar this test used to draw was moved to `looksLikeUnparsedPath`, which is what
+   * still keeps `</b>` out when the segment-relaxation runs — see the test for it below.
    */
   it("rejects a one-segment absolute path, which is a directory or a closing tag", () => {
     expect(parseFileRef("/b")).toBeUndefined();
     expect(parseFileRef("/i")).toBeUndefined();
     expect(parseFileRef("/tmp")).toBeUndefined();
-    // Two segments is still enough when there is no extension to go on.
-    expect(parseFileRef("/etc/hosts")?.path).toBe("/etc/hosts");
-    // And a drive counts as the first of the two, so a file at the root of one still qualifies.
-    expect(parseFileRef("C:/x")?.path).toBe("C:/x");
+    expect(parseFileRef("C:/x")).toBeUndefined();
   });
 
   it("leaves an html run whole rather than linking the closing tag", () => {
@@ -143,8 +225,13 @@ describe("trustedFileRef", () => {
 
   it("still refuses what this client could not open whatever it is called", () => {
     expect(trustedFileRef("https://example.com/x")).toBeUndefined();
-    expect(trustedFileRef("~/.cadre/gui")).toBeUndefined();
+    expect(trustedFileRef("~")).toBeUndefined();
+    expect(trustedFileRef("~someone/notes.md")).toBeUndefined();
     expect(trustedFileRef("   ")).toBeUndefined();
+  });
+
+  it("takes a home-relative path, which the grammar accepts too", () => {
+    expect(trustedFileRef("~/notes.md")).toEqual({ path: "~/notes.md" });
   });
 });
 
