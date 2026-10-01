@@ -111,17 +111,36 @@ describe("the bundled packages and the data family (#1113)", () => {
     expect(declaresDataPermission(manifest!.permissions)).toBe(true);
   });
 
-  it("refuses the family to every bundled package that declares no data permission", () => {
+  it("refuses the family to every bundled package but the reference consumer, by name", () => {
     /*
       The other direction, over the whole roster rather than one plugin: a bundled package is not
       exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
-      refused until its manifest declares one. Named here so the set is visible rather than implied.
+      refused until its manifest declares one. `cadre.git-panel` is the **only** bundled package
+      that declares a `data:*` at all, and it is the one plugin here that reads through the family.
+
+      **The lists are written out rather than derived from the predicate they assert.** Selecting the
+      manifests with `!declaresDataPermission(...)` and then asserting that predicate is false would
+      be a tautology that passes for any implementation, including one that refuses everybody or
+      nobody — and it would quietly absorb a *new* bundled plugin into the refused set instead of
+      failing when one appears. Named this way, a package added to `plugins/` fails this case until
+      somebody decides which side it is on.
     */
-    const refused = bundledPluginManifests().filter((manifest) => !declaresDataPermission(manifest.permissions)).map((manifest) => manifest.id);
-    for (const id of refused) expect(declaresDataPermission(bundledPluginManifest(id)!.permissions), id).toBe(false);
-    // The two sides partition the roster, so neither list can silently swallow the other.
-    expect(refused.length + bundledPluginManifests().filter((manifest) => declaresDataPermission(manifest.permissions)).length)
-      .toBe(bundledPluginManifests().length);
+    const refused = [
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets",
+      "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
+    ];
+    const admitted = ["cadre.git-panel"];
+    for (const id of refused) {
+      const manifest = bundledPluginManifest(id);
+      expect(manifest, `${id} is bundled by this build`).toBeDefined();
+      expect(declaresDataPermission(manifest!.permissions), id).toBe(false);
+    }
+    for (const id of admitted) {
+      expect(declaresDataPermission(bundledPluginManifest(id)!.permissions), id).toBe(true);
+    }
+    // The two sides partition the roster exactly, so neither a new package nor a changed
+    // declaration can hide in the gap between them.
+    expect([...refused, ...admitted].sort()).toEqual(bundledPluginManifests().map((manifest) => manifest.id).sort());
   });
 });
 

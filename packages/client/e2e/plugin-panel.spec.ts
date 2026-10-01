@@ -139,8 +139,9 @@ test.describe("the declared-permission gate on the data family", () => {
     // The frame's own render of the host's answer, which is where a plugin author would meet this.
     const note = frame.locator("[data-cadre-fixture-data]");
     await expect(note).toBeVisible();
-    // It names the missing declaration — the one refusal on this path that may, because it is the
-    // host's rule about the caller's own manifest and carries nothing the frame did not send.
+    // It names the missing declaration, which is the one refusal here a plugin author can act on:
+    // every other reason is about the host's state or the caller's framing, and this one is about
+    // the package's own manifest.
     await expect(note).toContainText("data:sessions");
     // And not the generic failure, which is what every other refusal here collapses to: a reader
     // has to be able to tell "you declared nothing" from "the host could not complete this".

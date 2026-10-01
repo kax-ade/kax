@@ -1402,10 +1402,12 @@ describe("PluginBridgeSession data-permission gate", () => {
     }
   });
 
-  it("names the missing declaration, which is the one refusal on this path that may", async () => {
-    // Every other refusal here is `PLUGIN_BRIDGE_GENERIC_FAILURE` because its text could carry a
-    // token or a path. This one carries nothing the frame did not send -- it is the host's rule
-    // about the caller's own manifest -- and a plugin author has nowhere else to learn it.
+  it("names the missing declaration, which is the refusal a plugin author can act on", async () => {
+    // Every other refusal here is about the host's state -- the identity, the clock, the replay
+    // window -- or collapses to `PLUGIN_BRIDGE_GENERIC_FAILURE` because a handler's text could carry
+    // a token. This one is about the package's own manifest, which its author controls, and it
+    // carries nothing the frame did not send. A sandboxed frame with no way to see the install
+    // screen has nowhere else to learn it.
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
     const answer = await session.handle(requestData());
     expect((answer as { message?: string }).message).toContain("data:sessions");
@@ -2221,9 +2223,13 @@ describe("the effect class and the data family", () => {
     */
     const handler = vi.fn(() => "ok");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.unknown", { handler });
-    const session = new PluginBridgeSession(IDENTITY, () => true);
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, undefined, undefined, declaresData);
     const answer = await session.handle(request({ method: "plugin.data.unknown" }));
     expect(answer?.type).toBe("cadre-plugin-bridge.error");
+    // The *namespace* rule, named: with the declaration satisfied this case must reach the effect
+    // check rather than stop at the #1113 gate, or it would be asserting nothing about the effect
+    // rule it is named for.
+    expect((answer as { message?: string }).message).toMatch(/no effect class is declared/);
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
   });
@@ -2263,7 +2269,9 @@ describe("the effect class and the data family", () => {
     // the rule exists to prevent, so a missing surface is a refusal rather than a pass-through.
     const handler = vi.fn(() => "typed");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
-    const session = new PluginBridgeSession(IDENTITY, () => true);
+    // The registration is present and the declaration is satisfied, so what refuses here is the
+    // *absent surface* and not the #1113 gate or the lookup — the check this case is named for.
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, () => ({ handler, effect: "confirm" }), undefined, declaresData);
     expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();

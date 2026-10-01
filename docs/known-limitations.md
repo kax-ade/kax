@@ -97,12 +97,20 @@ reading in full rather than skimming:
 - **Permissions are declared, and only one of them is enforced.** A manifest lists what it wants, and
   for most of that list CADRE does not check it when the plugin calls something. The exception is
   the `data:*` family, and it is narrow: **a plugin that declares *no* `data:*` permission at all is
-  refused every `plugin.data.*` method**, so the plugin showing no data chip on its Store row is a
-  plugin that cannot read your sessions or your checkouts. What is still not enforced is *which* of
-  them it declared: a manifest listing only `data:git` can also call `plugin.data.sessions.*`. So the
-  list is a disclosure that is now true about the one thing it most looked like a promise about — a
-  plugin that reads data says so — and still not a per-method gate. `downloads` is the other value
-  this build acts on mechanically, by changing the frame's sandbox.
+  refused every `plugin.data.*` method**, so the plugin showing no data chip on its Store row cannot
+  reach the session-and-git read API. What is still not enforced is *which* of them it declared: a
+  manifest listing only `data:git` can also call `plugin.data.sessions.*`. So the list is a disclosure
+  that is now true about the one thing it most looked like a promise about — a plugin that reads
+  through that API says so — and still not a per-method gate. `downloads` is the other value this
+  build acts on mechanically, by changing the frame's sandbox.
+
+  **The gate is on `plugin.data.*`, and a plugin can carry its own bridge.** A bundled plugin whose
+  frame calls host methods this build compiled for it — the Desktop Pet reading the active chat to
+  choose what to say, the 3D previewer reading a model file out of the checkout — is not going
+  through that API at all, and a manifest declaring nothing does not stop it. Those methods are the
+  host's code, written for that one plugin and reachable only by it, so this is a statement about
+  what the `data:*` gate covers rather than a hole in it: **what the feature removal above closes is
+  the shared read API, not every way a bundled package reads something.**
 - **A plugin that declares `panel` and nothing else is treated as one that declared no data
   permission.** `panel` is about drawing a surface inside a host panel; it carries no data reach of
   its own, so a section that declares only `panel` is refused the `data:*` family exactly like a

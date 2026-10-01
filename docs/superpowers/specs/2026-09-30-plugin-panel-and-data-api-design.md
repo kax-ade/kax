@@ -781,9 +781,18 @@ So: **a manifest declaring no `data:*` permission is refused every `plugin.data.
 check is at dispatch, once, ahead of the registration lookup (`pluginBridge.ts`, beside the
 namespace check), so it covers the registry arm, the host family and the service fallback alike —
 and it tests the *method the frame named*, because the permission is a property of the caller rather
-than of whichever arm would have run. The refusal names the missing declaration, the one exception
-to this path's opaque-failure rule: it is the host's rule about the caller's own manifest and
-carries nothing the frame did not send.
+than of whichever arm would have run. The refusal names the missing declaration, which the opaque
+failures on this path cannot: it is the host's rule about the caller's own manifest and carries
+nothing the frame did not send. It is also the only reason there a plugin author can *change* — the
+others describe the host's state or the caller's framing.
+
+One limit that is worth stating here rather than leaving to be discovered: **the gate covers the
+`plugin.data.*` namespace, not every way a package reads something.** A bundled plugin whose frame
+calls host methods this build compiles for it — the Desktop Pet reading the active chat, the 3D
+previewer reading a model file out of the checkout — is not going through this API at all. Those are
+the host's own code, registered for that one plugin's `(pluginId, contributionId)` and reachable by
+no other, so this is a boundary of the rule rather than a hole in it. It is stated in
+`docs/known-limitations.md` for the same reason.
 
 Three things this deliberately does **not** change, and they are the residual:
 
