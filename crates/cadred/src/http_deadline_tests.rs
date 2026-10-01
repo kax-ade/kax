@@ -393,7 +393,7 @@ async fn steady_progress_is_still_stopped_by_the_ceiling() {
     );
 }
 
-/// **A control request keeps its short bound, and a transfer does not.** The policy selection is
+/// **A control request keeps its short bound, and an upload does not.** The policy selection is
 /// invisible to every other test here — forcing `transfer = true` unconditionally passed them all,
 /// which is how this one came to exist.
 ///
@@ -402,11 +402,14 @@ async fn steady_progress_is_still_stopped_by_the_ceiling() {
 /// that call, so one unreachable relay would have blocked every other caller needing a credential for
 /// fifteen minutes. Latency-critical control traffic needs its own failure bound.
 ///
-/// Asserted as a property of the deadline each class gets, since both paths are the same `send`:
-/// a bodyless request is bounded by `CONTROL_TIMEOUT`, and a large one is not.
+/// **The split is on the method, and this test uses a `PUT` for the transfer case deliberately.**
+/// The first version selected on body size with a 1 MiB threshold, which the field then falsified:
+/// `cadre.ui-studio`'s package is 1,011,995 bytes — 36 KB under the line — so it was classified as
+/// control traffic, kept the 30 s bound, and timed out while every other plugin published. There is
+/// no size that does not have some real package just under it; the method has no such edge.
 #[tokio::test(start_paused = true)]
 async fn a_control_request_keeps_the_short_bound_a_transfer_does_not() {
-    async fn deadline_for(body: Option<Vec<u8>>) -> std::time::Duration {
+    async fn deadline_for(method: &'static str, body: Option<Vec<u8>>) -> std::time::Duration {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -424,7 +427,7 @@ async fn a_control_request_keeps_the_short_bound_a_transfer_does_not() {
         let send = tokio::spawn(async move {
             DaemonHttpTransport::new()
                 .send(HttpRequest {
-                    method: "GET",
+                    method,
                     url: format!("http://{address}/thing"),
                     headers: vec![],
                     body,
@@ -451,19 +454,20 @@ async fn a_control_request_keeps_the_short_bound_a_transfer_does_not() {
     // The assertion is a bound with that slack rather than an equality: what matters is *which* policy
     // applied, and 30-odd seconds is unambiguously the control one.
     let slack = CONTROL_TIMEOUT / 4 + std::time::Duration::from_secs(1);
-    let control = deadline_for(None).await;
+    let control = deadline_for("GET", None).await;
     assert!(
         control <= CONTROL_TIMEOUT + slack,
         "a bodyless request is control traffic and must keep the short bound, not the window: {control:?}"
     );
     assert!(control >= CONTROL_TIMEOUT, "{control:?}");
 
-    // A body above the threshold is a transfer: it gets the window, so it is emphatically not held to
-    // the control bound. The server never answers, so it stops at the window.
-    let transfer = deadline_for(Some(vec![0u8; CONTROL_BODY_BYTES + 1])).await;
+    // **A `PUT` gets the window whatever its size**, which is the property the size threshold got
+    // wrong. A deliberately *small* PUT is used here, so this fails if the policy ever goes back to
+    // guessing from bytes: ui-studio's package is under a megabyte and is a real upload.
+    let transfer = deadline_for("PUT", Some(vec![0u8; 4096])).await;
     assert!(
         transfer > CONTROL_TIMEOUT * 2,
-        "a request carrying a large body must not be held to the control bound: {transfer:?}"
+        "an upload must not be held to the control bound, however small it is: {transfer:?}"
     );
     // Generous on the upper side: a large body writes in chunks, each of which counts as progress and
     // resets the window, so the transfer stops at *its* last write plus the window rather than at the
