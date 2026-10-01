@@ -1481,6 +1481,128 @@ export const session = {
     usedTools_other: "Used {{count}} tools",
     usingTools_one: "Using {{count}} tool",
     usingTools_other: "Using {{count}} tools",
+    /**
+     * **A run's group header, summarised by what it did (#1094).** "Ran 3 commands" when the burst
+     * was all shell, "Edited 2 files" when it was all edits, and a joined list when it mixed: "Ran 3
+     * commands, edited 2 files", largest first.
+     *
+     * Keyed on the same verb each call's own row shows (`verb` above), so a header never names the work
+     * differently from the rows under it. A verb that acts on files counts **files**, not calls: two
+     * edits to one file are "Edited 1 file". The four blocks are the two tenses, each with a **clause**
+     * twin:
+     *
+     * - `summary` — every call finished; `summaryRunning` — at least one still in flight.
+     * - `…Clause` — the same phrase for every position but the first, lower-cased. Not cosmetic in
+     *   English: "Ran 3 commands, edited 2 files" is a sentence, "Ran 3 commands, Edited 2 files" is
+     *   not. A locale with no case (zh-CN) repeats its own text rather than leaving a key missing.
+     *
+     * The count goes through i18next rather than being concatenated, so `_one`/`_other` are picked by
+     * the locale's own plural rule.
+     */
+    summary: {
+      ran_one: "Ran {{count}} command",
+      ran_other: "Ran {{count}} commands",
+      read_one: "Read {{count}} file",
+      read_other: "Read {{count}} files",
+      viewed_one: "Viewed {{count}} image",
+      viewed_other: "Viewed {{count}} images",
+      edited_one: "Edited {{count}} file",
+      edited_other: "Edited {{count}} files",
+      wrote_one: "Wrote {{count}} file",
+      wrote_other: "Wrote {{count}} files",
+      searched_one: "Ran {{count}} search",
+      searched_other: "Ran {{count}} searches",
+      searchedWeb_one: "Ran {{count}} web search",
+      searchedWeb_other: "Ran {{count}} web searches",
+      fetched_one: "Fetched {{count}} page",
+      fetched_other: "Fetched {{count}} pages",
+      called_one: "Called {{count}} tool",
+      called_other: "Called {{count}} tools",
+      delegated_one: "Created {{count}} agent",
+      delegated_other: "Created {{count}} agents",
+      used_one: "Used {{count}} tool",
+      used_other: "Used {{count}} tools",
+    },
+    summaryClause: {
+      ran_one: "ran {{count}} command",
+      ran_other: "ran {{count}} commands",
+      read_one: "read {{count}} file",
+      read_other: "read {{count}} files",
+      viewed_one: "viewed {{count}} image",
+      viewed_other: "viewed {{count}} images",
+      edited_one: "edited {{count}} file",
+      edited_other: "edited {{count}} files",
+      wrote_one: "wrote {{count}} file",
+      wrote_other: "wrote {{count}} files",
+      searched_one: "ran {{count}} search",
+      searched_other: "ran {{count}} searches",
+      searchedWeb_one: "ran {{count}} web search",
+      searchedWeb_other: "ran {{count}} web searches",
+      fetched_one: "fetched {{count}} page",
+      fetched_other: "fetched {{count}} pages",
+      called_one: "called {{count}} tool",
+      called_other: "called {{count}} tools",
+      delegated_one: "created {{count}} agent",
+      delegated_other: "created {{count}} agents",
+      used_one: "used {{count}} tool",
+      used_other: "used {{count}} tools",
+    },
+    summaryRunning: {
+      ran_one: "Running {{count}} command",
+      ran_other: "Running {{count}} commands",
+      read_one: "Reading {{count}} file",
+      read_other: "Reading {{count}} files",
+      viewed_one: "Viewing {{count}} image",
+      viewed_other: "Viewing {{count}} images",
+      edited_one: "Editing {{count}} file",
+      edited_other: "Editing {{count}} files",
+      wrote_one: "Writing {{count}} file",
+      wrote_other: "Writing {{count}} files",
+      searched_one: "Running {{count}} search",
+      searched_other: "Running {{count}} searches",
+      searchedWeb_one: "Running {{count}} web search",
+      searchedWeb_other: "Running {{count}} web searches",
+      fetched_one: "Fetching {{count}} page",
+      fetched_other: "Fetching {{count}} pages",
+      called_one: "Calling {{count}} tool",
+      called_other: "Calling {{count}} tools",
+      delegated_one: "Creating {{count}} agent",
+      delegated_other: "Creating {{count}} agents",
+      used_one: "Using {{count}} tool",
+      used_other: "Using {{count}} tools",
+    },
+    summaryRunningClause: {
+      ran_one: "running {{count}} command",
+      ran_other: "running {{count}} commands",
+      read_one: "reading {{count}} file",
+      read_other: "reading {{count}} files",
+      viewed_one: "viewing {{count}} image",
+      viewed_other: "viewing {{count}} images",
+      edited_one: "editing {{count}} file",
+      edited_other: "editing {{count}} files",
+      wrote_one: "writing {{count}} file",
+      wrote_other: "writing {{count}} files",
+      searched_one: "running {{count}} search",
+      searched_other: "running {{count}} searches",
+      searchedWeb_one: "running {{count}} web search",
+      searchedWeb_other: "running {{count}} web searches",
+      fetched_one: "fetching {{count}} page",
+      fetched_other: "fetching {{count}} pages",
+      called_one: "calling {{count}} tool",
+      called_other: "calling {{count}} tools",
+      delegated_one: "creating {{count}} agent",
+      delegated_other: "creating {{count}} agents",
+      used_one: "using {{count}} tool",
+      used_other: "using {{count}} tools",
+    },
+    /** Between two named kinds in a mixed run: "Edited 2 files**,** ran 3 commands". */
+    summarySeparator: ", ",
+    /**
+     * The tail when a run mixes more kinds than the header names, referring to the groups it left out
+     * rather than to calls: "Ran 3 commands, edited 2 files**, and 1 more**". Leading comma included,
+     * because whether one belongs there is the locale's business.
+     */
+    summaryMore: ", and {{count}} more",
   },
   /**
    * The Review tab and the diffs in the chat: a turn's, a tool call's, or the session's file edits.

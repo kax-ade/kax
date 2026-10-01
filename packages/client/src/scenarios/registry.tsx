@@ -168,6 +168,7 @@ import {
   agentThinkingTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
+  toolSummaryTranscript,
   summaryCardTranscript,
   subagentFanOutTranscript,
   type SeedTranscriptEvent,
@@ -10604,6 +10605,32 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Each group header summarised by kind (#1094): "Ran 3 commands", "Edited 2 files", "Created 2
+     * agents", a two-kind run, a four-kind run that names its two largest and counts the rest, and a
+     * mixed run still in flight. Its `-dark` twin is the other theme; the zh-CN shots switch the
+     * locale on this same page rather than duplicating it.
+     */
+    id: "tool-rows-summary",
+    title: "Tool rows - group headers by kind",
+    description: "Every group header case: uniform commands, edits and agents, two kinds, four kinds, and one running.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "tool-rows-summary-dark",
+    title: "Tool rows - group headers by kind (dark)",
+    description: "The same group headers under the dark tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

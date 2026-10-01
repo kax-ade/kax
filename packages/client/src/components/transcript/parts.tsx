@@ -128,27 +128,28 @@ function partName(type: `data-${string}`): string {
 const MEASURE = "max-w-full";
 
 /**
- * The measure for a box that is indented under one, **and the width it actually takes.**
+ * The measure for a row in the **machinery band** — a tool run, a log row, a thought — and the width
+ * it actually takes.
  *
- * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end past
- * the speech it belongs to — machinery outdenting its own turn. The indent comes out of the measure,
- * which is what `calc(100% - 0.5rem)` is: `ml-2` in on the left, flush with the column on the right.
+ * **It used to be `ml-2` in, and the indent is gone (#1094).** The band was drawn eight pixels right
+ * of the speech it belongs to, on the theory that machinery sits *under* a turn. Measured against the
+ * paragraph beside it that is not what it looked like: on a 1440px pane the prose's text started at
+ * column + 4 and a tool run's icon at column + 12, so every quiet row in a conversation was visibly
+ * out of line with the prose between it — the owner's "the tool use is a bit right of normal UI".
+ * The band now hangs where the paragraph does, and `px-1` inside each row (its own, or its button's)
+ * is what puts the two first glyphs on exactly the same pixel.
  *
- * **It was `2.5rem`, and that was 2rem of nothing.** The extra came from an older layout where the
- * measure carried its own inset; with that gone it was just 32px of margin nobody asked for, on the
- * one kind of row whose content is least willing to wrap.
- *
- * **`w-full` is the other half, and it is what the narrow rows were missing.** `AssistantMessage` is
- * a flex column with `items-start`, so every child is shrink-to-fit: a tool row was exactly as wide
- * as its own truncated headline and no wider, which on a wide pane left a 500px strip of machinery
- * floating in a 2000px column with the answer beside it running the full width. A `max-w` cannot fix
- * that — it is a ceiling, and the row was nowhere near it. Stretching is what makes a tool block use
- * the pane the reader sized.
+ * **`w-full` is the half a `max-` cannot supply.** `AssistantMessage` is a flex column with
+ * `items-start`, so every child is shrink-to-fit: a tool row was exactly as wide as its own truncated
+ * headline and no wider, which on a wide pane left a 500px strip of machinery floating in a 2000px
+ * column with the answer beside it running the full width. A `max-w` cannot fix that — it is a
+ * ceiling, and the row was nowhere near it. Stretching is what makes a tool block use the pane the
+ * reader sized, and with the indent gone the cap is the parent's own width rather than a `calc` of it.
  *
  * Written as literals rather than composed from `MEASURE`, because Tailwind extracts class names
  * from the source text and never sees an interpolated one.
  */
-const INDENTED_MEASURE = "w-full max-w-[calc(100%-0.5rem)]";
+const BAND_MEASURE = "w-full max-w-full";
 
 const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm leading-relaxed`;
 
@@ -732,8 +733,13 @@ function Meta({
  * somewhere else again. None of that raggedness carried information — a log row and a plan and a
  * tool call are the same *kind* of thing, and the marker in front of each already says which — so it
  * was a quarter of the pane of empty grey charged for nothing. This is `TranscriptToolCall`'s
- * geometry, borrowed verbatim: `ml-2` under the agent's column, {@link INDENTED_MEASURE} so the row
- * ends flush with the speech it belongs to, monospace at `text-xs`.
+ * geometry, borrowed verbatim: {@link BAND_MEASURE} so the row ends flush with the speech it belongs
+ * to, monospace at `text-xs`.
+ *
+ * **And the shared indent those rows were pulled onto is now gone too (#1094)** — the band hangs on
+ * the prose's own edge, so a log row lines up with a paragraph and not merely with a tool run. The
+ * four pixels between this row's box and its first glyph come from the row's own `px-1`, the same
+ * ones a paragraph's wrapper supplies.
  *
  * # Aligned with the tool rows, never folded in among them
  *
@@ -753,7 +759,7 @@ function Meta({
  * long unbroken payload — a URL, a base64 blob, a single-token stack frame — forcing the row wider
  * than the column. It does not: the automatic minimum size that `min-width: auto` stands for applies
  * to a flex item's **main** axis, and the parent here is a *column*, so the horizontal minimum is
- * zero already. The width is set outright (`w-full`, capped by `INDENTED_MEASURE`) and
+ * zero already. The width is set outright (`w-full`, capped by {@link BAND_MEASURE}) and
  * `overflow-wrap: break-word` breaks the token to fit it.
  *
  * Measured rather than reasoned, because that argument is one `flex-direction` away from being
@@ -774,8 +780,10 @@ function MachineryRow({
     <div
       data-machinery-row={kind}
       className={cn(
-        INDENTED_MEASURE,
-        "ml-2 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
+        BAND_MEASURE,
+        // `px-1` here, not on the parent: the row is the thing that hangs where a paragraph does, and
+        // the paragraph's own wrapper supplies the same four pixels. See BAND_MEASURE.
+        "px-1 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
         className ?? "text-muted-foreground",
       )}
     >
@@ -957,8 +965,9 @@ function thinkingMeta({ segments, startedAt, endedAt }: CadreThinkingData): stri
  * which is an aside *about* the session. Reasoning is not an aside: it is the agent's own turn, one
  * beat before the answer, and Claude Code puts it flush left where the answer will appear. Centred,
  * it read as a caption floating in the middle of an otherwise left-aligned transcript. So this
- * borrows the tool block's geometry instead - `ml-2` under the bubble, `INDENTED_MEASURE` so it
- * cannot outdent the speech it belongs to - and skips the fill, because thought is not machinery.
+ * borrows the tool block's geometry instead — {@link BAND_MEASURE}, which since #1094 is the
+ * paragraph's own edge rather than an indent under it — and skips the fill, because thought is not
+ * machinery. The `✻` therefore lines up with the first letter of the answer it precedes.
  *
  * Collapsed by default, and `useState` rather than an `open` computed from the content, for the
  * reason `Disclosure` documents: a run that is still growing would otherwise snap shut under a
@@ -999,9 +1008,10 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
   return (
     <div
       className={cn(
-        INDENTED_MEASURE,
-        // The declarations `Meta` used to supply, now that this no longer goes through it.
-        "ml-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground",
+        BAND_MEASURE,
+        // The declarations `Meta` used to supply, now that this no longer goes through it. `px-1`
+        // matches the paragraph's wrapper, so the `✻` sits on the prose's own left edge (#1094).
+        "px-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground",
       )}
     >
       <button

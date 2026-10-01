@@ -23,8 +23,11 @@ import { useSessionState } from "../../react/context.js";
 import { useShallow } from "zustand/react/shallow";
 import { subagentsOf } from "../../store/subagents.js";
 
-/** The indented measure the tool rows use, borrowed so the two line up in the same column. */
-const INDENTED_MEASURE = "w-full max-w-[calc(100%-0.5rem)]";
+/**
+ * The tool rows' measure, borrowed so the two line up in the same column — which since #1094 is the
+ * agent's prose edge: the full width, and the paragraph's own `px-1` inside it rather than an `ml-2`.
+ */
+const BAND_MEASURE = "w-full max-w-full px-1";
 
 export function WaitingAgents({
   sessionId,
@@ -62,7 +65,7 @@ export function WaitingAgents({
     <div
       data-testid="waiting-agents"
       data-waiting-count={count}
-      className={cn(INDENTED_MEASURE, "ml-2 mt-4 overflow-hidden font-mono text-xs leading-relaxed")}
+      className={cn(BAND_MEASURE, "mt-4 overflow-hidden font-mono text-xs leading-relaxed")}
     >
       <div className="flex w-full items-start gap-1.5">
         <button

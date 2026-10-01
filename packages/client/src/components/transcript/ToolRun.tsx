@@ -5,6 +5,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { toolRunSlot } from "../../store/roundMemory.js";
 import { useRoundState } from "./Round.js";
+import { formatRunSummary } from "./runSummary.js";
 import type { RunSummary } from "./tool-kind.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
@@ -15,8 +16,9 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
  *
  * `planAgentRun` decides what a run is; this draws it. The unit that matters to a reader is *the
  * burst* — "it ran a few commands" — not the twelve calls, so a burst folds under one quiet line in
- * the same voice as a call's own: an icon, "Ran 3 commands" (every call a command) or "Used 5 tools"
- * (mixed), and a chevron.
+ * the same voice as a call's own: an icon, a summary of what it did — "Ran 3 commands", "Edited 2
+ * files", or "Ran 3 commands, edited 2 files" for a mixed burst (#1094, see `formatRunSummary`) — and
+ * a chevron.
  *
  * # A run of one has no group header
  *
@@ -26,8 +28,8 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
  * parent, and with it its open/closed state (`planAgentRun` explains why that matters). The header
  * appears above it; nothing below it remounts.
  *
- * The call's own header and this one share a left edge — this wrapper's `ml-2` — and an icon column,
- * so a lone call and a group line up down the transcript.
+ * The call's own header and this one share a left edge and an icon column, so a lone call and a group
+ * line up down the transcript — and both now sit on the same edge as the agent's prose (#1094).
  *
  * # Its default follows the round
  *
@@ -68,6 +70,7 @@ export function ToolRun({
   const tr = useT();
   const { running } = useRoundState();
   const { count, allShell, inFlight, failed } = summary;
+  // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1 || label !== undefined;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running || openByDefault);
   const bodyId = useId();
@@ -76,19 +79,19 @@ export function ToolRun({
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   const open = !grouped || expanded;
 
-  const fallback = allShell
-    ? tr(inFlight ? "session.tool.runningCommands" : "session.tool.ranCommands", { count })
-    : tr(inFlight ? "session.tool.usingTools" : "session.tool.usedTools", { count });
+  // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
+  const fallback = formatRunSummary(tr, summary);
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
     <div
       data-tool-run={toolCallId}
       data-tool-run-grouped={grouped ? "" : undefined}
-      // `ml-2` under the agent's column and the indent taken out of the measure, so a run ends flush
-      // with the speech it belongs to. `w-full` because the message column is `items-start` and would
-      // otherwise shrink this to its own headline. See `INDENTED_MEASURE` in parts.tsx.
-      className="ml-2 w-full min-w-0 max-w-[calc(100%-0.5rem)] text-xs leading-relaxed"
+      // On the paragraph's own left edge, with the indent gone (#1094). `w-full` because the message
+      // column is `items-start` and would otherwise shrink this to its own headline; the four pixels
+      // that put the header's icon level with a paragraph's text come from the button's own `px-1`.
+      // See `BAND_MEASURE` in parts.tsx.
+      className="w-full min-w-0 max-w-full text-xs leading-relaxed"
     >
       {grouped ? (
         <button
@@ -114,14 +117,21 @@ export function ToolRun({
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
             )}
           />
-          {/* Only the label truncates. The count and the failure words sit outside it, so a narrow
-              pane cuts the thought first. The failure words are the only red on the line (#1064): the
+          {/* The label truncates first and the failure words never do, so a narrow pane cuts the
+              thought before anything else. The failure words are the only red on the line (#1064): the
               icon and the label keep a successful group's styling. */}
           <span data-tool-run-label className={cn("min-w-0 truncate", label !== undefined && "italic")}>
             {label ?? fallback}
           </span>
+          {/* Shrinkable now that it can be a whole sentence ("Ran 3 commands, edited 2 files, and 1
+              more", #1094): `shrink-0` pushed the chevron out of a pane too narrow for it. The weight
+              is near zero on purpose — flex shrink is proportional to it, so the thought takes all the
+              cutting and this gives way only once the thought is gone, as it always has. Measured: at
+              0.01 the summary already lost 2px to an ellipsis beside a 23px thought; at 0.0001 it
+              loses 0.02px. Once the thought reaches zero, the trailing `flex-1` spacer keeps the
+              unfrozen shrink factors summing to at least one, so the whole deficit lands here. */}
           {label === undefined ? null : (
-            <span className="shrink-0 text-2xs opacity-70">{`· ${fallback}`}</span>
+            <span className="min-w-0 shrink-[0.0001] truncate text-2xs opacity-70">{`· ${fallback}`}</span>
           )}
           {failed ? (
             <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>

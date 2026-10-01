@@ -53,6 +53,12 @@ export interface ToolDescription {
   command?: string;
   /** The file the call names, unclipped, for a call whose schema says the value is a path. */
   filePath?: string;
+  /**
+   * Every file the call touches, when there can be more than one — an `apply_patch` names each file
+   * it updates. Absent for a single-file call, whose one file is `filePath`. Read by `summarizeRun`,
+   * which counts a group's *files* rather than its calls (#1094).
+   */
+  files?: readonly string[];
 }
 
 /** Tools that run a command. Claude, the Codex rollout, and the Codex app-server, in that order. */
@@ -138,13 +144,30 @@ export function shellParameters(input: unknown): Record<string, unknown> | undef
 }
 
 /** The first file an `apply_patch` body touches, plus how many more, e.g. `src/a.ts (+2)`. */
-function patchTarget(input: unknown): { target?: string; filePath?: string } {
+function patchTarget(input: unknown): { target?: string; filePath?: string; files?: readonly string[] } {
   const body = typeof input === "string" ? input : text(record(input)?.["input"] ?? record(input)?.["patch"]);
   if (body === undefined) return {};
   const files = [...body.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gmu)].map((match) => match[1]!.trim());
   if (files.length === 0) return {};
   const first = files[0]!;
-  return { target: files.length > 1 ? `${first} (+${files.length - 1})` : first, filePath: first };
+  return {
+    target: files.length > 1 ? `${first} (+${files.length - 1})` : first,
+    filePath: first,
+    ...(files.length > 1 ? { files } : {}),
+  };
+}
+
+/**
+ * Every path a Codex app-server `fileChange` touches — `{ changes: [{ path, … }] }`, one entry per file
+ * (see `codex_app_server/normalize.rs`). Only `files`, so a group's header counts them (#1094); the row
+ * itself draws what it always has.
+ */
+function changedFiles(toolName: string, input: unknown): { files?: readonly string[] } {
+  if (toolName !== "fileChange") return {};
+  const changes = record(input)?.["changes"];
+  if (!Array.isArray(changes)) return {};
+  const files = changes.map((change) => text(record(change)?.["path"])).filter((path): path is string => path !== undefined);
+  return files.length > 0 ? { files } : {};
 }
 
 /** `mcp__server__tool` → `server.tool`. The double underscore is the separator both vendors use. */
@@ -177,7 +200,7 @@ export function describeTool(toolName: string, input: unknown): ToolDescription 
   const base = { ...(target ? { target } : {}), ...(filePath ? { filePath } : {}) };
   if (READ.has(toolName)) return { kind: "read", verb: "read", keep: "tail", ...base };
   if (WRITE.has(toolName)) return { kind: "edit", verb: "wrote", keep: "tail", ...base };
-  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base };
+  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base, ...changedFiles(toolName, input) };
   if (SEARCH.has(toolName)) return { kind: "search", verb: "searched", keep: "head", ...base };
   if (WEB_SEARCH.has(toolName)) {
     const query = target ?? text(fields?.["query"]);
@@ -376,6 +399,15 @@ interface RawToolPart {
 /** What a run's group header needs to know about the calls under it. */
 export interface RunSummary {
   count: number;
+  /**
+   * How many calls of each **verb** the run holds (#1094) — the same verb each call's own row shows,
+   * so the header and the rows under it never disagree about what happened. Keyed on the verb rather
+   * than on `ToolKind` because a kind is coarser than what a reader needs: `edit` covers `wrote` as
+   * well as `edited`, and `web` covers a fetch as well as a search, so a kind-keyed header would call
+   * two `WebFetch` calls "2 web searches". A verb that is absent is **absent**, not zero: the header
+   * names only what happened, and a zero entry would be a phrase about nothing.
+   */
+  counts: Partial<Record<ToolVerb, number>>;
   /** Every call ran a command, so the header can say "commands" rather than "tools". */
   allShell: boolean;
   /** Some call has no result yet. */
@@ -384,11 +416,75 @@ export interface RunSummary {
   failed: boolean;
 }
 
+/**
+ * The order a run's groups are named in when their counts tie.
+ *
+ * Fixed, rather than "however the calls arrived": {@link runGroups} sorts by size, and a tie broken by
+ * arrival would make the same set of calls read two ways depending on the order they streamed in.
+ * The header is a function of the counts and nothing else.
+ */
+export const VERB_ORDER: readonly ToolVerb[] = [
+  "ran",
+  "read",
+  "viewed",
+  "edited",
+  "wrote",
+  "searched",
+  "searchedWeb",
+  "fetched",
+  "called",
+  "delegated",
+  "used",
+];
+
+/**
+ * How many groups a header names before it summarises the rest.
+ *
+ * Two, because the header is one line and its job is to say what the burst *was*: "Ran 3 commands,
+ * edited 2 files" is a sentence, and a comma-separated list of five is a table. The remainder is counted
+ * rather than dropped — see {@link runGroups}.
+ */
+export const RUN_SUMMARY_CAP = 2;
+
+/** A run's groups, largest first, and how many of them did not fit on the header's line. */
+export interface RunGroups {
+  /** The groups to name. At most {@link RUN_SUMMARY_CAP}, which is all of them for a uniform run. */
+  groups: { verb: ToolVerb; count: number }[];
+  /** How many groups are left unnamed. `0` when every group is named. */
+  more: number;
+}
+
+/**
+ * Which groups a run's header names, and in what order.
+ *
+ * **Largest first, and it is the *counts* that decide — never the order the calls arrived in.** So the
+ * same two calls in the opposite order produce the same header, and a tie falls back to
+ * {@link VERB_ORDER}. This is a pure function of the multiset of verbs, which is what makes the header
+ * safe to re-render on every streamed token: it can only change when the counts themselves change.
+ */
+export function runGroups({ counts }: RunSummary): RunGroups {
+  const present = VERB_ORDER.filter((verb) => (counts[verb] ?? 0) > 0).map((verb) => ({ verb, count: counts[verb]! }));
+  // `Array.prototype.sort` is stable, so equal counts keep the canonical order `present` is built in.
+  const ranked = [...present].sort((a, b) => b.count - a.count);
+  return { groups: ranked.slice(0, RUN_SUMMARY_CAP), more: Math.max(0, present.length - RUN_SUMMARY_CAP) };
+}
+
+/**
+ * The verbs whose header phrase counts **files** ("Edited 2 files"), so two calls on one file are one.
+ *
+ * Counting calls would make "Edited 2 files" out of two edits to the same file, and "Edited 1 file"
+ * out of one `apply_patch` across three. A call whose path is unknown still counts once, as a file of
+ * its own: under-reporting what a run touched is worse than a count that cannot dedupe one call.
+ */
+const FILE_VERBS: ReadonlySet<ToolVerb> = new Set(["read", "viewed", "edited", "wrote"]);
+
 export function summarizeRun(parts: readonly unknown[]): RunSummary {
+  const counts: Partial<Record<ToolVerb, number>> = {};
+  const files = new Map<ToolVerb, Set<string>>();
   let allShell = parts.length > 0;
   let inFlight = false;
   let failed = false;
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     const raw = (part ?? {}) as RawToolPart;
     const name = typeof raw.toolName === "string" ? raw.toolName : "";
     const argsText = typeof raw.argsText === "string" ? raw.argsText : "";
@@ -400,13 +496,24 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
         input = argsText;
       }
     }
-    const { kind } = describeTool(name, input);
+    const description = describeTool(name, input);
+    const { kind, verb } = description;
+    if (FILE_VERBS.has(verb)) {
+      const seen = files.get(verb) ?? new Set<string>();
+      const paths = description.files ?? (description.filePath === undefined ? [] : [description.filePath]);
+      // A NUL can be in no path, so the placeholder cannot collide with a real file.
+      for (const path of paths.length > 0 ? paths : [`\u0000call:${index}`]) seen.add(path);
+      files.set(verb, seen);
+      counts[verb] = seen.size;
+    } else {
+      counts[verb] = (counts[verb] ?? 0) + 1;
+    }
     if (kind !== "shell") allShell = false;
     const outcome = toolOutcome(kind, raw.result, raw.isError === true, raw.providerMetadata);
     if (outcome.running) inFlight = true;
     if (outcome.failed) failed = true;
   }
-  return { count: parts.length, allShell, inFlight, failed };
+  return { count: parts.length, counts, allShell, inFlight, failed };
 }
 
 /**
