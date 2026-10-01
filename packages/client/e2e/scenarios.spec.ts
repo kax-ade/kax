@@ -1040,14 +1040,15 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // the four pixels being half the `ml-2`), which is exactly why it is the wrong thing to measure:
   // a row spanning the column has a centre near the column's whether or not it is centred *on* it.
   //
-  // Against the tool *run*, not the call inside it: a call sits one further `ml-2` in, under its
-  // run's header, so comparing with it would pin the row eight pixels to the right of the edge it
-  // is supposed to share.
+  // Against the tool run's **icon**, not its box (#1094). Both rows now hang on the prose's edge
+  // with the paragraph's own `px-1` inside them, but in different places: on the log row itself, so
+  // its `<summary>` starts four pixels in, and on the run's *button*, so the run's box starts at the
+  // edge and its icon four pixels in. The two first glyphs share a column; the two boxes do not.
   const status = viewport.locator("summary").filter({ hasText: "[info] compacting" });
   await expect(status).toBeVisible();
   const statusBox = (await status.boundingBox())!;
-  const runBox = (await page.locator("[data-tool-run]").first().boundingBox())!;
-  expect(statusBox.x).toBeCloseTo(runBox.x, 0);
+  const runIcon = (await page.locator("[data-tool-run] button > svg").first().boundingBox())!;
+  expect(Math.abs(statusBox.x - runIcon.x)).toBeLessThanOrEqual(1);
 
   const detail = viewport.getByText(/Dropped 12 tool results/);
   await expect(detail).toBeHidden();

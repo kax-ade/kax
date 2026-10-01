@@ -38,7 +38,7 @@ describe("long unbroken text", () => {
     const store = createSessionStore();
     render(
       <AppProvider value={{ store, controller: {} as Controller }}>
-        <ToolRun toolCallId="t1" sessionId="s1" summary={{ count: 3, allShell: false, inFlight: false, failed: true }}>
+        <ToolRun toolCallId="t1" sessionId="s1" summary={{ count: 3, counts: { ran: 3 }, allShell: false, inFlight: false, failed: true }}>
           <div />
         </ToolRun>
       </AppProvider>,

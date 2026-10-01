@@ -406,11 +406,13 @@ describe("transcript rendering", () => {
       }),
     ]);
     const line = screen.getByText("[info] Switched model to opus");
-    // `text-center` until the machinery rows moved into the tool column; the *indent* is what this
-    // can still check here, and only that — jsdom reports every box as 0×0, so where the row
-    // actually lands is `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
+    // `text-center` until the machinery rows moved into the tool column, and `ml-2` until that band
+    // was pulled onto the prose's own edge (#1094). What is left to check here is that it is drawn as
+    // a machinery row at all — jsdom reports every box as 0×0, so where the row actually lands is
+    // `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
     expect(line.dataset["machineryRow"]).toBe("info");
-    expect(line.className).toContain("ml-2");
+    expect(line.className).not.toContain("ml-2");
+    expect(line.className).toContain("px-1");
     expect(line.className).toContain("text-muted-foreground");
     // Nothing to unfold: the pair it moved between is not on screen in any form.
     expect(container.querySelector("details")).toBeNull();
