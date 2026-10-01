@@ -63,10 +63,32 @@ describe("the documents render", () => {
     const programme = screen.getByRole("link", { name: /alpha tester programme/i });
     expect(programme.getAttribute("href")).toBe("https://github.com/AlayaGear/gear-cadre/blob/main/docs/alpha/README.md");
     expect(programme.getAttribute("target")).toBe("_blank");
-    // `../known-limitations.md#…` climbs out of `docs/alpha/` and keeps its anchor.
-    expect(screen.getByRole("link", { name: "known limitations" }).getAttribute("href")).toBe(
-      "https://github.com/AlayaGear/gear-cadre/blob/main/docs/known-limitations.md#approvals-depend-on-the-agent-asking",
-    );
+    /*
+      `../known-limitations.md#…` climbs out of `docs/alpha/` and keeps its anchor.
+
+      **Chosen by anchor, not by the one link this test was written against.** The document now links
+      `known-limitations.md` from more than one row — the plugin row (`#plugins`, added with
+      third-party plugin install) and the approvals row named below — so a lookup by the visible text
+      alone throws "found multiple elements" and takes the whole suite red. Both links are asserted
+      to resolve to the repository file rather than to this site's own root, which is the property
+      the test is actually about; the approvals one is additionally pinned to its anchor, since
+      keeping the fragment is the half that a naive rewrite would drop.
+    */
+    /*
+      **Presence, not a count.** Two rows may legitimately point at one section later on, and a
+      duplicated destination is not a defect this case should have an opinion about; a *dropped*
+      anchor is the regression worth catching, and that is what a zero here means.
+    */
+    const limitations = (anchor: string) => screen.getAllByRole("link", { name: "known limitations" })
+      .filter((link) => link.getAttribute("href")?.endsWith(`#${anchor}`));
+    expect(limitations("approvals-depend-on-the-agent-asking").length).toBeGreaterThan(0);
+    expect(limitations("plugins").length).toBeGreaterThan(0);
+    // Every one of them points at the repository file, and none at this site's own root.
+    for (const link of screen.getAllByRole("link", { name: "known limitations" })) {
+      expect(link.getAttribute("href")).toMatch(
+        /^https:\/\/github\.com\/AlayaGear\/gear-cadre\/blob\/main\/docs\/known-limitations\.md#.+/,
+      );
+    }
   });
 });
 
