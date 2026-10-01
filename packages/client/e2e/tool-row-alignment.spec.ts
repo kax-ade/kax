@@ -249,6 +249,35 @@ test.describe("the tool row's left edge", () => {
   });
 
   /**
+   * The "waiting for N background agents" row (#1084) borrowed the tool rows' measure to share their
+   * column, so it moves with them; otherwise it would be the one row left 4px right of the band.
+   */
+  test("puts the waiting-for-agents row on the prose's edge", async ({ page }) => {
+    await gotoScenario(page, "buddy-waiting-agents");
+    const measured = await page.evaluate(() => {
+      const view = document.querySelector("[data-transcript-viewport]")!;
+      const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
+      const glyph = (root: Element) => {
+        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
+        for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
+          if ((node.textContent ?? "").trim().length > 0) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return Math.round((range.getBoundingClientRect().left - column) * 10) / 10;
+          }
+        }
+        return null;
+      };
+      const prose = document.querySelector('[data-turn="assistant"] p');
+      const waiting = document.querySelector("[data-testid='waiting-agents']");
+      return { prose: prose === null ? null : glyph(prose), waiting: waiting === null ? null : glyph(waiting) };
+    });
+    expect(measured.prose).not.toBeNull();
+    expect(measured.waiting).not.toBeNull();
+    expect(Math.abs(measured.waiting! - measured.prose!)).toBeLessThanOrEqual(2);
+  });
+
+  /**
    * A thought's `✻` sits on the prose's edge, in the scenario that draws a thought.
    *
    * `ThinkingPart` borrowed the same geometry, and it is the one band row whose first child is a
