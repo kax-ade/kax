@@ -37,6 +37,7 @@ import {
   type PluginBridgeCallResult,
 } from "../workbench/pluginBridge.js";
 import { ASSET_TRANSFER_DISPOSED_MESSAGE, ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE } from "./assetStudioTransfers.js";
+import { PLUGIN_BRIDGE_OPEN_METHOD } from "./pluginBridgeOpen.js";
 import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
   PLUGIN_HOST_CALL_TIMEOUT_MS,
@@ -508,6 +509,60 @@ describe("installPluginHost", () => {
     });
     return { fake, host, typed };
   }
+
+  /**
+   * The `open` family's wiring, from the seam outward: what a frame's call actually reaches.
+   *
+   * The bridge's own tests prove *which arm* runs; this proves the arm is connected to something —
+   * that `installPluginHost` hands the pane a real registration rather than the missing-opener
+   * stand-in, and that the opener receives the identity's own session and the frame's target. Both
+   * halves are needed because either can be wrong alone: an arm that answers correctly but was never
+   * wired is a plugin whose clicks do nothing, which is the failure the method exists to end.
+   */
+  describe("the open family", () => {
+    function installWithOpener() {
+      const opened: [string, string][] = [];
+      const host = installPluginHost({
+        engine: createFakeEngine().engine,
+        store: { getState: () => writeState({ kind: "local" }) },
+        sendInput: () => {},
+        fileSystemFor: () => undefined,
+        open: { openReviewDiff: async (sessionId, target) => { opened.push([sessionId, target]); } },
+      });
+      return { host, opened };
+    }
+
+    it("answers the host's own method and opens in the identity's session", async () => {
+      const { host, opened } = installWithOpener();
+      const registration = host.openRegistration(bridgeRequest(PLUGIN_BRIDGE_OPEN_METHOD, { target: "commit:4f2a1c9" }));
+      expect(registration).toBeDefined();
+      await registration!.handler({ target: "commit:4f2a1c9" }, { ...IDENTITY, instanceId: INSTANCE }, {} as never);
+      expect(opened).toEqual([[SESSION, "commit:4f2a1c9"]]);
+      host.dispose();
+    });
+
+    it("answers nothing for a method that is not its own, leaving the forward in place", () => {
+      const { host } = installWithOpener();
+      // `undefined` here is what lets an ordinary plugin method reach its own service; the
+      // reservation in `pluginBridge.ts` is what keeps a `cadre-plugin-bridge.*` name from
+      // following it there. Both are load-bearing, and they are asserted in different files on
+      // purpose: this one owns "the family only claims its own name".
+      expect(host.openRegistration(bridgeRequest("plugin.data.vcs.summary", { sessionId: SESSION }))).toBeUndefined();
+      expect(host.openRegistration(bridgeRequest("status", {}))).toBeUndefined();
+      host.dispose();
+    });
+
+    it("refuses a call when the host was built with no opener, rather than answering nothing", async () => {
+      const { host } = install();   // no `open` dep
+      const registration = host.openRegistration(bridgeRequest(PLUGIN_BRIDGE_OPEN_METHOD, { target: "commit:4f2a1c9" }));
+      // Still a registration — the name is claimed — whose handler fails. An `undefined` here would
+      // be the fall-through, and the fall-through is what reaches a plugin's own service.
+      expect(registration).toBeDefined();
+      await expect(registration!.handler({ target: "commit:4f2a1c9" }, { ...IDENTITY, instanceId: INSTANCE }, {} as never))
+        .rejects.toThrow(/not wired/);
+      host.dispose();
+    });
+  });
 
   it("admits local project Godot without a chat and rejects another connection, host, or lost access", async () => {
     vi.spyOn(tauriGodotNative, "supported").mockReturnValue(true);

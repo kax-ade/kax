@@ -69,3 +69,43 @@ describe("pluginDataReaders", () => {
     expect(controller.readVcsRemote).toHaveBeenCalledWith("s-1");
   });
 });
+
+/**
+ * The same join for the `open` family, and the same class of defect.
+ *
+ * This one is a *pair* of calls rather than a single forward, and the order is the property that
+ * matters: the Review tab is one per session, so a target set after the tab opens shows the
+ * previous diff for a frame. `components/git/GitSections.tsx` carries the same order with the same
+ * comment; this is the plugin-facing copy of it, and a copy is exactly where a step gets dropped.
+ */
+describe("pluginOpeners", () => {
+  it("sets the target before it opens the tab, and passes the session through", async () => {
+    const { pluginOpeners } = await import("./main.js");
+    const order: string[] = [];
+    const setReviewTarget = vi.fn(() => { order.push("target"); });
+    const openReviewEditor = vi.fn(async () => { order.push("open"); });
+
+    const openers = pluginOpeners({ setReviewTarget, openReviewEditor } as never);
+    await openers.openReviewDiff("s-1", "commit:deadbee");
+
+    expect(setReviewTarget).toHaveBeenCalledWith("s-1", { scope: { kind: "diff", target: "commit:deadbee" } });
+    expect(openReviewEditor).toHaveBeenCalledWith("s-1");
+    // The order, not just that both happened: "open then target" is the defect.
+    expect(order).toEqual(["target", "open"]);
+  });
+
+  it("propagates a thrown failure rather than reporting it as a click that worked", async () => {
+    // `components/openReview.ts`'s `openReview` does the same two calls and *swallows* the failure
+    // into the workbench's problem store. That is right for a host-rendered row and wrong here: a
+    // plugin's call has to fail visibly, or the frame reports a click that opened nothing.
+    //
+    // What this pins is the **propagation**, not "the tab always opens" — see `pluginOpeners`' own
+    // comment for the one failure `openReviewEditor` cannot report at all.
+    const { pluginOpeners } = await import("./main.js");
+    const openers = pluginOpeners({
+      setReviewTarget: () => {},
+      openReviewEditor: async () => { throw new Error("no such pane"); },
+    } as never);
+    await expect(openers.openReviewDiff("s-1", "commit:deadbee")).rejects.toThrow("no such pane");
+  });
+});
