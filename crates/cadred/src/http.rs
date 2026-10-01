@@ -130,8 +130,7 @@ const OBSERVED_SLOWEST_UPLINK_BYTES_PER_SEC: u64 = 50 * 1024;
 /// without this following.
 const REQUEST_CEILING: std::time::Duration = std::time::Duration::from_secs(7200);
 
-/// The total a **control** request may take: one with no body, or a body small enough to be a
-/// credential.
+/// The total a **control** request may take: a `GET` — a credential, a token, a small JSON read.
 ///
 /// A separate policy from the transfer window, and the distinction is the point. An earlier version
 /// of this change applied the idle window to *every* request, which turned a 30 s bound into 900 s for
@@ -143,13 +142,6 @@ const REQUEST_CEILING: std::time::Duration = std::time::Duration::from_secs(7200
 /// This is a total, because for a request this small the two are the same thing: nothing here moves
 /// enough bytes for "slow but progressing" to be a real state.
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The body size above which a request is treated as a **transfer** rather than control traffic.
-///
-/// 1 MiB: larger than any credential, token or JSON request this transport carries, and smaller than
-/// any plugin archive. A request at or under it keeps `CONTROL_TIMEOUT`; one above gets the idle
-/// window and the ceiling.
-const CONTROL_BODY_BYTES: usize = 1024 * 1024;
 
 /// How much of a request body is written between progress reports.
 ///
@@ -465,11 +457,16 @@ impl HttpTransport for DaemonHttpTransport {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
         refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
             .map_err(ArchiveError::Transport)?;
-        // **The policy follows the body.** A request carrying a credential is latency-critical and
-        // small; one carrying an archive is neither. Selecting on size keeps the control path's short
-        // failure bound (see `CONTROL_TIMEOUT` for what applying the transfer window there cost) while
-        // giving a large upload the window it needs.
-        let transfer = request.body.as_ref().map_or(0, Vec::len) > CONTROL_BODY_BYTES;
+        // **The policy follows the method, not the size.** Every upload this transport makes is a
+        // `PUT` and every control request is a `GET` (`plugin_publish`, the archive client, the Gear
+        // Zero sync upload; the relay's and GitHub's token endpoints). That is a fact about what the
+        // request *is*, where size is only a guess about it.
+        //
+        // A size threshold was the first attempt and it was wrong in the field: 1 MiB classified
+        // `cadre.ui-studio`'s 1,011,995-byte package as control traffic — under the line by 36 KB —
+        // so it kept the 30 s bound and timed out at ~50 KB/s, on the one run where everything else
+        // published. Any threshold has that shape: some legitimate package sits just under it.
+        let transfer = request.method.eq_ignore_ascii_case("PUT");
         let progress = Arc::new(Progress::default());
         let work = self.connect_and_exchange_progress(
             &target,
