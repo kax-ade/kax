@@ -69,13 +69,65 @@ use cadre_transport::tls::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-/// How long one request may take end to end. Generous: an archive chunk registration on a slow
-/// link is not a failure, and the retry policy above this belongs to `SessionArchiver`.
+/// The part of a request's deadline that does not depend on its size: connection, TLS handshake,
+/// sending the headers, and the server's own time to answer.
 ///
 /// The TLS handshake is **inside** this budget rather than beside it: a handshake that never
 /// completes is a request that never completes, and two timeouts would give a stuck one twice the
 /// stated ceiling.
-const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const REQUEST_FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The uplink rate a deadline assumes, in bytes per second, when it adds time for a body.
+///
+/// **This is not a measurement of the author's connection**, which would make the deadline
+/// meaningless on a slower one. It is the slowest rate the product can reasonably be asked to work
+/// at, and it is chosen so that the answer is right on a bad link rather than on a good one.
+///
+/// The rate is **100 KiB/s, i.e. 0.82 Mbit/s** (an earlier version of this comment said "a tenth of a
+/// megabit", which is an eightfold error — caught by review, and worth stating correctly because the
+/// number is the whole argument). 0.82 Mbit/s is a congested 3G uplink or a busy ADSL line: slow
+/// enough that sizing for it is being generous, and not so slow that a request for a real body
+/// becomes a hang. At that rate a 21 MiB package (Asset Studio's native build, the largest thing
+/// published today) is allowed **205 s** of transfer on top of the floor, against the ~16 ms it
+/// takes on loopback.
+///
+/// The cost of being generous is bounded and the cost of being tight is not: a request that is
+/// going to fail fails later by this much, while a deadline that is too short fails a *correct*
+/// upload that then has to be retried — which is what `asset-studio@0.3.1` did on 2026-10-01, twice,
+/// against a registry that was answering every other request in 0.1 s.
+const ASSUMED_UPLINK_BYTES_PER_SEC: u64 = 100 * 1024;
+
+/// The most any single request may be given, however large its body.
+///
+/// A ceiling so that a deadline is never *unbounded*: a body of a size that should have been refused
+/// earlier must not buy a request the right to hang indefinitely.
+///
+/// **Derived from `MAX_ARCHIVE_BYTES`, not picked.** That is 256 MiB, and it is the largest body this
+/// transport can legally be asked to carry — a package archive. A ceiling that truncated a legal
+/// upload would be a second, quieter deadline for exactly the case this function exists to fix, so
+/// it is set from the cap: `30 s + 256 MiB / 100 KiB/s` = 30 + 2621 = 2651 s, rounded up to an hour.
+/// An hour is therefore a bound on nonsense — a body past the archive cap, which is refused for its
+/// size before it is sent — rather than a limit any real upload meets.
+const REQUEST_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The deadline for one request, from its body size.
+///
+/// **A function rather than a constant, because one number cannot be right for both of the things
+/// this transport carries.** The same `send` performs a relay authentication (a few hundred bytes)
+/// and a plugin archive upload (21 MiB today), and a flat 30 s — which is what this was — is
+/// generous for the first and far too short for the second on a slow uplink. A flat
+/// two-minute value would fix today's failure and be just as arbitrary, and would still fail on a
+/// slower link.
+///
+/// So: a floor for the request itself, plus time for the body at
+/// {@link ASSUMED_UPLINK_BYTES_PER_SEC}, capped at {@link REQUEST_CEILING}. A request with no body
+/// gets exactly the floor.
+#[must_use]
+fn request_deadline(body_bytes: usize) -> std::time::Duration {
+    let transfer =
+        std::time::Duration::from_secs((body_bytes as u64) / ASSUMED_UPLINK_BYTES_PER_SEC);
+    REQUEST_FLOOR.saturating_add(transfer).min(REQUEST_CEILING)
+}
 
 /// A response larger than this is not something the relay's JSON APIs produce.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -266,7 +318,10 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
 #[async_trait]
 impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
-        self.send_with_timeout(request, REQUEST_TIMEOUT).await
+        // **From the body this request will actually write.** A `PUT` of a 21 MiB archive needs
+        // longer than a `GET` of nothing, and this is the one place that knows which it is.
+        let deadline = request_deadline(request.body.as_ref().map_or(0, Vec::len));
+        self.send_with_timeout(request, deadline).await
     }
 
     async fn send_bounded(
