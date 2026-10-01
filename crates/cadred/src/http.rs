@@ -60,73 +60,212 @@
 //! non-`http(s)` scheme before it can be reached. It is still mapped to a refusal rather than
 //! ignored, so the failure direction stays closed if that ever stops being true.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use cadre_archive::{ArchiveError, HttpRequest, HttpResponse, HttpTransport};
 use cadre_transport::tls::{
     refuse_unreachable_url_with, EnvProxyConfig, ProxyConfig, TlsError, TlsPolicy, TrustDecision,
 };
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
-/// The part of a request's deadline that does not depend on its size: connection, TLS handshake,
-/// sending the headers, and the server's own time to answer.
+/// How long a request may make **no progress at all** before it is abandoned.
 ///
-/// The TLS handshake is **inside** this budget rather than beside it: a handshake that never
-/// completes is a request that never completes, and two timeouts would give a stuck one twice the
-/// stated ceiling.
-const REQUEST_FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
+/// # Why an idle window and not a total deadline
+///
+/// A total deadline cannot tell "slow" from "dead", and this transport carries a body whose transfer
+/// time the network decides: a plugin archive uploaded from a CI runner to a registry in another
+/// country. Measured on the deployed host on 2026-10-01, that ran at **50-145 KB/s** and took
+/// **87-250 s** for a 12.6 MB archive. The registry's own log shows what the client did next:
+///
+/// ```text
+/// registry: publishing: reading the uploaded archive: unexpected EOF
+/// ```
+///
+/// — a **truncated body**, not a slow one. The client stopped sending because the total deadline
+/// elapsed mid-transfer. Anything slower than the assumed rate failed the same way, which is every
+/// native package uploaded over a slow link.
+///
+/// So the bound is on *silence*, not on duration. A transfer that keeps moving is doing what it
+/// should, however slow; one that moves nothing for this long is not coming back. Fifteen minutes is
+/// set from the measurement with a wide margin: at the slowest observed rate (50 KB/s) a 64 KiB
+/// progress report takes ~1.3 s, so a healthy transfer never sees this window expire.
+///
+/// # What counts as progress, exactly
+///
+/// **Every successful `write` to the socket, and every successful `read` from it.** The request body
+/// is written a piece at a time and each accepted piece is reported, and the response is read back
+/// the same way, so a peer that is genuinely moving bytes on either side keeps the window open.
+///
+/// Three phases are **not** instrumented, and they are stated rather than implied:
+///
+/// - **the TCP connect and the TLS handshake**, which produce no application bytes at all — a peer
+///   that completes the handshake and then says nothing is bounded by this window from the start;
+/// - **header bytes**, which are written once before the first report;
+/// - **a `write` that the kernel accepts but the peer never acknowledges**, which this cannot
+///   distinguish from one that arrived.
+///
+/// None of those can hold a request open *longer* than one window apiece, so the ceiling still binds;
+/// none is the case the 12.6 MB upload hit.
+const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 
-/// The uplink rate a deadline assumes, in bytes per second, when it adds time for a body.
+/// The slowest rate a legitimate upload has been observed at, so a reader can check the arithmetic
+/// rather than take a margin on trust: 12,649,994 bytes in 250.2 s, measured 2026-10-01.
 ///
-/// **This is not a measurement of the author's connection**, which would make the deadline
-/// meaningless on a slower one. It is the slowest rate the product can reasonably be asked to work
-/// at, and it is chosen so that the answer is right on a bad link rather than on a good one.
-///
-/// The rate is **100 KiB/s, i.e. 0.82 Mbit/s** (an earlier version of this comment said "a tenth of a
-/// megabit", which is an eightfold error — caught by review, and worth stating correctly because the
-/// number is the whole argument). 0.82 Mbit/s is a congested 3G uplink or a busy ADSL line: slow
-/// enough that sizing for it is being generous, and not so slow that a request for a real body
-/// becomes a hang. At that rate a 21 MiB package (Asset Studio's native build, the largest thing
-/// published today) is allowed **205 s** of transfer on top of the floor, against the ~16 ms it
-/// takes on loopback.
-///
-/// The cost of being generous is bounded and the cost of being tight is not: a request that is
-/// going to fail fails later by this much, while a deadline that is too short fails a *correct*
-/// upload that then has to be retried — which is what `asset-studio@0.3.1` did on 2026-10-01, twice,
-/// against a registry that was answering every other request in 0.1 s.
-const ASSUMED_UPLINK_BYTES_PER_SEC: u64 = 100 * 1024;
+/// Read by `http_deadline_tests`' ceiling and window assertions, which is the point — the two
+/// numbers above are checked against it rather than asserted in prose.
+#[cfg(test)]
+const OBSERVED_SLOWEST_UPLINK_BYTES_PER_SEC: u64 = 50 * 1024;
 
-/// The most any single request may be given, however large its body.
+/// The longest a single request may take however much progress it makes.
 ///
-/// A ceiling so that a deadline is never *unbounded*: a body of a size that should have been refused
-/// earlier must not buy a request the right to hang indefinitely.
+/// **A backstop, not the binding constraint.** [`IDLE_TIMEOUT`] is what bounds a transfer; this
+/// exists so a peer that trickles one byte per window cannot hold a connection open forever.
 ///
-/// **Derived from `MAX_ARCHIVE_BYTES`, not picked.** That is 256 MiB, and it is the largest body this
-/// transport can legally be asked to carry — a package archive. A ceiling that truncated a legal
-/// upload would be a second, quieter deadline for exactly the case this function exists to fix, so
-/// it is set from the cap: `30 s + 256 MiB / 100 KiB/s` = 30 + 2621 = 2651 s, rounded up to an hour.
-/// An hour is therefore a bound on nonsense — a body past the archive cap, which is refused for its
-/// size before it is sent — rather than a limit any real upload meets.
-const REQUEST_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
+/// **Derived from `MAX_ARCHIVE_BYTES` and the slowest observed rate, not picked.** A 256 MiB archive
+/// at 50 KB/s takes 5243 s — 87 minutes — so a ceiling of an hour would cut short a legal upload over
+/// the slowest link anybody has measured. That is the previous defect in a new instrument, and
+/// `the_ceiling_covers_a_cap_sized_body_at_the_slowest_rate` is what catches it. Two hours leaves
+/// ~1.4x over that worst case, and the test fails if either the cap rises or the observed rate falls
+/// without this following.
+const REQUEST_CEILING: std::time::Duration = std::time::Duration::from_secs(7200);
 
-/// The deadline for one request, from its body size.
+/// The total a **control** request may take: one with no body, or a body small enough to be a
+/// credential.
 ///
-/// **A function rather than a constant, because one number cannot be right for both of the things
-/// this transport carries.** The same `send` performs a relay authentication (a few hundred bytes)
-/// and a plugin archive upload (21 MiB today), and a flat 30 s — which is what this was — is
-/// generous for the first and far too short for the second on a slow uplink. A flat
-/// two-minute value would fix today's failure and be just as arbitrary, and would still fail on a
-/// slower link.
+/// A separate policy from the transfer window, and the distinction is the point. An earlier version
+/// of this change applied the idle window to *every* request, which turned a 30 s bound into 900 s for
+/// a relay authentication — and the forwarder holds its token-minting mutex across that call
+/// (`cadre-forwarder/src/rest.rs`), so one unreachable relay would have blocked every other caller
+/// needing a credential for **fifteen minutes**. Latency-critical control traffic needs a bound sized
+/// for its own failure mode, not for a 12 MB upload.
 ///
-/// So: a floor for the request itself, plus time for the body at
-/// {@link ASSUMED_UPLINK_BYTES_PER_SEC}, capped at {@link REQUEST_CEILING}. A request with no body
-/// gets exactly the floor.
-#[must_use]
-fn request_deadline(body_bytes: usize) -> std::time::Duration {
-    let transfer =
-        std::time::Duration::from_secs((body_bytes as u64) / ASSUMED_UPLINK_BYTES_PER_SEC);
-    REQUEST_FLOOR.saturating_add(transfer).min(REQUEST_CEILING)
+/// This is a total, because for a request this small the two are the same thing: nothing here moves
+/// enough bytes for "slow but progressing" to be a real state.
+const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The body size above which a request is treated as a **transfer** rather than control traffic.
+///
+/// 1 MiB: larger than any credential, token or JSON request this transport carries, and smaller than
+/// any plugin archive. A request at or under it keeps `CONTROL_TIMEOUT`; one above gets the idle
+/// window and the ceiling.
+const CONTROL_BODY_BYTES: usize = 1024 * 1024;
+
+/// How much of a request body is written between progress reports.
+///
+/// Small enough that the watchdog sees movement during a slow transfer — at 50 KB/s a 64 KiB chunk is
+/// a report every ~1.3 s — and large enough not to syscall per kilobyte on a fast one. It bounds only
+/// the *reporting* granularity: the body is still one `content-length`-delimited write as far as the
+/// server is concerned.
+const BODY_CHUNK_BYTES: usize = 64 * 1024;
+
+/// How much has moved, and **when it last did** — the two facts an idle window needs.
+///
+/// The counter alone is not enough, and the first version of this used one: sampling "has the count
+/// changed since I last looked" renews the window when the watchdog *observes* progress rather than
+/// when the byte moved. That is wrong in both directions, and an independent review named both. A
+/// single byte at t=1s followed by total silence expired at ~2 x idle instead of idle; and a peer
+/// that resumed after more than one idle period was never caught at all, because the next sample
+/// found the count different.
+///
+/// So the I/O records a **timestamp** on every successful operation, and the watchdog compares
+/// against it. Nothing depends on being polled at the right moment.
+#[derive(Debug)]
+struct Progress(Mutex<ProgressState>);
+
+#[derive(Debug)]
+struct ProgressState {
+    bytes: u64,
+    /// When the last byte moved. `None` until the first one, so a connection that never moves a byte
+    /// is measured from the *start* rather than from a moment that never happens.
+    last: Option<tokio::time::Instant>,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self(Mutex::new(ProgressState {
+            bytes: 0,
+            last: None,
+        }))
+    }
+}
+
+impl Progress {
+    /// Record that `n` bytes moved **now**.
+    ///
+    /// A std `Mutex` and no `.await` while held: every caller is on the I/O path, where the lock is
+    /// uncontended in practice and a synchronous critical section of two assignments is cheaper than
+    /// an async one.
+    fn add(&self, n: u64) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.bytes = state.bytes.saturating_add(n);
+        state.last = Some(tokio::time::Instant::now());
+    }
+
+    /// Total bytes moved, and when the last of them landed.
+    fn snapshot(&self) -> (u64, Option<tokio::time::Instant>) {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.bytes, state.last)
+    }
+}
+
+/// Run `work`, failing if it goes `idle` without moving a byte, or runs past `ceiling` in total.
+///
+/// The work's own error is returned untouched, so a caller still sees the real failure rather than
+/// `Timeout`; only genuine silence produces [`ArchiveError::Timeout`].
+///
+/// # Two deadlines, and both are absolute
+///
+/// The loop wakes at `last_progress + idle`, **computed from the recorded instant** rather than from
+/// "now" — so a transfer that moved a byte at t=1s and then went quiet expires at t=1s+idle, not at
+/// some later moment that depends on when the watchdog happened to be polled.
+///
+/// The ceiling is clamped into the same deadline, so it is an **absolute** bound on the request
+/// rather than a value consulted after the fact: an earlier version only checked it when an idle
+/// window closed, which a transfer making regular progress could step over repeatedly.
+async fn with_idle_timeout<F, T>(
+    progress: Arc<Progress>,
+    idle: std::time::Duration,
+    ceiling: std::time::Duration,
+    work: F,
+) -> Result<T, ArchiveError>
+where
+    F: std::future::Future<Output = Result<T, ArchiveError>>,
+{
+    tokio::pin!(work);
+    let started = tokio::time::Instant::now();
+    let hard_deadline = started + ceiling;
+    loop {
+        // When this request must be abandoned if nothing more happens: the ceiling, or the last
+        // byte plus the window, whichever is sooner.
+        let (bytes, last) = progress.snapshot();
+        let silent_until = last.unwrap_or(started) + idle;
+        let deadline = silent_until.min(hard_deadline);
+        match tokio::time::timeout_at(deadline, &mut work).await {
+            Ok(outcome) => return outcome,
+            // **The deadline was reached — check whether it was silence, and re-arm if it was not.**
+            // The first version returned `Timeout` right here, which made the window an absolute one
+            // after all: a transfer that moved a byte at t=1s had its deadline recomputed correctly on
+            // the next pass, but never reached one, because the expiry had already ended the loop. Two
+            // tests caught it, both written to exercise this function directly once driving the
+            // property through a socket proved impossible (a slow reader does not keep a writer alive).
+            Err(_) => {
+                if bytes == progress.snapshot().0 {
+                    // Nothing moved across the whole window, and the deadline just proved it: silence.
+                    return Err(ArchiveError::Timeout);
+                }
+                if tokio::time::Instant::now() >= hard_deadline {
+                    return Err(ArchiveError::Timeout);
+                }
+            }
+        }
+    }
 }
 
 /// A response larger than this is not something the relay's JSON APIs produce.
@@ -320,8 +459,37 @@ impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
         // **From the body this request will actually write.** A `PUT` of a 21 MiB archive needs
         // longer than a `GET` of nothing, and this is the one place that knows which it is.
-        let deadline = request_deadline(request.body.as_ref().map_or(0, Vec::len));
-        self.send_with_timeout(request, deadline).await
+        // **An idle window, not a duration.** See `IDLE_TIMEOUT`: a total deadline aborted a
+        // 12.6 MB upload that was making steady progress at 50 KB/s, and the registry saw a
+        // truncated body. No duration is right for a body whose transfer time the network decides.
+        let target = parse(&request.url).map_err(ArchiveError::Transport)?;
+        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
+            .map_err(ArchiveError::Transport)?;
+        // **The policy follows the body.** A request carrying a credential is latency-critical and
+        // small; one carrying an archive is neither. Selecting on size keeps the control path's short
+        // failure bound (see `CONTROL_TIMEOUT` for what applying the transfer window there cost) while
+        // giving a large upload the window it needs.
+        let transfer = request.body.as_ref().map_or(0, Vec::len) > CONTROL_BODY_BYTES;
+        let progress = Arc::new(Progress::default());
+        let work = self.connect_and_exchange_progress(
+            &target,
+            &request,
+            MAX_RESPONSE_BYTES,
+            Arc::clone(&progress),
+        );
+        let run = async {
+            work.await
+                .map(|exchanged| exchanged.response)
+                .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
+        };
+        if transfer {
+            with_idle_timeout(progress, IDLE_TIMEOUT, REQUEST_CEILING, run).await
+        } else {
+            match tokio::time::timeout(CONTROL_TIMEOUT, run).await {
+                Err(_) => Err(ArchiveError::Timeout),
+                Ok(outcome) => outcome,
+            }
+        }
     }
 
     async fn send_bounded(
@@ -590,9 +758,27 @@ impl DaemonHttpTransport {
         request: &HttpRequest,
         max_bytes: usize,
     ) -> std::io::Result<Exchanged> {
+        self.connect_and_exchange_progress(
+            target,
+            request,
+            max_bytes,
+            Arc::new(Progress::default()),
+        )
+        .await
+    }
+
+    /// [`Self::connect_and_exchange`] with a progress counter, for callers that bound a transfer by
+    /// idleness rather than by duration.
+    async fn connect_and_exchange_progress(
+        &self,
+        target: &Target,
+        request: &HttpRequest,
+        max_bytes: usize,
+        progress: Arc<Progress>,
+    ) -> std::io::Result<Exchanged> {
         let tcp = tokio::net::TcpStream::connect(&target.authority).await?;
         if !target.secure {
-            return exchange(tcp, target, request, max_bytes).await;
+            return exchange_reporting(tcp, target, request, max_bytes, &progress).await;
         }
         // Resolved once for the transport, not once per request — see the module header.
         let decision = self.trust().map_err(|err| {
@@ -627,17 +813,25 @@ impl DaemonHttpTransport {
                 None => err,
             }
         })?;
-        exchange(stream, target, request, max_bytes).await
+        exchange_reporting(stream, target, request, max_bytes, &progress).await
     }
 }
 
 /// One HTTP/1.1 exchange over an already-connected stream, plaintext or TLS. `max_bytes` caps the
 /// raw response (head and body together); see the note on the read below.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+/// [`exchange`] with a progress counter, so a slow-but-moving transfer is distinguishable from a dead
+/// one. The counter advances **as bytes move**, in chunks: one report after the whole body would only
+/// say "it finished", which a total deadline already knew.
+///
+/// The only path `send` uses. [`Self::connect_and_exchange`] — the unstamped form — is kept for the
+/// download and follow-redirect calls that bound themselves, and delegates here with a counter
+/// nobody reads.
+async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     target: &Target,
     request: &HttpRequest,
     max_bytes: usize,
+    progress: &Progress,
 ) -> std::io::Result<Exchanged> {
     let mut stream = stream;
     let body = request.body.as_deref().unwrap_or(&[]);
@@ -672,10 +866,33 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await?;
-    if !body.is_empty() {
-        stream.write_all(body).await?;
+    progress.add(head.len() as u64);
+    // **Written a piece at a time, reporting each piece**, rather than one `write_all` over the whole
+    // body: a single await says nothing until it completes, which is the shape a watchdog cannot see.
+    //
+    // The piece is written with `write` in a loop rather than `write_all`, because `write_all` over
+    // 64 KiB has the same blindness one level down — a socket accepting 4 KiB at a time makes
+    // progress the watchdog would not hear about until the chunk finished. Every successful `write`
+    // is reported, so "a byte moved" is a fact rather than an inference from a chunk boundary.
+    for chunk in body.chunks(BODY_CHUNK_BYTES) {
+        let mut sent = 0usize;
+        while sent < chunk.len() {
+            match tokio::io::AsyncWriteExt::write(&mut stream, &chunk[sent..]).await? {
+                0 => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "the peer stopped accepting the request body",
+                    ))
+                }
+                n => {
+                    sent += n;
+                    progress.add(n as u64);
+                }
+            }
+        }
     }
     stream.flush().await?;
+    progress.add(0);
 
     let mut raw = Vec::new();
     // `max_bytes + 1`, and the `+ 1` is the whole point: `take(n).read_to_end` reports a
@@ -683,15 +900,30 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     // success* — a JSON body cut in half, parsed as a protocol error rather than as the transport
     // failure it is. Reading one byte past the cap is how "exactly at the limit" is told from
     // "over it".
-    let clean_eof = match tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1)
-        .read_to_end(&mut raw)
-        .await
-    {
-        Ok(_) => true,
-        // Google Front End closes TLS without close_notify. The authenticated HTTP frame
-        // can still prove completeness; an unsized or truncated response must fail below.
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => false,
-        Err(error) => return Err(error),
+    // **Read in chunks rather than one `read_to_end`.** The same reason the body write is chunked: a
+    // watchdog cannot see progress through a single await, so a response that trickles in would look
+    // identical to one that has stopped.
+    let clean_eof = {
+        let mut limited = tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1);
+        let mut chunk = vec![0u8; BODY_CHUNK_BYTES];
+        let mut eof = true;
+        loop {
+            match tokio::io::AsyncReadExt::read(&mut limited, &mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    progress.add(n as u64);
+                }
+                // Google Front End closes TLS without close_notify. The authenticated HTTP frame
+                // can still prove completeness; an unsized or truncated response must fail below.
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    eof = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        eof
     };
     if raw.len() > max_bytes {
         return Err(std::io::Error::new(
@@ -843,6 +1075,8 @@ fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The transport calls `read` fully qualified; these fixtures use the extension method.
+    use tokio::io::AsyncReadExt as _;
 
     async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
         let mut seen = Vec::new();
