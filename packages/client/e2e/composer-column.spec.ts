@@ -21,26 +21,26 @@ import { assertEveryPane, column, edgesOf, expectAligned, inputBox, panels } fro
 
 const matrix = [
   // Workbench layout: the session tab in the editor part, wide (card pinned) and narrow (popover).
-  { layout: "workbench", scenario: "workbench-shell", width: 1600 },
-  { layout: "workbench", scenario: "workbench-shell", width: 1100 },
+  { layout: "workbench", scenario: "workbench-shell", width: 1600, panes: 1, mode: "wide" },
+  { layout: "workbench", scenario: "workbench-shell", width: 1100, panes: 1, mode: "narrow" },
   // Buddy layout: the chat in the left group beside the previewer.
-  { layout: "buddy", scenario: "buddy-mcp-strip", width: 1600 },
-  { layout: "buddy", scenario: "buddy-mcp-strip", width: 900 },
+  { layout: "buddy", scenario: "buddy-mcp-strip", width: 1600, panes: 1, mode: "wide" },
+  { layout: "buddy", scenario: "buddy-mcp-strip", width: 900, panes: 1, mode: "narrow" },
   // The bare panel: pinned, popover, two panes (each checked), and a narrow pane on the 1rem floor.
-  { layout: "panel", scenario: "session-summary-card-wide", width: 1600 },
-  { layout: "panel", scenario: "session-summary-card-wide", width: 1200 },
-  { layout: "panel", scenario: "session-summary-card-narrow", width: 760 },
-  { layout: "panel", scenario: "session-summary-card-multi", width: 2400 },
+  { layout: "panel", scenario: "session-summary-card-wide", width: 1600, panes: 1, mode: "wide" },
+  { layout: "panel", scenario: "session-summary-card-wide", width: 1200, panes: 1, mode: "wide" },
+  { layout: "panel", scenario: "session-summary-card-narrow", width: 760, panes: 1, mode: "narrow" },
+  { layout: "panel", scenario: "session-summary-card-multi", width: 2400, panes: 2, mode: "narrow" },
   // Several rounds, so the round rail is on screen and the column starts one rail in.
-  { layout: "panel", scenario: "session-queued-messages", width: 1600 },
+  { layout: "panel", scenario: "session-queued-messages", width: 1600, panes: 1, mode: "wide" },
 ] as const;
 
 test.describe("the composer is as wide as the chat", () => {
-  for (const { layout, scenario, width } of matrix) {
+  for (const { layout, scenario, width, panes, mode } of matrix) {
     test(`${layout}: ${scenario} at ${width}px, card open and closed`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await gotoScenario(page, scenario);
-      await assertEveryPane(page);
+      await assertEveryPane(page, { panes, mode });
     });
   }
 

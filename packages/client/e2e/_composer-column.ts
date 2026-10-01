@@ -41,30 +41,41 @@ export function expectAligned(what: string, box: Edges, col: Edges): void {
   expect(Math.abs(box.right - col.right), `${what}: right edge ${box.right} vs column ${col.right}`).toBeLessThanOrEqual(TOLERANCE);
 }
 
-/** Put this panel's Summary card in the given state, whichever mode (pinned or popover) it is in. */
-export async function setCard(page: Page, panel: Locator, open: boolean): Promise<void> {
-  // The pinned card is inside the panel; the popover is portalled, so it is looked for page-wide.
-  const card = page.locator("[data-testid='summary-card']");
-  const shown = (await card.count()) > 0;
-  if (shown === open) return;
-  if (open) {
-    // The pane's own toggle where it has one; buddy mode portals the header into the title bar,
-    // where there is only ever one chat and so only one toggle.
-    const own = panel.locator("[data-testid='summary-toggle']");
-    await ((await own.count()) > 0 ? own : page.locator("[data-testid='summary-toggle']")).first().click();
-    await expect(card.first()).toBeVisible();
-  } else {
-    await page.locator("[data-testid='summary-close']").first().click();
-    await expect(card).toHaveCount(0);
-  }
+/** This pane's Summary toggle: its own, or - in buddy mode, which portals the header - the page's one. */
+async function toggleOf(page: Page, panel: Locator): Promise<Locator> {
+  const own = panel.locator("[data-testid='summary-toggle']");
+  return (await own.count()) > 0 ? own.first() : page.locator("[data-testid='summary-toggle']").first();
 }
 
-/** Both panes' column and composer agree, with this pane's card open and then closed. */
-export async function assertEveryPane(page: Page): Promise<void> {
-  const count = await panels(page).count();
-  expect(count, "at least one chat panel").toBeGreaterThan(0);
-  for (let i = 0; i < count; i += 1) {
+/**
+ * Put this pane's Summary card in the given state, read off *its own* toggle's `aria-expanded` - not
+ * off whether some card exists on the page, which in a split could be the other pane's (raised by the
+ * independent review).
+ */
+export async function setCard(page: Page, panel: Locator, open: boolean): Promise<void> {
+  const toggle = await toggleOf(page, panel);
+  if (((await toggle.getAttribute("aria-expanded")) === "true") !== open) await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", open ? "true" : "false");
+}
+
+export interface Premise {
+  /** How many chat panes the scenario puts on screen. */
+  panes: number;
+  /** The Summary card's mode: pinned beside the column (`wide`) or a popover over it (`narrow`). */
+  mode: "wide" | "narrow";
+}
+
+/**
+ * Every pane's column and composer agree, with that pane's card open and then closed.
+ *
+ * The premise is asserted first - the pane count and the card's mode - so a scenario that silently
+ * lost its second pane, or fell from pinned to popover, cannot pass a case named for the other.
+ */
+export async function assertEveryPane(page: Page, premise: Premise): Promise<void> {
+  await expect(panels(page)).toHaveCount(premise.panes);
+  for (let i = 0; i < premise.panes; i += 1) {
     const panel = panels(page).nth(i);
+    await expect(await toggleOf(page, panel), `pane ${i + 1} is in ${premise.mode} mode`).toHaveAttribute("data-mode", premise.mode);
     for (const open of [true, false]) {
       await setCard(page, panel, open);
       const col = await column(panel);
