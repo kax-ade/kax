@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
-import { bundledPluginManifest, bundledPluginManifests, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+import { bundledPluginManifest, bundledPluginManifests, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
 
 const PLUGINS_DIR = resolve(fileURLToPath(import.meta.url), "../../../../../plugins");
 
@@ -64,6 +64,83 @@ describe("pluginFrameEntry", () => {
 
   it("is undefined for a roster that has not been read", () => {
     expect(pluginFrameEntry(undefined, "studio.editor")).toBeUndefined();
+  });
+});
+
+describe("declaresDataPermission", () => {
+  it("is true on any data permission and false on the ones that carry no data reach", () => {
+    // `panel` is the case this rule exists to keep apart from the rest: it is about rendering a
+    // surface inside a host panel, and `PluginPermission`'s own comment says it "carries no data
+    // reach of its own". A section that declares only `panel` and draws itself from data it
+    // supplies has nothing to read, so it is refused the family exactly like a manifest that
+    // declares nothing at all.
+    expect(declaresDataPermission(["data:sessions"])).toBe(true);
+    expect(declaresDataPermission(["data:git"])).toBe(true);
+    expect(declaresDataPermission(["data:files"])).toBe(true);
+    expect(declaresDataPermission(["network", "storage", "downloads", "data:git"])).toBe(true);
+    expect(declaresDataPermission(["panel"])).toBe(false);
+    expect(declaresDataPermission(["panel", "network", "storage", "downloads"])).toBe(false);
+    expect(declaresDataPermission([])).toBe(false);
+  });
+
+  it("treats an unread manifest as no declaration, which is the conservative direction", () => {
+    // Not "unknown, so allow": a manifest nobody has read is not a declaration, and a plugin whose
+    // declaration cannot be read is not one this host will read data for.
+    expect(declaresDataPermission(undefined)).toBe(false);
+  });
+
+  it("reads the prefix rather than a list, so a value a later build adds counts without an edit here", () => {
+    // Written against the prefix on purpose: a list of the three today's build knows would have to
+    // be extended in lockstep with `PluginPermission`, and a list that must be kept in step is one
+    // that eventually is not.
+    expect(declaresDataPermission(["data:something-later" as never])).toBe(true);
+  });
+});
+
+describe("the bundled packages and the data family (#1113)", () => {
+  it("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
+    /*
+      The one plugin that reads through the family in production. Its frame calls
+      `plugin.data.vcs.summary`, `.vcs.remote` and `.sessions.events`, and its manifest declares
+      `panel`, `data:sessions` and `data:git` — so the gate this change adds must leave it exactly
+      as it was. Asserted against the **real manifest on disk** rather than a copy here: the point
+      is that the package this build ships passes the rule, and a copy would only be a copy.
+    */
+    const manifest = bundledPluginManifest("cadre.git-panel");
+    expect(manifest, "the git panel is bundled by this build").toBeDefined();
+    expect(declaresDataPermission(manifest!.permissions)).toBe(true);
+  });
+
+  it("refuses the family to every bundled package but the reference consumer, by name", () => {
+    /*
+      The other direction, over the whole roster rather than one plugin: a bundled package is not
+      exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
+      refused until its manifest declares one. `cadre.git-panel` is the **only** bundled package
+      that declares a `data:*` at all, and it is the one plugin here that reads through the family.
+
+      **The lists are written out rather than derived from the predicate they assert.** Selecting the
+      manifests with `!declaresDataPermission(...)` and then asserting that predicate is false would
+      be a tautology that passes for any implementation, including one that refuses everybody or
+      nobody — and it would quietly absorb a *new* bundled plugin into the refused set instead of
+      failing when one appears. Named this way, a package added to `plugins/` fails this case until
+      somebody decides which side it is on.
+    */
+    const refused = [
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets",
+      "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
+    ];
+    const admitted = ["cadre.git-panel"];
+    for (const id of refused) {
+      const manifest = bundledPluginManifest(id);
+      expect(manifest, `${id} is bundled by this build`).toBeDefined();
+      expect(declaresDataPermission(manifest!.permissions), id).toBe(false);
+    }
+    for (const id of admitted) {
+      expect(declaresDataPermission(bundledPluginManifest(id)!.permissions), id).toBe(true);
+    }
+    // The two sides partition the roster exactly, so neither a new package nor a changed
+    // declaration can hide in the gap between them.
+    expect([...refused, ...admitted].sort()).toEqual(bundledPluginManifests().map((manifest) => manifest.id).sort());
   });
 });
 
