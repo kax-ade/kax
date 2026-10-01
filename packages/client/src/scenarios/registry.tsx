@@ -169,6 +169,7 @@ import {
   toolRowsTranscript,
   toolThinkingTranscript,
   summaryCardTranscript,
+  subagentFanOutTranscript,
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
@@ -8633,6 +8634,28 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller, mock } = createScenarioContext();
       const [sessionId] = seedSummaryChats(store, false, mock);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-subagents-three-states",
+    title: "Session - the Subagents section's three states",
+    description:
+      "A turn that fanned out to 19 agents: 7 still running, 12 back. The default state lists five "
+      + "running agents and offers \"2 more running agents\"; the second lists all seven and offers "
+      + "\"7 more completed agents\"; the third lists every one of the 19 inside a scroll region. The "
+      + "state is per session and persists, like the section fold.",
+    render() {
+      const { store, controller, mock } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-fan-out";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 40 }), {
+        active: true,
+      });
+      seedTranscript(store, sessionId, subagentFanOutTranscript());
+      // The git sections read the daemon; without this they sit on "Reading git…" and the card
+      // mixes a feature under test with a request that never lands.
+      answerVcs(mock, sessionId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

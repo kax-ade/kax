@@ -22,7 +22,7 @@
  * did, running and finished, with each row still opening the child or the command beside the chat.
  */
 
-import { Fragment, forwardRef, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Circle,
@@ -53,7 +53,7 @@ import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
-import { Overflow, Row, Section } from "./SectionKit.js";
+import { MoreAgents, Overflow, Row, Section } from "./SectionKit.js";
 import { planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
 import { describeActivity } from "../transcript/ActivityLine.js";
 import { sessionActivity } from "../transcript/activity.js";
@@ -66,12 +66,15 @@ import {
   SUMMARY_CARD_RESERVE_REM,
   sessionBoard,
   sessionOutputs,
+  subagentGroups,
   summarySubagents,
   type SummaryOutput,
+  type SummarySectionId,
   type SummarySubagent,
 } from "./summaryModel.js";
 import { pluginSummarySections, SUMMARY_PANEL_ID, SUMMARY_SECTION_ORDER, withPluginSections, type SummarySection } from "./summarySections.js";
 import { PluginSectionFrame } from "./PluginSectionFrame.js";
+import { useSectionFolds, useSubagentsView } from "./useSummaryPrefs.js";
 import type { SummaryCardState } from "./useSummaryCard.js";
 
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
@@ -326,20 +329,17 @@ function SummaryBody({
     [roster, installed],
   );
   /*
-    Collapse is the panel's state, held here rather than in the section: a section that remounted
-    would otherwise spring back open, and the frame host tears its frame down on collapse (see
-    `PluginSectionFrame`), so the state has to outlive the frame.
+    **Collapse is the store's state now, for built-in and plugin sections alike (#1077).**
+
+    It used to be a `useState<ReadonlySet<string>>` here, for the reason the plugin frame records:
+    a section that remounted would spring back open, and the frame host tears its frame down on
+    collapse, so the state had to outlive the frame. Component state outlives a *frame* but not the
+    card, and the owner asked for the fold to survive the panel closing and reopening - and a
+    restart. `useSectionFolds` reads and writes `SessionState.summaryCardSections`, which is the
+    one mechanism both kinds of section now use, so a plugin's section and the plan cannot come to
+    disagree about what "folded" means.
   */
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const collapsedSections = collapsed;
-  const toggleSection = useCallback((id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const { folded: collapsedSections, toggle: toggleSection } = useSectionFolds();
 
   /*
   /*
@@ -364,7 +364,7 @@ function SummaryBody({
     {
       kind: "builtin", id: "subagents", order: SUMMARY_SECTION_ORDER.subagents,
       node: subagents.length > 0
-        ? <SubagentsSection rows={subagents} onOpen={openSubagentRow} />
+        ? <SubagentsSection sessionId={sessionId} rows={subagents} onOpen={openSubagentRow} />
         : <EmptySection id="subagents" title={t("summary.subagents.title")} line={t("summary.subagents.empty")} />,
     },
   ];
@@ -434,7 +434,7 @@ function SummaryBody({
 // ---------------------------------------------------------------------------------------------
 
 /** A section with nothing in it yet: its title and one muted line saying so. Never invents a row. */
-function EmptySection({ id, title, line }: { id: string; title: string; line: string }) {
+function EmptySection({ id, title, line }: { id: SummarySectionId; title: string; line: string }) {
   return (
     <Section id={id} title={title}>
       <p data-testid="summary-section-empty" className="px-1 pb-1 text-xs text-muted-foreground">
@@ -512,67 +512,115 @@ function useNow(active: boolean): number {
 }
 
 function SubagentsSection({
+  sessionId,
   rows,
   onOpen,
 }: {
+  sessionId: string;
   rows: readonly SummarySubagent[];
   onOpen: (sessionId: string) => void | Promise<void>;
 }) {
   const t = useT();
+  // The section's three states (#1077); the rows themselves are the same list every other subagent
+  // surface reads, so the grouping here cannot disagree with the per-turn card about a status.
+  const { view, setView } = useSubagentsView(sessionId);
+  const groups = useMemo(() => subagentGroups(rows, view), [rows, view]);
   const running = rows.some((row) => row.status === "running");
-  const now = useNow(running);
   const transcripts = useSessionState((s) => s.transcripts);
+  /*
+    A live elapsed readout, ticking only while something is running (`useNow`). The grouping below
+    re-derives from the same `rows`, so an agent that finishes moves into the completed group and
+    both controls re-count themselves on that render. Nothing about the counts is stored.
+  */
+  const now = useNow(running);
+
+  const row = (entry: SummarySubagent): ReactNode => {
+    // The child's own activity when its transcript is here and nothing better was reported.
+    const childEvents = entry.sessionId === undefined ? undefined : transcripts.get(entry.sessionId);
+    const live = entry.status === "running" && childEvents !== undefined ? sessionActivity(childEvents) : undefined;
+    const activity = entry.activity ?? (live?.kind === "running" ? describeActivity(t, live) : undefined);
+    // A running row has no end yet, so its readout is the clock; a finished one keeps its own.
+    const end = entry.endedAt ?? (entry.status === "running" ? new Date(now).toISOString() : undefined);
+    const ms = elapsedMs(entry.startedAt, end);
+    const status =
+      entry.status === "running"
+        ? t("session.agent.agentRunning")
+        : entry.status === "failed"
+          ? t("session.agent.agentFailed")
+          : entry.status === "cancelled"
+            ? t("session.subagents.statusCancelled")
+            : t("summary.subagents.statusDone");
+    const meta = [
+      ms === undefined || ms < 0 ? undefined : formatElapsed(ms, t),
+      entry.tokens === undefined ? undefined : t("summary.subagents.tokens", { count: entry.tokens }),
+    ].filter((part): part is string => part !== undefined);
+    const childId = entry.sessionId;
+    return (
+      <Row
+        key={entry.key}
+        testId="summary-subagent"
+        data={{ status: entry.status, ...(childId === undefined ? {} : { "session-id": childId }) }}
+        title={t("summary.subagents.open", { name: entry.name })}
+        onOpen={childId === undefined ? undefined : () => void onOpen(childId)}
+      >
+        <StatusDot status={entry.status} label={status} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          {/* The delegation's description or the child's title — model output, text only. */}
+          <span className={cn("truncate", entry.status !== "running" && "text-muted-foreground")}>{entry.name}</span>
+          {activity === undefined ? null : (
+            <span data-testid="summary-subagent-activity" className="truncate text-2xs text-muted-foreground">
+              {activity}
+            </span>
+          )}
+        </span>
+        {meta.length === 0 ? null : (
+          <span className="shrink-0 self-start pt-0.5 tabular-nums text-2xs text-muted-foreground">
+            {meta.join(" · ")}
+          </span>
+        )}
+      </Row>
+    );
+  };
+
+  const body = (
+    <>
+      {groups.running.length === 0 ? null : <ul role="list">{groups.running.map(row)}</ul>}
+      {groups.done.length === 0 ? null : (
+        <ul role="list" data-testid="summary-subagents-done">
+          {groups.done.map(row)}
+        </ul>
+      )}
+      {groups.moreRunning === undefined ? null : (
+        <MoreAgents
+          testId="summary-subagents-more-running"
+          label={t("summary.subagents.moreRunning", { count: groups.moreRunning })}
+          onClick={() => setView("allRunning")}
+        />
+      )}
+      {groups.moreDone === undefined || groups.next === undefined ? null : (
+        <MoreAgents
+          testId="summary-subagents-more-done"
+          label={t("summary.subagents.moreDone", { count: groups.moreDone })}
+          onClick={() => setView(groups.next!)}
+        />
+      )}
+    </>
+  );
+
   return (
+    /*
+      Drawn only when the session has rows: `SummaryBody` mounts this component for a non-empty
+      list and `EmptySection` otherwise, so there is no empty branch here to reach - one was
+      written and removed after an outside review pointed out it could never run.
+
+      The unfolded states draw into the card's **own** scroll region rather than a nested one: the
+      card surface is already `overflow-y-auto`, and `docs/design-system.md` is explicit that
+      nothing *inside* it may scroll - a second box catches the wheel and fights the first. The
+      owner's bound is that region, so state three stays scrollable rather than capped: an invented
+      row limit would hide agents and leave the two controls' counts lying about what is left.
+    */
     <Section id="subagents" title={t("summary.subagents.title")}>
-      <Overflow
-        items={rows}
-        render={(row) => {
-          // The child's own activity when its transcript is here and nothing better was reported.
-          const childEvents = row.sessionId === undefined ? undefined : transcripts.get(row.sessionId);
-          const live = row.status === "running" && childEvents !== undefined ? sessionActivity(childEvents) : undefined;
-          const activity = row.activity ?? (live?.kind === "running" ? describeActivity(t, live) : undefined);
-          const end = row.endedAt ?? (row.status === "running" ? new Date(now).toISOString() : undefined);
-          const ms = elapsedMs(row.startedAt, end);
-          const status =
-            row.status === "running"
-              ? t("session.agent.agentRunning")
-              : row.status === "failed"
-                ? t("session.agent.agentFailed")
-                : row.status === "cancelled"
-                  ? t("session.subagents.statusCancelled")
-                  : t("summary.subagents.statusDone");
-          const meta = [
-            ms === undefined || ms < 0 ? undefined : formatElapsed(ms, t),
-            row.tokens === undefined ? undefined : t("summary.subagents.tokens", { count: row.tokens }),
-          ].filter((part): part is string => part !== undefined);
-          const sessionId = row.sessionId;
-          return (
-            <Row
-              key={row.key}
-              testId="summary-subagent"
-              data={{ status: row.status, ...(sessionId === undefined ? {} : { "session-id": sessionId }) }}
-              title={t("summary.subagents.open", { name: row.name })}
-              onOpen={sessionId === undefined ? undefined : () => void onOpen(sessionId)}
-            >
-              <StatusDot status={row.status} label={status} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                {/* The delegation's description or the child's title — model output, text only. */}
-                <span className={cn("truncate", row.status !== "running" && "text-muted-foreground")}>{row.name}</span>
-                {activity === undefined ? null : (
-                  <span data-testid="summary-subagent-activity" className="truncate text-2xs text-muted-foreground">
-                    {activity}
-                  </span>
-                )}
-              </span>
-              {meta.length === 0 ? null : (
-                <span className="shrink-0 self-start pt-0.5 tabular-nums text-2xs text-muted-foreground">
-                  {meta.join(" · ")}
-                </span>
-              )}
-            </Row>
-          );
-        }}
-      />
+      {body}
     </Section>
   );
 }
