@@ -3005,7 +3005,7 @@ describe("a draft chat's first message", () => {
     const controller = createController(store, engine);
     store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "do the thing" });
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "do the thing");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "do the thing" });
     expect(inputs(engine)).toHaveLength(0);
 
     engine.fire(createdFor(requestIdOf(engine), "app-new"));
@@ -3025,7 +3025,7 @@ describe("a draft chat's first message", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "hello");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "hello" });
     engine.fire(createdFor(requestIdOf(engine), "app-new"));
 
     const attachAt = engine.sent.findIndex((c) => c.type === "session.attach" && c.sessionId === "app-new");
@@ -3046,7 +3046,7 @@ describe("a draft chat's first message", () => {
     const controller = createController(store, engine);
     store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "keep me" });
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "keep me");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "keep me" });
     const requestId = requestIdOf(engine);
     engine.fire({
       type: "session.event", sessionId: "app-dead", seq: -1, ts: "2026-06-15T09:30:00.000Z", requestId,
@@ -3073,7 +3073,7 @@ describe("a draft chat's first message", () => {
     const controller = createController(store, engine);
     store.getState().setDraft("m-1", { text: "mine" });
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "mine");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "mine" });
     engine.fire(createdFor(undefined, "app-maybe-theirs"));
 
     expect(inputs(engine)).toHaveLength(0);
@@ -3089,13 +3089,13 @@ describe("a draft chat's first message", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "first");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "first" });
     const requestId = requestIdOf(engine);
     engine.fire(createdFor(requestId, "app-new"));
     expect(inputs(engine)).toHaveLength(1);
 
     // A second spawn queues its own text; the awakening of the *first* session must not take it.
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "second");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "second" });
     engine.fire(createdFor(requestIdOf(engine, 1), "app-new"));
 
     expect(inputs(engine)).toHaveLength(1);
@@ -3135,7 +3135,7 @@ describe("a draft chat's first message", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
-    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "first");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "first" });
     engine.fire(createdFor(requestIdOf(engine), "app-new"));
 
     controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", undefined, { kind: "loopStatus", status: "paused" });
@@ -3167,6 +3167,49 @@ describe("a draft chat's first message", () => {
    * focusing one would otherwise `session.attach` an id the daemon has never heard of -- and an orphan
    * error on an unknown session is exactly what the correlation above reads as a refused spawn.
    */
+  /**
+   * **The first message carries the origin the caller gave it (#1110).**
+   *
+   * Latent today — nothing under `plugins/` or the workbench calls `spawnTo`, so no turn is
+   * misattributed right now — but it is the same shape that failed for `host.sendImage`: a second
+   * path into `sendInput` with no way to carry an origin. The fix is the *parameter shape*
+   * (`FirstMessage` rather than a bare string), so the test that matters is that a caller who
+   * supplies an origin gets it onto the wire, and one who does not gets no key at all — the same
+   * absence rule the composer path is held to.
+   */
+  it("delivers a plugin-started chat's first turn with its attribution", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+
+    controller.spawnTo(
+      { kind: "project", projectId: "p-1" }, "claude", {}, "m-1",
+      { text: "start me a chat", pluginOrigin: origin },
+    );
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    const sent = inputs(engine);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ text: "start me a chat", pluginOrigin: origin });
+  });
+
+  it("delivers a person's draft first turn with no origin at all", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.spawnTo(
+      { kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "hello" },
+    );
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    const sent = inputs(engine);
+    expect(sent).toHaveLength(1);
+    // Absence, not `undefined` — a reader checks for the key.
+    expect(sent[0]).not.toHaveProperty("pluginOrigin");
+  });
+
   it("openSession refuses a draft pane id, so nothing is attached and nothing is made active", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
@@ -3176,6 +3219,157 @@ describe("a draft chat's first message", () => {
 
     expect(engine.sent).toEqual([]);
     expect(store.getState().activeSessionId).toBeUndefined();
+  });
+});
+
+/**
+ * **A refused plugin turn is reported, not handed back as the person's draft (#1110).**
+ *
+ * The `draft` slot exists to preserve the reader's own words — assistant-ui has already cleared the
+ * composer, so it is the only surviving copy — and it tells them to send it again. That is exactly
+ * wrong for a turn a plugin composed: no composer ever held this text, and the draft returns through
+ * the human composer, whose `sendInput` passes no origin. Resending would record a **human** turn,
+ * which is the misattribution the attribution field exists to prevent, arrived at from the other end.
+ *
+ * So the refusal names the plugin and drops the text. Both halves are asserted: the text is absent
+ * from the failure (so nothing offers it back) and the plugin is named (so the reader is told what
+ * happened rather than left with a silent no-op).
+ */
+describe("a refused plugin turn", () => {
+  const refusal = (sessionId: string, requestId: string, message: string): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId,
+    seq: -1,
+    ts: "2026-06-15T09:30:00.000Z",
+    // `requestId` is the `clientMsgId` the daemon echoes; the error event carries it so the client
+    // can tie the refusal to the message it sent.
+    event: { kind: "error", data: { message }, },
+    requestId,
+  });
+
+  function sent(plugin: boolean) {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    controller.sendInput("s-1", "draw a knight", undefined, plugin ? origin : undefined);
+    const clientMsgId = (engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string }).clientMsgId;
+    return { store, engine, controller, clientMsgId };
+  }
+
+  it("does not come back as a composer draft", () => {
+    const { store, engine, clientMsgId } = sent(true);
+    engine.fire(refusal("s-1", clientMsgId, "observer role is read-only"));
+
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.reason).toBe("observer role is read-only");
+    // Nothing offers the plugin's words as the reader's own to resend.
+    expect(failure?.draft).toBeUndefined();
+    // And it says which plugin, so this is not a silent drop.
+    expect(failure?.plugin).toBe("Reported by the plugin Asset Studio");
+  });
+
+  /**
+   * **A send the transport never carried is handled the same way (#1110 review).**
+   *
+   * The refusal path answers through the daemon's error event; this one never reaches the daemon at
+   * all — `engine.send` returns `false` and the `failure` callback is what the reader sees. It was
+   * still supplying an unconditional `draft: text`, so a plugin's message that never left came back
+   * as the person's words to resend: the same misattribution, on the path where no daemon answer
+   * ever arrives to correct it.
+   */
+  it("a plugin's send that never left is reported, not offered as a draft", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    // The transport drops it: `send` returning false is "it never left this app".
+    engine.send = () => false;
+    const controller = createController(store, engine);
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    controller.sendInput("s-1", "draw a knight", undefined, origin);
+
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.draft).toBeUndefined();
+    expect(failure?.plugin).toBe("Reported by the plugin Asset Studio");
+    // And no daemon answer is implied: `reason` stays absent, which is how the notice knows to say
+    // "there is no connection" rather than quoting a refusal that never happened.
+    expect(failure?.reason).toBeUndefined();
+  });
+
+  /**
+   * **A plugin's refusal does not destroy a draft the reader is still holding (#1110 review).**
+   *
+   * The sequence is ordinary: a person's send fails and the notice holds their only surviving copy,
+   * then a plugin sends, then *that* send is refused. `undelivered` answers a plugin's turn with a
+   * textless notice, and writing it unconditionally would take the person's words with it. `send`
+   * has always refused this overwrite; the refusal path acquired the hazard when it learned to
+   * produce a textless notice, which is why the rule is one named function now.
+   */
+  it("does not overwrite a held draft with a plugin's refusal", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    // A draft-bearing failure, as `send` leaves behind when a message never left.
+    store.getState().setSendFailure("s-1", {
+      sessionId: "s-1", what: "Your message was not sent", draft: "words worth keeping",
+    });
+
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    controller.sendInput("s-1", "draw a knight", undefined, origin);
+    const clientMsgId = (engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string }).clientMsgId;
+    engine.fire({
+      type: "session.event", sessionId: "s-1", seq: -1, ts: "2026-06-15T09:30:00.000Z",
+      requestId: clientMsgId,
+      event: { kind: "error", data: { message: "observer role is read-only" } },
+    });
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("words worth keeping");
+  });
+
+  /** A person's undelivered message still comes back, which is what makes the rule about the origin. */  /** A person's undelivered message still comes back, which is what makes the rule about the origin. */
+  it("a person's send that never left still comes back as a draft", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    engine.send = () => false;
+    const controller = createController(store, engine);
+    controller.sendInput("s-1", "hello");
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("hello");
+  });
+
+  /** **A person's refused turn is unchanged**, which is what makes the rule about the origin. */  /** **A person's refused turn is unchanged**, which is what makes the rule about the origin. */
+  it("a person's refused turn still comes back as a draft", () => {
+    const { store, engine, clientMsgId } = sent(false);
+    engine.fire(refusal("s-1", clientMsgId, "observer role is read-only"));
+
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.draft).toBe("draw a knight");
+    expect(failure?.plugin).toBeUndefined();
+  });
+
+  /**
+   * **The resubmit records the plugin, not the person** — which is the property the refusal rule is
+   * protecting. A refused *plugin* turn has nothing to resubmit, so the only way a plugin's words
+   * reach the daemon again is a fresh plugin call, and that one carries its own origin.
+   */
+  it("and a fresh plugin send carries its origin, so a retry is not misrecorded", () => {
+    const { engine, clientMsgId } = sent(true);
+    engine.fire(refusal("s-1", clientMsgId, "session is not writable"));
+    engine.sent.length = 0;
+
+    // What a plugin does instead: calls again, which goes through the same funnel with its own
+    // attribution. The point is that nothing in this client can turn the *refused* text into a
+    // human turn.
+    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const store2 = createSessionStore();
+    store2.getState().setUserId("tester");
+    createController(store2, engine).sendInput("s-1", "draw a knight", undefined, origin);
+    const retried = engine.sent.filter((c) => c.type === "session.input");
+    expect(retried).toHaveLength(1);
+    expect(retried[0]).toMatchObject({ pluginOrigin: origin });
   });
 });
 

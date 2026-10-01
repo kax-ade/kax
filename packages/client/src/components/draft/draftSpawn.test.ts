@@ -331,7 +331,7 @@ describe("sendDraft", () => {
       "claude",
       {},
       "m-1",
-      "start here",
+      { text: "start here" },
     );
   });
 
@@ -356,7 +356,7 @@ describe("sendDraft", () => {
       "codex",
       { checkoutId: "co-1", orgProjectId: "org-1", model: "gpt-5.6-sol" },
       "m-1",
-      "go",
+      { text: "go" },
     );
   });
 
@@ -388,7 +388,7 @@ describe("sendDraft", () => {
       "claude",
       { checkoutId: "co-1", orgProjectId: "org-1" },
       "m-1",
-      "go",
+      { text: "go" },
     );
   });
 
@@ -414,7 +414,7 @@ describe("sendDraft", () => {
       "claude",
       { checkoutId: "co-new", orgProjectId: "org-1" },
       "m-1",
-      "go",
+      { text: "go" },
     );
   });
 

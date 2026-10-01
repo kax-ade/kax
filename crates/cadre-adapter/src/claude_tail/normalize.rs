@@ -417,6 +417,54 @@ mod tests {
         normalize_claude_transcript_line(line, &TranscriptNormalizeOptions::default())
     }
 
+    /// **The restart half of the plugin-attribution guarantee is not implemented here, pinned so
+    /// the docs cannot drift from the code.**
+    ///
+    /// The owner's decision was that a plugin's turn is attributed "for every viewer and after a
+    /// restart". The stamp is a field on **CADRE's** event, so it survives everything that reads our
+    /// events — a second viewer, a re-attach, a rebind — and it does **not** survive a conversation
+    /// the daemon has forgotten and rebuilt from the **vendor's** transcript, because this normalizer
+    /// has nowhere to put it. The vendor's file records what was said, not who called CADRE's plugin
+    /// API; the same fact is what makes an archived session lose the stamp, and
+    /// `docs/known-limitations.md` records both as one limitation.
+    ///
+    /// No plugin-origin field is asserted for, because none could be: the property is that a
+    /// normalized turn carries **neither** key, so a reader who sees the docs claim "after a
+    /// restart" and then reads this can tell which half is meant.
+    ///
+    /// **What a failure here would and would not mean.** It would mean the output shape had
+    /// changed: this normalizer now writes one of the two keys where it wrote neither. That covers
+    /// an invented attribution — a person's turn coming out machine-composed — and also the milder
+    /// `"origin": null` / orphaned `"pluginOrigin": null` a schema slip would produce, which
+    /// `convert.ts` ignores and which therefore invents nothing. What it would *not* mean is that
+    /// the gap had closed: persisting CADRE's own events and reading those back instead would close
+    /// it without changing a line of this function.
+    #[test]
+    fn a_normalized_turn_carries_no_plugin_attribution() {
+        let line = json!({
+            "type": "user",
+            "uuid": "u-1",
+            "timestamp": "2026-06-09T00:00:00.000Z",
+            "message": { "role": "user", "content": "draw a knight" },
+        })
+        .to_string();
+        let events = normalize(&line);
+        let turn = events
+            .iter()
+            .find(|event| event.kind == EventKind::UserMessage)
+            .expect("a plain human turn normalizes to a user_message");
+        let data = &turn.data;
+        assert_eq!(data["text"], json!("draw a knight"));
+        assert!(
+            data.get("origin").is_none(),
+            "the vendor's transcript cannot carry the class: {data}"
+        );
+        assert!(
+            data.get("pluginOrigin").is_none(),
+            "nor the identity: {data}"
+        );
+    }
+
     #[test]
     fn session_bookkeeping_is_dropped_rather_than_rendered_as_json() {
         // 44% of a real 5,688-line transcript, and the first three lines of *every* transcript.

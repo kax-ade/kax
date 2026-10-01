@@ -55,16 +55,43 @@ These are either absent or switched off in this release:
 - **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
   the composer asks for one and nothing is sent.
 - **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
-- **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
+- **A plugin's turn is attributed on a best-effort basis, and three cases lose it.** When a plugin
   sends a message into a chat — typed text, or an image it staged into your workspace and sent with
   the prompt — the turn is stamped with the plugin's id and marked machine-authored: the transcript,
-  and so every viewer and every restart, shows that a plugin composed it rather than a person. Two
-  situations do not:
-  - **An older engine.** The stamp rides the message, so an engine that predates the field drops it
-    and records an ordinary turn. Attribution needs both ends updated.
+  and so every viewer, shows that a plugin composed it rather than a person. That
+  covers the whole of the turn's life, **including the ways it can fail to arrive**: a message that
+  sits in the send queue behind a busy session is drawn as the plugin's while it waits, and one that
+  is refused, or stranded by a lost connection, is reported as the plugin's rather than handed to
+  you as a draft you never typed. Two exceptions, and both are about the notice rather than the
+  record:
+  - The notice is **one per chat**, so a message that failed while you were already holding a failed
+    one keeps the notice **you** already had — your words, rather than a sentence about the plugin's.
+  - When several plugins' messages are stranded together, **the first is named and the rest are
+    not**. One notice, one sentence.
+  **One destination is refused rather than attributed:** a plugin's message *typed into a terminal*
+  is declined rather than accepted and shown as yours. A message there that names a colleague is a
+  different thing and is accepted as everywhere else — it is held for that person rather than typed
+  into the CLI, so there is no terminal turn for the stamp to be missing from. You see the refusal; the plugin's own call
+  does not, because a plugin's send is acknowledged when the app dispatches it rather than when the
+  engine accepts it, and closing that gap is a change to the plugin API's contract rather than to
+  attribution.
+  Three situations still lose the stamp. **Two of them are one fact** — the stamp lives on CADRE's
+  own record of the turn, so anywhere a turn is rebuilt from the vendor's file instead, it is gone —
+  and the third is different:
   - **An archive.** An archive is the vendor's own transcript file copied byte for byte, and the
     vendor's format has nowhere to record who called CADRE's plugin API, so an archived session
     shows the turn as an ordinary one.
+  - **A turn read back out of the vendor's file.** When CADRE rebuilds a chat after it has forgotten
+    it — the engine restarted and the session read back from the transcript — the same thing
+    happens: the vendor's file has the words and not who composed them. This is about the daemon
+    having forgotten the session, not about the app being closed. **It also happens without a
+    restart**, when you scroll back further than CADRE still remembers: older history is read from
+    the same vendor-backed file, so a turn paged in from the very start of a long chat can come back
+    unattributed while the rest of it is still stamped. Making this survive means storing CADRE's own
+    events rather than re-deriving them, which is not built.
+  - **An older engine.** Different cause, same result: the stamp rides the message, so an engine
+    that predates the field drops it on live input and records an ordinary turn. This one needs both
+    ends updated, and it applies to a turn that was never on disk at all.
 
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the

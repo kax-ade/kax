@@ -264,7 +264,11 @@ describe("send", () => {
       "claude",
       {},
       "m-1",
-      "port the shell subsystem",
+      // A `FirstMessage` rather than a bare string, and with **no** origin: this is the human draft
+      // composer, so there is no plugin to name. The shape is what gives a plugin-started chat
+      // somewhere to put its attribution, which is why the field is asserted rather than the
+      // argument count (#1110).
+      { text: "port the shell subsystem" },
     );
   });
 
@@ -292,7 +296,7 @@ describe("send", () => {
       "claude",
       { permissionMode: "bypass" },
       "m-1",
-      "just do it",
+      { text: "just do it" },
     );
   });
 
@@ -352,7 +356,7 @@ describe("send", () => {
 
     await user.type(message(), "{Enter}");
     expect(controller.spawnTo).toHaveBeenCalledWith(
-      expect.anything(), "claude", {}, "m-1", "first\nsecond",
+      expect.anything(), "claude", {}, "m-1", { text: "first\nsecond" },
     );
   });
 
@@ -523,8 +527,8 @@ describe("a paste longer than the persist cap", () => {
     const { controller, user } = await pasteOversize();
     await user.click(send());
 
-    const sent = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
-    expect(sent).toBe(OVERSIZE);
+    const sent = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as { text: string };
+    expect(sent.text).toBe(OVERSIZE);
   });
 
   /**
@@ -790,10 +794,10 @@ describe("attachments", () => {
     const staged = written.find((path) => path.includes("notes")) as string;
     expect(staged.startsWith("C:/work/cadre-side/.cadre/attachments/")).toBe(true);
 
-    const message = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
-    expect(message.split("\n")[0]).toBe("look at this");
+    const message = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as { text: string };
+    expect(message.text.split("\n")[0]).toBe("look at this");
     // Windows spelling, because that is how the agent's own shell will read it back.
-    expect(message.split("\n")[1]).toBe(staged.replaceAll("/", "\\"));
+    expect(message.text.split("\n")[1]).toBe(staged.replaceAll("/", "\\"));
   });
 
   /**
@@ -1044,6 +1048,6 @@ describe("the / menu in a draft", () => {
     await user.type(message(), "/compact");
     await user.keyboard("{Escape}{Enter}");
     await waitFor(() => expect(controller.spawnTo).toHaveBeenCalled());
-    expect((controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![4]).toBe("/compact");
+    expect((controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![4]).toEqual({ text: "/compact" });
   });
 });

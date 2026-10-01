@@ -1629,6 +1629,21 @@ export const QueueEntry = z.object({
   text: z.string(),
   /** When the daemon accepted it, which is the order the flush uses. */
   at: Timestamp,
+  /**
+   * The plugin that composed this message, when one did — see {@link PluginTurnOrigin}.
+   *
+   * **A queued message is the one piece of a turn that is on screen before it is a turn.** The
+   * flush attributes correctly (the daemon writes the same two keys into the `user_message` it
+   * emits when the queue drains), so what is missing without this field is the *wait*: a person
+   * watching the strip sees a plugin's words drawn under their own name for as long as the session
+   * is busy, which for a plugin's send is the ordinary case rather than a window — the GUI always
+   * asks the daemon to queue, so a plugin's message into working session waits here first.
+   *
+   * The stamp is therefore published twice, once while the message waits and once when it lands,
+   * and both readings come from the same client claim. As on the event, it is the sending client's
+   * report and not something the daemon verified — see `SessionInput.pluginOrigin`.
+   */
+  pluginOrigin: PluginTurnOrigin.optional(),
 });
 export type QueueEntry = z.infer<typeof QueueEntry>;
 

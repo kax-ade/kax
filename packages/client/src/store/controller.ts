@@ -16,6 +16,7 @@ import type {
   PluginInstallOutcomeMsg,
   PluginInstallRequestMsg,
   PluginScopeLevelMsg,
+  PluginTurnOrigin,
   NodeRuntimeResolutionMsg,
   MachineProvider,
   PromptEnhancementSettingsMsg,
@@ -319,6 +320,33 @@ export type FirstIntent =
   | { kind: "loop"; prompt: string; schedule: LoopSchedule }
   | { kind: "loopStatus"; status: "active" | "paused" | "cleared" };
 
+/**
+ * A draft chat's first message, as {@link Controller.spawnTo} takes it.
+ *
+ * **An object rather than a bare string, so the origin has somewhere to go** (#1110). This path is
+ * `sendInput` reached from a different direction, and it is the same shape that failed for
+ * `host.sendImage`: a `string` parameter has no channel for a plugin's attribution, so the day a
+ * plugin gains a "start a chat and ask X" gesture the turn would be recorded as the person's — with
+ * nothing at the call site having had the opportunity to say otherwise. Handing the text over as a
+ * named shape means a caller *sees* the field, and a future one that means to attribute cannot miss
+ * that it did not.
+ *
+ * **Latent today**: nothing under `plugins/` or the workbench calls `spawnTo`, so no turn is
+ * misattributed right now. It is fixed rather than filed because the fix is the shape, and a shape
+ * is cheapest to change before the second caller exists — which is the whole lesson of #1110.
+ */
+export interface FirstMessage {
+  text: string;
+  /**
+   * The plugin that asked for this turn, when one did — see `SessionInput.pluginOrigin`.
+   *
+   * Built by whoever dispatched the spawn, from the bridge's own identity, exactly as
+   * `hostInstall.ts`'s `sendPluginTurn` builds it for the composer path. A human draft leaves it
+   * absent, which is every caller today.
+   */
+  pluginOrigin?: PluginTurnOrigin;
+}
+
 /** What {@link Controller.branchSession} is asked for. */
 export interface BranchRequest {
   sourceSessionId: string;
@@ -403,13 +431,17 @@ export interface Controller {
    * held against the same `requestId`, run on the same `created`, with the same awakening guard and
    * the same retirement — and never sent as text, because a CADRE command handed to the agent is the
    * two-engines failure the goal/loop design §11 exists to prevent. A draft passes one or the other.
+   *
+   * `firstMessage` is a {@link FirstMessage} rather than a bare string so that a turn a *plugin*
+   * started has somewhere to carry its attribution — see that type for why the shape is the fix and
+   * not the argument (#1110).
    */
   spawnTo(
     target: SpawnTargetMsg,
     vendor: Vendor,
     args: Record<string, unknown>,
     machineId?: string,
-    firstMessage?: string,
+    firstMessage?: FirstMessage,
     firstIntent?: FirstIntent,
   ): void;
   openSession(sessionId: string): void;
@@ -1548,7 +1580,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * client ships against echoes the id (`session.lifecycle` carries `requestId`), so this is the
    * fail-safe direction rather than a missing feature.
    */
-  const pendingFirstMessages = new Map<string, { text: string; machineId: string | undefined }>();
+  const pendingFirstMessages = new Map<string, FirstMessage & { machineId: string | undefined }>();
   /**
    * The command half of the same idea: a draft whose line was `/goal …` or `/loop …`. Same key, same
    * correlation rule, same lifetime — every path that forgets a first message forgets this too — and
@@ -1676,7 +1708,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the next switch retries.
    */
   const directoryFetched = new Set<string>();
-  const sentText = new Map<string, { sessionId: string; text: string }>();
+  /**
+   * A message **we** have put on the wire, held until the daemon either takes it or refuses it.
+   *
+   * The `pluginOrigin` rides along, and it is not decoration on the way back: a refusal is answered
+   * by `clientMsgId`, and what the client does with the text it gets back depends on whose text it
+   * was — a person's is handed to the composer to send again, a plugin's is reported and dropped.
+   * See the refusal path in `handle`.
+   */
+  const sentText = new Map<string, { sessionId: string; text: string; pluginOrigin?: PluginTurnOrigin }>();
   const MAX_REMEMBERED_SENDS = 64;
 
   /**
@@ -1692,7 +1732,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is never handed back. Only what a disconnect strands survives to reach
    * {@link returnQueuedDrafts}.
    */
-  const queuedShadow = new Map<string, string[]>();
+  const queuedShadow = new Map<string, { text: string; pluginOrigin?: PluginTurnOrigin }[]>();
 
   /**
    * Put anything we had queued back where the person can see it, and forget it.
@@ -1717,22 +1757,147 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       state before it has spoken again is "nothing offered".
     */
     store.getState().clearCommands();
-    for (const [sessionId, texts] of queuedShadow) {
-      if (texts.length === 0) continue;
+    /*
+      **A stranded message is recovered by whose it was, not as one blob (#1110 review).**
+
+      Every layer of this used to keep only the *text*, which was fine while a draft was the only
+      thing a stranded message could become. It is not: the text of a plugin's turn is not the
+      person's to resend, and the draft slot returns it through the human composer, which passes no
+      origin — so a plugin's stranded message would be resubmitted as a **human** turn. That is the
+      same misattribution as the refusal path's, reached by a different route (a daemon restart
+      instead of a refusal), so it gets the same answer: report it, name the plugin, do not offer
+      the words back.
+
+      Partitioned rather than per-notice because these are two different things said to one reader,
+      and `sendFailures` is one slot per session (see `send`). The person's messages join into one
+      draft exactly as they did; a plugin's become one sentence naming it. Only the *first* plugin is
+      named when several are stranded, and that is stated rather than hidden. Reaching it needs no
+      restart and no race: two plugin sends into one busy session, then an ordinary disconnect, is
+      enough — `returnQueuedDrafts` runs on any lost or deliberately closed connection. The slot is
+      one notice per session, so the alternative is a row per plugin in a strip built to read as one
+      thing; naming the first is a choice about that shape, not a claim that the case is rare.
+    */
+    for (const [sessionId, stranded] of queuedShadow) {
+      if (stranded.length === 0) continue;
+      const mine = stranded.filter((entry) => entry.pluginOrigin === undefined);
+      const strandedPlugin = stranded.find((entry) => entry.pluginOrigin !== undefined)?.pluginOrigin;
+      /*
+        **The same rule `send` applies, and it is load-bearing here for a new reason.**
+
+        The slot is one per session, and a failure carrying the reader's own text must not be
+        displaced by one that carries none — that is why `send` refuses to overwrite a draft-bearing
+        failure with a textless one, and the reason is unchanged. What is new is that this function
+        can now produce a *textless* notice where it never used to: a queue whose only stranded entry
+        is a plugin's. Without this guard that notice would overwrite a person's draft — their only
+        surviving copy of what they typed — to tell them about somebody else's message.
+
+        **The residual, stated rather than hidden: skipping the iteration drops the plugin's sentence
+        too.** So a session that has both a draft-bearing failure and a plugin-only stranded queue
+        shows the person's words and says nothing about the plugin. That is the direction to fail in
+        — the alternative loses text that cannot be recovered, where this loses a sentence about a
+        message whose fate the disconnect left unknown — the daemon may still hold it, or may have
+        delivered it — but it is a loss, not a clean answer.
+        **Both fields can be written together and the type already allows it**, as the branch below
+        does; what the pair's rule is about is narrower, and it is about the reader: a notice whose
+        only subject is a plugin's turn must not offer that text back as theirs. So merging here
+        would be a rendering decision rather than a type one, and it is left as the residual above
+        rather than taken on this pass.
+      */
+      if (!mayDisplace(sessionId, mine.length > 0)) continue;
+      // Both halves can be present here — one slot per session, and a disconnect can strand a
+      // person's message and a plugin's at once — which is why this composes rather than reusing
+      // `undelivered`, whose shape is one message. The *sentences* are shared, so the three paths
+      // still cannot disagree about how either is worded.
       store.getState().setSendFailure(sessionId, {
         sessionId,
         what: translate("spawn.sendFailure.message"),
         // Joined rather than one notice each: the slot is one per session (see `send`), and a queue
         // is read as one thing anyway. Blank-line separated, matching how the daemon would have
-        // joined them for the agent.
-        draft: texts.join("\n\n"),
+        // joined them for the agent — and only the reader's own, because a plugin's is not theirs.
+        ...(mine.length === 0 ? {} : { draft: mine.map((entry) => entry.text).join("\n\n") }),
+        ...(strandedPlugin === undefined ? {} : { plugin: pluginNote(strandedPlugin) }),
       });
     }
     queuedShadow.clear();
   }
 
-  function rememberSentText(sessionId: string, clientMsgId: string, text: string): void {
-    sentText.set(clientMsgId, { sessionId, text });
+  /**
+   * The sentence naming the plugin whose turn did not land — one string, every path.
+   *
+   * The same one the transcript uses for the same claim, resolved here rather than in the component
+   * for the reason `sendFailure`'s own block gives: the controller records these at the moment of the
+   * failure. Shared rather than written twice, because a refusal, a dead connection and a stranded
+   * queue are three ways to fail and only one sentence to say who composed what was lost — and the
+   * stranded case, which builds its own notice, is exactly where a copy would have drifted.
+   */
+  /**
+   * **May this notice replace what the slot already holds?** — one rule, every failure path.
+   *
+   * The slot is one per session. A notice carrying the reader's own text must not be displaced by
+   * one carrying none, because the draft is the only surviving copy of what they typed (assistant-ui
+   * has already cleared the composer) while the displacing notice describes a message whose fate is
+   * unknown — the daemon may still hold it, or may have delivered it, and it may never have left
+   * this app at all. This was `send`'s rule before any of #1110, and it is now every failure path's,
+   * because two of them learned to produce textless notices and only `send` knew the rule.
+   *
+   * The direction is deliberate: losing the person's words costs something unrecoverable, and losing
+   * a sentence about somebody else's message costs a sentence.
+   */
+  function mayDisplace(sessionId: string, carriesDraft: boolean): boolean {
+    return carriesDraft || store.getState().sendFailures.get(sessionId)?.draft === undefined;
+  }
+
+  function pluginNote(pluginOrigin: PluginTurnOrigin): string {
+    return translate("session.transcript.composedByPlugin", {
+      plugin: pluginOrigin.name ?? pluginOrigin.pluginId,
+    });
+  }
+
+  /**
+   * **What a message that did not land becomes for the reader** — one decision, per message.
+   *
+   * A message can fail to arrive three ways, and all three used to answer with the same shape: a
+   * `draft` holding the text, so the reader could send it again. For a turn the *reader* typed that
+   * is right — assistant-ui has cleared the composer, so the draft is the only surviving copy of
+   * their words, and the notice tells them to resend it. For a turn a *plugin* composed it is
+   * exactly wrong, and it is wrong in the same way every time: the draft returns through the human
+   * composer, whose `sendInput` passes no `pluginOrigin`, so resending records a **human** turn —
+   * the misattribution the attribution field exists to prevent, arrived at from the other end. The
+   * plugin's text was never the person's to resend, and no composer ever held it.
+   *
+   * So all three paths now answer by *whose turn it was* rather than by which one failed, and the
+   * first two share this function. That is the point: the paths were what disagreed, and the third
+   * one to be written had no way to know what the other two had decided.
+   *
+   * **The third does not call it, and that is a shape difference rather than an exception.** A
+   * disconnect can strand a person's message *and* a plugin's at once, and *this implementation*
+   * answers with one of the two — a `draft` or a `plugin`, never both. The type permits both
+   * (`SendFailure` has them independently optional) and the recovery takes advantage of that;
+   * `returnQueuedDrafts` composes its own notice for the mixed case, and shares [`pluginNote`] and
+   * the `draft` convention with this one so the wording still cannot drift.
+   */
+  function undelivered(
+    sessionId: string,
+    text: string,
+    pluginOrigin?: PluginTurnOrigin,
+    /**
+     * The daemon's own words, when it answered at all. Absent for the two paths with no answer —
+     * a transport that never carried the send and a queue a disconnect stranded — which is the
+     * distinction `SendFailure.reason` exists to draw: a refusal will be refused again until
+     * something changes, and a dead connection is worth retrying.
+     */
+    reason?: string,
+  ): SendFailure {
+    return {
+      sessionId,
+      what: translate("spawn.sendFailure.message"),
+      ...(reason === undefined ? {} : { reason }),
+      ...(pluginOrigin === undefined ? { draft: text } : { plugin: pluginNote(pluginOrigin) }),
+    };
+  }
+
+  function rememberSentText(sessionId: string, clientMsgId: string, text: string, pluginOrigin?: PluginTurnOrigin): void {
+    sentText.set(clientMsgId, { sessionId, text, ...(pluginOrigin === undefined ? {} : { pluginOrigin }) });
     while (sentText.size > MAX_REMEMBERED_SENDS) {
       const oldest = sentText.keys().next();
       if (oldest.done === true) break;
@@ -1774,7 +1939,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Remembered *before* the send, because a refusal can arrive inside it: `handle` is
     // synchronous on a direct daemon connection, so the error event can be dispatched before
     // `engine.send` has returned.
-    rememberSentText(sessionId, clientMsgId, text);
+    rememberSentText(sessionId, clientMsgId, text, pluginOrigin);
     send(
       {
         type: "session.input",
@@ -1794,7 +1959,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         queueWhenBusy: true,
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
       },
-      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
+      { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
     );
   }
 
@@ -1896,9 +2061,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const delivered = engine.send(command);
     if (!report) return delivered;
     const failure = report.failure();
-    if (failure.draft === undefined && store.getState().sendFailures.get(report.sessionId)?.draft !== undefined) {
-      return delivered;
-    }
+    if (!mayDisplace(report.sessionId, failure.draft !== undefined)) return delivered;
     // A refused key is the one non-delivery the connection is *not* to blame for, so it supplies
     // its own reason rather than taking the notice's "reconnect and try again" default.
     const reason = failure.reason
@@ -4250,13 +4413,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const refused = !modelsRefused && correlated?.sessionId === event.sessionId ? correlated : undefined;
       if (refused !== undefined) {
         sentText.delete(event.requestId as string);
-        if (message !== "") {
-          store.getState().setSendFailure(refused.sessionId, {
-            sessionId: refused.sessionId,
-            what: translate("spawn.sendFailure.message"),
-            reason: message,
-            draft: refused.text,
-          });
+        /*
+          **The same guard the other two paths apply (#1110 review).**
+
+          `undelivered` answers with a textless notice for a plugin's turn, and writing it
+          unconditionally would destroy a draft the reader is still holding — the sequence is a
+          retained draft, then a plugin's send, then that send's refusal. `send` has always refused
+          this overwrite; this path acquired the same hazard when it learned to produce a textless
+          notice.
+        */
+        if (message !== "" && mayDisplace(refused.sessionId, refused.pluginOrigin === undefined)) {
+          /*
+            **A message the daemon refused is handled like the other two failure paths** (#1110).
+
+            The reader's own turn is handed back as a draft to send again; a plugin's is reported and
+            dropped. That decision lives in `undelivered` for this path and for the transport one —
+            the stranded-queue path composes its own notice, because it can have both at once, and
+            shares the wording instead.
+          */
+          store.getState().setSendFailure(
+            refused.sessionId,
+            undelivered(refused.sessionId, refused.text, refused.pluginOrigin, message),
+          );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
         /**
@@ -4415,9 +4593,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "queue.state") {
       store.getState().setQueue(event.sessionId, event.entries);
       const mine = store.getState().userId;
+      /**
+       * **The whole entry is shadowed, not just its text** (#1110 review). What a stranded message
+       * becomes on the way back depends on who composed it — a person's is a draft to send again, a
+       * plugin's is a report — and keeping only the string threw that away one layer below where it
+       * is used.
+       */
       queuedShadow.set(
         event.sessionId,
-        event.entries.filter((entry) => entry.userId === mine).map((entry) => entry.text),
+        event.entries
+          .filter((entry) => entry.userId === mine)
+          .map((entry) => ({
+            text: entry.text,
+            ...(entry.pluginOrigin === undefined ? {} : { pluginOrigin: entry.pluginOrigin }),
+          })),
       );
       if (queuedShadow.get(event.sessionId)?.length === 0) queuedShadow.delete(event.sessionId);
     }
@@ -4583,7 +4772,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (first !== undefined && event.requestId !== undefined) {
         pendingFirstMessages.delete(event.requestId);
         if (!alreadyKnown) {
-          sendInput(event.sessionId, first.text);
+          // The same funnel every other send goes through, so a plugin-started chat's first turn is
+          // attributed exactly as a plugin's later one is — and a human draft, which is every caller
+          // today, passes no origin and is unaffected. See `FirstMessage` (#1110).
+          sendInput(event.sessionId, first.text, [], first.pluginOrigin);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
         }
       }
@@ -5246,8 +5438,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const requestId = nextSpawnRequestId();
       // Registered **before** the send, for the reason `rememberSentText` is: on a direct daemon
       // connection `engine.send` dispatches synchronously, so the `created` this text belongs to can
-      // arrive inside the call below.
-      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { text: firstMessage, machineId });
+      // arrive inside the call below. The whole `FirstMessage` is stored, origin included — the
+      // replay at the `created` handler passes it straight to `sendInput`.
+      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { ...firstMessage, machineId });
       if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.

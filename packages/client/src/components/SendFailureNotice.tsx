@@ -46,6 +46,21 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
           {failure.draft}
         </p>
       ) : null}
+      {/*
+        **A failed plugin turn is named rather than offered back as text.**
+
+        The two halves are rendered independently and are **not** exclusive, which an earlier version
+        of this comment claimed: a disconnect can strand a person's message and a plugin's at once,
+        and that notice carries both — the reader's words to resend, and the plugin's name beside
+        them. What matters for each is only what it is: the draft is the reader's own text and the
+        only surviving copy of it, while a plugin's message is not theirs to resend — resending it
+        through this composer would record a *human* turn, which is the misattribution the
+        attribution field exists to prevent, from the other end. A notice whose only subject is a
+        plugin's turn therefore carries no draft at all. See `store/controller.ts` (#1110).
+      */}
+      {failure.plugin ? (
+        <p className="mt-1 break-words text-xs text-muted-foreground">{failure.plugin}</p>
+      ) : null}
     </div>
   );
 }
