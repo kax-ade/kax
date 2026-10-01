@@ -1481,6 +1481,106 @@ export const session = {
     usedTools_other: "Used {{count}} tools",
     usingTools_one: "Using {{count}} tool",
     usingTools_other: "Using {{count}} tools",
+    /**
+     * **A run's group header, summarised by kind (#1094).** "Ran 3 commands" when the burst was all
+     * shell, "Edited 2 files" when it was all edits, and a joined list when it mixed: "Edited 2 files,
+     * ran 3 commands".
+     *
+     * Keyed on `ToolKind`, one phrase per kind, because a group is a *kind* of work rather than a
+     * particular verb — a run of a `Read` and a `viewed` directory listing is "Read 2 files" either
+     * way. The four blocks are the two cases a header can be in:
+     *
+     * - `summary` — every call finished.
+     * - `summaryRunning` — at least one still in flight; the current header's rule, kept.
+     *
+     * …and each has a **clause** twin, lower-cased for every position but the first. That is not
+     * cosmetic in English: "Edited 2 files, ran 3 commands" is a sentence, and
+     * "Edited 2 files, Ran 3 commands" is not. A locale with no case (zh-CN) repeats its own text
+     * across the two blocks rather than leaving a key missing.
+     *
+     * The count goes through i18next rather than being concatenated, so `_one`/`_other` are picked by
+     * the locale's own plural rule.
+     */
+    summary: {
+      shell_one: "Ran {{count}} command",
+      shell_other: "Ran {{count}} commands",
+      read_one: "Read {{count}} file",
+      read_other: "Read {{count}} files",
+      edit_one: "Edited {{count}} file",
+      edit_other: "Edited {{count}} files",
+      search_one: "Ran {{count}} search",
+      search_other: "Ran {{count}} searches",
+      web_one: "Ran {{count}} web search",
+      web_other: "Ran {{count}} web searches",
+      mcp_one: "Called {{count}} tool",
+      mcp_other: "Called {{count}} tools",
+      agent_one: "Created {{count}} agent",
+      agent_other: "Created {{count}} agents",
+      other_one: "Used {{count}} tool",
+      other_other: "Used {{count}} tools",
+    },
+    summaryClause: {
+      shell_one: "ran {{count}} command",
+      shell_other: "ran {{count}} commands",
+      read_one: "read {{count}} file",
+      read_other: "read {{count}} files",
+      edit_one: "edited {{count}} file",
+      edit_other: "edited {{count}} files",
+      search_one: "ran {{count}} search",
+      search_other: "ran {{count}} searches",
+      web_one: "ran {{count}} web search",
+      web_other: "ran {{count}} web searches",
+      mcp_one: "called {{count}} tool",
+      mcp_other: "called {{count}} tools",
+      agent_one: "created {{count}} agent",
+      agent_other: "created {{count}} agents",
+      other_one: "used {{count}} tool",
+      other_other: "used {{count}} tools",
+    },
+    summaryRunning: {
+      shell_one: "Running {{count}} command",
+      shell_other: "Running {{count}} commands",
+      read_one: "Reading {{count}} file",
+      read_other: "Reading {{count}} files",
+      edit_one: "Editing {{count}} file",
+      edit_other: "Editing {{count}} files",
+      search_one: "Running {{count}} search",
+      search_other: "Running {{count}} searches",
+      web_one: "Running {{count}} web search",
+      web_other: "Running {{count}} web searches",
+      mcp_one: "Calling {{count}} tool",
+      mcp_other: "Calling {{count}} tools",
+      agent_one: "Creating {{count}} agent",
+      agent_other: "Creating {{count}} agents",
+      other_one: "Using {{count}} tool",
+      other_other: "Using {{count}} tools",
+    },
+    summaryRunningClause: {
+      shell_one: "running {{count}} command",
+      shell_other: "running {{count}} commands",
+      read_one: "reading {{count}} file",
+      read_other: "reading {{count}} files",
+      edit_one: "editing {{count}} file",
+      edit_other: "editing {{count}} files",
+      search_one: "running {{count}} search",
+      search_other: "running {{count}} searches",
+      web_one: "running {{count}} web search",
+      web_other: "running {{count}} web searches",
+      mcp_one: "calling {{count}} tool",
+      mcp_other: "calling {{count}} tools",
+      agent_one: "creating {{count}} agent",
+      agent_other: "creating {{count}} agents",
+      other_one: "using {{count}} tool",
+      other_other: "using {{count}} tools",
+    },
+    /** Between two named kinds in a mixed run: "Edited 2 files**,** ran 3 commands". */
+    summarySeparator: ", ",
+    /**
+     * The tail when a run mixes more kinds than the header names, referring to the groups it left out
+     * rather than to calls: "Edited 2 files, ran 3 commands**, and 1 more**". Leading comma included,
+     * because whether one belongs there is the locale's business.
+     */
+    summaryMore: ", and {{count}} more",
   },
   /**
    * The Review tab and the diffs in the chat: a turn's, a tool call's, or the session's file edits.

@@ -681,6 +681,93 @@ export const session = {
     usedTools_other: "已使用 {{count}} 个工具",
     usingTools_one: "正在使用 {{count}} 个工具",
     usingTools_other: "正在使用 {{count}} 个工具",
+    /**
+     * 一次运行的分组标题，按类别汇总（#1094）。整组都是命令时是「已运行 3 条命令」，整组都是编辑时是
+     * 「已编辑 2 个文件」，混合时用顿号连接：「已编辑 2 个文件、已运行 3 条命令」。
+     *
+     * 中文不靠词形变化区分单复数，所以 `_one` 与 `_other` 是同一句话——两份都写出来，是因为 catalogs 的
+     * 一致性测试要求两边键相同，留空会变成缺键。量词随类别走：命令用「条」，文件用「个」，工具用「个」，
+     * 代理用「个」，搜索用「次」。
+     *
+     * `summaryClause` 是首项之后的说法。英语靠大小写区分（"Edited 2 files, ran 3 commands"），中文没有
+     * 大小写，因此与 `summary` 完全相同——这不是省略，而是中文本来就只有一种写法。
+     */
+    summary: {
+      shell_one: "已运行 {{count}} 条命令",
+      shell_other: "已运行 {{count}} 条命令",
+      read_one: "已读取 {{count}} 个文件",
+      read_other: "已读取 {{count}} 个文件",
+      edit_one: "已编辑 {{count}} 个文件",
+      edit_other: "已编辑 {{count}} 个文件",
+      search_one: "已搜索 {{count}} 次",
+      search_other: "已搜索 {{count}} 次",
+      web_one: "已联网搜索 {{count}} 次",
+      web_other: "已联网搜索 {{count}} 次",
+      mcp_one: "已调用 {{count}} 个工具",
+      mcp_other: "已调用 {{count}} 个工具",
+      agent_one: "已创建 {{count}} 个代理",
+      agent_other: "已创建 {{count}} 个代理",
+      other_one: "已使用 {{count}} 个工具",
+      other_other: "已使用 {{count}} 个工具",
+    },
+    summaryClause: {
+      shell_one: "已运行 {{count}} 条命令",
+      shell_other: "已运行 {{count}} 条命令",
+      read_one: "已读取 {{count}} 个文件",
+      read_other: "已读取 {{count}} 个文件",
+      edit_one: "已编辑 {{count}} 个文件",
+      edit_other: "已编辑 {{count}} 个文件",
+      search_one: "已搜索 {{count}} 次",
+      search_other: "已搜索 {{count}} 次",
+      web_one: "已联网搜索 {{count}} 次",
+      web_other: "已联网搜索 {{count}} 次",
+      mcp_one: "已调用 {{count}} 个工具",
+      mcp_other: "已调用 {{count}} 个工具",
+      agent_one: "已创建 {{count}} 个代理",
+      agent_other: "已创建 {{count}} 个代理",
+      other_one: "已使用 {{count}} 个工具",
+      other_other: "已使用 {{count}} 个工具",
+    },
+    summaryRunning: {
+      shell_one: "正在运行 {{count}} 条命令",
+      shell_other: "正在运行 {{count}} 条命令",
+      read_one: "正在读取 {{count}} 个文件",
+      read_other: "正在读取 {{count}} 个文件",
+      edit_one: "正在编辑 {{count}} 个文件",
+      edit_other: "正在编辑 {{count}} 个文件",
+      search_one: "正在搜索 {{count}} 次",
+      search_other: "正在搜索 {{count}} 次",
+      web_one: "正在联网搜索 {{count}} 次",
+      web_other: "正在联网搜索 {{count}} 次",
+      mcp_one: "正在调用 {{count}} 个工具",
+      mcp_other: "正在调用 {{count}} 个工具",
+      agent_one: "正在创建 {{count}} 个代理",
+      agent_other: "正在创建 {{count}} 个代理",
+      other_one: "正在使用 {{count}} 个工具",
+      other_other: "正在使用 {{count}} 个工具",
+    },
+    summaryRunningClause: {
+      shell_one: "正在运行 {{count}} 条命令",
+      shell_other: "正在运行 {{count}} 条命令",
+      read_one: "正在读取 {{count}} 个文件",
+      read_other: "正在读取 {{count}} 个文件",
+      edit_one: "正在编辑 {{count}} 个文件",
+      edit_other: "正在编辑 {{count}} 个文件",
+      search_one: "正在搜索 {{count}} 次",
+      search_other: "正在搜索 {{count}} 次",
+      web_one: "正在联网搜索 {{count}} 次",
+      web_other: "正在联网搜索 {{count}} 次",
+      mcp_one: "正在调用 {{count}} 个工具",
+      mcp_other: "正在调用 {{count}} 个工具",
+      agent_one: "正在创建 {{count}} 个代理",
+      agent_other: "正在创建 {{count}} 个代理",
+      other_one: "正在使用 {{count}} 个工具",
+      other_other: "正在使用 {{count}} 个工具",
+    },
+    /** 混合类别之间的连接符：中文用顿号，英语用逗号加空格。 */
+    summarySeparator: "、",
+    /** 类别多于标题所能容纳的数量时的收尾：「已编辑 2 个文件、已运行 3 条命令，另有 1 类」。 */
+    summaryMore: "，另有 {{count}} 类",
   },
   review: {
     tabTitle: "审阅",

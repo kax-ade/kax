@@ -185,7 +185,12 @@ describe("a run of tool calls", () => {
     expect(run.querySelector(":scope > button")).toBeNull();
   });
 
-  it("groups consecutive commands under 'Ran N commands', and mixed calls under 'Used N tools'", () => {
+  /*
+    A mixed run used to read "Used 2 tools", which says how many calls there were and nothing about
+    what they did. It names each kind now (#1094) — the rule itself is `runSummary.test.ts`'s; this is
+    the same rule reaching the screen through the real transcript.
+  */
+  it("groups consecutive commands under 'Ran N commands', and names each kind in a mixed run", () => {
     const { container } = mount([
       bash(0, "t1", "ls"),
       result(1, "t1", "a"),
@@ -198,7 +203,48 @@ describe("a run of tool calls", () => {
       result(8, "t4", "y"),
     ]);
     const labels = [...container.querySelectorAll("[data-tool-run-label]")].map((node) => node.textContent);
-    expect(labels).toEqual(["Ran 2 commands", "Used 2 tools"]);
+    expect(labels).toEqual(["Ran 2 commands", "Ran 1 command, read 1 file"]);
+  });
+
+  it("names a uniform run of edits by what it did, not by the count of tools", () => {
+    const editCall = (seq: number, id: string, path: string) =>
+      evt(seq, "tool_call", { toolCallId: id, name: "Edit", input: { file_path: path, old_string: "a", new_string: "b" } });
+    const { container } = mount([editCall(0, "e1", "a.ts"), result(1, "e1", "ok"), editCall(2, "e2", "b.ts"), result(3, "e2", "ok")]);
+    expect(container.querySelector("[data-tool-run-label]")?.textContent).toBe("Edited 2 files");
+  });
+
+  /**
+   * **The header follows the stream** — re-rendered as each call joins, and re-worded only when the
+   * counts change. Driven through the real transcript with `rerender`, because the claim is about what
+   * a reader sees while the turn runs, not about the pure function behind it.
+   */
+  it("updates the summary as calls stream into the group, and settles its tense when they finish", async () => {
+    const editCall = (seq: number, id: string) =>
+      evt(seq, "tool_call", { toolCallId: id, name: "Edit", input: { file_path: `${id}.ts`, old_string: "a", new_string: "b" } });
+    const thread = (events: SessionEventMsg[]) => (
+      <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace">
+        <TranscriptThread />
+      </TranscriptRuntimeProvider>
+    );
+    const label = (root: HTMLElement) => root.querySelector("[data-tool-run-label]")?.textContent;
+
+    // Two finished commands: a group of one kind.
+    const base = [bash(0, "t1", "ls"), result(1, "t1", "a"), bash(2, "t2", "pwd"), result(3, "t2", "/")];
+    const { container, rerender } = render(thread(base));
+    expect(label(container)).toBe("Ran 2 commands");
+
+    /*
+      An edit joins while still in flight: the second kind appears, and the whole line is in progress.
+      `waitFor`, as the opened-thought case below does: the runtime applies a new events array on its
+      own tick, so the header is read once it has caught up rather than in the same frame.
+    */
+    const streaming = [...base, editCall(4, "e1")];
+    rerender(thread(streaming));
+    await waitFor(() => expect(label(container)).toBe("Running 2 commands, editing 1 file"));
+
+    // It finishes: only the tense changes, the structure holds.
+    rerender(thread([...streaming, result(5, "e1", "ok")]));
+    await waitFor(() => expect(label(container)).toBe("Ran 2 commands, edited 1 file"));
   });
 
   it("folds and unfolds the calls under its header", () => {

@@ -376,6 +376,11 @@ interface RawToolPart {
 /** What a run's group header needs to know about the calls under it. */
 export interface RunSummary {
   count: number;
+  /**
+   * How many calls of each kind the run holds (#1094). A kind that is absent is **absent**, not zero:
+   * the header names only the kinds that happened, and a zero entry would be a phrase about nothing.
+   */
+  counts: Partial<Record<ToolKind, number>>;
   /** Every call ran a command, so the header can say "commands" rather than "tools". */
   allShell: boolean;
   /** Some call has no result yet. */
@@ -384,7 +389,50 @@ export interface RunSummary {
   failed: boolean;
 }
 
+/**
+ * The order a run's groups are named in, and the only thing that decides their order.
+ *
+ * Fixed, rather than "however the calls arrived": {@link runGroups} sorts by size, and a tie broken by
+ * arrival would make the header's wording depend on the order two calls happened to stream in. A
+ * summary that rephrased itself for the same data would be a flicker, which is the one thing a header
+ * updating twice a second must not do.
+ */
+export const KIND_ORDER: readonly ToolKind[] = ["shell", "read", "edit", "search", "web", "mcp", "agent", "other"];
+
+/**
+ * How many groups a header names before it summarises the rest.
+ *
+ * Two, because the header is one line and its job is to say what the burst *was*: "Edited 2 files, ran
+ * 3 commands" is a sentence, and a comma-separated list of five is a table. The remainder is counted
+ * rather than dropped — see {@link runGroups}.
+ */
+export const RUN_SUMMARY_CAP = 2;
+
+/** A run's groups, largest first, and how many of them did not fit on the header's line. */
+export interface RunGroups {
+  /** The groups to name. At most {@link RUN_SUMMARY_CAP}, which is all of them for a uniform run. */
+  groups: { kind: ToolKind; count: number }[];
+  /** How many groups are left unnamed. `0` when every group is named. */
+  more: number;
+}
+
+/**
+ * Which groups a run's header names, and in what order.
+ *
+ * **Largest first, and it is the *counts* that decide — never the order the calls arrived in.** So the
+ * same two calls in the opposite order produce the same header, and a tie falls back to
+ * {@link KIND_ORDER}. This is a pure function of the multiset of kinds, which is what makes the header
+ * safe to re-render on every streamed token: it can only change when the counts themselves change.
+ */
+export function runGroups({ counts }: RunSummary): RunGroups {
+  const present = KIND_ORDER.filter((kind) => (counts[kind] ?? 0) > 0).map((kind) => ({ kind, count: counts[kind]! }));
+  // `Array.prototype.sort` is stable, so equal counts keep the canonical order `present` is built in.
+  const ranked = [...present].sort((a, b) => b.count - a.count);
+  return { groups: ranked.slice(0, RUN_SUMMARY_CAP), more: Math.max(0, present.length - RUN_SUMMARY_CAP) };
+}
+
 export function summarizeRun(parts: readonly unknown[]): RunSummary {
+  const counts: Partial<Record<ToolKind, number>> = {};
   let allShell = parts.length > 0;
   let inFlight = false;
   let failed = false;
@@ -401,12 +449,13 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
       }
     }
     const { kind } = describeTool(name, input);
+    counts[kind] = (counts[kind] ?? 0) + 1;
     if (kind !== "shell") allShell = false;
     const outcome = toolOutcome(kind, raw.result, raw.isError === true, raw.providerMetadata);
     if (outcome.running) inFlight = true;
     if (outcome.failed) failed = true;
   }
-  return { count: parts.length, allShell, inFlight, failed };
+  return { count: parts.length, counts, allShell, inFlight, failed };
 }
 
 /**

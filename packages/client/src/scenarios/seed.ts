@@ -404,6 +404,53 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
 }
 
 /**
+ * One group header per summary case (#1094), each run split from the next by a line of speech so
+ * `planAgentRun` draws them as separate groups: three commands, two edits, two subagents, a two-kind
+ * run, a four-kind run (which names two and counts the rest), and a mixed run still in flight. Claude's
+ * tool names, so every kind is reachable.
+ */
+export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  let n = 0;
+  /** `output: null` leaves the call without a result, so it is still in flight. */
+  const call = (name: string, input: Record<string, unknown>, output: string | null, at: number): SeedTranscriptEvent[] => {
+    const id = `ts-${(n += 1)}`;
+    return [
+      { kind: "tool_call", data: { toolCallId: id, name, input }, ts: ago(at) },
+      ...(output === null ? [] : [{ kind: "tool_result" as const, data: { toolCallId: id, output }, ts: ago(at - 1) }]),
+    ];
+  };
+  const bash = (command: string, at: number, output: string | null = "ok") => call("Bash", { command }, output, at);
+  const edit = (file: string, at: number) => call("Edit", { file_path: file, old_string: "a", new_string: "b" }, "ok", at);
+  const read = (file: string, at: number) => call("Read", { file_path: file }, "…", at);
+  const grep = (pattern: string, at: number) => call("Grep", { pattern }, "3 matches", at);
+  const agent = (description: string, at: number) => call("Agent", { description, subagent_type: "general-purpose", prompt: description }, "done", at);
+  const say = (text: string, at: number): SeedTranscriptEvent => ({ kind: "assistant_text", data: { text }, ts: ago(at) });
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Tidy the reconnect path and its tests." }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    say("Checking the tree first.", secondsIn - 1),
+    ...bash("git status", secondsIn - 2), ...bash("git log -3 --oneline", secondsIn - 4), ...bash("pnpm -r typecheck", secondsIn - 6),
+    say("Two files need the new order.", secondsIn - 8),
+    ...edit("packages/relay/src/forward.ts", secondsIn - 9), ...edit("packages/relay/src/ack.ts", secondsIn - 11),
+    say("Splitting the review between two agents.", secondsIn - 13),
+    ...agent("Audit the transport for the same defect", secondsIn - 14), ...agent("Sweep the i18n catalogs", secondsIn - 16),
+    say("Applying the fix and re-running the suite.", secondsIn - 18),
+    ...bash("pnpm --filter @cadre/relay test", secondsIn - 19), ...edit("packages/relay/test/reconnect.test.ts", secondsIn - 21),
+    ...bash("pnpm --filter @cadre/relay test reconnect", secondsIn - 23), ...edit("packages/relay/src/forward.ts", secondsIn - 25),
+    ...bash("git diff --stat", secondsIn - 27),
+    say("Cross-checking the callers before committing.", secondsIn - 29),
+    ...bash("rg -n replaceSocket", secondsIn - 30), ...bash("rg -n markDelivered", secondsIn - 32), ...bash("rg -n flushWindow", secondsIn - 34),
+    ...edit("packages/relay/src/window.ts", secondsIn - 36), ...edit("packages/relay/src/socket.ts", secondsIn - 38),
+    ...read("packages/relay/README.md", secondsIn - 40), ...grep("TODO\\(reconnect\\)", secondsIn - 42),
+    ...agent("Check the docs mention the order", secondsIn - 44),
+    say("Last pass while the e2e shard runs.", secondsIn - 46),
+    ...bash("pnpm --filter @cadre/relay lint", secondsIn - 47), ...edit("packages/relay/CHANGELOG.md", secondsIn - 49),
+    ...bash("pnpm --filter @cadre/client test:e2e --shard 3/4", 2, null),
+  ];
+}
+
+/**
  * A tool group whose header carries the agent's latest thinking instead of "Ran N commands" (#1029),
  * for either vendor: Codex's reasoning summaries arrive as `thinking` statuses led by a bold title,
  * Claude's thinking as `agent_thought_chunk`s. Two finished groups and one still running, so the shot
