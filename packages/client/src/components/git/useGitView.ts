@@ -48,6 +48,12 @@ export interface GitRemoteState {
   readonly prs?: readonly { number: number; title: string; branch?: string | undefined; url: string }[] | undefined;
   /** `gh` is absent, unauthenticated or failed. The sections are hidden rather than shown empty. */
   readonly unavailable?: string | undefined;
+  /** Issues the forge confirmed among {@link referencedNumbers}. Absent when it was not asked. */
+  readonly issues?: readonly { number: number; title: string; url: string; state?: string | undefined }[] | undefined;
+  /** The `#N` the branch's recent commit subjects carry - references, checked or not. */
+  readonly referencedNumbers?: readonly number[] | undefined;
+  /** Why the forge could not be asked about the references. */
+  readonly issuesUnavailable?: string | undefined;
 }
 
 const IDLE: GitState = { load: "idle", notRepo: false };
@@ -136,6 +142,9 @@ async function loadRemote(reader: GitReader, sessionId: string, force = false): 
       ...(result.github === undefined ? {} : { github: result.github }),
       ...(result.prs === undefined ? {} : { prs: result.prs }),
       ...(result.unavailable === undefined ? {} : { unavailable: result.unavailable }),
+      ...(result.issues === undefined ? {} : { issues: result.issues }),
+      ...(result.referencedNumbers === undefined ? {} : { referencedNumbers: result.referencedNumbers }),
+      ...(result.issuesUnavailable === undefined ? {} : { issuesUnavailable: result.issuesUnavailable }),
     });
   } catch (error) {
     publish(entry, { load: "failed", unavailable: message(error) });

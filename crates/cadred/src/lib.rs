@@ -214,6 +214,7 @@ pub mod provider_probe;
 pub mod provider_settings;
 pub mod providers;
 pub mod search;
+pub mod session_commits;
 pub mod shell;
 pub mod task_output;
 pub mod transcripts;

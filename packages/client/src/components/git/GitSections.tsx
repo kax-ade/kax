@@ -19,17 +19,26 @@
  * render `GitSections` from a widget host instead of from `SummaryBody`. Nothing here reaches into
  * `SessionPanel`, the store's git slices or the theme beyond the tokens.
  *
- * # What is deliberately *not* here
+ * # The session's commits, not the branch's (#1134)
  *
- * **Issues.** The owner asked for the issues referenced by recent commit subjects or the transcript,
- * and there is no honest way to do it from the vendored side: finding `#1234` in a subject is a
- * guess (a `#` names a PR as often as an issue), and the transcript's mentions are tool calls that
- * may refer to any repository. So the Issues section is **not implemented**, and `#1063` says so
- * rather than shipping a list that is wrong a third of the time. Pull requests for the current
- * branch *are* shown, because `gh pr list --head <branch>` is a question with one right answer.
+ * The Commits section leads with the commits **this chat made**, which the daemon reads off the
+ * session's own transcript: a shell call that ran `git commit` (or `cherry-pick`/`revert`) and
+ * whose output carries git's `[<branch> <sha>]` line. Not a time window, which would claim every
+ * commit anyone made while the chat was open. The branch's own history stays one click away
+ * under a disclosure, and is what the section falls back to - titled as the branch's - when the
+ * daemon could not read the transcript at all.
+ *
+ * # Issues, and what they are not
+ *
+ * The owner asked for issues. Shown: the `#N` the branch's recent commit subjects reference, **as
+ * the forge resolves them** - `gh` asks GitHub which numbers are issues, because a `#` names a pull
+ * request as often as an issue, and only confirmed issues become rows. Where `gh` cannot answer, the
+ * numbers are shown as *references* with a sentence saying nobody checked them. Mentions in the
+ * transcript are not used: they may name any repository, and reading one as an issue is a guess.
  */
 
-import { ExternalLink, FileDiff as FileDiffIcon, GitBranch, GitCommitHorizontal, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { CircleDot, ExternalLink, FileDiff as FileDiffIcon, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { platform } from "../../platform/index.js";
@@ -37,7 +46,8 @@ import { setReviewTarget } from "../../diff/reviewTarget.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Overflow, Row, Section } from "../summary/SectionKit.js";
-import { commitTarget, worktreeTarget, type RepoView } from "./gitModel.js";
+import { commitTarget, issueRows, safeHttpUrl, worktreeTarget, type RepoView } from "./gitModel.js";
+import type { VcsCommit } from "@cadre/protocol";
 import { useGitRemote, useGitSummary, type GitRemoteState } from "./useGitView.js";
 
 export interface GitSectionsProps {
@@ -90,6 +100,7 @@ export function GitSections({ sessionId, onOpenDiff = defaultOpenDiff, enabled =
       <CommitsSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
       <ChangesSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
       <RemoteSections remote={remote} />
+      <IssuesSection remote={remote} />
     </>
   );
 }
@@ -161,7 +172,19 @@ function BranchSection({ repo, onRefresh }: { repo: RepoView; onRefresh: () => v
   );
 }
 
-/** The branch's recent commits; a click opens that commit's diff in the right panel. */
+/**
+ * The commits this chat made, then the branch's history behind a disclosure (#1134).
+ *
+ * Three states, and each says what it is:
+ *
+ * - **The daemon read the transcript** (`sessionCommits` present): the section is "Commits by this
+ *   chat", and its rows are exactly those - possibly none, which is said in words rather than by
+ *   showing the branch instead. The branch's history is a folded disclosure underneath.
+ * - **It could not** (an older daemon, a session with no transcript on the machine): the section
+ *   is titled for what it then shows - the branch's commits - so nothing on screen claims they are
+ *   this chat's.
+ * - Either way, a click on a row opens that commit's diff in the Review tab.
+ */
 function CommitsSection({
   repo,
   sessionId,
@@ -172,29 +195,66 @@ function CommitsSection({
   onOpenDiff: (sessionId: string, target: string) => void | Promise<void>
 }) {
   const t = useT();
+  const [showBranch, setShowBranch] = useState(false);
+  const row = (commit: VcsCommit, testId: string) => (
+    <Row
+      key={commit.sha}
+      testId={testId}
+      data={{ sha: commit.sha }}
+      title={t("summary.git.openCommit", { sha: commit.shortSha, subject: commit.subject })}
+      onOpen={() => void onOpenDiff(sessionId, commitTarget(commit.sha))}
+    >
+      <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate" title={commit.subject}>{commit.subject}</span>
+      <span className="shrink-0 font-mono text-2xs text-muted-foreground">{commit.shortSha}</span>
+    </Row>
+  );
+  const branchList = repo.commits.length === 0 ? (
+    <p data-testid="summary-git-no-commits" className="px-1 pb-1 text-xs text-muted-foreground">
+      {t("summary.git.noCommits")}
+    </p>
+  ) : (
+    <Overflow items={[...repo.commits]} render={(commit) => row(commit, "summary-git-commit")} />
+  );
+
+  if (repo.sessionCommits === undefined) {
+    // The daemon could not say which are this chat's, so the title says whose they are.
+    return (
+      <Section id="git-commits" title={t("summary.git.commitsTitle")}>
+        {branchList}
+      </Section>
+    );
+  }
+  const mine = repo.sessionCommits;
   return (
-    <Section id="git-commits" title={t("summary.git.commitsTitle")}>
-      {repo.commits.length === 0 ? (
-        <p data-testid="summary-git-no-commits" className="px-1 pb-1 text-xs text-muted-foreground">
-          {t("summary.git.noCommits")}
+    <Section id="git-commits" title={t("summary.git.sessionCommitsTitle")}>
+      {mine.length === 0 ? (
+        <p data-testid="summary-git-no-session-commits" className="px-1 pb-1 text-xs text-muted-foreground">
+          {t("summary.git.noSessionCommits")}
         </p>
       ) : (
-        <Overflow
-          items={[...repo.commits]}
-          render={(commit) => (
-            <Row
-              key={commit.sha}
-              testId="summary-git-commit"
-              data={{ sha: commit.sha }}
-              title={t("summary.git.openCommit", { sha: commit.shortSha, subject: commit.subject })}
-              onOpen={() => void onOpenDiff(sessionId, commitTarget(commit.sha))}
-            >
-              <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate" title={commit.subject}>{commit.subject}</span>
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground">{commit.shortSha}</span>
-            </Row>
-          )}
-        />
+        <Overflow items={[...mine]} render={(commit) => row(commit, "summary-git-session-commit")} />
+      )}
+      {repo.sessionCommitsComplete ? null : (
+        <p data-testid="summary-git-session-commits-partial" className="px-1 pb-1 text-2xs text-muted-foreground">
+          {t("summary.git.sessionCommitsPartial")}
+        </p>
+      )}
+      {repo.commits.length === 0 ? null : (
+        <>
+          <button
+            type="button"
+            data-testid="summary-git-branch-history"
+            aria-expanded={showBranch}
+            onClick={() => setShowBranch((was) => !was)}
+            className={cn("mt-0.5 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}
+          >
+            {repo.commitsTruncated
+              ? t("summary.git.branchHistoryTruncated", { count: repo.commits.length })
+              : t("summary.git.branchHistory", { count: repo.commits.length })}
+          </button>
+          {showBranch ? branchList : null}
+        </>
       )}
     </Section>
   );
@@ -249,12 +309,11 @@ function ChangesSection({
 }
 
 /**
- * Issues and pull requests, when `gh` could answer.
+ * Pull requests open on this branch, when `gh` could answer.
  *
- * Only pull requests: see the file header for why issues are omitted rather than guessed at. The
- * whole group is absent - not empty - when `gh` is missing, unauthenticated or failed, because
- * "no pull requests" and "we could not ask" are different sentences and only one of them is
- * something the reader can trust.
+ * The whole section is absent - not empty - when `gh` is missing, unauthenticated or failed,
+ * because "no pull requests" and "we could not ask" are different sentences and only one of them
+ * is something the reader can trust.
  */
 function RemoteSections({ remote }: { remote: GitRemoteState }) {
   const t = useT();
@@ -278,6 +337,62 @@ function RemoteSections({ remote }: { remote: GitRemoteState }) {
           </Row>
         ))}
       </ul>
+    </Section>
+  );
+}
+
+/**
+ * The issues this branch's recent commits reference (#1134).
+ *
+ * Absent when no commit subject carries a `#N`. With `gh` able to answer, the rows are the issues
+ * GitHub confirmed - a number that is a pull request, or that the repository does not have, is not
+ * drawn. Without it, the numbers are drawn as references under a title that says so, with a line
+ * saying they were not checked: the section never claims an issue exists on a commit subject's say.
+ */
+function IssuesSection({ remote }: { remote: GitRemoteState }) {
+  const t = useT();
+  if (remote.github === undefined) return null;
+  const { rows, unchecked } = issueRows(remote);
+  if (rows.length === 0) return null;
+  return (
+    <Section id="git-issues" title={t(unchecked ? "summary.git.referencesTitle" : "summary.git.issuesTitle")}>
+      <ul role="list">
+        {rows.map((row) => {
+          if (row.kind === "reference") {
+            return (
+              <Row key={row.number} testId="summary-git-reference" data={{ number: String(row.number) }}>
+                <Hash aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">#{row.number}</span>
+              </Row>
+            );
+          }
+          const url = safeHttpUrl(row.url);
+          const state = row.state === undefined ? undefined : row.state.toUpperCase() === "OPEN" ? "open" : row.state.toUpperCase() === "CLOSED" ? "closed" : undefined;
+          return (
+            <Row
+              key={row.number}
+              testId="summary-git-issue"
+              data={{ number: String(row.number), ...(state === undefined ? {} : { state }) }}
+              title={t("summary.git.openLink", { title: row.title })}
+              onOpen={url === undefined ? undefined : () => void platform.openExternal(url).catch(() => undefined)}
+            >
+              <CircleDot aria-hidden className={cn("size-3.5 shrink-0", state === "open" ? "text-ok" : "text-muted-foreground")} />
+              <span className="min-w-0 flex-1 truncate">{row.title}</span>
+              {state === undefined ? null : (
+                <span className="shrink-0 text-2xs text-muted-foreground">
+                  {t(state === "open" ? "summary.git.issueOpen" : "summary.git.issueClosed")}
+                </span>
+              )}
+              <span className="shrink-0 font-mono text-2xs text-muted-foreground">#{row.number}</span>
+            </Row>
+          );
+        })}
+      </ul>
+      {unchecked ? (
+        <p data-testid="summary-git-references-unchecked" className="px-1 pb-1 text-2xs text-muted-foreground">
+          {t("summary.git.referencesUnchecked")}
+        </p>
+      ) : null}
     </Section>
   );
 }

@@ -102,6 +102,7 @@ export const SUMMARY_SECTION_IDS = [
   "git-commits",
   "git-changes",
   "git-prs",
+  "git-issues",
   "sources",
 ] as const;
 

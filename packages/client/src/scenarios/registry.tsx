@@ -2835,7 +2835,7 @@ function WorkbenchBoot({
         };
         const row = (): HTMLElement | undefined =>
           document.querySelector<HTMLElement>(
-            openGitDiff === "commit" ? "[data-testid='summary-git-commit']" : "[data-testid='summary-git-change']",
+            openGitDiff === "commit" ? "[data-testid='summary-git-session-commit']" : "[data-testid='summary-git-change']",
           ) ?? undefined;
         /*
           **The card first.** In buddy mode more than one panel is up, so the card starts behind the
@@ -6970,7 +6970,24 @@ function answerTaskOutput(mock: MockSessionTransport, sessionId: string, taskId:
  * to prove is that the card draws what the daemon sends, and for that a fixed answer is better than
  * a real one - a screenshot must not depend on the checkout this repository happens to be in.
  */
-function answerVcs(mock: MockSessionTransport, sessionId: string, notRepo = false): void {
+/**
+ * What a scenario's fake daemon says about the session's own commits and the forge (#1134).
+ *
+ * - `sessionCommits`: how many of the branch's commits this chat made (the newest ones from the
+ *   middle of the list, so the two lists visibly differ), or `"unknown"` for a daemon that could
+ *   not read the transcript. Default: two.
+ * - `gh`: `"ok"` answers PRs and resolves the references (one issue, one PR); `"absent"` answers
+ *   neither and the references come back unchecked.
+ */
+interface VcsFixtureOptions {
+  readonly notRepo?: boolean;
+  readonly sessionCommits?: number | "unknown";
+  readonly gh?: "ok" | "absent";
+}
+
+function answerVcs(mock: MockSessionTransport, sessionId: string, options: boolean | VcsFixtureOptions = {}): void {
+  const opts: VcsFixtureOptions = typeof options === "boolean" ? { notRepo: options } : options;
+  const notRepo = opts.notRepo === true;
   const send = mock.send.bind(mock);
   if (notRepo) {
     /*
@@ -6988,10 +7005,21 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, notRepo = fals
     return;
   }
   const commits = [
-    { sha: "4f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", shortSha: "4f2a1c9", subject: "keep the session name draft while it is being edited", author: "Yihao Liu", at: "2026-09-29T09:12:00Z" },
+    { sha: "4f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", shortSha: "4f2a1c9", subject: "keep the session name draft while it is being edited (#1059)", author: "Yihao Liu", at: "2026-09-29T09:12:00Z" },
     { sha: "3e1b0d8c7a6f5e4d3c2b1a0f9e8d7c6b5a493827", shortSha: "3e1b0d8", subject: "fix(desktop): stop the plan frame drawing twice", author: "Yihao Liu", at: "2026-09-28T18:40:00Z" },
-    { sha: "2d0a9f7e6d5c4b3a29187f6e5d4c3b2a1908f7e6", shortSha: "2d0a9f7", subject: "feat(desktop): the Summary card, pinned beside the chat", author: "Yihao Liu", at: "2026-09-28T11:02:00Z" },
+    { sha: "2d0a9f7e6d5c4b3a29187f6e5d4c3b2a1908f7e6", shortSha: "2d0a9f7", subject: "feat(desktop): the Summary card, pinned beside the chat (#1063)", author: "Yihao Liu", at: "2026-09-28T11:02:00Z" },
+    { sha: "1c9f8e7d6c5b4a3928170f6e5d4c3b2a1908f7e5", shortSha: "1c9f8e7", subject: "docs: the git sections are a plugin boundary", author: "A colleague", at: "2026-09-27T16:20:00Z" },
+    { sha: "0b8e7d6c5b4a39281706f5e4d3c2b1a0908f7e6d", shortSha: "0b8e7d6", subject: "chore(desktop): release 0.2.18", author: "A colleague", at: "2026-09-27T10:05:00Z" },
+    { sha: "fa7d6c5b4a3928170f6e5d4c3b2a1908f7e6d5c4", shortSha: "fa7d6c5", subject: "fix(cadred): bound a request by idleness", author: "A colleague", at: "2026-09-26T19:44:00Z" },
   ];
+  /*
+    This chat's commits: the two `(#N)` ones it made, as the daemon would find them in the
+    session's transcript. Not the first two of the branch - a colleague's commit sits between
+    them - so a screenshot shows the session list is a *selection*, not a prefix.
+  */
+  const mine = opts.sessionCommits === "unknown"
+    ? undefined
+    : [commits[0]!, commits[2]!].slice(0, opts.sessionCommits ?? 2);
   const changes = [
     { path: "packages/client/src/components/git/GitSections.tsx", status: "modified" as const, added: 42, removed: 3 },
     { path: "packages/client/src/components/git/gitModel.ts", status: "modified" as const, added: 18, removed: 1 },
@@ -7012,6 +7040,7 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, notRepo = fals
     behind: 1,
     commits,
     commitsTruncated: false,
+    ...(mine === undefined ? {} : { sessionCommits: mine, sessionCommitsComplete: true }),
     changes,
     changesTruncated: false,
   };
@@ -7076,7 +7105,18 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, notRepo = fals
           sessionId,
           remoteUrl: "git@github.com:AlayaGear/gear-cadre.git",
           github: { owner: "AlayaGear", repo: "gear-cadre" },
-          prs: [{ number: 1061, title: "Summary card: goals, subagents and git", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" }],
+          // The commit subjects above reference #1059 and #1063. Asked of the forge, #1063 is an
+          // issue and #1059 is a pull request - which is the case the section exists to get right.
+          referencedNumbers: [1059, 1063],
+          ...(opts.gh === "absent"
+            ? {
+                unavailable: "gh is not available on this machine: No such file or directory (os error 2)",
+                issuesUnavailable: "gh is not available on this machine: No such file or directory (os error 2)",
+              }
+            : {
+                prs: [{ number: 1061, title: "Summary card: goals, subagents and git", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" }],
+                issues: [{ number: 1063, title: "Summary card: no inline plan/agent frames, git sections, fixed chat width", url: "https://github.com/AlayaGear/gear-cadre/issues/1063", state: "CLOSED" }],
+              }),
         } as never);
       }, 0);
     }
@@ -8724,6 +8764,29 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
+  /*
+    The git sections' four states (#1134), each a chat in a wide panel with the card pinned. The
+    screenshot spec captures every one in both themes and both locales.
+  */
+  ...([
+    ["session-git-own-commits", "the commits this chat made, and the issues they reference", { sessionCommits: 2, gh: "ok" }],
+    ["session-git-no-commits", "a chat that has not committed: said in words, the branch folded away", { sessionCommits: 0, gh: "ok" }],
+    ["session-git-no-gh", "gh absent: no PRs, and the commits' numbers shown as unchecked references", { sessionCommits: 2, gh: "absent" }],
+    ["session-git-not-repo", "a chat whose folder is not a repository: no git sections at all", { notRepo: true }],
+  ] as const).map(([id, what, options]): Scenario => ({
+    id,
+    title: `Session - the Summary card's git: ${what}`,
+    description:
+      `A wide chat with the Summary card pinned, its git sections answering for ${what}. `
+      + "The commits a chat made are read off its own transcript by the daemon; issues are the `#N` "
+      + "its branch's recent commit subjects reference, as GitHub resolves them.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+      answerVcs(mock, sessionId, options);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  })),
   {
     id: "session-subagents-three-states",
     title: "Session - the Subagents section's three states",

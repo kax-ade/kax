@@ -198,7 +198,10 @@ own kit (`components/summary/SectionKit.tsx`: `Section`, `Row`, `Overflow`) and 
 - **Background commands** - shells the agent left running.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
-- **Git** - the branch, worktree, commits and uncommitted changes of the session's checkout.
+- **Git** - the branch and worktree, the commits *this session* made (the branch's history behind a
+  disclosure), the uncommitted changes, open pull requests, and the issues the branch's commits
+  reference, of the session's checkout. "This session's" is read off its transcript by the daemon
+  (`crates/cadred/src/session_commits.rs`), never off a time window.
 
 ### The git sections are a plugin boundary
 

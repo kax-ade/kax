@@ -75,8 +75,20 @@ export const summary = {
     aheadBehindAria: "{{ahead}} ahead, {{behind}} behind {{upstream}}",
     noUpstream: "no upstream",
     refresh: "Refresh git status",
+    /** The branch's history, when the daemon could not say which commits are the session's. */
     commitsTitle: "Commits",
     noCommits: "No commits yet",
+    /** The session-scoped list (#1134): commits this chat's own tool calls created. */
+    sessionCommitsTitle: "Commits by this chat",
+    /** The chat's record was read and it made no commit on this branch. */
+    noSessionCommits: "This chat has not committed on this branch",
+    /** The chat is too long to have been read to its start. */
+    sessionCommitsPartial: "Only this chat's recent history was read, so an earlier commit may be missing.",
+    /** The disclosure for everything on the branch, whoever made it. */
+    branchHistory_one: "Branch history ({{count}} commit)",
+    branchHistory_other: "Branch history ({{count}} commits)",
+    /** `{{count}}` is the cap: there are more commits than the list holds. */
+    branchHistoryTruncated: "Branch history (latest {{count}})",
     /** A commit row's tooltip and accessible name. */
     openCommit: "Open commit {{sha}}: {{subject}}",
     changesTitle: "Uncommitted changes",
@@ -85,7 +97,13 @@ export const summary = {
     /** A binary file has no line counts. */
     binary: "binary",
     prsTitle: "Pull requests",
-    issuesTitle: "Issues",
+    /** Issues the forge confirmed, found through `#N` in the branch's recent commit subjects. */
+    issuesTitle: "Issues referenced by commits",
+    /** The forge could not be asked, so these are numbers from commit subjects and nothing more. */
+    referencesTitle: "References in commits",
+    referencesUnchecked: "GitHub could not be asked, so these are numbers from commit subjects. Each may be an issue or a pull request, or neither.",
+    issueOpen: "open",
+    issueClosed: "closed",
     openLink: "Open {{title}} on GitHub",
   },
   sources: {

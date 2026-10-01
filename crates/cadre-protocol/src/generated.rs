@@ -11687,7 +11687,13 @@ pub struct VcsRemoteResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub github: Option<VcsRemoteResultGithub>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub issues: Option<Vec<VcsRemoteResultIssuesItem>>,
+    #[serde(rename = "issuesUnavailable", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub issues_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub prs: Option<Vec<VcsRemoteResultPrsItem>>,
+    #[serde(rename = "referencedNumbers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub referenced_numbers: Option<Vec<i64>>,
     #[serde(rename = "remoteUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub remote_url: Option<String>,
     #[serde(rename = "requestId")]
@@ -11711,6 +11717,18 @@ impl VcsRemoteResult {
 pub struct VcsRemoteResultGithub {
     pub owner: String,
     pub repo: String,
+}
+
+/// `VcsRemoteResult.issues[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsRemoteResultIssuesItem {
+    pub number: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub state: Option<String>,
+    pub title: String,
+    pub url: String,
 }
 
 /// `VcsRemoteResult.prs[]`
@@ -11750,6 +11768,10 @@ pub struct VcsRepoSummary {
     #[serde(rename = "repoName")]
     pub repo_name: String,
     pub root: String,
+    #[serde(rename = "sessionCommits", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_commits: Option<Vec<VcsCommit>>,
+    #[serde(rename = "sessionCommitsComplete", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_commits_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub upstream: Option<String>,
 }
