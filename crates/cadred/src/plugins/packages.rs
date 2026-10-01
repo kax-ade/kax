@@ -1941,6 +1941,10 @@ mod tests {
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
+                // **Ten since the git panel plugin** (AlayaGear/gear-cadre-plugins#5). This list is
+                // the *bundled* set, so adding a plugin to the `plugins/` submodule is what moves
+                // it — the assertion is what caught the pin, which is the job it is here for.
+                "cadre.git-panel",
                 "cadre.godot-play",
                 "cadre.ui-studio",
                 "cadre.zero-theme"

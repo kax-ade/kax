@@ -113,11 +113,19 @@ describe("bundled plugin registries agree", () => {
     );
   });
 
-  it("every editor and widget contribution has a frame document built for it, and every built frame has a contribution", () => {
+  it("every frame-bearing contribution has a frame document built for it, and every built frame has a contribution", () => {
     const declared = new Set<string>();
     for (const manifest of bundledPluginManifests()) {
       for (const contribution of manifest.contributions) {
-        if (contribution.kind !== "editor" && contribution.kind !== "widget") continue;
+        // **Every kind that carries a frame**, not only editors and widgets. `panelSection` and
+        // `panelView` (#1080) carry a frame document too, and `build-plugin-packages.mjs`'s
+        // `frameOutputs` already builds them — so a check that skipped them reported the first
+        // `panelSection` to ship as an *orphan*: "a frame nothing declares", for a frame that is
+        // declared. The two lists must name the same kinds or they disagree about what is real.
+        if (
+          contribution.kind !== "editor" && contribution.kind !== "widget"
+          && contribution.kind !== "panelSection" && contribution.kind !== "panelView"
+        ) continue;
         const entry = pluginFrameEntry({ manifest, enabled: true }, contribution.id);
         expect(entry, `${manifest.id} ${contribution.id}: a frame document`).toBeDefined();
         // `build-plugin-packages.mjs` builds `frame/<name>.html` from the `plugin-frames.json` key
