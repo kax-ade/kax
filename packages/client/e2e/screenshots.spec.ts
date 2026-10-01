@@ -97,6 +97,43 @@ for (const mode of ["light", "dark"]) for (const [id, width] of [
 }
 
 /*
+  The Subagents section's three states (#1077), in both themes, driven at the real controls rather
+  than seeded into the state: the section is a disclosure with no prop behind it, and a hand-built
+  open panel would be a picture of markup nobody ships. The card is pinned in a wide panel, so the
+  three captures are one page in three states.
+
+  A fourth capture is the fold itself: a section closed by pressing its own title, which is the
+  control the owner's bug was about.
+*/
+for (const mode of ["light", "dark"]) for (const [step, shot] of [
+  ["default", "subagents-state-1"],
+  ["allRunning", "subagents-state-2"],
+  ["all", "subagents-state-3"],
+  ["folded", "summary-section-folded"],
+] as const) {
+  test(`captures ${shot}-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoScenario(page, "session-subagents-three-states", { query: { mode } });
+    const card = page.locator("[data-testid='summary-card']").first();
+    await expect(card).toBeVisible();
+
+    if (step === "folded") {
+      // The plan section, folded by its title - the owner's "collapse state" bug.
+      await card.locator("[data-summary-section='plan'] [data-testid='summary-section-toggle']").click();
+      await expect(card.locator("[data-summary-section='plan']")).toHaveAttribute("data-folded", "");
+    } else {
+      if (step !== "default") {
+        await card.getByTestId("summary-subagents-more-running").click();
+      }
+      if (step === "all") {
+        await card.getByTestId("summary-subagents-more-done").click();
+      }
+    }
+    await page.screenshot({ path: `screenshots/${shot}-${mode}.png`, fullPage: false });
+  });
+}
+
+/*
   The card's **git** sections (#1063), in both themes: the section list itself, and the two ways a
   diff opens beside the chat - a commit from the branch's history, and one file's uncommitted
   changes. Each of these is a workbench scenario with the card behind the header toggle, so the
