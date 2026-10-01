@@ -38,6 +38,29 @@ client half (`frame-runtime`, `cadre.git-panel`).
   hop (marked "confirmed by code trace"). **Suspected** means a plausible chain with at least one
   unexercised hop.
 
+### The outside pass, and its triage
+
+Per the review loop, the finished document went to **Codex** (`gpt-6-astra`, `high`, read-only) with
+the text pasted in. It returned seven findings. Its own note is the important one: *"Source
+verification is blocked"* — its file reader shells out, so it read the document and nothing else,
+and **none of its source claims were verified**. Triage against the tree, as the loop requires:
+
+| # | finding | outcome |
+|---|---|---|
+| 1 | the verdict outruns the evidence while packaged-frame IPC is unverified | **confirmed** — the verdict now names all four P1s as the gate and says where its evidence is weaker |
+| 2 | P1-03 was not confirmed against the *pinned* plugin revision | **confirmed** — the submodule pin could not be resolved here; the caveat is now in the finding, with the argument that the finding stands either way |
+| 3 | P2-07's fallback misclassifies genuinely invalid manifests | **confirmed** — the fix brief is now scoped to open-enum fields |
+| 4 | the verdict silently exempts P1-04 under the document's own P1 definition | **confirmed** — the verdict was narrowed to P1-01/P1-03 and now names all four |
+| 5 | P2-05 leaves a schema contradiction: TS bounds the id yet the value arrives multi-megabyte | **confirmed, and it changed the finding** — the client never validates an outbound command, so the schema bound is not the defence; the fix brief now leads with the daemon's decoder |
+| 6 | P2-09's table label says "confirmed (PoC)" where the finding says trace | **confirmed** — a transcription slip; the table now says trace |
+| 7 | the amplification input-size figure is wrong (JSON `null` costs ~5 bytes, not 2) | **confirmed** — the figure is gone and the PoC's own 2.5 MB is quoted |
+
+No findings were rejected. Five of the seven are defects in *this document* rather than in the
+product, which is the expected yield from a reviewer that could see only the text; the tree was the
+tiebreaker for every one. Finding 5 is the one substantive addition, and it made a P2-05 fix brief
+wrong in the direction that would have shipped a non-fix. Because Codex could not reach the source,
+**the source checks backing findings 2 and 5 were run by hand** before either was applied.
+
 ## Ranked findings
 
 | # | sev | status | finding | issue |
@@ -47,11 +70,11 @@ client half (`frame-runtime`, `cadre.git-panel`).
 | P1-03 | high | confirmed (trace) | The reference consumer, `cadre.git-panel`, cannot read anything: the result envelope it unwraps does not exist on the host side | #1116 **P1** |
 | P1-04 | med | confirmed (trace) | `panelView` (and `panelSection.frame`) are advertised in a public schema with no implementation — `input`, `open`, and `frame` are inert | #1115 **P1** |
 | P2-05 | med | confirmed (PoC) | An unbounded `pluginId` on `session.input` is charged against the 4 MiB replay ring; one turn evicts it | #1117 **P2** |
-| P2-06 | med | confirmed (PoC) | `unreadable[]` is a new uncapped, 2-bytes-per-row array the Store renders in full | #1118 **P2** |
+| P2-06 | med | confirmed (PoC) | `unreadable[]` is a new uncapped wire array a peer roster can amplify cheaply, and the Store renders all of it | #1118 **P2** |
 | P2-07 | med | confirmed (trace) | A newer member of a closed enum inside the manifest is reported as `malformed-manifest`, not `unknown-contribution` | #1119 **P2** |
 | P2-08 | med | confirmed (trace) | Daemon-forwarded reads skip the redaction projection, so `vcs.summary` hands a frame absolute paths — against the family's declared default | #1120 **P2** |
-| P2-09 | low | confirmed (PoC) | A `native` `panelView` takes the retained-live frame path, where a tab switch hides a frame instead of tearing it down | #1121 **P2** |
-| P2-10 | low | suspected | Diagnosis rows are dropped silently in three places, so a "Not loaded" list can be shorter than the truth with no trace | #1121 **P2** |
+| P2-09 | low | confirmed (trace) | A `native` `panelView` takes the retained-live frame path, where a tab switch hides a frame instead of tearing it down | #1121 **P2** |
+| P2-10 | low | suspected | Diagnosis rows are dropped silently in three places, so a "Not loaded" list can be shorter than the truth with no trace | #1123 **P2** |
 | P2-11 | low | suspected | The `panelView` compatibility gap #1067 §3.2 named as its P1 item is unmitigated; the version gate that would catch it is inert | #1122 **P2** |
 
 ### Suspected, not filed
@@ -133,11 +156,18 @@ directly, and `pluginBridge.ts:1085` returns `{...outcome, result}` where `outco
 `PluginBridgeCallResult` at `:1053-1064` — which has no `ok` field. On the frame side the runtime
 resolves `reply.result ?? reply` (`frame-runtime/index.ts:167`), i.e. the bare value.
 
-Confirmed three ways: the host's own test asserts the unwrapped value
-(`pluginDataBridge.test.ts:241`); a scratch harness against the plugin's real `view.ts` fed with the
-host's documented result shapes produced the panel's failure copy and nothing else; and no result
-type in the protocol carries an `ok` member. `git-panel`'s own tests pass because their fake bridge
-is fed the plugin's invented shape.
+The host's own test asserts the unwrapped value (`pluginDataBridge.test.ts:241`), and a scratch
+harness against the plugin's real `view.ts` — read from the plugins repo's `origin/main` tip,
+`b7209483`, which carries the same `read()` — fed with the host's documented result shapes produced
+the panel's failure copy and nothing else. No result type in the protocol carries an `ok` member.
+`git-panel`'s own tests pass because their fake bridge is fed the plugin's invented shape.
+
+**One caveat on the evidence, stated because it is the difference between a defect and a
+hypothesis.** The plugin is a submodule and the revision this build pins (`fa093dec`) is not
+fetchable from here, so the frame was read from the plugins repo's tip rather than from the pinned
+revision. If the pinned copy differs and drops the envelope, the panel would work and this finding
+would be void — but that would leave the two repos describing the same API two ways, which is the
+same defect one level up. Resolving the pin is the first step of the fix either way.
 
 Consequence: the first real consumer of the panel and data APIs renders "Could not read this
 session's git information" for a read that succeeded, and its `safeHttpUrl` guard is dead code
@@ -184,32 +214,37 @@ generated Rust (`crates/cadre-protocol/src/generated.rs:6200`) — no `maxLength
 pins 64/128 (`packages/protocol/src/plugins.ts:21`) — and the daemon's transcript buffer charges the
 whole serialized event against a 4 MiB ring (`cadre-daemon/src/session.rs:723`, `:733`).
 
-Confirmed by PoC through the actual wire codec (serde_json): a multi-megabyte `pluginId` on
+**The schema bound does not close this, and that is the part worth stating.** The client never
+validates an outbound command against the schema — `sendInput` (`store/controller.ts:485`) passes its
+`pluginOrigin` straight into the `session.input` command object, and no `ClientCommand.safeParse`
+exists anywhere in `packages/client` or `packages/transport` — so a client that is not CADRE's own
+(another implementation, a hand-written socket, a modified build) is bounded by nothing on the way
+out. Confirmed by PoC through the actual wire decoder (serde_json): a multi-megabyte `pluginId` on
 `session.input` round-tripped intact and was charged against the ring; with 200 prior turns on the
-ring, one such turn left **one** event. The client's strict zod parse accepts it, so no tolerant
-repair is needed for the attack. The relay's inbound cap does not bound the local socket.
+ring, one such turn left **one** event — the malicious one.
 
-**Fix brief.** Bound `PluginId` and `PluginContributionId` in the schema so the generated Rust
-carries a `maxLength`, the way `broken`'s fields are bounded beside it — and mirror
-`over_broad`'s existing pattern for an attacker-chosen allocation on this path.
+**Fix brief.** Bound the *daemon's* decoder for these fields — `bound_decoded`, the pattern the
+existing `over_broad` guard already uses for an attacker-chosen allocation on this exact path — and
+add the `maxLength` to the schema as well so CADRE's own client cannot produce one either.
 
-### P2-06 — `unreadable[]` is a new uncapped array, 2 bytes per row
+### P2-06 — `unreadable[]` is a new uncapped wire array
 
 `packages/protocol/src/plugins.ts:771` declares `unreadable` with no `.max()`, unlike `broken[]`'s
 per-entry bounds beside it, and both readers grow it one row per entry
 (`crates/cadre-transport/src/frame.rs:150-168`, `packages/protocol/src/envelope.ts:110-117`). A
-roster whose `plugins` is a long array of `null` costs 2 bytes per row and materializes one full
-`MachinePluginUnreadable` per row.
+roster whose `plugins` is a long array of `null` entries is cheap on the wire — about five bytes per
+entry, separators included — and materializes one full `MachinePluginUnreadable` per entry.
 
-Confirmed by PoC on both readers: 500,000 nulls (2.5 MB of input) produced 500,000 rows in under a
-second on each side, and the Store renders the array in full with no slice or window
+Confirmed by PoC on both readers: 2.5 MB of input produced 500,000 rows in under a second on each
+side, and the Store renders the array in full with no slice or window
 (`PluginStorePage.tsx:1197`, `:1598`). Growth is linear, not super-linear. Reach needs a
 hostile-or-broken peer roster, and the daemon sets `unreadable: None` today
 (`crates/cadred/src/plugins/mod.rs:540`, verified — the daemon never produces it), so this is a
 client-degradation path rather than a daemon one.
 
 **Fix brief.** A `.max()` on the wire array plus a reader-side cap, and a render cap in the Store —
-the same shape `broken`'s per-entry bounds already use.
+the same shape `broken`'s per-entry bounds already use. Note the wire bound alone is not sufficient
+for the same reason P2-05's is not: the reader must bound what it materializes.
 
 ### P2-07 — a newer closed-enum member is reported as a malformed manifest
 
@@ -224,8 +259,13 @@ this package" copy is the honest label. Confirmed by PoC on the Rust reader, fiv
 No loss of safety (dropping the package is correct; the label is wrong) and the code's own comment
 at `:354-357` warns about exactly this inversion for `kind`.
 
-**Fix brief.** Fall back to `unknown-contribution` when the kind is known and the failure is in a
-field beside it; keep `malformed-manifest` for a document that does not parse at all.
+**Fix brief.** Fall back to `unknown-contribution` **only where the newer-member reading is the
+right one**: a field whose schema is an open enum (`PluginPermission`, `PluginFrameKind`,
+`PluginIconGlyph`, `PluginThemeDensity`, `PluginPanelId`) carrying a value the build does not know.
+A genuinely invalid value there is unlikely to be distinguishable, and the "update CADRE" label is
+the harmless direction to be wrong in — but a required field that is *absent*, a wrong type, or a
+value outside a closed enum must stay `malformed-manifest`. Keeping a document that does not parse
+at all on `malformed-manifest` goes without saying.
 
 ### P2-08 — daemon-forwarded reads skip the redaction projection
 
@@ -259,8 +299,8 @@ third-party package can ship it. Not a sandbox widening; a lifetime widening.
 
 **Fix brief.** Either restore the editor-only restriction on the `native` path, or give the retained
 frame an explicit, documented reason to outlive a tab switch — and make `pluginFrames.ts:36-38`'s
-comment true either way. The same entry carries P2-10 (silent diagnosis drops), which is the same
-file and the same "say what happened" discipline.
+comment true either way. The silent diagnosis-drop half of this area is filed separately as #1123;
+it is the same "say what happened" discipline in the readers next door.
 
 ### P2-10 — diagnosis rows are dropped silently
 
@@ -406,8 +446,8 @@ Three questions are the owner's, and this review states its recommendation witho
 
 ## Verdict on leaving third-party install enabled
 
-**Leave it enabled for the alpha, with P1-01 and P1-03 treated as the gate and P1-02 fixed in the
-same release.**
+**Leave it enabled for the alpha, with the four P1 findings treated as the gate for shipping
+third-party plugins — not just the two.**
 
 The reasoning, stated plainly because the recommendation is the deliverable:
 
@@ -415,12 +455,18 @@ The reasoning, stated plainly because the recommendation is the deliverable:
   per-machine routing, the daemon's role gate, and the frame sandbox — and every reviewer tried to
   break them and could not. A plugin still reads what the signed-in person can read and no more, and
   it can reach nothing the local daemon socket did not already expose (2026-09-25, S12).
-- The two things that would make the disclosure misleading are P1-01 (the undeclared-permission
-  read, which #1107 now states in prose but the install screen does not) and P1-03 (the reference
-  consumer is broken, so nobody has exercised the path a third-party author will copy). Both are
-  small, both are fixable inside the alpha window, and neither is a reason to keep install off.
-- P1-02 is latent in this build but must be fixed before a third-party frame can reach the mention
-  path, and the fix is one line.
+- **All four P1s are shipping blockers under this review's own definition**, and the list is
+  therefore the gate rather than a subset. P1-01 makes the install screen mean less than it appears
+  to (though #1107 states the deferral in prose, so it is a scoping question rather than a
+  concealment one). P1-02 is latent here but must be fixed before a third-party frame can reach the
+  mention path. P1-03 means the path a third-party author will copy has never been exercised end to
+  end. P1-04 leaves a public contract advertising two capabilities that do not exist. Each is small.
 - The unresolved WKWebView question is the reason to keep the *posture* conservative — plugins ship
   off by default, install stays a deliberate act, and the docs say so — rather than a reason to
   disable install.
+
+**Where the evidence is weaker than the recommendation, said once so nobody has to infer it.** The
+verdict rests on the *substitute* controls, which were verified hard, and on the four P1s being
+fixable inside the alpha window rather than on any one of them being minor. It does **not** rest on
+the frame-isolation question, which is open on this platform and is the reason the posture stays
+conservative. And the packaged-frame question is not one this review closed: a follow-up should.
