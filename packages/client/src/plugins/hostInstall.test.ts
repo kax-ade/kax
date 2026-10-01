@@ -36,7 +36,7 @@ import {
   type PluginBridgeCallRequest,
   type PluginBridgeCallResult,
 } from "../workbench/pluginBridge.js";
-import { ASSET_TRANSFER_DISPOSED_MESSAGE } from "./assetStudioTransfers.js";
+import { ASSET_TRANSFER_DISPOSED_MESSAGE, ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE } from "./assetStudioTransfers.js";
 import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
   PLUGIN_HOST_CALL_TIMEOUT_MS,
@@ -1013,16 +1013,55 @@ describe("project AI delivery", () => {
     host.dispose();
   });
 
-  it("refuses a staging write for a frame with no chat, rather than asking a vague question", async () => {
-    // "write files on <machine>" with no chat is a sentence about nothing, and a grant recorded
-    // against no scope would be one no surface could revoke by name.
+  /*
+    A frame opened on a project has no chat by construction -- Asset Studio's `min` scope is
+    `project` -- so these three are the studio's Save from its own entry point. An earlier version
+    refused every one of them outright, before the bypass was read, which left Save dead there.
+  */
+  it("asks about a staging write from a frame with no chat, and writes nothing when refused", async () => {
     const state = writeState({});
     const fake = createFakeEngine();
     const host = installPluginHost({ engine: fake.engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
-    await expect(host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]))).rejects.toThrow(/did not allow/);
-    expect(pluginConfirmPending()).toBeUndefined();
-    expect(fake.sent.some((c) => c.type === "fs.mkdir")).toBe(false);
-    host.dispose();
+    try {
+      const pending = host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]));
+      const settled = expect(pending).rejects.toThrow(/did not allow/);
+      for (let tick = 0; tick < 50 && pluginConfirmPending() === undefined; tick += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      // Asked, and asked as what it is: a machine write, with no chat to name or grant against.
+      expect(pluginConfirmPending()?.method).toBe("host.bytes.put");
+      expect(pluginConfirmPending()?.sessionId).toBeUndefined();
+      expect(pluginConfirmPending()?.effectLabel).toBe("plugin.confirm.effectWriteFile");
+      await answerSendIfAsked(false);
+      await settled;
+      expect(fake.sent.some((c) => c.type === "fs.mkdir")).toBe(false);
+    } finally { host.dispose(); }
+  });
+
+  it("lets a staging write from a frame with no chat through once the person allows it", async () => {
+    const state = writeState({});
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    try {
+      const pending = host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]));
+      // This harness has no workspace for the frame, so a write that got past the gate fails on
+      // exactly that, one step later -- which is the observable difference between "allowed" and
+      // "refused" here. Named rather than "anything but the denial", so an unrelated error cannot pass.
+      const settled = expect(pending).rejects.toThrow(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      await allowSend(true);
+      await settled;
+    } finally { host.dispose(); }
+  });
+
+  it("honours the bypass for a staging write from a frame with no chat", async () => {
+    // The setting says "every installed plugin does those things without asking"; a sessionless
+    // write is one of those things, so it must not be the one the toggle cannot reach.
+    const state = writeState({});
+    state.pluginConfirmationsOff = true;
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    try {
+      await expect(host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]))).rejects.toThrow(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      expect(pluginConfirmPending()).toBeUndefined();
+    } finally { host.dispose(); }
   });
 
   it("reads the bypass live, so turning it off re-arms the gate on the very next send", async () => {

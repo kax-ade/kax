@@ -318,10 +318,18 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
    * port, which is the same thing the frame would learn from any other refusal.
    */
   async function confirmWrite(identity: PluginIdentity, signal: AbortSignal | undefined): Promise<boolean> {
-    // A staging write with no session to name is one the confirmation cannot describe -- "write
-    // files on <machine>" with no chat is a sentence about nothing -- so it is refused outright
-    // rather than asked about vaguely.
-    if (identity.sessionId === undefined) return false;
+    /*
+      **Asked, with or without a chat.** A frame opened on a project has no session by construction
+      (`openPlugin` truncates to the contribution's `min`, and Asset Studio's is `project`), so an
+      earlier version that refused every sessionless write outright refused Save in exactly the place
+      the studio is opened from -- and refused it before the bypass below was consulted, so the
+      Settings toggle could not rescue it either.
+
+      The sentence does not need a chat: `effectWriteFile` is "Write files on ‹machine›", which
+      names the machine and nothing else, and the dialog already drops "Allow for this chat" when
+      there is no chat to scope a standing grant to. So a sessionless write is still a gesture in
+      host-owned UI, which is all D4 requires; it simply cannot be granted for longer than one call.
+    */
     return await confirmSend(identity, identity.sessionId, { text: "", method: "host.bytes.put" }, signal);
   }
 
@@ -342,7 +350,8 @@ function hostConfirmNonce(): string {
 
   async function confirmSend(
     identity: PluginIdentity,
-    sessionId: string,
+    /** `undefined` only for a machine write from a frame with no chat -- see {@link confirmWrite}. */
+    sessionId: string | undefined,
     /**
      * What the confirmation shows. `text` is the payload; `method` and `attachment` are the two
      * fields that make the sentence describe the operation *actually* about to happen rather than a
