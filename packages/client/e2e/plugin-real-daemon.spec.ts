@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canvasPixels, drawPixel, decodePng } from "./_pixels.js";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
@@ -109,6 +109,41 @@ async function boot(page: Page, projectOnly: boolean, ended = false): Promise<vo
   if (!projectOnly) await chats.getByRole("button", { name: `open session ${SESSION_NAME},`, exact: false }).click();
 }
 
+/**
+ * Wait for a save to land, answering the host's write confirmation as a person would.
+ *
+ * A save puts bytes on the machine, and since #1082 that is a D4 action: the host draws its own
+ * "wants to act" dialog and the write waits for an answer. This spec clicked Save and waited for
+ * "Source saved" with nobody at the dialog, so every save parked at "Working…" until the gate's own
+ * deadline. One save stages more than once, and a frame with no chat cannot be granted "for this
+ * chat", so this answers every question that appears rather than a fixed number of them -- and fails
+ * if none does, because a save that never asked is the regression the gate exists to catch.
+ */
+async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, expected = "Source saved"): Promise<void> {
+  /*
+    Only an *open* question, and only one carrying the write template. A dialog that was just
+    answered stays mounted for its exit animation with its sentence already cleared -- matching it
+    would wait on text that is never coming back. Filtering on the sentence is also the assertion: a
+    write asked about in any other words is never clicked, and the deadline below reports it.
+  */
+  const ask = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "wants to act" });
+  const writeAsk = ask.filter({ hasText: "Write files on" });
+  let answered = 0;
+  const deadline = Date.now() + 60_000;
+  while (!((await footer.textContent()) ?? "").includes(expected)) {
+    if (Date.now() > deadline) {
+      const other = await ask.isVisible() ? ` -- an open confirmation reads "${await ask.textContent()}"` : "";
+      throw new Error(`"${expected}" never appeared after ${answered} write confirmation(s); the footer reads "${await footer.textContent()}"${other}`);
+    }
+    if (await writeAsk.isVisible()) {
+      // A dialog that closed between the check and the click is one somebody already answered.
+      await writeAsk.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: 2_000 }).then(() => { answered += 1; }, () => {});
+    }
+    await page.waitForTimeout(100);
+  }
+  expect(answered, "the save never raised the host's write confirmation").toBeGreaterThan(0);
+}
+
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
@@ -125,7 +160,7 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   const edited = await canvasPixels(canvas);
   await expect(studio.locator(".studio2d-footer")).toContainText("Draft saved");
   await view.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(studio.locator(".studio2d-footer")).toContainText("Source saved", { timeout: 30000 });
+  await expectSavedThroughWriteConfirmation(page, studio.locator(".studio2d-footer"));
   expect((await decodePng(page, readFileSync(join(scratch[0]!, "tiny.png")))).pixels).toEqual(edited);
   await view.getByRole("button", { name: "AI & History", exact: true }).click();
   await view.getByLabel("Generation mode").selectOption("create");
@@ -143,7 +178,7 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   const dialog = view.getByTestId("cadre-frame-dialog");
   await dialog.getByRole("textbox").fill("potion.png");
   await dialog.getByRole("button", { name: "OK", exact: true }).click();
-  await expect(studio.locator(".studio2d-footer")).toContainText("Source saved", { timeout: 30000 });
+  await expectSavedThroughWriteConfirmation(page, studio.locator(".studio2d-footer"));
   expect(existsSync(join(scratch[0]!, "potion.png"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects", ".migrated-from-dsh"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".dsh"))).toBe(false);
@@ -183,7 +218,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   await view.getByRole('button',{name:'Save',exact:true}).click();
   await dialog.getByRole('textbox').fill('icon-edited.png');
   await dialog.getByRole('button',{name:'OK',exact:true}).click();
-  await expect(view.locator('.studio2d-footer')).toContainText('Source saved');
+  await expectSavedThroughWriteConfirmation(page, view.locator('.studio2d-footer'));
   expect(readFileSync(join(scratch[0]!, 'icon.svg'), 'utf8')).toBe(svg);
   expect((await sharp(readFileSync(join(scratch[0]!, 'icon-edited.png'))).metadata()).width).toBe(64);
   await view.getByLabel('Resource format').selectOption('all');
@@ -193,7 +228,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   await dialog.getByRole('button',{name:'OK',exact:true}).click();
   await expect(view.getByLabel('Pixel canvas',{exact:true})).toBeVisible();
   await view.getByRole('button',{name:'Save',exact:true}).click(); await dialog.getByRole('textbox').fill('tile-edited.png'); await dialog.getByRole('button',{name:'OK',exact:true}).click();
-  await expect(view.locator('.studio2d-footer')).toContainText('Source saved');
+  await expectSavedThroughWriteConfirmation(page, view.locator('.studio2d-footer'));
   expect(readFileSync(join(scratch[0]!, 'tile.bmp'))).toEqual(bmp);
   const tile = await sharp(readFileSync(join(scratch[0]!, 'tile-edited.png'))).raw().toBuffer(); expect([...tile.subarray(0, 4)]).toEqual([220, 120, 30, 255]);
   await view.getByRole('option', {name:/walk.gif/}).click();
@@ -206,7 +241,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   await expect(view.getByRole('button', {name:'Play animation',exact:true})).toBeVisible({timeout:5000});
   await view.getByLabel('Brush color',{exact:true}).fill('#ffffff'); await drawPixel(view.getByLabel('Pixel canvas',{exact:true}),0,0);
   await view.getByRole('button',{name:'Save',exact:true}).click();
-  await expect(view.locator('.studio2d-footer')).toContainText('Source saved');
+  await expectSavedThroughWriteConfirmation(page, view.locator('.studio2d-footer'));
   const info = await sharp(readFileSync(join(scratch[0]!, 'walk.gif')), {animated:true}).metadata();
   expect(info.pages).toBe(2); expect(info.delay).toEqual([10,240]); expect(info.loop).toBe(2);
   await page.screenshot({path:join(import.meta.dirname,'../screenshots/2d-formats-real-daemon.png')});
