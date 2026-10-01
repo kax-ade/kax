@@ -117,7 +117,7 @@ describe("summarizeRun", () => {
   it("says commands only when every call ran one", () => {
     expect(summarizeRun([call("Bash"), call("exec_command")])).toEqual({
       count: 2,
-      counts: { shell: 2 },
+      counts: { ran: 2 },
       allShell: true,
       inFlight: false,
       failed: false,

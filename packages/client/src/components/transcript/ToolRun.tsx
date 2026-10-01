@@ -16,8 +16,9 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
  *
  * `planAgentRun` decides what a run is; this draws it. The unit that matters to a reader is *the
  * burst* — "it ran a few commands" — not the twelve calls, so a burst folds under one quiet line in
- * the same voice as a call's own: an icon, a summary by kind — "Ran 3 commands", "Edited 2 files", or
- * "Ran 3 commands, edited 2 files" for a mixed burst (#1094, see `formatRunSummary`) — and a chevron.
+ * the same voice as a call's own: an icon, a summary of what it did — "Ran 3 commands", "Edited 2
+ * files", or "Ran 3 commands, edited 2 files" for a mixed burst (#1094, see `formatRunSummary`) — and
+ * a chevron.
  *
  * # A run of one has no group header
  *
@@ -69,7 +70,7 @@ export function ToolRun({
   const tr = useT();
   const { running } = useRoundState();
   const { count, allShell, inFlight, failed } = summary;
-  // Only the *collapsed header* is summarised by kind; the calls under it keep their own verbs.
+  // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1 || label !== undefined;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running || openByDefault);
   const bodyId = useId();
@@ -78,7 +79,7 @@ export function ToolRun({
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   const open = !grouped || expanded;
 
-  // "Ran 3 commands", "Edited 2 files", "Edited 2 files, ran 3 commands" — by kind, see `formatRunSummary`.
+  // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
   const fallback = formatRunSummary(tr, summary);
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
@@ -116,14 +117,18 @@ export function ToolRun({
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
             )}
           />
-          {/* Only the label truncates. The count and the failure words sit outside it, so a narrow
-              pane cuts the thought first. The failure words are the only red on the line (#1064): the
+          {/* The label truncates first and the failure words never do, so a narrow pane cuts the
+              thought before anything else. The failure words are the only red on the line (#1064): the
               icon and the label keep a successful group's styling. */}
           <span data-tool-run-label className={cn("min-w-0 truncate", label !== undefined && "italic")}>
             {label ?? fallback}
           </span>
+          {/* Shrinkable now that it can be a whole sentence ("Ran 3 commands, edited 2 files, and 1
+              more", #1094): `shrink-0` pushed the chevron out of a pane too narrow for it. The weight
+              is near zero on purpose — flex shrink is proportional to it, so the thought still takes
+              all the cutting and this only gives way once the thought is gone, as it always has. */}
           {label === undefined ? null : (
-            <span className="shrink-0 text-2xs opacity-70">{`· ${fallback}`}</span>
+            <span className="min-w-0 shrink-[0.01] truncate text-2xs opacity-70">{`· ${fallback}`}</span>
           )}
           {failed ? (
             <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>

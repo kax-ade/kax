@@ -17,9 +17,8 @@ import { gotoScenario } from "./_ready";
  * **What "aligned" has to mean, stated because a box is the wrong thing to measure alone.** The
  * paragraph's *box* is its wrapper and the wrapper's `px-1` is inside it; the tool row's box is the
  * run and the button's `px-1` is inside that. Comparing boxes would compare two paddings, so the
- * assertions below compare **the first glyph in each**: the paragraph's text via a `Range`, and the
- * group header's icon — its first child, laid out at the button's content edge — which is the ink a
- * reader's eye actually lines up.
+ * assertions below compare **the first ink in each**: the paragraph's text via a `Range`, and the
+ * row's icon by its own box — which is what a reader's eye actually lines up.
  *
  * In an e2e spec rather than a unit test for the reason `log-row-alignment.spec.ts` gives: jsdom
  * reports every box as 0×0, so the most a unit test could check is that a class name is absent —
@@ -30,6 +29,13 @@ import { gotoScenario } from "./_ready";
  * as a name that is not defined there. That is what makes these specs wordy, and it is the same
  * reason `log-row-alignment.spec.ts` inlines its own `walk`.
  */
+
+/**
+ * Stop an in-flight row's spinner before measuring it. The loader rotates, and a rotated square's
+ * bounding box is wider than the square — up to three pixels left of where the icon is laid out, which
+ * is more than this spec's tolerance and would make a running row pass or fail by animation phase.
+ */
+const FREEZE_SPINNERS = "[data-tool-spinner] { animation: none !important; transform: none !important; }";
 
 test.describe("the tool row's left edge", () => {
   /**
@@ -43,6 +49,7 @@ test.describe("the tool row's left edge", () => {
     test(`lines the group header and its calls up with the prose in the buddy layout at ${width}px`, async ({ page }) => {
       await gotoScenario(page, "buddy-subagents-strip");
       await page.setViewportSize({ width, height: 900 });
+      await page.addStyleTag({ content: FREEZE_SPINNERS });
       const measured = await page.evaluate(() => {
         const view = document.querySelector("[data-transcript-viewport]")!;
         const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
@@ -62,9 +69,9 @@ test.describe("the tool row's left edge", () => {
           }
           return null;
         };
-        /* A row's ink: its box plus its own padding, which is where its first child — the icon — sits. */
+        /* A row's ink: its icon's own box — the first thing the eye lines up with the prose. */
         const ink = (el: Element) =>
-          Math.round((el.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(el).paddingLeft) - column) * 10) / 10;
+          Math.round(((el.querySelector(":scope > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
         const round = [...document.querySelectorAll("[data-round]")].find(
           (r) => r.querySelector('[data-turn="assistant"] p') !== null && r.querySelector("[data-tool-run]") !== null,
         );
@@ -98,6 +105,7 @@ test.describe("the tool row's left edge", () => {
     test(`lines the group header and its calls up with the prose in the workbench layout at ${width}px`, async ({ page }) => {
       await gotoScenario(page, "session-agent-working");
       await page.setViewportSize({ width, height: 900 });
+      await page.addStyleTag({ content: FREEZE_SPINNERS });
       const measured = await page.evaluate(() => {
         const view = document.querySelector("[data-transcript-viewport]")!;
         const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
@@ -113,7 +121,7 @@ test.describe("the tool row's left edge", () => {
           return null;
         };
         const ink = (el: Element) =>
-          Math.round((el.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(el).paddingLeft) - column) * 10) / 10;
+          Math.round(((el.querySelector(":scope > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
         const round = [...document.querySelectorAll("[data-round]")].find(
           (r) => r.querySelector('[data-turn="assistant"] p') !== null && r.querySelector("[data-tool-run]") !== null,
         );
@@ -283,28 +291,72 @@ test.describe("the tool row's left edge", () => {
   /**
    * **Nothing else in the column moved.**
    *
-   * The complaint was one component's inset, and a fix aimed at one row can take the whole band's
-   * geometry with it. The Summary card's gutter and a human turn are the two neighbours a careless
-   * `ml-2` removal would drag along, so both are pinned: the card is still outside the text column by
-   * its own margin, and the human bubble still starts at the column.
+   * The complaint was one component's inset, and a fix aimed at one row can take its neighbours with
+   * it. So each neighbour is pinned by a relationship that holds regardless of the tool row, and that
+   * an eight-pixel shift of the neighbour would break: the reader's own turn ends on the column's
+   * right edge, the round header (and the rail drawn in it) spans the column exactly, and the Summary
+   * card sits its own 12px from the pane's right edge, outside the column.
    */
-  test("leaves the Summary card's gutter and the human turn where they were", async ({ page }) => {
+  test("leaves the Summary card, the human turn and the round header where they were", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     const geometry = await page.evaluate(() => {
       const view = document.querySelector("[data-transcript-viewport]")!;
-      const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
-      const rel = (el: Element) => Math.round((el.getBoundingClientRect().left - column) * 10) / 10;
-      const card = document.querySelector("[data-testid='summary-card']");
-      const bubble = document.querySelector('[data-turn="user"]');
-      return { card: card === null ? null : rel(card), bubble: bubble === null ? null : rel(bubble) };
+      const style = getComputedStyle(view);
+      const box = view.getBoundingClientRect();
+      const box_ = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? null;
+      return {
+        columnLeft: box.left + Number.parseFloat(style.paddingLeft),
+        columnRight: box.right - Number.parseFloat(style.paddingRight),
+        paneRight: box.right,
+        card: box_("[data-testid='summary-card']"),
+        bubble: box_('[data-turn="user"]'),
+        header: box_("[data-round-header]"),
+      };
     });
-    // The card sits outside the text column, so its gutter is large and positive. The point is that a
-    // gutter is still there, not that it has one particular value.
     expect(geometry.card).not.toBeNull();
-    expect(geometry.card!).toBeGreaterThan(100);
-    // A human turn hugs its own content, so its left edge is the column's plus its own inset.
     expect(geometry.bubble).not.toBeNull();
-    expect(geometry.bubble!).toBeGreaterThanOrEqual(0);
+    expect(geometry.header).not.toBeNull();
+    // The reader's own turn hugs the column's right edge.
+    expect(Math.abs(geometry.bubble!.right - geometry.columnRight)).toBeLessThanOrEqual(1);
+    // The round header spans the column, edge to edge.
+    expect(Math.abs(geometry.header!.left - geometry.columnLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(geometry.header!.right - geometry.columnRight)).toBeLessThanOrEqual(1);
+    // The card is outside the column, its own margin in from the pane's edge.
+    expect(geometry.card!.left).toBeGreaterThan(geometry.columnRight);
+    expect(Math.abs(geometry.paneRight - geometry.card!.right - 12)).toBeLessThanOrEqual(1);
+  });
+
+  /**
+   * **A long summary beside a thought still fits the line** (#1094).
+   *
+   * A group header with a thought shows the thought as its label and the summary after it. The
+   * summary used to be "Ran 2 commands" and was drawn `shrink-0`; now that it can be "Ran 3 commands,
+   * edited 2 files, and 2 more", an unshrinkable one pushed the chevron off a narrow pane. The
+   * thought truncates first, the summary after it, and the chevron stays on screen.
+   */
+  test("keeps a labelled mixed group's chevron inside a narrow pane", async ({ page }) => {
+    // Narrow enough that the old `shrink-0` overflowed: measured, at 260px it put the chevron 29px past
+    // its button and a horizontal scrollbar under the transcript. At 320px and up it already fit.
+    await page.setViewportSize({ width: 260, height: 900 });
+    await gotoScenario(page, "tool-rows-summary");
+    const geometry = await page.evaluate(() => {
+      const view = document.querySelector("[data-transcript-viewport]")!;
+      const columnRight = view.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(view).paddingRight);
+      const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"));
+      const button = label?.closest("button");
+      const svgs = button === null || button === undefined ? [] : [...button.querySelectorAll(":scope > svg")];
+      return {
+        found: button !== null && button !== undefined,
+        buttonRight: button?.getBoundingClientRect().right ?? 0,
+        chevronRight: svgs.at(-1)?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+        columnRight,
+        scrolls: view.scrollWidth > view.clientWidth,
+      };
+    });
+    expect(geometry.found, "the scenario has a group header labelled with a thought").toBe(true);
+    expect(geometry.chevronRight).toBeLessThanOrEqual(geometry.buttonRight + 1);
+    expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.columnRight + 1);
+    expect(geometry.scrolls).toBe(false);
   });
 });

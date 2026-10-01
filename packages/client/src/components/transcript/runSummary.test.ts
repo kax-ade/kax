@@ -5,7 +5,7 @@ import { formatRunSummary } from "./runSummary.js";
 import { runGroups, summarizeRun, type RunSummary } from "./tool-kind.js";
 
 /**
- * The group header summarised by kind (#1094): one kind's own phrase when the run is uniform, the two
+ * The group header summarised by verb (#1094): one verb's own phrase when the run is uniform, the two
  * largest joined when it mixes, and a counted tail past that.
  */
 
@@ -14,9 +14,11 @@ function call(toolName: string, input: Record<string, unknown> = {}, extra: Reco
   return { type: "tool-call", toolName, argsText: JSON.stringify(input), result: "ok", ...extra };
 }
 
+let file = 0;
 const bash = () => call("Bash", { command: "ls" });
-const edit = () => call("Edit", { file_path: "a.ts" });
-const read = () => call("Read", { file_path: "a.ts" });
+/** A distinct file each time, unless one is named: a header counts files, not calls. */
+const edit = (path = `src/f${(file += 1)}.ts`) => call("Edit", { file_path: path });
+const read = (path = `src/r${(file += 1)}.ts`) => call("Read", { file_path: path });
 const agent = () => call("Agent", { description: "map the parser" });
 const grep = () => call("Grep", { pattern: "x" });
 
@@ -64,7 +66,7 @@ describe("a mixed run", () => {
     const one = formatRunSummary(t, summary(edit(), bash()));
     const other = formatRunSummary(t, summary(bash(), edit()));
     expect(one).toBe(other);
-    // `KIND_ORDER` puts shell before edit.
+    // `VERB_ORDER` puts "ran" before "edited".
     expect(one).toBe("Ran 1 command, edited 1 file");
   });
 
@@ -81,6 +83,39 @@ describe("a mixed run", () => {
     const text = formatRunSummary(t, summary(bash(), bash(), bash(), edit(), edit(), read(), agent(), grep()));
     // Five kinds: shell 3, edit 2, then read / agent / search at 1 each — three of them unnamed.
     expect(text).toBe("Ran 3 commands, edited 2 files, and 3 more");
+  });
+});
+
+/**
+ * **The header names what the rows under it name** (#1094, raised by an independent review). Keyed
+ * on each call's own verb, so a fetch is never called a search and a `Write` is never called an edit;
+ * and a verb that acts on files counts files, so two edits to one file are one file edited.
+ */
+describe("what a group counts", () => {
+  it("counts the same file once, however many calls touched it", () => {
+    expect(formatRunSummary(t, summary(edit("a.ts"), edit("a.ts"), edit("b.ts")))).toBe("Edited 2 files");
+  });
+
+  it("counts every file a multi-file patch touches", () => {
+    const patch = "*** Begin Patch\n*** Update File: a.ts\n*** Update File: b.ts\n*** Add File: c.ts\n*** End Patch";
+    expect(formatRunSummary(t, summary(call("apply_patch", { input: patch }), call("apply_patch", { input: patch })))).toBe(
+      "Edited 3 files",
+    );
+  });
+
+  it("still counts a file call whose path it cannot read, once per call", () => {
+    expect(formatRunSummary(t, summary(call("Edit", {}), call("Edit", {})))).toBe("Edited 2 files");
+  });
+
+  it("calls fetches fetches, and writes writes", () => {
+    const fetch = () => call("WebFetch", { url: "https://example.com", prompt: "x" });
+    expect(formatRunSummary(t, summary(fetch(), fetch()))).toBe("Fetched 2 pages");
+    expect(formatRunSummary(t, summary(call("Write", { file_path: "a.ts" }), call("Write", { file_path: "b.ts" })))).toBe(
+      "Wrote 2 files",
+    );
+    expect(formatRunSummary(t, summary(call("WebSearch", { query: "x" }), call("WebSearch", { query: "y" })))).toBe(
+      "Ran 2 web searches",
+    );
   });
 });
 
@@ -123,7 +158,7 @@ describe("at zero", () => {
   });
 
   it("names no kind with a zero count", () => {
-    expect(runGroups(summary(bash(), bash())).groups).toEqual([{ kind: "shell", count: 2 }]);
+    expect(runGroups(summary(bash(), bash())).groups).toEqual([{ verb: "ran", count: 2 }]);
   });
 });
 

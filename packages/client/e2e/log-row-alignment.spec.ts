@@ -12,8 +12,9 @@ import type { Page } from "@playwright/test";
  * floating in the middle of the pane with a quarter of the window of empty grey to its left, and
  * nothing about a row's indent said which turn it belonged to.
  *
- * They are drawn with the tool block's geometry now: `ml-2` under the agent's column, monospace, and
- * the full measure. Which is an *alignment* rather than a grouping — none of these rows is a tool
+ * They are drawn with the tool block's geometry now: on the agent's column, monospace, and the full
+ * measure. (That column was `ml-2` in from the prose until #1094 pulled the whole band onto the
+ * paragraph's own edge; `tool-row-alignment.spec.ts` holds that half.) Which is an *alignment* rather than a grouping — none of these rows is a tool
  * call, and none is folded into a `ToolRun` with them.
  *
  * In an e2e spec rather than a unit test for the reason `round-chrome.spec.ts` gives: jsdom reports

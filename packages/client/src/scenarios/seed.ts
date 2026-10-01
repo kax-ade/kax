@@ -405,9 +405,10 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
 
 /**
  * One group header per summary case (#1094), each run split from the next by a line of speech so
- * `planAgentRun` draws them as separate groups: three commands, two edits, two subagents, a two-kind
- * run, a four-kind run (which names two and counts the rest), and a mixed run still in flight. Claude's
- * tool names, so every kind is reachable.
+ * `planAgentRun` draws them as separate groups: three commands, two edits, two subagents, a two-verb
+ * run, a five-verb run (which names two and counts the rest), the same shape under a thought (so the
+ * summary is drawn after a label), and a mixed run still in flight. Claude's tool names, so every
+ * verb is reachable.
  */
 export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
   const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
@@ -444,6 +445,13 @@ export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
     ...edit("packages/relay/src/window.ts", secondsIn - 36), ...edit("packages/relay/src/socket.ts", secondsIn - 38),
     ...read("packages/relay/README.md", secondsIn - 40), ...grep("TODO\\(reconnect\\)", secondsIn - 42),
     ...agent("Check the docs mention the order", secondsIn - 44),
+    say("Checking the published notes.", secondsIn - 45),
+    // A thought ahead of the calls makes it the group's label, with the summary drawn after it.
+    { kind: "agent_thought_chunk", data: { text: "Weighing whether the release notes and the migration guide both need the new reconnect order spelled out" }, ts: ago(secondsIn - 45) },
+    ...bash("git log -1 --format=%s", secondsIn - 45), ...bash("git tag --contains HEAD", secondsIn - 45),
+    ...edit("docs/migration.md", secondsIn - 45), ...read("docs/release-notes.md", secondsIn - 45),
+    ...call("WebFetch", { url: "https://example.com/changelog", prompt: "find the reconnect entry" }, "…", secondsIn - 45),
+    ...agent("Draft the migration note", secondsIn - 45),
     say("Last pass while the e2e shard runs.", secondsIn - 46),
     ...bash("pnpm --filter @cadre/relay lint", secondsIn - 47), ...edit("packages/relay/CHANGELOG.md", secondsIn - 49),
     ...bash("pnpm --filter @cadre/client test:e2e --shard 3/4", 2, null),
