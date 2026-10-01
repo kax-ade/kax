@@ -1618,16 +1618,22 @@ impl SessionManager {
                     // R2): the message is never typed into the CLI, so the CLI never writes it to
                     // its transcript and the tail has nothing to normalize. R2 forbids echoing a
                     // turn the tail will also write; there is no such turn here.
-                    let seq = state.emit_session_event(
-                        &session_id,
-                        EventKind::UserMessage,
-                        json!({
-                            "userId": who.user_id,
-                            "name": who.name,
-                            "text": command.text,
-                            "mentions": usable,
-                        }),
+                    //
+                    // **And it carries the plugin attribution like every other turn this daemon
+                    // writes** (#1114). This branch runs *before* the queue and delivery branches and
+                    // builds its payload from scratch, which is exactly why it was the one emit that
+                    // did not stamp -- the same shape as the image send #1111 fixed, one branch over.
+                    // A held turn is still a turn a reader sees, and a plugin's held message drawn
+                    // under the person's name is the misattribution this whole field exists to
+                    // prevent: it is not a permission question, only who composed the words.
+                    let mut data = crate::automation::user_message_author(
+                        &who.user_id,
+                        &who.name,
+                        &command.text,
+                        command.plugin_origin.as_ref(),
                     );
+                    data["mentions"] = json!(usable);
+                    let seq = state.emit_session_event(&session_id, EventKind::UserMessage, data);
                     if let Some(session) = state.sessions.get_mut(&session_id) {
                         if let Some(seq) = seq {
                             session.hold(crate::mentions::HeldMessage {
@@ -1719,6 +1725,76 @@ impl SessionManager {
                             None => {}
                         }
                     }
+                }
+                /*
+                  **A plugin's turn is refused on a `pty` binding before anything is consumed.**
+
+                  This branch has nowhere to put the stamp, and the honest answer is to say so
+                  instead of taking the turn and dropping the claim. In `pty` mode a send is a
+                  **byte write into the vendor's terminal** (§7.2): the process reads it as
+                  keystrokes, and what comes back is whatever the vendor's own TUI decided to do
+                  with them — its own queueing, its own escape handling, its own slash commands.
+                  There is no message boundary at which "this turn was composed by a plugin"
+                  is true, because CADRE never sees the turn. The tail-derived `user_message`
+                  this path parks an author for (`Session::expect_user_message`) records only
+                  *text*, matched exactly, and R2 makes the tail the sole writer precisely
+                  because the turn is the CLI's rather than ours.
+
+                  So the two outcomes are: carry the claim onto a turn whose shape the daemon
+                  cannot vouch for, or refuse. Carrying it was tried — it means a
+                  `PendingAuthor` field, and the stamp lands on whatever the tail next reports
+                  with matching text, which for a byte write is not reliably the plugin's turn
+                  at all. Refusing is the truthful one, and it is what the product already
+                  assumes: `hostInstall.ts`'s `acceptsPluginInput` excludes a `pty` destination
+                  when a plugin chooses one, so **no shipped caller chooses one** — which is a
+                  statement about the choice, not about this line. That check is the *sending
+                  client's own view* of the session and can be stale by the time the command
+                  arrives, so a T1 rebind landing after it is exactly how a caller that chose a
+                  chat reaches a mode that cannot express the stamp. This is the daemon agreeing with the host rather
+                  than silently disagreeing with it (#1110).
+
+                  **Above the drain, and that placement is not cosmetic (#1110 review).** The
+                  two `drain_*` calls below take the session's pending state — a held @-mention
+                  exchange and a stranded send queue — and hand it to *this* turn. Refusing after
+                  them would consume both on behalf of a send that is then thrown away: the
+                  transcript would survive (`drain_held` only takes the carry list, and the events
+                  were numbered when they were held), but the next real message would no longer
+                  carry that exchange to the agent, so a colleague's question would stop reaching
+                  it with nothing on screen to say why. Returning here leaves every one of those
+                  paths untouched for the next honest send.
+
+                  **A held turn is not what this refuses.** An attributed command that names a
+                  colleague is logged and held by the branch above, on a `pty` binding as much as
+                  any other — it is never typed into the CLI, so there is no terminal turn for the
+                  stamp to be missing from. What is refused is plugin input *delivered into the
+                  terminal*, which is the only thing this branch would have turned into keystrokes.
+
+                  And before the lease is taken, so a refused plugin send does not cost the person
+                  their turn: nothing has been written, and the keyboard is still free for whoever
+                  is actually typing. The refusal carries the `clientMsgId`, so whoever sent it can
+                  tie the answer to the send it refused. The person is told either way — on this
+                  build's client the answer is *reported* rather than handed back as a composer
+                  draft, because the words were never theirs to resend; see `controller.ts`'s refusal
+                  path.
+
+                  **What the plugin itself learns is less, and the gap is worth naming rather than
+                  implying.** `hostInstall.ts`'s `runtime.sendInput` calls a `void` sender and answers
+                  the frame `true` once it has *dispatched* — before any daemon goes near the command
+                  — so this refusal reaches the person's notice and not the plugin's call result. That
+                  is true of every `session.input` refusal, not only this one, and it predates this
+                  branch; closing it means giving the plugin API a way to correlate a daemon
+                  `clientMsgId` answer back to the call that produced it, which is a change to the
+                  host contract rather than to attribution. Named here so the next reader does not
+                  infer a promise this line does not make.
+                */
+                if has_terminal && command.plugin_origin.is_some() {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "a plugin cannot send into a terminal session; its turn could not be attributed",
+                        Some(&msg_id),
+                    );
+                    return Next::Done;
                 }
                 // Not held, so this message is the one that flushes. Drained under the same lock
                 // that logged it, so two senders racing cannot both carry the same exchange.
@@ -1876,26 +1952,31 @@ impl SessionManager {
                     }
                     None => to_send,
                 };
-                let mut data = json!({
-                    "userId": who.user_id, "name": who.name, "text": command.text,
-                });
+                let mut data = crate::automation::user_message_author(
+                    &who.user_id,
+                    &who.name,
+                    &command.text,
+                    command.plugin_origin.as_ref(),
+                );
                 /*
-                  **The attribution, written where the transcript is.**
-
-                  A plugin acts over the signed-in person's own socket, so at this point the command
-                  is indistinguishable from that person typing: the claim can only come from the
-                  client that dispatched it, and it is carried into the event rather than kept
-                  client-side so it reaches *every* viewer and survives a restart. That is the whole
-                  reason this is a protocol field (see `SessionInput.plugin_origin`).
+                  **Where the attribution is true.** A plugin acts over the signed-in person's own
+                  socket, so at this point the command is indistinguishable from that person typing:
+                  the claim can only come from the client that dispatched it, and it is carried into
+                  the event rather than kept client-side so it reaches *every* viewer. **Not
+                  "survives a restart"**: our event lives in the session's ring, so it survives a
+                  second viewer, a re-attach and a rebind, and a conversation rebuilt from the
+                  vendor's transcript loses it — see `state.rs::queue_state` and
+                  `docs/known-limitations.md`. That is the whole reason this is a protocol field
+                  rather than a client-side decoration (see `SessionInput.plugin_origin`).
 
                   Copied rather than trusted: it is a claim about consent that already happened, not
                   an authorization, and the checks that mattered -- the client's own gesture, this
                   daemon's share role -- have both run before this line.
+
+                  And written by `user_message_author` rather than spelled out here, so this site,
+                  the queue flush and the held-mention branch are the same two keys by construction
+                  (#1110, #1114).
                 */
-                if let Some(origin) = &command.plugin_origin {
-                    data["origin"] = json!(crate::automation::ORIGIN_PLUGIN);
-                    data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
-                }
                 if to_send != command.text {
                     data["fullText"] = json!(to_send);
                     data["injected"] = Value::Array(spans);

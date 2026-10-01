@@ -8319,19 +8319,26 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The send queue above the composer, mid-turn, with two authors.
+     * The send queue above the composer, mid-turn, with one person's message and one plugin's.
      *
      * Two authors rather than one deliberately: a single-author queue is the common case but the
      * multi-author one is what the strip's layout has to survive — two names of different lengths,
      * a remove control on one row and not the other, and the reader's own entry not being first.
      * The turn is running for the same reason `session-rounds-running` makes it run: the send
      * control's wording depends on it, and a queue on an idle session says "Send now" instead.
+     *
+     * **The second entry is a plugin's**, which is the case #1110 fixed and the reason this scenario
+     * carries an origin at all: a queued plugin message used to be drawn under the person's name for
+     * as long as the session stayed busy, and for a plugin's send that wait is the ordinary case
+     * rather than a race. Its row is here so the attribution is visible in the rendered strip rather
+     * than only in a unit test.
      */
     id: "session-queued-messages",
     title: "Session - messages queued mid-turn",
     description:
-      "Two people have typed while the agent is working. Their messages wait above the composer, "
-      + "attributed, with a remove control on the reader's own and a Stop-and-send for the batch.",
+      "A person and a plugin have each sent while the agent is working. Their messages wait above "
+      + "the composer, attributed, with a remove control on the reader's own and a Stop-and-send "
+      + "for the batch.",
     render() {
       const { store, controller } = createScenarioContext();
       const events = roundsTranscriptSample();
@@ -8355,6 +8362,9 @@ export const SCENARIOS: Scenario[] = [
           name: "Ann",
           text: "also check the Windows path handling",
           at: new Date(Date.UTC(2026, 7, 31, 9, 11, 34)).toISOString(),
+          // A plugin's message, waiting like any other. The stamp is the sending client's claim —
+          // `SessionInput.pluginOrigin` — which is why it is drawn as "reported by".
+          pluginOrigin: { pluginId: "cadre.asset-studio", name: "Asset Studio" },
         },
       ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);

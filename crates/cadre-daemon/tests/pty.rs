@@ -235,6 +235,21 @@ fn input(text: &str) -> ClientCommand {
     })
 }
 
+/// A `session.input`, which in `pty` mode is typed into the CLI rather than sent as a turn —
+/// unless it carries a plugin origin, which this mode refuses. See the refusal tests below.
+fn session_input(user: &str, text: &str) -> ClientCommand {
+    ClientCommand::SessionInput(SessionInput {
+        r#type: SessionInput::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        user_id: user.to_string(),
+        text: text.to_string(),
+        client_msg_id: "m-input".to_string(),
+        mentions: vec![],
+        queue_when_busy: false,
+        plugin_origin: None,
+    })
+}
+
 fn resize(cols: i64, rows: i64) -> ClientCommand {
     ClientCommand::PtyResize(PtyResize {
         r#type: PtyResize::TYPE.to_string(),
@@ -584,6 +599,153 @@ async fn lets_the_lease_pass_to_the_other_writer_once_it_is_released() {
     h.manager.handle(input("b"), &bob).await;
 
     assert_eq!(h.adapter.pty().written(), "ab");
+    h.manager.stop_all().await;
+}
+
+/// **A plugin's send into a terminal is refused rather than accepted unattributed (#1110).**
+///
+/// `pty` mode has nowhere to put the stamp, and the honest answer is to say so. A send here is a
+/// byte write into the vendor's terminal, so the CLI reads it as keystrokes and whatever turn comes
+/// back is the vendor's own — CADRE never sees a turn to attribute, and the tail-derived
+/// `user_message` records only text, matched exactly. Carrying the claim anyway would put it on
+/// whatever the tail next reported with the same text, which for a byte write is not reliably this
+/// plugin's turn.
+///
+/// The product already assumes this: `hostInstall.ts`'s `acceptsPluginInput` keeps a plugin from
+/// choosing a `pty` destination. But that is the *sending client's own view* of the session, so a
+/// T1 rebind landing after the check would otherwise pass an attributed command through into a mode
+/// that cannot express it. This is the daemon agreeing with the host rather than silently
+/// disagreeing with it.
+#[tokio::test]
+async fn refuses_a_plugins_turn_rather_than_accepting_it_unattributed() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    let mut command = session_input("alice", "remember my name");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.plugin_origin = Some(cadre_protocol::generated::PluginTurnOrigin {
+            plugin_id: "cadre.example".to_string(),
+            contribution_id: None,
+            name: None,
+        });
+    }
+    h.manager.handle(command, &alice).await;
+
+    assert!(
+        h.errors("a").join("").contains("plugin cannot send into a terminal"),
+        "the refusal names itself: {:?}",
+        h.errors("a")
+    );
+
+    /*
+      **And it costs the person nothing.** The refusal is decided before the turn lease, so the
+      keyboard is still free — which is the observable difference between refusing here and the
+      other orderings. If this branch had taken the lease and then declined, this next send would be
+      turned away with "alice holds the turn" instead of going through.
+    */
+    let bob = h.ctx_for("b", "bob");
+    h.manager
+        .handle(session_input("bob", "but mine works"), &bob)
+        .await;
+    assert_eq!(
+        h.errors("b"),
+        Vec::<String>::new(),
+        "a refused plugin turn must not have taken the lease"
+    );
+    let holder = h
+        .out
+        .turns()
+        .last()
+        .and_then(|t| t.holder.clone())
+        .expect("the ordinary send took a turn");
+    assert_eq!(holder.user_id, "bob");
+    h.manager.stop_all().await;
+}
+
+/// **And the refusal consumes nothing on its way out (#1110 review).**
+///
+/// The refusal sits above the two `drain_*` calls on purpose. Below them, refusing a plugin's send
+/// would take the session's pending held exchange — and any stranded send queue — and throw it away
+/// with the turn it belonged to: the transcript would still show the held messages, but the next
+/// honest send would no longer carry them to the agent, so a colleague's `@`-mention would silently
+/// stop reaching the model. This asserts the exchange is still there afterwards.
+#[tokio::test]
+async fn a_refused_plugin_turn_leaves_a_held_exchange_for_the_next_send() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    // Bob has to exist before he can be mentioned; an attach is what registers him.
+    h.manager.handle(session_attach(), &h.ctx_for("b", "bob")).await;
+
+    // A held @-mention: logged, withheld from the agent, and waiting for somebody to address it.
+    let mut held = session_input("alice", "@bob did you see the schema change?");
+    if let ClientCommand::SessionInput(input) = &mut held {
+        input.mentions = vec![cadre_protocol::generated::MentionRef {
+            user_id: "bob".to_string(),
+            name: "bob".to_string(),
+            relay_url: None,
+            start: 0,
+            len: 4,
+        }];
+    }
+    h.manager.handle(held, &alice).await;
+    h.out.clear();
+
+    // The plugin's send is refused...
+    let mut plugin = session_input("alice", "and this");
+    if let ClientCommand::SessionInput(input) = &mut plugin {
+        input.plugin_origin = Some(cadre_protocol::generated::PluginTurnOrigin {
+            plugin_id: "cadre.example".to_string(),
+            contribution_id: None,
+            name: None,
+        });
+    }
+    h.manager.handle(plugin, &alice).await;
+    assert!(
+        h.errors("a").join("").contains("plugin cannot send into a terminal"),
+        "{:?}",
+        h.errors("a")
+    );
+
+    // ...and the held exchange is still there for the next honest send to carry. Read from what the
+    // daemon *asked the CLI to submit* rather than from the terminal, because that is the part this
+    // double can see: **the real adapter writes the same text on to the terminal**
+    // (`cadre-adapter/src/pty/adapter.rs`), while this double's `send` records it and stops. So
+    // `sent()` covers the carry on both, and `written()` only on the real one.
+    h.manager
+        .handle(session_input("alice", "here is the answer"), &alice)
+        .await;
+    let sent = h.adapter.sent().join("\n");
+    assert!(
+        sent.contains("did you see the schema change?"),
+        "the held exchange must still be carried: {sent:?}"
+    );
+    assert!(
+        sent.contains("here is the answer"),
+        "and the new message is delivered with it: {sent:?}"
+    );
+    h.manager.stop_all().await;
+}
+
+/// **An ordinary turn on the same binding is untouched**, so the refusal above is about the origin
+/// and not about `pty` mode having stopped accepting input.
+#[tokio::test]
+async fn an_ordinary_turn_still_reaches_a_terminal() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.manager
+        .handle(session_input("alice", "hello there"), &alice)
+        .await;
+
+    assert_eq!(h.errors("a"), Vec::<String>::new());
+    let holder = h
+        .out
+        .turns()
+        .last()
+        .and_then(|t| t.holder.clone())
+        .expect("a turn");
+    assert_eq!(holder.user_id, "alice");
     h.manager.stop_all().await;
 }
 

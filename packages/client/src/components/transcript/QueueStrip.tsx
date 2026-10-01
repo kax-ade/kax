@@ -106,6 +106,22 @@ export function QueueStrip({
         {entries.map((entry) => (
           <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
             <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
+            {/*
+              **The attribution, while the message waits — #1110.**
+
+              A queued message is the one piece of a turn that is on screen *before* it is a turn, so
+              without this the strip draws a plugin's words under the person's name for as long as the
+              session stays busy. For a plugin's send that is not a window but the ordinary case: the
+              GUI always asks the daemon to queue, so this is what a plugin's message normally looks
+              like first. The stamp is the same client claim the transcript already renders, and the
+              wording is the same string, so a reader sees one attribution rather than two spellings
+              of it — "reported by", because the daemon cannot verify it.
+            */}
+            {entry.pluginOrigin === undefined ? null : (
+              <span className="min-w-0 max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={entry.pluginOrigin.pluginId}>
+                {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}
+              </span>
+            )}
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
             {writable && entry.userId === userId ? (

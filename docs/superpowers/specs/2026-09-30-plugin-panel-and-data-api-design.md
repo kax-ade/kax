@@ -38,6 +38,10 @@ Every PR named here is merged on `main` as of 2026-10-01; the phases are §9's.
 | **D5 / D6** | `pr-link` un-dropped; the `vcs.diff` byte budget; the git panel as a plugin (§7, §8) | **#1071** (the `pr` event), **#1083** (a `vcs.diff` caller declares its byte budget), **#1089** (the client passes it through), **#1095** (the host registers the frame and pins the submodule), and `AlayaGear/gear-cadre-plugins` **#5** (the plugin itself) |
 | **roster tolerance** | The roster degrades **per entry** rather than voiding the whole list (§3.2) | **#1101** |
 | **attribution** | `host.sendImage` loses the `pluginOrigin` the text path sends — the gap §11.3 recorded as defect 3. Both senders now share one funnel | **#1112** |
+| **attribution, the remaining paths** | The four message paths §11.3's audit left open — a queued message, the three ways a plugin's turn fails to land, a send racing a rebind to `pty` (refused, not attributed), and `spawnTo`'s first message — plus the held `@`-mention turn the independent security review found (P1-02) | the PR closing **#1110** and **#1114** |
+
+The second outstanding item below — the independent security review — **has now been performed**;
+see `docs/reviews/2026-10-01-plugin-api-security-review.md`. Its P1-02 is the row above.
 
 Two things are **outstanding**, and both are named rather than implied:
 
@@ -49,9 +53,13 @@ Two things are **outstanding**, and both are named rather than implied:
    updated behaves exactly as it does today. **The update is therefore landed but not yet doing
    anything for the bundled frames.**
 2. **The independent security review §10.1 requires**, which must be done before third-party
-   plugins ship. It has **not** been performed. Every review cited by the PRs above is a Codex pass
-   over a diff, which this repo counts as the implementer's own loop rather than as the review
-   §10.1 asks for — the difference §10.1 itself draws when it points at
+   plugins ship. **It has now been performed** — `docs/reviews/2026-10-01-plugin-api-security-review.md`
+   — and it found the held-mention attribution loss (P1-02, fixed in the row above) among ten filed
+   findings and a longer list of suspected ones. The findings it filed are tracked on their own
+   issues rather than here; what matters for this section is that **the review §10.1 asked for
+   exists**, and that every review cited by the PRs above remains a Codex pass over a diff, which
+   this repo counts as the implementer's own loop rather than as the review §10.1 asks for — the
+   difference §10.1 itself draws when it points at
    `docs/reviews/2026-09-25-independent-security-review.md` as the pattern.
 
 **And four things that are not "a shipped phase" but are also not done**, listed here rather than
@@ -1533,8 +1541,67 @@ otherwise believe a claim the code does not make:
    the only way a turn leaves that module. A third sender would have nothing to pass and nothing to
    omit, which is what stops this from recurring on the next message path. **The design's claim was
    about the protocol, and the protocol was right — the caller was what was wrong.**
+4. **Four more paths lost it, and one destination is now *refused* instead.** Appendix A of the
+   audit behind the image fix found the same class on four paths the design never enumerated — a
+   message waiting in the send queue (`QueueEntry` carried no origin, so a plugin's wait was drawn
+   under the person's name; #1110 item 1), a *refused* plugin turn handed back as a composer draft,
+   where resending it would have recorded a **human** turn (#1110 item 2), `spawnTo`'s first
+   message, which had no channel for an origin at all (#1110 item 4), and — found by the independent
+   security review this spec's §10.1 required — the held `@`-mention turn, which built its
+   `user_message` from scratch and skipped the stamp entirely (#1114). All four are fixed, and the
+   daemon's three **plugin-capable** input emitters now go through one
+   `automation::user_message_author`, which writes the two keys together or not at all. That is a
+   funnel rather than a type-level guarantee — `automation_ops.rs` builds its own `user_message` for
+   a loop's fire and does not come through it — so what it buys is that an omission is now *visible*
+   at the call site rather than that it is impossible; see the helper's own doc comment.
+   The fifth is **not** a loss but a refusal, and it is stated here because it narrows the owner's
+   "attributed everywhere": **a plugin cannot send into a `pty` session.** This was #1110 item 3 —
+   the `pty` branch parked no origin and returned before the SDK attribution — and the honest
+   reading is that it *cannot* express one. A send there is a byte write into the vendor's terminal,
+   so the CLI reads it as keystrokes and the turn that comes back is the vendor's own; the
+   tail-derived `user_message` it would be stamped onto records only text, matched exactly, which
+   for a byte write is not reliably that plugin's turn. Carrying the claim anyway was the dishonest
+   option. **What is refused is plugin input *delivered into the terminal*** — an attributed command
+   that names a colleague is held and logged, on a `pty` binding as much as any other, because it is
+   never typed into the CLI and so has no terminal turn for the stamp to be missing from.
+   The product already excluded `pty` as a plugin destination
+   (`hostInstall.ts`'s `acceptsPluginInput`) — that is the *sending client's own view*, so a T1
+   rebind landing after the check could have passed an attributed command into a mode that cannot
+   express it. The daemon now refuses it, above both `drain_*` calls (a refusal placed below them
+   would consume a pending held exchange on behalf of a send it then threw away) and before the
+   turn lease, so the refusal costs the person nothing.
+   **What the *plugin* is told is a separate limit, and it predates this section.** The refusal
+   reaches the person; it does not reach the plugin's call, because `runtime.sendInput` answers
+   `true` once the app has *dispatched* the command — the frame is acknowledged before any engine
+   sees it, which is true of every `session.input` refusal and not only this one. Closing that is
+   giving the plugin API a way to correlate the engine's `clientMsgId` answer back to the call that
+   produced it: a host-contract change, named here so a reader does not infer a promise this
+   section does not make.
 
-Two consequences the design had left open, now closed:
+   **One correction to the four above as first stated:** "a *refused* plugin turn" is the shortest
+   of three ways a message fails to land, and the fix had to cover all three — the daemon refusing a
+   delivered send, a transport that never carried it, and a queue a disconnect stranded. The refusal
+   and transport paths share `controller.ts`'s `undelivered`; the stranded path composes its own
+   notice, because one disconnect can strand a person's message and a plugin's at once and that
+   notice carries both. What is shared across all three is the **sentence** (`pluginNote`) and the
+   **displacement rule** (`mayDisplace`, the one `send` has always applied: a notice with no text
+   must not destroy one that has it), which is the same structural answer as §11.3 item 3 for the
+   same reason — a path cannot get the wording or the precedence wrong if there is one place they
+   live.
+
+   **And a limit this section has to record rather than imply.** The guarantee it describes is
+   "attributed to that plugin for every viewer", and what actually holds it up is narrower than "a
+   live session": it is **the events CADRE still holds**. A second viewer, a re-attach, a rebind and
+   a queued wait all read our own event, so the stamp is there. Anything that rebuilds a turn from
+   the **vendor's transcript** is not: an archive (already recorded), a cold rediscovery after the
+   daemon has forgotten the session, and — the case worth catching, because the daemon is still
+   running — **paging older history than the replay ring retains**, where `loadOlderHistory` reads
+   the same vendor-backed window and normalizes the prompt with no place for either key. `session
+   .history` and a rediscovered mirror both go through that normalizer. Making it survive means
+   persisting our own events rather than re-deriving them; it is a change of its own and it is
+   tracked rather than claimed here.
+
+Three consequences the design had left open, now closed:
 
 - **The archive gap is recorded in two places, not one**: in this spec (§6.3) and in
   `docs/known-limitations.md`, so it is visible to a person using the product and not only to
@@ -1544,9 +1611,18 @@ Two consequences the design had left open, now closed:
   the *who* travels beside it in `pluginOrigin`, because an open enum holding a plugin id would be
   a string an older daemon passes through unread. The design proposed this split in §6.3 and it is
   what shipped.
+- **A refused plugin turn is dropped, not handed back.** The `draft` slot exists to preserve the
+  reader's own words, and it returns them through the human composer — whose `sendInput` passes no
+  origin. A plugin's refused turn put there would therefore be resubmitted as a **human** turn:
+  misattribution arrived at from the other end. The refusal now names the plugin and drops the text.
+  A plugin that still wants to send calls again, and that call is a **fresh attributed turn** — not
+  necessarily a fresh approval, since §6's delegation rule already lets a person grant standing
+  consent for a plugin's chat, or switch the confirmations off entirely. What the retry restores is
+  the attribution, which is the thing this section is about.
 
 Option (c) — refusing plugin input into a session entirely — was **not** taken. The `sendInput`
-gesture path (§6, `hostInstall.ts`) is live and attributed.
+gesture path (§6, `hostInstall.ts`) is live and attributed. **Option (c) *was* taken for one
+destination**, and only for the reason above: `pty`, where there is no turn of ours to attribute.
 
 ### 11.4 Do plugin sections get an order number? — **answered: no, and the two arms stay separate**
 
