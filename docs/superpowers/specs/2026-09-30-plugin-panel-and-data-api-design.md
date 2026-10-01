@@ -1,18 +1,94 @@
 # Plugin panel contributions and data access
 
-**Date:** 2026-09-30
+**Date:** 2026-09-30 — **updated 2026-10-01** with the owner's answers and what shipped.
 **Components:** `protocol`, `cadred`, `desktop`, `plugins`
-**Status:** draft — for the owner's review. Not approved, not scheduled.
+**Status:** **approved and implemented.** The owner answered the four open questions on
+2026-10-01 (§11) and directed that the plan be implemented as part of the goal; P1, P2, D5 and D6
+have landed (§"What shipped"). The two items in §10 that have not are named there.
 **Extends:** [plugin packages](./2026-09-08-plugin-packages-design.md) (`#651`/`#667`, merged
 2026-09-27) and the [plugin scope model](./2026-09-07-plugin-scope-model-design.md).
 **Governs:** the owner's two asks — *"Is it possible to put all these git related displays into a
 plugin?"* and *"I want to build plugin API to modify the panel and access the data. can you plan
 it?"* — under the owner's decision of 2026-09-30: *"now we can defer the permission question and
 give it the permission the current client (user) have."*
+**Tracking:** #120 (the extensibility epic) and #1103 (the gaps the first real consumer found).
 
 Every claim below carries a `file:line` anchor against `main` = `135b393a` unless it is marked
 otherwise. A few anchors are labelled **in flight**: those were read from the working tree of the
 `summary-git-width` worktree (`#1063`), which is uncommitted and therefore not on `main`.
+**Those have since merged**, as `#1068` (see §7.2), and the anchors that name them are kept rather
+than silently re-pointed: this document is the record of what was designed, and §"What shipped"
+is the record of what landed.
+
+The 2026-10-01 update is an **amendment, not a rewrite**. The reasoning in §3-§10 is the reasoning
+that was reviewed and approved; where reality diverged, the divergence is recorded beside it and
+the decision is marked resolved in §11, in the spec's own style (numbered decisions, an explicit
+"Rejected and deferred" section). Nothing below was re-argued after the fact.
+
+---
+
+## What shipped
+
+Every PR named here is merged on `main` as of 2026-10-01; the phases are §9's.
+
+| phase | what it is | PRs |
+|---|---|---|
+| **P1** | The two contribution kinds and the frame theme/locale contract (§3, §4) | **#1080** |
+| **P2** | `plugin.data.*`, the selector layer, the new permissions, the delegation rule (§5, §6) | **#1069** (permissions + selector layer), **#1082** (the data bridge and the gesture rule), **#1090** (the `AutomationOrigin`/`SessionInput` attribution change, owner answer 4), **#1091** (fix-forward: #1088 moved a signature while #1090 was in flight) |
+| **D5 / D6** | `pr-link` un-dropped; the `vcs.diff` byte budget; the git panel as a plugin (§7, §8) | **#1071** (the `pr` event), **#1083** (a `vcs.diff` caller declares its byte budget), **#1089** (the client passes it through), **#1095** (the host registers the frame and pins the submodule), and `AlayaGear/gear-cadre-plugins` **#5** (the plugin itself) |
+| **roster tolerance** | The roster degrades **per entry** rather than voiding the whole list (§3.2) | **#1101** |
+
+Two things are **outstanding**, and both are named rather than implied:
+
+1. **The frame-runtime half of the theme/locale contract (§4).** The host sends the tokens and
+   pushes both messages; a frame ignores them until `AlayaGear/gear-cadre-plugins` **#4** lands,
+   which reads `init.tokens`, accepts `cadre-plugin-bridge.tokens` and
+   `cadre-plugin-bridge.locale.changed`, and drops the stale *"Reopen the pane after changing the
+   host language"* comment. The host half is deliberately additive: a runtime that has not been
+   updated behaves exactly as it does today. **The update is therefore landed but not yet doing
+   anything for the bundled frames.**
+2. **The independent security review §10.1 requires**, which must be done before third-party
+   plugins ship. It has **not** been performed. Every review cited by the PRs above is a Codex pass
+   over a diff, which this repo counts as the implementer's own loop rather than as the review
+   §10.1 asks for — the difference §10.1 itself draws when it points at
+   `docs/reviews/2026-09-25-independent-security-review.md` as the pattern.
+
+**And four things that are not "a shipped phase" but are also not done**, listed here rather than
+left inside §10 where a reader skimming this table would miss them. Each is stated in full where it
+belongs; this is the index:
+
+- **§10.2's attribution disclosure** — the consent sentence was rewritten and names the permissions,
+  the gesture rule, its limit and the bypass, but it says **nothing about attribution or its
+  limits**, which §10.2 required. That item is *partly* done, not done.
+- **§10.3, the registry's integrity-only verification** — `SECURITY.md` still does not mention the
+  registry or plugins.
+- **§10.4, an SDK or a documented external build path** — still absent, and still a shipping
+  requirement for "an extension API" rather than a nicety.
+- **§5.3's permission *widening* rule** — the install screen re-raising when an incoming version's
+  declared permissions are not a subset of the installed one's. The design says this "cannot wait";
+  **it was not implemented.** See the note under "Deferred" for why it is required-not-done rather
+  than a deferral.
+
+### The decisions, as landed
+
+The design below is what was approved; this is what a reader should expect to find in the tree.
+Where the two differ, the implementers reported the difference and it is recorded here rather than
+left to be discovered in the code.
+
+| decision | as designed | as landed |
+|---|---|---|
+| **D1** (§3) | `panelSection` and `panelView`, `panel` a closed enum with `summary` today, `sizeHint` `compact\|full` | **as designed.** `PluginContribution` is a six-arm union; `PluginPanelId = z.enum(["summary"])`; `PluginSectionSizeHint = z.enum(["compact", "full"])`. One addition the design did not anticipate: `sizeHint` has no `default` **member** — absence is the third state, and it means default room. |
+| **D2** (§4) | Tokens as data on `init`, `locale.changed`, CSP and same-origin untouched | **as designed on the host side.** Both messages ship (`cadre-plugin-bridge.tokens`, `cadre-plugin-bridge.locale.changed`). The frame half is `plugins#4`, still open — see the outstanding list above. |
+| **D3** (§5) | `plugin.data.*` over the bridge, **not** in the closed protocol unions | **as designed**, with one member list to correct: **eleven** methods, not the eight the table in §5.1 names. `sessions.rounds` was added (a round list, whose redaction default is inverted because its whole point is its prompt) and **`data:files` and `task_output` were cut** — see the next two rows. |
+| **D3** — `data:files` (§5.1 item 3) | deferred out of P2 unless the daemon grows a root-bound read | **as designed — cut.** The permission value exists and is *reserved*: it is declared and shown at install, and **no method consumes it**. `plugin.data.files.read` is refused by name, so it is absent from `PLUGIN_DATA_METHODS` rather than present-and-failing. |
+| **D3** — `task_output` (§5.1) | listed in the forward table as `session.taskOutput` | **not shipped.** The forward table in the tree maps four members (`session.history`, `vcs.summary`, `vcs.diff`, `vcs.remote`); nothing consumes `session.taskOutput`. The design listed it as available, not as required by the consumer, and the consumer did not call it. |
+| **D4** (§6) | the gesture gate on plugin actions that type, write or send off the machine | **as designed, and note *where* it lives: once, at the `PluginHostRuntime` seam** — in `confirmSend`/`confirmWrite` in `plugins/hostInstall.ts`, not at each registration. The design said the rule binds *host-registered methods*; the implementation put the gate where the host **performs** the action, which is what makes it cover every caller instead of the callers someone remembered. |
+| **D4** (§6.1) | the rule binds the bridge and **not** a `node` service | **as designed, and now stated to the user.** The three-row table stands; the limit is disclosed in the install sentence (§10.2), not only in this document. |
+| **D4** (§6.2) — the bypass | open question 2, answered 2026-10-01 | **as answered.** `pluginConfirmationsOff`, per user, off by default, on **Settings › Experiments**, labelled *"Let plugins act without asking"*, read live on each gated action. **Attribution is still recorded when the confirm is bypassed**: the bypass skips the question, not the record. |
+| **D4** (§6.3) | a new `AutomationOrigin` member **and** a new `SessionInput` field; archives unreachable | **as answered** (answer 4): both landed. `AutomationOrigin` gained `"plugin"`, and the *who* rides its own field (`pluginOrigin`) rather than the open enum — which is what an open enum cannot carry, and the design says why. A plugin-injected turn is attributed **everywhere except an archive**. |
+| **D5** (§7.2) | `vcs.summary`/`vcs.diff`/`vcs.remote`; `vcs.log` and `vcs.show` not needed | **as designed — and the provenance is worth naming.** All three came from the **session-panel work (#1068)**, which merged the `summary-git-width` branch the design had read *in flight*; **no `VcsProvider` method was added** and `vcs.log`/`vcs.show` were never built. The reading lives in `crates/cadred/src/git_view.rs`. |
+| **D6** (§8) | the git panel as a plugin, the first consumer | **partly — the plugin landed, the migration did not.** It is **`cadre.git-panel`**, a `panelSection` on `panel: "summary"`, `sizeHint: "full"`, declaring `panel`, `data:git` and `data:sessions`. Its **two PR sources are labelled by origin**: a row from `gh` and a row from the session's own `pr` events are different facts, and the panel says which it is ("Opened by this session", "Open on this branch", or both). But §9's P3 also required the built-in `GitSections` to be **deleted** and the card's `git` slot to be filled by the plugin; that has not happened, and both draw today. |
+| **§3.2** — roster tolerance | the daemon refuses at the roster boundary, or P1 gates release order | **neither, and better: #1101 degrades per entry.** The strict parse still refuses an unknown arm — the union stays closed — but the *reader* of a roster no longer voids the whole list. An unreadable contribution is dropped and its package kept; an unreadable entry is dropped and **named** under *Not loaded* in the Store. The "silently empty Store" failure this section set out to prevent is the one that was fixed. |
 
 ---
 
@@ -303,7 +379,24 @@ tab is a *first-class kind* rather than a side effect of the editor registration
   defect to test for. `pluginScope.ts`'s bundled-manifest fallback completes only a *missing*
   `scope` on a contribution that parsed (`workbench/pluginScope.ts:21-38`) and cannot recover an
   arm that did not; the earlier draft of this section claimed otherwise and was wrong. Whether the
-  two arms should eventually *merge* is open question 4 in §11; nothing here requires it.
+  two arms should eventually *merge* is **answered — no** in §11.4; nothing here requires it.
+
+  **As landed, it was neither (1) nor (2): `#1101` fixed the reader instead.** The union stays
+  closed — the daemon and the registry still refuse a package whose manifest names an arm the
+  build does not have — but the **reader of a roster** no longer voids the whole list. A tolerant
+  decode runs only when the strict parse refuses; it keeps every entry that reads, drops an
+  unreadable contribution while keeping the rest of its package, and drops an entry that cannot be
+  read at all **and names it** under *Not loaded* in the Store, with a reason category whose
+  field is an **open** enum (`PluginUnreadableReason`) — the opposite trade from the contribution
+  union, and deliberately so: a diagnostic a newer daemon invents must degrade to `other`'s
+  sentence rather than invalidate the roster the category was added to protect. So the two closed
+  things stay closed (the union, the `panel` and permission enums) and the one that must tolerate
+  the future is open. **The specific defect the choice was made against** — a client that would
+  otherwise be unable to read a newer package's roster — is the one this pair of decisions
+  addresses from both ends. So the defect both options existed to prevent — "the Store is silently empty" — is
+  fixed without either the daemon-side withholding or a release-order constraint. The lesson worth
+  keeping: the design framed the choice as *what the daemon sends*, and the answer was *what the
+  client does with what it gets*.
 - **A `panelView` is opened with a context, not just a path.** This is the substantive difference.
   The git panel view for session A is not the view for session B, and neither is a file: the input
   is the anchor chain (`{machineId, workspacePath?, sessionId?}`) plus an opaque string the plugin
@@ -326,7 +419,8 @@ There is no section registry to append to. P1 therefore makes the Summary card's
 list of descriptors — the `TURN_SUMMARY_SECTIONS` shape (`TurnSummary.tsx:37-52`), minus the
 `Component` field, which cannot cross a sandbox — with the built-in sections keeping their
 components and a plugin section contributing a descriptor whose body is a frame host. The card
-draws built-ins first and plugin sections in an order the host owns (§11, open question 4).
+draws built-ins first and plugin sections in an order the host owns (§11.4, answered: host-fixed,
+install order, no plugin-declared `order`).
 `#1063` already introduces one such seam — the card renders `GitSections` through a `git` slot.
 
 ---
@@ -423,10 +517,15 @@ because none exists (§2). It exposes, by hand and under versioned method names:
 | `plugin.data.sessions.list` | `SessionSummary[]` for the identity's anchors — `sessionId`, `name`, `title`, `vendor`, `cwd`, `repoRoot`, `worktreeId`, `status`, `state`, `model`, `permissionMode` (`packages/protocol/src/events.ts:272` onward). |
 | `plugin.data.sessions.summary` | one `SessionSummary`. |
 | `plugin.data.sessions.events` | the session's events, **curated and paged** — see the note below. |
+| `plugin.data.sessions.rounds` | the session's rounds, for a pane asking "which rounds did what": the prompt is the point of the list, so its redaction default is inverted relative to every other member. |
 | `plugin.data.sessions.subagents` | `subagentsOf(sessions, parentSessionId)` (`store/subagents.ts:59`), plus the folded `SubagentData` (`liveSubagents`, `:104`; `protocol/events.ts`). |
 | `plugin.data.presence` | `PresenceViewer[]` (`store/store.ts:488`) and the turn holder (`turns`, `:512`). |
 | `plugin.data.vcs.status` | the worktree slice already in the store: `WorktreeInfo` (`packages/protocol/src/vcs.ts:62`), `WorktreeStatus` (`:53`), `FileStatusEntry[]` (`:100`). |
-| `plugin.data.vcs.summary` / `.diff` | **forwarded** to the daemon — source B. |
+| `plugin.data.vcs.summary` / `.diff` / `.remote` | **forwarded** to the daemon — source B. |
+
+`sessions.rounds` is **not in this table as designed** — it was added during implementation and
+kept, and its redaction default is the one place the "redact by default" rule is inverted on
+purpose.
 
 The precedent for the layer's *shape* is `DesktopPetStateSource`
 (`packages/client/src/plugins/desktopPetBridge.ts:24-27`) — `{ activeSessionId?, sessions, machines,
@@ -464,7 +563,8 @@ So the method is specified as: **two sources named explicitly** — `live` (the 
 **clamped by bytes**. The cursor is the daemon's and the plugin round-trips it opaquely, exactly as
 the store does. None of this is a subscription; P2 is request/response only, which is also why live
 updates are the client's own `window`-style notification rather than a push (deferred, see the end
-of this document). Open question 1 in §11 asks the owner how deep the read should be at all.
+of this document). **Answered (§11.1): the paged read is what ships**, with the redaction kept per
+method and `skipped` kept honest.
 
 **An event larger than the envelope is dropped, and that is stated rather than worked around.**
 The earlier draft promised a `plugin.data.sessions.event` single-event fetch for one; it would hit
@@ -496,8 +596,15 @@ methods and their upstreams:
 | `plugin.data.vcs.remote` | `vcs.remote` |
 | `plugin.data.sessions.list` | `session.list` |
 | `plugin.data.sessions.events` | `session.history` |
-| `plugin.data.sessions.task_output` | `session.taskOutput` |
+| `plugin.data.sessions.task_output` | `session.taskOutput` — **listed, not shipped:** nothing consumes it (§"What shipped") |
 | `plugin.data.files.read` | **not in P2** — needs a new daemon command, not a forward; see §5.1 item 3 |
+
+**As landed, the table is four rows**, not seven: `session.history`, `vcs.summary`, `vcs.diff` and
+`vcs.remote`. `session.list` is answered from the client's own store rather than forwarded (a
+session list is state the client already holds), and the bottom two rows were never built. The
+eleven members a plugin can actually call are `machine`, `sessions.list`, `sessions.summary`,
+`sessions.subagents`, `sessions.rounds`, `sessions.events`, `presence`, `vcs.status`, `vcs.summary`,
+`vcs.diff` and `vcs.remote`.
 
 **The routing rule, stated once and enforced in three places.**
 
@@ -595,12 +702,16 @@ export const PluginPermission = z.enum([
 ]);
 ```
 
-They are shown on the install screen. The fixed sentence there today is the release's whole
-security disclosure, by its own comment — *"`packageConfirmPermissions` is the release's whole
-security disclosure at this point: there is no per-permission prompt, so it is said here every
-time"* (`packages/client/src/i18n/catalogs/en/workspace.ts:429-433`), and the sentence itself is
-"This release grants every permission a plugin declares; a service runs with the same access as the
-daemon" (`:442-443`). §10.2 says what it must become.
+**All seven shipped exactly as written** (§"What shipped"), and the enum's own doc comment now
+carries the deferral in the code rather than only here. They are shown on the install screen. The
+fixed sentence there when this was designed was the release's whole security disclosure, by its own
+comment — *"`packageConfirmPermissions` is the release's whole security disclosure at this point:
+there is no per-permission prompt, so it is said here every time"*
+(`packages/client/src/i18n/catalogs/en/workspace.ts:429-433`), and the sentence itself was "This
+release grants every permission a plugin declares; a service runs with the same access as the
+daemon" (`:442-443`). §10.2 says what it had to become — **and it has been rewritten**, in both
+locales, to name the data permissions, the gesture rule and its limit, and the fact that the
+confirmations can be turned off.
 
 ### 5.3 What is enforced *now*
 
@@ -706,6 +817,13 @@ So the honest statement of the guarantee is:
 | a frame's call over the bridge to a **host-registered** method (this API) | **yes** — §6.2 |
 | a frame's call forwarded to the plugin's **own service** (`pluginBridge.ts:553-566`) | **no** — the daemon applies the caller's role and the manifest's `methods` whitelist, and nothing else |
 | the service's own process, doing anything at all | **no** — no sandbox, no gate |
+
+**As landed, the first row is wider than "host-registered methods", and that is the improvement.**
+The rule is enforced **once, at the `PluginHostRuntime` seam** — where the host *performs* the
+action — rather than at each registration. A gate per registration is a gate the next caller
+forgets; a gate at the seam covers every caller by construction, including a caller that does not
+know the gate exists. The gated methods as they stand are `host.sendAgent`, `host.sendImage`,
+`host.bytes.put` and the machine-write pair.
 
 For the git panel this is academic: it is a read-only frame with no `service` contribution at all.
 For the platform it is not, and it is the reason the SDK and the security review in §10.1 come
@@ -854,9 +972,26 @@ the design must say what it actually requires:
    either land the protocol change or say this plainly in the consent text, and either way the
    archive limitation is a named gap rather than a claim.
 
+   **As landed (§11.3, answered): both landed**, so the statement above is now the statement of
+   record rather than a choice still open. One refinement the implementation made and this section
+   should carry: the *class* of the turn is the open enum (`"plugin"` is a new member of
+   `AutomationOrigin`) and the **identity travels beside it in its own field**, `pluginOrigin` —
+   because an open enum holding a plugin id is a string an older daemon passes through unread,
+   which is exactly the property that makes an open enum safe for a *class* and useless for a
+   *who*. The archive gap is now recorded in `docs/known-limitations.md` as well as here, so a
+   person using the product learns it without reading a design document.
+
 The **first** send per `(plugin, instance, session)` is confirmed in every case, including when a
-standing consent would otherwise cover it (open question 2, §11), so a plugin cannot acquire a
+standing consent would otherwise cover it (§11.2, answered), so a plugin cannot acquire a
 session silently and then act in it.
+
+**Superseded by §11.2's answer, and the difference matters.** The owner's answer moved two of this
+sentence's three qualifiers: the grant keys on **`(plugin, chat)` and not on the instance** (a
+frame's instance id is minted per reload, and keying on it would make a person who chose "for this
+chat" answer again on every reload — so a reload does *not* re-ask), and the **bypass** suppresses
+even the first confirmation, for every plugin at once. What survives is the part that was load
+bearing: a **refusal never grants**, and a plugin cannot acquire a session by being refused. Read
+the sentence above as the design's intent and §11.2 as the decision it became.
 
 ---
 
@@ -885,10 +1020,14 @@ The brief's list was `vcs.summary`, `vcs.log`, `vcs.diff`, `vcs.show`. **Two of 
 already being built, and the other two are not needed.** The correction is worth stating, because
 it changes the size of P3:
 
-- `vcs.summary` and `vcs.diff` **exist in flight** (`#1063`, `summary-git-width` worktree,
-  uncommitted): `VcsSummaryCmd`/`VcsSummaryResult` and `VcsDiffCmd`/`VcsDiffResult` in
-  `packages/protocol/src/vcs.ts:219-288`, plus `vcs.remote` (`:290-334`), with the reading in a new
-  `crates/cadred/src/git_view.rs`. **Align with it; do not design a second spelling.**
+- `vcs.summary` and `vcs.diff` **existed in flight** when this was written (`#1063`,
+  `summary-git-width` worktree, uncommitted): `VcsSummaryCmd`/`VcsSummaryResult` and
+  `VcsDiffCmd`/`VcsDiffResult` in `packages/protocol/src/vcs.ts:219-288`, plus `vcs.remote`
+  (`:290-334`), with the reading in a new `crates/cadred/src/git_view.rs`. **Align with it; do not
+  design a second spelling** — and that is what happened: they merged as **#1068**, unchanged in
+  spelling, so the design's decision not to invent a second name is the reason P3 was a migration
+  rather than a reconciliation. `git_view.rs` is where the reading lives today; **no `VcsProvider`
+  method was added**.
 - **`vcs.log` is not needed.** `VcsRepoSummary.commits` (`vcs.ts:232-234`, capped by the daemon,
   `commitsTruncated`) already carries the newest commits with full sha, short sha, subject, author
   and committer date. A plugin's "recent commits, scrolled and limited" is that field.
@@ -988,11 +1127,44 @@ integration rather than from a design.
 5. The install consent text (§10.2) — a first-party consumer ships through the same install screen
    as any other package, and testing the consent is part of testing the API.
 
+**As landed, and what the first consumer found.** The plugin shipped as `cadre.git-panel` in
+`AlayaGear/gear-cadre-plugins` **#5**, with the host half registering its frame in **#1095** (the
+two cannot go green alone — gear-cadre cannot install without the package, and the package cannot
+build without the frame registration — so #1095 merged first and pinned the submodule to the
+plugin PR's head). It is a `panelSection` on the summary card, `sizeHint: "full"`, declaring
+`panel`, `data:git` and `data:sessions`, reading through `vcs.summary`, `vcs.remote` and
+`sessions.events`.
+
+The dogfood did what §8 said it was for: **it found the API's gaps by being a real consumer**, and
+they are tracked on **#1103** rather than left in a PR thread. The three worth naming here, because
+each is a statement about this design rather than about the plugin:
+
+1. **A frame cannot open a URL, and — as it turned out — cannot open a view either.** The
+   `cadre-plugin-bridge.open` primitive §3.1 specified was **not built**, so the first consumer
+   shows every PR and issue link as copyable text and has no "click a commit, open it" path. The
+   design's own reasoning for that primitive still holds and is recorded below; the *URL* case is a
+   new surface #1103 proposes solving with a gestured host method rather than a wider sandbox, and
+   the two are separate decisions. Either way this is now a known gap with a named shape instead of
+   an unbuilt primitive that read as shipped.
+2. **The frame registry's own invariant skipped the new kinds.** `pluginFrames.test.ts` counted
+   only `editor` and `widget`, so the first real `panelSection` was reported as an *orphan frame* —
+   "a frame nothing declares" — for a frame that was declared. Fixed in #1095; it is the kind of
+   defect that only a real consumer surfaces, which is the argument for the phase order.
+3. **The registry's manifest schema is deployed separately from the client and daemon that define
+   it** — see §10's note. A new contribution kind or permission can ship in both and still be
+   unpublishable, with the failure appearing only in a plugin repo's CI.
+
+**And one of the design's own claims did not survive contact.** `#1095` had to count the frame
+kinds in a test that the design treated as an invariant of the loader; the design said the loader
+"matches every arm exhaustively", which was true of the loader and not of every check that reads
+the same union. The general lesson is in §3.2's as-landed note, and it is the same one: the union
+was closed on purpose, and *everything that walks it* has to be, too.
+
 ---
 
 ## 9. Phasing
 
-### P1 — kinds and the theme/locale contract
+### P1 — kinds and the theme/locale contract — **shipped, #1080**
 
 **Adds.** §3 (both arms, plus whichever of §3.2's two version-skew options is taken), §3.3 (the
 Summary card's section list), §4 (tokens, `tokens` message, `locale.changed`), the Rust loader
@@ -1020,7 +1192,7 @@ handled by whichever of §3.2's two options P1 takes — a daemon-side roster re
 package present-but-unloadable, or a stated release-order constraint — with a test for that option.
 "The Store is silently empty" is the failure both exist to prevent.
 
-### P2 — the data API and the selector layer
+### P2 — the data API and the selector layer — **shipped, #1069 + #1082** (attribution: #1090)
 
 **Adds.** §5 (the `plugin.data.*` family, the curated client selector layer, the daemon forward
 table), §5.2 (the permission values), §6 (the delegation rule, the confirm surface, and — if the
@@ -1040,9 +1212,11 @@ table do not need a single new contribution kind. Sequence it second because the
 **Size.** Large — it is the biggest phase. The selector layer does not exist and every shape in
 §5.1 is new code with a test. The forward table is small but touches routing, and `#1007` is the
 precedent for getting it wrong. Add the §6.2 authorization-snapshot machinery and the §5.3
-widening rule. Two things are **not** in it: `data:files` (§5.1 item 3), and — unless the owner
-takes open question 3 — the `AutomationOrigin`/`SessionInput` protocol change §6.3 needs for live
-attribution, which has its own review surface and should not ride a client release.
+widening rule. Three things are **not** in it: `data:files` (§5.1 item 3), `task_output` (nothing
+consumed it), and — **as answered**, §11.3 — the `AutomationOrigin`/`SessionInput` protocol change
+§6.3 needs for live attribution, **which landed separately as #1090** rather than riding this
+phase's client release, because it crosses the daemon's session-write path and has its own review
+surface.
 
 **Falsifiable acceptance.** A `plugin.data.*` call from a frame whose identity has no `machineId`
 is refused; a call whose `params` carry an anchor key at all — a **matching** `machineId` as well as
@@ -1056,7 +1230,7 @@ answered; a plugin calling a method it did not declare a permission for is answe
 spec says so (§5.3) rather than a test pretending otherwise; a refused confirm leaves no trace in
 the session.
 
-### P3 — the git reading and the git plugin
+### P3 — the git data and the git plugin — **shipped, #1071 + #1095 + plugins#5; the migration is NOT done**
 
 **Adds.** §7.2 items — the `pr-link` un-dropping in both normalizers, the plugin author-facing
 reading of `vcs.remote`, and the git/session panel built in `AlayaGear/gear-cadre-plugins` (§8).
@@ -1077,6 +1251,19 @@ by the plugin section instead of the built-in component, and the built-in compon
 the migration turns out to be a rewrite, that is a finding about the API, and it belongs in P3's
 review.
 
+**As landed, the migration has not happened, and the two coexist.** The plugin shipped (`plugins#5`,
+frame registered in `#1095`) and reads through the public API — which is what P3 actually proves,
+and it is worth saying plainly that **that part succeeded**: the API was sufficient for the real
+consumer, with the gaps #1103 lists as the exceptions rather than as the story. But the *second*
+half of this phase — the built-in component deleted and the card's `git` slot filled by the plugin —
+**is not done.** `SessionPanel.tsx` still passes `<GitSections sessionId=… />` into the card, the
+card still renders it as a built-in section, and the plugin's section is appended **beside** it. So
+a session with the plugin installed shows git twice, once from each, and disabling the plugin does
+not remove the built-in one. The migration is a **remaining item**, not a shipped one; it is also
+the honest answer to "did the seam hold?", because moving the component is the step that would
+prove it and nobody has taken it yet. `docs/known-limitations.md` states the user-visible half of
+this, since a person who turns the plugin on will otherwise wonder why there are two.
+
 ---
 
 ## 10. What must be true before shipping
@@ -1095,6 +1282,20 @@ review.
    asked to attack the statement "this rule binds the bridge, not a `node` service", because that
    sentence is load-bearing for the whole deferral.** `#1063`'s git reading, if it lands before P3,
    is in scope too — it is the same data path with one consumer removed.
+
+   **Status 2026-10-01: not done, and this is the one item on this list that still blocks
+   third-party reach.** Everything it must cover is now *in the tree* rather than in flight, which
+   makes the review cheaper than it would have been and does not make it optional: P1, P2 and P3
+   all landed ahead of it on the owner's "implement the plan as part of the goal" instruction, so
+   the code being reviewed exists and is live for a first-party consumer. The delegate the
+   reviewers were told to attack is §6.1's sentence, and that is still the right target.
+
+   Two scope corrections since this was written. **`cadre-plugin-bridge.open` was never built** —
+   a frame has no way to ask the host to open a view — so there is no such surface to review. The
+   gap it leaves is #1103's first item, and its proposed fix (a gestured host method for an external
+   URL) **is** a new surface, so it belongs in this review when it exists rather than being reviewed
+   here as though it had shipped. And **`#1063`'s git reading has landed** (#1068), so it is
+   unconditionally in scope rather than conditionally.
 2. **The install consent text updated.** The fixed sentence is `packageConfirmPermissions`
    (`packages/client/src/i18n/catalogs/en/workspace.ts:442-443` and its `zh-CN` twin), and its own
    comment says it "is the release's whole security disclosure at this point"
@@ -1107,6 +1308,21 @@ review.
    everywhere. A permission shown at install that the consent sentence does not mention is a
    disclosure that did not happen. Both locales, and both the package-add dialog and the Store's
    card.
+
+   **Partly done, 2026-10-01.** `packageConfirmPermissions` was rewritten — in `#1082`, not in the
+   docs PR — and now names the session and git data permissions, says they are not enforced, states
+   the gesture rule and **its limit** for a `node` service, and states that the person can turn the
+   confirmations off, which is §11.2's third consequence and the reason the sentence changed twice.
+
+   **The third thing this item demanded is missing: attribution.** The requirement above says the
+   sentence must state "the attribution rule's actual reach (§6.3) rather than implying a
+   plugin-injected turn is labelled everywhere", and the shipped sentence says **nothing about
+   attribution at all** — not that a turn is stamped, not that an archive loses it, not that an
+   older engine loses it. A reader of the install screen therefore learns less about attribution
+   than a reader of the previous version learned about nothing, because the subject is not raised.
+   `docs/known-limitations.md` does cover it, which is why this is a gap in one surface rather than
+   in the product's disclosure as a whole — but the install screen is the one surface the item
+   names, and this stays open until it says so.
 3. **The registry's integrity-only verification stated honestly.** The registry is an **integrity**
    boundary that is enforced and not an authenticity one: the digest is the whole of the trust, the
    registry computes and serves both the digest and the bytes, and **there is no package signature
@@ -1115,13 +1331,23 @@ review.
    plugin gets the session data plane — because a compromised registry serving a matching digest
    pair now has a package that can read every transcript on the machine. `SECURITY.md` does not
    mention the registry or plugins today, and should.
+
+   **Status 2026-10-01: not done.** One thing landed that a reader could mistake for the missing
+   authenticity check, so it is worth naming rather than leaving to be misread: the registry gained
+   **trusted publishing** (2026-09-27), the scheme PyPI and npm use, where a GitHub Actions workflow
+   publishes under a namespace with the short-lived OIDC token GitHub mints for that run and
+   verifies the repository, ref and workflow file it names. That is a statement about **who may
+   publish** — an authorization on the write path — and says nothing about what a **consumer**
+   verifies on the way in, which is still the digest alone. The daemon's own check is the digest:
+   it hashes the bytes it read and refuses a mismatch (`crates/cadred/src/plugins/install.rs`).
+   `SECURITY.md` still does not mention the registry or plugins.
 4. **An SDK, or a documented way for an outside author to build.** There is none today
    (`plugin-api-prior.md` §4): plugins compile against gear-cadre `main`'s workspace packages, there
    is no `@cadre/plugin-sdk`, and `engines.cadre` is the only compatibility field with no tie to
    `PROTOCOL_VERSION`. An API that only `AlayaGear/gear-cadre-plugins` can build against satisfies
    the owner's ask and no one else's; D6 (§8) buys time by dogfooding inside the official repo
    first, but the SDK is a shipping requirement for "an extension API", not a nicety.
-5. **The four documents that still say third-party install is disabled corrected.** They are stale
+5. **The four documents that still say third-party install is disabled corrected.** They were stale
    by one day of merges and are the first thing an author reads: `docs/known-limitations.md:58`
    ("Installing third-party plugins. Only the plugins bundled with the app are available"),
    `docs/alpha/known-issues.md:26` ("no third-party plugin install … #752, #651, #667"),
@@ -1130,6 +1356,28 @@ review.
    merged 2026-09-27 and the owner reversed `#752` §3 the same day, quoted in `plugin-api-prior.md`
    §3. `CHANGELOG.md:78` is the only correct one. This is housekeeping that must precede a document
    telling people how to build plugins.
+
+   **Corrected 2026-10-01, in a PR of its own that is not yet merged.** All three documents are
+   fixed together, and the fix states the limits that remain rather than only deleting the stale
+   sentence: a third-party install works; permissions are **declared and not enforced**; a plugin
+   runs with the signed-in user's permissions; the gesture rule does not bind a `node` service; and
+   the registry verifies a package's **integrity but not who published it**. **The `main` this
+   document is read against still carries the stale sentence** until that PR merges, so a reader who
+   finds `known-limitations.md:58` saying third-party install is unavailable is reading the
+   pre-fix tree rather than a contradiction.
+
+   One correction to the paragraph above, found while doing it: **`packageConfirmPermissions` was
+   not changed by that PR.** The docs PR changes three documentation files; the consent sentence
+   moved in **#1082**, where the gesture rule landed.
+
+**What the implementation added to this list, and nobody had listed:** `AlayaGear/gear-cadre-plugins`
+**#5** found that the **registry's manifest schema is deployed separately from the client and daemon
+that define it.** The hosted registry refused `cadre.git-panel@0.1.0` because its validator predated
+`panelSection` and the `panel`/`data:*` permissions — while the same package passed `cadre plugin
+pack` and the daemon's loader, both reading `manifest.schema.json` from `main`. So a new contribution
+kind or permission can ship in the client and the daemon and still be **unpublishable**, with the
+failure surfacing only in a plugin repo's CI. Tracked on #1103; it wants either a schema-version
+handshake or a deploy-ordering rule, and it is the kind of gap §10 exists to catch.
 
 **Not required, and deliberately so:** a `PROTOCOL_VERSION` bump (§1), a signed registry (deferred in
 the packages spec), and permission enforcement (the owner's deferral — stated plainly in §5.3 and in
@@ -1143,43 +1391,125 @@ string says about attribution has to be true of the archive too.
 
 ---
 
-## 11. Open questions for the owner
+## 11. Answered for the owner, on 2026-10-01
 
-1. **How deep may a plugin read a transcript?** `plugin.data.sessions.events` is proposed as a
-   **two-source, byte-bounded** read of the session's events (§5.1), because a session-scoped pane
-   that cannot read a transcript cannot do much — but the git panel does not need it, and it is the
-   single largest disclosure in the design. The narrower options are: the folded summary only
-   (rounds, statuses, counts, no text); or text for the assistant's turns and not the user's
-   prompts; or the paged proposal. Related: should redaction of absolute paths, and of a prompt the
-   person typed, be an option per method?
-2. **How often is a gesture required, and does the rule reach a service?** Two halves. (a) Once per
-   `(plugin, instance, session)`, with a standing consent the user grants at that moment — or on
-   every call? Per-call is honest and annoying; per-instance is convenient and means a mounted
-   widget can type into a running agent for the rest of its life. The design proposes: confirm the
-   first, offer "allow for this chat this session" as an explicit second choice, and always
-   attribute. (b) §6.1 states plainly that the rule binds the bridge and **not** a `node` service,
-   which runs as the daemon's user with no sandbox and can write and transmit without a confirm.
-   That is the packages spec's deferred containment showing through. The owner may accept it (the
-   design does, and says so at install), or ask for a narrower service posture before any
-   third-party package with a `service` is reachable — which is a scheduling decision this design
-   cannot make.
-3. **Is a plugin-injected turn worth a protocol change?** §6.3 finds that attributing one needs a
-   new `AutomationOrigin` member *and* a new `SessionInput` field, and that even then an **archive**
-   cannot carry it, because an archive is the vendor's transcript bytes. So the options are: (a)
-   land both and get attribution everywhere except archives; (b) land neither, and have attribution
-   only in the window that answered the confirm — which is what a P2 without the protocol change
-   gives; (c) land neither and **refuse** plugin input into a session entirely, keeping the
-   gesture rule for the write/off-machine actions. (c) is the cheapest honest answer and the one the
-   git panel is indifferent to. The design currently proposes (b) with the gap written down, and
-   the owner should say whether the incident-response value of (a) is worth a session-write protocol
-   change before alpha.
-4. **Do plugin sections get an order number?** `TURN_SUMMARY_SECTIONS` declares an `order` with
-   gaps on purpose so "a later section can sit between the two without renumbering anybody"
-   (`TurnSummary.tsx:14-15`). A plugin-declared `order` lets a third party claim the top of a host
-   panel; a host-fixed "plugins after built-ins, in install order" is less expressive and less
-   surprising. The design proposes the host-fixed rule for P1 and `order` only if a plugin with a
-   real need turns up. Related, and separable: whether the two arms (`editor` and `panelView`)
-   should eventually merge into one.
+The four questions were answered by the owner on 2026-10-01, in the PR's own thread
+(`#1067`). Each is **resolved**, and the answer is recorded here as a decision rather than as a
+comment that a later reader has to go and find. Where an answer has a consequence the design had
+not drawn, the consequence is stated.
+
+### 11.1 How deep may a plugin read a transcript? — **answered: the paged, byte-bounded read**
+
+**The proposed shape is what was approved:** `plugin.data.sessions.events` as a **two-source,
+byte-bounded** read of a session's events (§5.1), named `live` or `history` per answer, with the
+daemon's own opaque cursor and an honest `skipped` count. The owner added two conditions, and both
+are consequences of the design's own number rather than new scope:
+
+1. **Keep the redaction per method.** Absolute paths and user-typed prompts are redacted by
+   default, and a method may opt out per call. The implementation inverts the default for
+   `sessions.rounds`, whose entire purpose is the prompt.
+2. **Keep `skipped` honest.** The 64 KiB envelope makes a large event **invisible** — a single
+   transcript line reaches 1.35 MB — and a plugin must be able to tell a clamped page from a short
+   session. A `skipped` that undercounts is worse than no page at all.
+
+The narrow options the question offered (folded summary only; assistant text without prompts) were
+**not** taken. Nothing about this answer licenses a bulk method: P2 stays request/response, and an
+event too large for the envelope is still skipped rather than fetched.
+
+**Three corrections to the shape above, found by reading the shipped code rather than the design.**
+
+- **It is not a two-source read.** The method answers from **`session.history` only.** The design's
+  `live`/`history` distinction — the store's ring by `seq`, the file by cursor, each named in the
+  answer — **did not ship**: there is one reader, it always calls the daemon, and there is no
+  `seqSpace` discriminator on the result. The *reason* the design gave for separating them is still
+  the reason it is worth doing (the two spaces are not comparable as numbers), so this is an
+  unbuilt half rather than a wrong one, but a consumer must not write code against a source
+  selector that is not there.
+- **Redaction does not cover this method.** "Keep the redaction per method" was answered and
+  implemented, but it applies to the **client-sourced** projections. The events method is
+  daemon-forwarded and returns the daemon's page as it comes; nothing redacts paths or prompts out
+  of a transcript event on the way through. So the owner's condition 1 is honored where it was
+  written and **not** honored on the largest disclosure in the design.
+- **The default is opt-in, not opt-out.** Paths are redacted by default and prompts are **not** —
+  `redactPrompts` is a flag a caller sets to *get* redaction, and only `sessions.rounds` inverts
+  that. Reading the answer as "prompts are redacted unless asked otherwise" is backwards, and the
+  shipped doc comment says so in terms.
+
+### 11.2 How often is a gesture required — and does the rule reach a service? — **answered, in two halves**
+
+**(a) Confirm once, plus a bypass setting.** The first gated action for a `(plugin, chat)` asks,
+with an explicit second choice ("Allow for this chat") that grants a standing consent. **Separately
+and at the user level, a Settings switch suppresses the confirmations entirely.** The owner named
+the consequences, and all three are implemented:
+
+- the setting is **named and explained for what it is** — *"Let plugins act without asking"*, with a
+  hint that says what it covers and what it cannot;
+- **attribution is still recorded when the confirm is bypassed.** The bypass skips the question,
+  not the record: the turn is still stamped with the plugin's identity (§6.3), which is the whole
+  reason the bypass is tolerable. **A bypass that also dropped the attribution would not have been
+  the same decision**, and this sentence is where that is recorded;
+- **the install screen states that a bypass is possible**, so a person learns it before installing
+  rather than after (§10.2).
+
+**(b) A `node` service: accept it, and disclose it at install.** The rule does **not** reach a
+service, and §6.1 says so in as many words. The owner's answer keeps the packages spec's fixed
+sentence — *"a service runs with the same access as the daemon"* — and requires the install screen
+to say plainly that **the gesture rule does not bind a service**. Containment for a service stays
+deferred, as the packages spec deferred it.
+
+This is the one answer in this section that accepts a known hole rather than closing it. It is
+recorded that way on purpose: the disclosure is the mitigation, and §10.1 asks the security review
+to **attack the sentence** rather than take it on trust.
+
+### 11.3 Is a plugin-injected turn worth a protocol change? — **answered: land it**
+
+**Both halves land:** the new `AutomationOrigin` member and the `SessionInput` field, so that a
+plugin-injected turn is attributable **everywhere except an archive**, which carries the vendor's
+own bytes and has nowhere to record who called CADRE's plugin API.
+
+**Three exceptions, and the headline sentence above is only true of the first case.** The answer the
+owner gave was "attributed everywhere except archives" and that is what the protocol reaches; the
+qualifier belongs here rather than in a footnote, because a person reading this section will
+otherwise believe a claim the code does not make:
+
+1. **An archive** — as above, and permanent. The vendor's bytes have nowhere to put it.
+2. **An older engine** — the stamp rides the message, so an engine that predates the field drops it
+   and records an ordinary turn. Attribution needs both ends updated. `docs/known-limitations.md`
+   now records both of these, where the design only recorded the first.
+3. **`host.sendImage` does not attribute its turn, and this is a defect rather than a limit.** The
+   image path stages bytes and then calls `sendInput` **without** the `pluginOrigin` argument that
+   the text path builds from the bridge's identity (`hostInstall.ts`, the two `sendInput` calls in
+   the same file). So an image-send turn is unattributed whether or not a confirm was shown, and
+   whether or not the bypass is on. No bundled plugin calls it today, which is why it has not been
+   seen; it is a one-argument fix and it is filed rather than left to be discovered. **The design's
+   claim was about the protocol, and the protocol is right — the caller is what is wrong.**
+
+Two consequences the design had left open, now closed:
+
+- **The archive gap is recorded in two places, not one**: in this spec (§6.3) and in
+  `docs/known-limitations.md`, so it is visible to a person using the product and not only to
+  someone reading the design.
+- **A turn is attributed by its own field, not by the open enum.** `AutomationOrigin` gained
+  `"plugin"` — it is an open enum, which is what makes adding a member safe across versions — and
+  the *who* travels beside it in `pluginOrigin`, because an open enum holding a plugin id would be
+  a string an older daemon passes through unread. The design proposed this split in §6.3 and it is
+  what shipped.
+
+Option (c) — refusing plugin input into a session entirely — was **not** taken. The `sendInput`
+gesture path (§6, `hostInstall.ts`) is live and attributed.
+
+### 11.4 Do plugin sections get an order number? — **answered: no, and the two arms stay separate**
+
+**The conservative default is the answer:** a **host-fixed** rule — plugins after every built-in, in
+install order — and no plugin-declared `order` field. A third party cannot claim the top of a host
+panel; a plugin with a real need can be given an `order` later, which is an additive change to the
+same arm. **`editor` and `panelView` stay separate arms** rather than merging, and §3.2's reason for
+keeping them separate is the one that holds: the difference is **default input versus
+plugin-supplied input**, not "file versus context" — an `editor` is already contextually bound
+(`PluginPaneRef extends PluginScope`) and can stand at any of the four levels. A later reader
+should know that the shipped `PluginContributionPanelView` doc comment calls `editor` "this kind's
+**file-backed case**", which is the shorthand the section this spec replaced was careful to reject;
+the *decision* it accompanies is unaffected, and the input distinction is the one to reason from.
 
 ---
 
@@ -1227,19 +1557,53 @@ string says about attribution has to be true of the archive too.
   cannot see a symlink on the machine's filesystem. §5.1 item 3.
 - **Silently ignoring an anchor field in `params`.** A mismatch is refused, not dropped: an ignored
   anchor is how the next method forgets to check (§5.1 item 2).
+- **`cadre-plugin-bridge.open` as it was written — and it was never built, so there is nothing to
+  reject, only a note.** §3.1 specified a bridge→host message that lets a frame open a `panelView`
+  of its own plugin, scope-checked, refusing a `contributionId` outside the calling plugin's own
+  manifest. **It did not ship**, so a frame cannot open a view today: the git panel shows its PR
+  links as text and has no "click a commit, open that commit" path. #1103 lists both. The §3.1
+  design is recorded as **unbuilt, not as withdrawn** — a reader should not assume it exists
+  because it is written here — and its own confinement reasoning (identity from the calling
+  identity, `input` beside the anchors rather than among them) is what a future implementation
+  should start from.
 
 **Deferred.**
 
+- **An external-URL open, and the panel-view open above, and whether either needs a gesture.**
+  Neither is in the shipped build, and the sandbox stays `allow-scripts`, so the honest statement is
+  that two host methods do not exist. **They are not the same problem, and this note deliberately
+  does not decide either:**
+  - An **external URL** is a new surface — a frame asking the host to hand a destination to the
+    user's browser — and #1103 proposes a **gestured** method that shows the destination first,
+    because the naive alternative is a wider sandbox. That shape is §6's gesture rule extended to a
+    case it was not written for; whether it should be is a design decision this amendment does not
+    make.
+  - A **panel view of the same plugin** was never proposed as a gestured action. §3.1's message was
+    a scope-checked open with no user confirmation, and §6's rule covered *typing, writing and
+    sending off the machine* — opening one's own read-only tab is none of those. So the panel-view
+    open does **not** inherit a gesture requirement from this document, and a future PR that adds
+    one should decide that on its own merits rather than by analogy to the URL case.
 - **Declarative panel sections** — closed data the host renders, the theme precedent. A better fit
   for a simple list than a frame, and cheaper (no new trust at all), but it needs its own grammar
   and its own answer for "how does a row's click reach the plugin". Add it to the same arm after
   the frame form has proven the seam (§3.1).
 - **Permission enforcement** — the owner's deferral. The manifest field, the closed enum and the
   install screen are the format; enforcement is a policy change later, not a format change
-  (packages spec, "Deferred, on purpose"). §5.3's widening rule is the one part that cannot wait,
-  because it is about the disclosure staying true rather than about a capability being withheld.
+  (packages spec, "Deferred, on purpose").
+
+  **The widening rule is NOT part of this deferral, and it is not implemented.** §5.3 says in terms
+  that this one "cannot wait" and that it is "not enforcement of a permission … it is the disclosure
+  staying true", and P2 was scoped to include it: **the install screen is shown again — as a
+  confirmation, not a prompt — whenever an incoming version's `permissions` set is not a subset of
+  the installed version's**, and the plugin stays disabled until the person answers. No code does
+  this. So a plugin can ship an update that adds `data:sessions` and the person is never asked,
+  which is the one failure the deferral's own paragraph said would make it dishonest. **Required,
+  not shipped** — it belongs on the pre-ship list above, and it is there.
 - **`data:files`, and the root-bound read command it needs.** Deferred out of P2 on containment
   grounds (§5.1 item 3); the git panel does not need it, because `vcs.diff` returns patch text.
+  **It shipped as declared-but-reserved**, so the permission is visible to a manifest author and
+  no method consumes it.
+- **`task_output`.** Listed in §5.1's forward table and never built, because nothing consumed it.
 - **A sandbox for a `node` service** — the packages spec's deferred containment, and the reason
   §6.1's table has three rows instead of one. Out of scope here; it is the thing that would make
   the gesture rule mean what a reader assumes it means.
@@ -1248,8 +1612,8 @@ string says about attribution has to be true of the archive too.
   request/response only; the bridge's 64 KiB envelope (`pluginBridge.ts:202`) and the transcript's
   1.35 MB worst-case line (`packages/protocol/src/history.ts:42-48`) make a push design its own
   question, not an extension of this one.
-- **`panelView` replacing `editor`.** Both arms stay; `editor` is the arm that only ever gets the
-  default input (§3.2, open questions 3-4).
+- **`panelView` replacing `editor`.** Both arms stay; they shipped as two arms (§11.4, answered),
+  and `editor` is the arm that only ever gets the default input (§3.2).
 - **Browser mode is an open question, not a settled exclusion.** The earlier draft of this entry
   said the daemon-sourced methods "have no answer there" because the relay-served client has no Rust
   and no loopback. The premise is wrong: a browser tab reaches a **remote daemon through the relay**
