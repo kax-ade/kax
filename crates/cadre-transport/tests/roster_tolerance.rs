@@ -171,22 +171,16 @@ fn reports_a_missing_kind_and_a_broken_known_arm_as_malformed_not_as_from_the_fu
     );
 
     let event = decoded(&raw);
-    // Every contribution was dropped, so there is nothing left of the package to list.
+    // Every contribution was dropped, so there is nothing left of the package to list -- and it is
+    // named **once** per category, not once per arm: two broken arms are one fact about one package.
     assert!(ids_of(&event).is_empty());
     assert_eq!(
         unreadable_of(&event),
-        [
-            (
-                Some("cadre.asset-studio".to_string()),
-                Some("Asset Studio".to_string()),
-                PluginUnreadableReason::MalformedManifest
-            ),
-            (
-                Some("cadre.asset-studio".to_string()),
-                Some("Asset Studio".to_string()),
-                PluginUnreadableReason::MalformedManifest
-            ),
-        ]
+        [(
+            Some("cadre.asset-studio".to_string()),
+            Some("Asset Studio".to_string()),
+            PluginUnreadableReason::MalformedManifest
+        )]
     );
 }
 
@@ -437,5 +431,128 @@ fn names_the_document_that_failed_the_manifest_or_the_entry_around_it() {
             (id.clone(), name.clone(), PluginUnreadableReason::Other),
             (id, name, PluginUnreadableReason::MalformedManifest),
         ]
+    );
+}
+
+fn broken_of(event: &DaemonEvent) -> Vec<(String, String, Option<PluginUnreadableReason>)> {
+    match event {
+        DaemonEvent::MachinePluginsResult(result) => result
+            .broken
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.directory, entry.reason, entry.category))
+            .collect(),
+        other => panic!("expected a roster, got {other:?}"),
+    }
+}
+
+/// A roster with one unreadable package, so a test reaches the repair rather than the strict path.
+fn with_a_future_package() -> Value {
+    state(manifest(
+        "cadre.from-the-future",
+        "F",
+        json!([{ "kind": "timeline", "id": "f.t", "title": "F" }]),
+    ))
+}
+
+/// The daemon's `broken` list is read per entry, and clamped to its bound rather than dropped.
+///
+/// Mirrors the TypeScript case of the same intent. The Rust types do not enforce the bound, so this
+/// is not about the Rust re-parse -- it is that a roster leaving this reader must still be readable
+/// by the next one, a TypeScript client, which refuses a 2,124-unit reason and with it the roster.
+#[test]
+fn clamps_a_daemon_refusal_that_runs_past_its_bound_and_drops_one_that_is_no_refusal() {
+    let long = format!("id {} is not a plugin id", "x".repeat(2_100));
+    let event = decoded(&roster(
+        vec![
+            state(manifest(
+                "cadre.asset-studio",
+                "Asset Studio",
+                json!([editor("a.e", "frame/a.html")]),
+            )),
+            with_a_future_package(),
+        ],
+        json!({ "broken": [
+            { "directory": "huge/1.0.0", "reason": long, "category": "malformed-manifest" },
+            { "directory": "fine/1.0.0", "reason": "manifest.json could not be read" },
+            { "neither": "a directory nor a reason" },
+        ] }),
+    ));
+
+    let broken = broken_of(&event);
+    assert_eq!(
+        broken
+            .iter()
+            .map(|(d, _, _)| d.as_str())
+            .collect::<Vec<_>>(),
+        ["huge/1.0.0", "fine/1.0.0"]
+    );
+    assert_eq!(broken[0].1.encode_utf16().count(), 2_000);
+    assert_eq!(broken[0].2, Some(PluginUnreadableReason::MalformedManifest));
+}
+
+/// Entries are repaired, shapes are not: a present `broken` or `unreadable` that is not an array --
+/// `null` included -- refuses the roster rather than being replaced with an empty one.
+#[test]
+fn refuses_a_roster_whose_diagnostic_lists_are_the_wrong_shape() {
+    for field in ["unreadable", "broken"] {
+        for value in [
+            json!("bad"),
+            json!(7),
+            json!({ "not": "a list" }),
+            Value::Null,
+        ] {
+            let raw = roster(
+                vec![with_a_future_package()],
+                json!({ field: value.clone() }),
+            );
+            assert!(decode_daemon_frame(&raw).is_none(), "{field}: {value}");
+        }
+    }
+}
+
+/// One category per entry keeps the diagnostic list bounded by packages, not arms.
+#[test]
+fn names_a_manifest_with_a_vast_number_of_unreadable_arms_once() {
+    let mut arms: Vec<Value> = vec![Value::Null; 200_000];
+    arms.push(editor("a.e", "frame/a.html"));
+    let event = decoded(&roster(
+        vec![state(manifest("cadre.flood", "Flood", Value::Array(arms)))],
+        json!({}),
+    ));
+
+    assert_eq!(ids_of(&event), ["cadre.flood".to_string()]);
+    assert_eq!(
+        unreadable_of(&event),
+        [(
+            Some("cadre.flood".to_string()),
+            Some("Flood".to_string()),
+            PluginUnreadableReason::MalformedManifest
+        )]
+    );
+}
+
+/// A scraped name the next (TypeScript) reader would refuse is left out, so the diagnostic survives
+/// that reader rather than being dropped whole by it. zod counts UTF-16 units; so does this.
+#[test]
+fn leaves_out_a_scraped_name_the_next_reader_would_refuse() {
+    let long_name = "n".repeat(201);
+    let event = decoded(&roster(
+        vec![state(manifest(
+            "cadre.long",
+            &long_name,
+            json!([{ "kind": "timeline", "id": "t", "title": "T" }]),
+        ))],
+        json!({}),
+    ));
+
+    assert_eq!(
+        unreadable_of(&event),
+        [(
+            Some("cadre.long".to_string()),
+            None,
+            PluginUnreadableReason::UnknownContribution
+        )]
     );
 }

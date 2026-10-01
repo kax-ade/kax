@@ -138,6 +138,14 @@ fn repair_roster(raw: &Value) -> Option<Value> {
         return None;
     }
     let entries = event.get("plugins")?.as_array()?;
+    // The two diagnostic lists are repaired **per entry, never per shape** -- the same rule as
+    // `plugins`. Present and not an array (`null` included) is an envelope this reader does not
+    // recognise, and replacing it with `[]` would invent a clean roster out of a malformed one.
+    for list in ["broken", "unreadable"] {
+        if event.get(list).is_some_and(|value| !value.is_array()) {
+            return None;
+        }
+    }
 
     let mut plugins: Vec<Value> = Vec::new();
     let mut unreadable: Vec<MachinePluginUnreadable> = Vec::new();
@@ -165,7 +173,72 @@ fn repair_roster(raw: &Value) -> Option<Value> {
         "unreadable".to_string(),
         serde_json::to_value(&unreadable).ok()?,
     );
+    if let Some(broken) = event.get("broken").and_then(Value::as_array) {
+        repaired.insert("broken".to_string(), Value::Array(read_broken(broken)));
+    }
     Some(Value::Object(repaired))
+}
+
+/// `MachinePluginBroken`'s own bounds, in the UTF-16 code units zod's `.max()` counts.
+const BROKEN_DIRECTORY_MAX: usize = 4096;
+const BROKEN_REASON_MAX: usize = 2000;
+
+/// The daemon's own refusals, kept per entry. Port of `envelope.ts::readBroken`.
+///
+/// Copied through unread, one `broken` entry the schema refuses would fail the re-parse and cost
+/// the whole roster -- and the daemon can produce one, since its reason quotes the manifest's own
+/// words. The Rust types do not enforce the length bound, so the clamp here is what keeps a roster
+/// that leaves this reader readable by the next one (a TypeScript client), rather than one that
+/// passes here and is refused whole there. An entry that is no refusal at all is dropped.
+fn read_broken(entries: &[Value]) -> Vec<Value> {
+    let mut broken = Vec::new();
+    for entry in entries {
+        let Some(record) = entry.as_object() else {
+            continue;
+        };
+        let (Some(directory), Some(reason)) = (
+            record.get("directory").and_then(Value::as_str),
+            record.get("reason").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if directory.is_empty() || reason.is_empty() {
+            continue;
+        }
+        let mut clamped = serde_json::Map::new();
+        clamped.insert(
+            "directory".to_string(),
+            Value::from(clamp_utf16(directory, BROKEN_DIRECTORY_MAX)),
+        );
+        clamped.insert(
+            "reason".to_string(),
+            Value::from(clamp_utf16(reason, BROKEN_REASON_MAX)),
+        );
+        // Open on the wire, so any non-empty category is kept as itself.
+        if let Some(category) = record
+            .get("category")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
+            clamped.insert("category".to_string(), Value::from(category));
+        }
+        broken.push(Value::Object(clamped));
+    }
+    broken
+}
+
+/// `text` cut to at most `max` UTF-16 code units -- zod's unit for `.max()` -- on a `char` boundary.
+fn clamp_utf16(text: &str, max: usize) -> String {
+    let mut units = 0;
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > max {
+            break;
+        }
+        end = index + ch.len_utf8();
+    }
+    text[..end].to_string()
 }
 
 /// One entry, read as far as it will go.
@@ -204,25 +277,33 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
     {
         let mut kept: Vec<Value> = Vec::new();
         let mut dropped: Vec<MachinePluginUnreadable> = Vec::new();
+        // One diagnostic per **category** for this entry, not one per arm: a manifest with a
+        // hundred thousand unreadable arms would otherwise send a hundred thousand identical rows.
+        let mut unreadable_arms = 0usize;
         for contribution in contributions {
             if serde_json::from_value::<PluginContribution>(contribution.clone()).is_ok() {
                 kept.push(contribution.clone());
-            } else {
-                let reason = contribution_kind_of(contribution)
-                    .unwrap_or(PluginUnreadableReason::MalformedManifest);
-                dropped.push(unreadable_for(
-                    identity.0.as_deref(),
-                    identity.1.as_deref(),
-                    reason,
-                ));
+                continue;
             }
+            unreadable_arms += 1;
+            let reason = contribution_kind_of(contribution)
+                .unwrap_or(PluginUnreadableReason::MalformedManifest);
+            if dropped.iter().any(|seen| seen.reason == reason) {
+                continue;
+            }
+            dropped.push(unreadable_for(
+                identity.0.as_deref(),
+                identity.1.as_deref(),
+                reason,
+            ));
         }
         // Only when something was actually dropped, and only when something is left. A manifest that
         // fails with every contribution readable fails for a reason this repair does not address,
         // and re-parsing it would say nothing new; a manifest whose **entire** contribution list was
         // dropped has nothing left to serve, so it is reported rather than listed as a package with
         // no contributions and nothing to open.
-        if !dropped.is_empty() && !kept.is_empty() {
+        let any_kept = !kept.is_empty();
+        if unreadable_arms > 0 && any_kept {
             let mut repaired = entry.clone();
             let mut repaired_manifest = manifest.cloned().unwrap_or_default();
             repaired_manifest.insert("contributions".to_string(), Value::Array(kept));
@@ -240,7 +321,7 @@ fn read_roster_entry(raw: &Value) -> ReadEntry {
         // Every arm dropped: the package is gone, but each arm that could not be read is still
         // named, so a person sees *which* contributions went missing rather than only that the
         // package did.
-        if !dropped.is_empty() && contributions.len() == dropped.len() {
+        if unreadable_arms > 0 && !any_kept {
             return ReadEntry {
                 state: None,
                 unreadable: dropped,
@@ -296,7 +377,9 @@ fn identity_of(entry: &Map<String, Value>) -> (Option<String>, Option<String>) {
     let name = manifest
         .get("name")
         .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
+        // zod's `name` bound, in its own unit: a longer one would pass here and be refused by the
+        // next (TypeScript) reader, which drops the whole carried diagnostic -- the warning lost.
+        .filter(|name| !name.is_empty() && name.encode_utf16().count() <= 200)
         .map(str::to_string);
     (id, name)
 }

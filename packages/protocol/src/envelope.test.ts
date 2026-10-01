@@ -183,12 +183,68 @@ describe("decodeDaemonEventTolerant", () => {
       },
     ]));
 
-    // Every contribution was dropped, so there is nothing left of the package to list.
+    // Every contribution was dropped, so there is nothing left of the package to list -- and it is
+    // named **once** per category, not once per arm: two broken arms are one fact about one package.
     expect(idsOf(event)).toEqual([]);
     expect(unreadableOf(event)).toEqual([
       { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
-      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
     ]);
+  });
+
+  /**
+   * The daemon's `broken` list is read per entry as well, and this is a daemon-producible case.
+   *
+   * Its reason quotes the manifest's own words, so an over-long id can push one `broken` entry past
+   * `reason`'s bound. Copied through unread, that one entry failed the re-parse and cost the whole
+   * roster. It is clamped to the bound instead -- a refusal nobody can see is the defect this whole
+   * change exists to fix -- and an entry that is no refusal at all is dropped.
+   */
+  it("clamps a daemon refusal that runs past its bound rather than losing the roster to it", () => {
+    const event = decodeDaemonEventTolerant(roster(
+      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
+      { broken: [
+        { directory: "huge/1.0.0", reason: `id ${"x".repeat(2_100)} is not a plugin id`, category: "malformed-manifest" },
+        { directory: "fine/1.0.0", reason: "manifest.json could not be read" },
+        { neither: "a directory nor a reason" },
+      ] },
+    ));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    const broken = (event as { broken: { directory: string; reason: string; category?: string }[] }).broken;
+    expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
+    expect(broken[0]!.reason).toHaveLength(2_000);
+    expect(broken[0]!.category).toBe("malformed-manifest");
+  });
+
+  /**
+   * Entries are repaired, shapes are not -- the rule `plugins` already follows, applied to the two
+   * diagnostic lists beside it. A `broken` or `unreadable` that is present and not an array is an
+   * envelope this reader does not recognise, and swapping it for `[]` would invent a clean roster.
+   */
+  it("refuses a roster whose diagnostic lists are the wrong shape, rather than replacing them", () => {
+    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    for (const field of ["unreadable", "broken"]) {
+      for (const value of ["bad", 7, { not: "a list" }, null]) {
+        expect(decodeDaemonEventTolerant(roster([future], { [field]: value })), `${field}: ${JSON.stringify(value)}`).toBeNull();
+      }
+    }
+  });
+
+  /**
+   * One document must not be able to make the reader throw. A spread into `push` passes every
+   * element as an argument, so enough unreadable arms in one manifest exceeded the engine's argument
+   * limit -- a `RangeError` inside the code meant to save the roster. And one category per entry
+   * keeps the diagnostic list bounded by the number of *packages*, not arms.
+   */
+  it("reads a manifest with a vast number of unreadable arms without throwing, naming it once", () => {
+    const flood = Array.from({ length: 200_000 }, () => null);
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ id: "cadre.flood", contributions: [...flood, { kind: "editor", id: "a.e", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }] }), enabled: true },
+      { manifest: manifest(), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.flood", "cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
   /**

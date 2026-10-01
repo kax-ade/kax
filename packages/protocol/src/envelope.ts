@@ -2,11 +2,13 @@ import { z } from "zod";
 import { ClientCommand } from "./commands.js";
 import { DaemonEvent, type DaemonEventMsg } from "./events.js";
 import {
+  MachinePluginBroken,
   MachinePluginState,
   MachinePluginUnreadable,
   PluginContribution,
   PluginId,
   PluginManifest,
+  type MachinePluginBrokenMsg,
   type MachinePluginStateMsg,
   type MachinePluginUnreadableMsg,
   type PluginUnreadableReasonMsg,
@@ -85,6 +87,14 @@ function repairRoster(raw: unknown): unknown | undefined {
   const event = asRecord(raw);
   if (event === undefined || event.type !== "machine.plugins.result") return undefined;
   if (!Array.isArray(event.plugins)) return undefined;
+  /*
+    The two diagnostic lists are repaired **per entry, never per shape** -- the same rule as
+    `plugins`. A present `broken` or `unreadable` that is not an array is an envelope this reader
+    does not recognise, and replacing it with `[]` would be inventing a clean roster out of a
+    malformed one; absent is fine, and means none.
+  */
+  if (event.broken !== undefined && !Array.isArray(event.broken)) return undefined;
+  if (event.unreadable !== undefined && !Array.isArray(event.unreadable)) return undefined;
 
   const plugins: MachinePluginStateMsg[] = [];
   const unreadable: MachinePluginUnreadableMsg[] = [];
@@ -100,10 +110,49 @@ function repairRoster(raw: unknown): unknown | undefined {
   for (const entry of event.plugins) {
     const read = readRosterEntry(entry);
     if (read.state !== undefined) plugins.push(read.state);
-    unreadable.push(...read.unreadable);
+    // A loop, not `push(...read.unreadable)`: a spread passes every element as an argument, and a
+    // manifest with enough unreadable arms exceeds the engine's argument limit and throws -- which
+    // would cost the whole roster from inside the code meant to save it.
+    for (const dropped of read.unreadable) unreadable.push(dropped);
   }
-  return { ...event, plugins, unreadable };
+  const repaired: Record<string, unknown> = { ...event, plugins, unreadable };
+  if (Array.isArray(event.broken)) repaired.broken = readBroken(event.broken);
+  return repaired;
 }
+
+/**
+ * The daemon's own refusals, kept per entry.
+ *
+ * Copied through unread, one `broken` entry the schema refuses fails the re-parse and costs the
+ * whole roster -- and the daemon can produce one: its reason quotes the manifest's own words (an
+ * over-long id, say), which can run past `reason`'s bound. Such an entry is **clamped** to the
+ * bounds rather than dropped, because a refusal nobody can see is the defect this file exists to
+ * fix; an entry that is not a refusal at all (no directory, no reason) is dropped, since there is
+ * nothing in it to show. A category this build does not know is kept -- the enum is open.
+ */
+function readBroken(entries: readonly unknown[]): MachinePluginBrokenMsg[] {
+  const broken: MachinePluginBrokenMsg[] = [];
+  for (const entry of entries) {
+    const parsed = MachinePluginBroken.safeParse(entry);
+    if (parsed.success) {
+      broken.push(parsed.data);
+      continue;
+    }
+    const record = asRecord(entry);
+    if (record === undefined || typeof record.directory !== "string" || typeof record.reason !== "string") continue;
+    const clamped = MachinePluginBroken.safeParse({
+      directory: record.directory.slice(0, BROKEN_DIRECTORY_MAX),
+      reason: record.reason.slice(0, BROKEN_REASON_MAX),
+      ...(typeof record.category === "string" && record.category.length > 0 ? { category: record.category } : {}),
+    });
+    if (clamped.success) broken.push(clamped.data);
+  }
+  return broken;
+}
+
+/** `MachinePluginBroken`'s own bounds, which a clamped entry has to land inside. */
+const BROKEN_DIRECTORY_MAX = 4096;
+const BROKEN_REASON_MAX = 2000;
 
 /**
  * One entry, read as far as it will go.
@@ -127,9 +176,21 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
   if (manifest !== undefined && Array.isArray(contributions)) {
     const kept: unknown[] = [];
     const dropped: MachinePluginUnreadableMsg[] = [];
+    // One diagnostic per **category** for this entry, not one per arm: the card names the package and
+    // says why, and a manifest with a hundred thousand unreadable arms would otherwise send a hundred
+    // thousand identical rows -- unbounded work and an unbounded list, from one document.
+    const seen = new Set<string>();
+    let unreadableArms = 0;
     for (const contribution of contributions) {
-      if (PluginContribution.safeParse(contribution).success) kept.push(contribution);
-      else dropped.push(unreadableFor(identity, contributionKindOf(contribution) ?? "malformed-manifest"));
+      if (PluginContribution.safeParse(contribution).success) {
+        kept.push(contribution);
+        continue;
+      }
+      unreadableArms += 1;
+      const reason = contributionKindOf(contribution) ?? "malformed-manifest";
+      if (seen.has(reason)) continue;
+      seen.add(reason);
+      dropped.push(unreadableFor(identity, reason));
     }
     /*
       Only when something was actually dropped, and only when something is left. A manifest that
@@ -138,13 +199,13 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
       dropped has nothing left to serve, so it is reported rather than listed as a package with no
       contributions and nothing to open.
     */
-    if (dropped.length > 0 && kept.length > 0) {
+    if (unreadableArms > 0 && kept.length > 0) {
       const repaired = MachinePluginState.safeParse({ ...entry, manifest: { ...manifest, contributions: kept } });
       if (repaired.success) return { state: repaired.data, unreadable: dropped };
     }
     // Every arm dropped: the package is gone, but each arm that could not be read is still named, so
     // a person sees *which* contributions went missing rather than only that the package did.
-    if (dropped.length > 0 && contributions.length === dropped.length) return { unreadable: dropped };
+    if (unreadableArms > 0 && kept.length === 0) return { unreadable: dropped };
   }
   /*
     Nothing was repaired, so the entry is refused whole and the label has to say *which* document

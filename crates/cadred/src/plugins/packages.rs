@@ -679,9 +679,36 @@ fn broken(
 ) -> MachinePluginBroken {
     MachinePluginBroken {
         directory: root_relative(root, dir),
-        reason,
+        reason: bounded_reason(reason),
         category: Some(category),
     }
+}
+
+/// The most a `broken` reason may be: `MachinePluginBroken.reason`'s `.max(2000)`, which zod counts
+/// in UTF-16 code units.
+const BROKEN_REASON_MAX: usize = 2000;
+
+/// `reason`, cut to the bound the schema holds it to.
+///
+/// A reason quotes the manifest's own words -- an id, a range, a file name -- and a manifest may be up
+/// to [`MANIFEST_MAX_BYTES`], so nothing about the sentence itself keeps it short. Sent unbounded, one
+/// over-long reason is a `broken` entry a client's schema refuses, and a client that read the roster
+/// strictly would lose every plugin on the machine over the one package it was trying to report.
+/// The clamp is here, at the producer, so the roster this daemon sends is one its own schema admits.
+fn bounded_reason(reason: String) -> String {
+    if reason.encode_utf16().count() <= BROKEN_REASON_MAX {
+        return reason;
+    }
+    let mut units = 0;
+    let mut end = 0;
+    for (index, ch) in reason.char_indices() {
+        units += ch.len_utf16();
+        if units > BROKEN_REASON_MAX {
+            break;
+        }
+        end = index + ch.len_utf8();
+    }
+    reason[..end].to_string()
 }
 
 /// [`broken`] for a [`PackageRefusal`], which already knows its category.
@@ -1918,6 +1945,43 @@ mod tests {
                 "cadre.ui-studio",
                 "cadre.zero-theme"
             ]
+        );
+    }
+
+    /// A refusal is bounded the way the schema bounds it, at the producer.
+    ///
+    /// A reason quotes the manifest's own words, so a package whose id is two thousand characters
+    /// long produces a sentence longer than `MachinePluginBroken.reason`'s `.max(2000)`. Sent as is,
+    /// that one `broken` entry is one a client's schema refuses -- and a client reading the roster
+    /// strictly loses every plugin on the machine over the package it was trying to report. The
+    /// directory is still reported, under its own name, with a reason that fits.
+    #[test]
+    fn a_refusal_quoting_an_over_long_id_is_cut_to_the_schema_bound() {
+        let root = temp("long-reason");
+        let bundled = root.join("bundled");
+        let long_id = "x".repeat(2_100);
+        // No frame on disk: its file name would be the id, past any filesystem's limit, and the id is
+        // refused before any named file is looked for.
+        write_package(&bundled.join("long"), &long_id, "1.0.0", ">=0.1.0", false);
+        write_package(&bundled.join("fine"), "fine", "1.0.0", ">=0.1.0", true);
+
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+
+        assert!(roster.packages.contains_key("fine"), "{:?}", roster.broken);
+        let [refusal] = roster.broken.as_slice() else {
+            panic!("one refusal, got {:?}", roster.broken);
+        };
+        assert_eq!(refusal.directory, "long");
+        assert_eq!(refusal.reason.encode_utf16().count(), BROKEN_REASON_MAX);
+        assert_eq!(
+            refusal.category,
+            Some(PluginUnreadableReason::MalformedManifest)
         );
     }
 }

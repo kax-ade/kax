@@ -1137,6 +1137,49 @@ describe("PluginStorePage", () => {
     expect(within(rows[4]!).getByRole("button", { name: /Delete .*sprite-tools/ })).toBeDefined();
   });
 
+  /**
+   * A category is a string a peer chose, and the set is open -- so the lookup that turns it into a
+   * sentence must not read the object's prototype. `toString` once resolved to
+   * `Object.prototype.toString` and the translator threw mid-render, taking the whole Store down over
+   * one word; `__proto__` rendered as `[object Object]`. Both now read as `other`, like any category
+   * this build has never heard of.
+   */
+  it("reads a category it does not know -- including a prototype name -- as `other`, without crashing", async () => {
+    const unreadable: MachinePluginUnreadableMsg[] = [
+      { pluginId: "cadre.a", name: "A", reason: "toString" },
+      { pluginId: "cadre.b", name: "B", reason: "__proto__" },
+      { pluginId: "cadre.c", name: "C", reason: "signature-mismatch" },
+    ];
+    mount(seed({ plugins: [enabled(true)], unreadable }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).getAllByText("This package could not be read.")).toHaveLength(3);
+    expect(within(section).queryByText(/object Object|function/)).toBeNull();
+  });
+
+  /**
+   * The daemon's own refusals carry a category too, and under a Chinese UI the row is otherwise
+   * English prose. So the category is shown first, in the reader's language, and the daemon's
+   * sentence after it, verbatim -- it carries the file name a person needs. A daemon too old to send
+   * a category renders as it always did.
+   */
+  it("shows the daemon's category above its own sentence, and nothing extra when it sent none", async () => {
+    mount(seed({
+      plugins: [enabled(true)],
+      broken: [
+        { directory: "legacy/1.0.0", reason: "needs CADRE >=9.0.0 and this daemon is 0.2.19", category: "incompatible-engines" },
+        { directory: "older/1.0.0", reason: "manifest.json could not be read" },
+      ],
+    }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    const [legacy, older] = within(section).getAllByRole("listitem");
+    expect(within(legacy!).getByText("This package needs a different version of CADRE.")).toBeDefined();
+    expect(within(legacy!).getByText("needs CADRE >=9.0.0 and this daemon is 0.2.19")).toBeDefined();
+    // No category, no category line: exactly the directory, the sentence and the Delete.
+    expect(within(older!).queryByText(/This package/)).toBeNull();
+  });
+
   it("shows no Not loaded section when the reader could read everything", async () => {
     mount(seed({ broken: [], unreadable: [], plugins: [enabled(true)] }));
     await screen.findByRole("region", { name: "Official plugins" });

@@ -135,9 +135,18 @@ const UNREADABLE_KEYS = {
   other: "workspace.pluginStore.unreadableOther",
 } as const satisfies Record<(typeof PLUGIN_UNREADABLE_REASONS)[number], MessageKey>;
 
-/** The sentence for a category, degrading one this build does not know to `other`'s. */
+/**
+ * The sentence for a category, degrading one this build does not know to `other`'s.
+ *
+ * **Own properties only.** The category is a string a peer chose, and a plain-object lookup also
+ * reads the prototype: `toString` would resolve to `Object.prototype.toString`, which the
+ * translator then throws on mid-render, and `__proto__` would render as `[object Object]`. Both are
+ * members the open enum admits, so the check has to be here rather than at the schema.
+ */
 function unreadableKey(reason: PluginUnreadableReasonMsg): MessageKey {
-  return (UNREADABLE_KEYS as Record<string, MessageKey | undefined>)[reason] ?? UNREADABLE_KEYS.other;
+  return Object.hasOwn(UNREADABLE_KEYS, reason)
+    ? UNREADABLE_KEYS[reason as keyof typeof UNREADABLE_KEYS]
+    : UNREADABLE_KEYS.other;
 }
 
 function contributionName(contribution: Contribution): string {
@@ -1610,6 +1619,14 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
               {notLoaded.map((entry) => (
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
+                  {/* The category first, in the reader's language, when the daemon gave one -- then its
+                      own sentence verbatim. The sentence carries the file name a person needs and only
+                      the daemon could write it; the category is what makes the row readable under a
+                      Chinese UI, where the sentence alone would be English prose. An older daemon sends
+                      no category, and the row reads exactly as it did. */}
+                  {entry.category !== undefined ? (
+                    <span className="break-words text-muted-foreground">{t(unreadableKey(entry.category))}</span>
+                  ) : null}
                   <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
                   {/* Removed by *directory*, because a package the daemon could not read has no id to
                       name it by. The daemon refuses a directory `installed.json` still names, telling
