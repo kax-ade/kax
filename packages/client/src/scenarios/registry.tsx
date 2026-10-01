@@ -1445,7 +1445,7 @@ function registryCatalogScenarios(): Scenario[] {
       store,
       {
         ...controller,
-        readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], installing: [] }),
+        readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the
@@ -1454,7 +1454,7 @@ function registryCatalogScenarios(): Scenario[] {
         */
         installMachinePlugin: async (_machineId, source) => {
           (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
-          if (source.kind !== "registry") return { plugins: options.plugins, broken: [], installing: [] };
+          if (source.kind !== "registry") return { plugins: options.plugins, broken: [], unreadable: [], installing: [] };
           const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
           const arrived: MachinePluginStateMsg = {
             ...landed,
@@ -1469,7 +1469,7 @@ function registryCatalogScenarios(): Scenario[] {
           };
           const plugins = [...options.plugins.filter((plugin) => plugin.manifest.id !== source.pluginId), arrived];
           store.getState().setMachinePlugins("machine-studio", plugins);
-          return { plugins, broken: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
+          return { plugins, broken: [], unreadable: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
         },
       },
       <PluginStorePage registryClientForTests={client} />,
@@ -11320,12 +11320,12 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, roster);
-            return { plugins: roster, broken: [], installing: [] };
+            return { plugins: roster, broken: [], unreadable: [], installing: [] };
           },
           setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
             roster = roster.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
             store.getState().setMachinePlugins(machineId, roster);
-            return { plugins: roster, broken: [], installing: [] };
+            return { plugins: roster, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11351,7 +11351,7 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] };
+            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11370,7 +11370,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], unreadable: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails />,
       );
@@ -11391,7 +11391,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -11403,7 +11403,10 @@ export const SCENARIOS: Scenario[] = [
     description:
       "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
       + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
-      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded.",
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -11427,15 +11430,136 @@ export const SCENARIOS: Scenario[] = [
       const broken = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
-        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
       ];
-      seedPluginRoster(store, "machine-studio", plugins, { broken });
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
       return renderComponent(
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken, installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-not-loaded-dark",
+    title: "Plugin Store — packages that could not be loaded (dark)",
+    description:
+      "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
+      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
+        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        // A package installed from a local directory beside the bundled ones: the badge that says
+        // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
+        // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
+        // the package root, which `PluginIcon` draws as a `blob:` `<img>` from the machine's bytes.
+        const { icon: _glyph, ...manifest } = plugin.manifest;
+        return {
+          ...plugin,
+          manifest,
+          enabled: true,
+          iconFile: "icon.svg" as const,
+          installed: plugin.installed
+            ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+            : plugin.installed,
+        };
+      });
+      const broken = [
+        // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
+        // never an absolute path (`packages.rs::broken`).
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+      ];
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-not-loaded-zh-CN",
+    title: "Plugin Store — packages that could not be loaded (zh-CN, dark)",
+    description:
+      "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
+      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      // The host language chosen the way Settings → Appearance chooses it, so every category reads in
+      // Chinese -- which is why the reason travels as a category: a label a reader can translate.
+      store.getState().setLocale("zh-CN");
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
+        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        // A package installed from a local directory beside the bundled ones: the badge that says
+        // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
+        // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
+        // the package root, which `PluginIcon` draws as a `blob:` `<img>` from the machine's bytes.
+        const { icon: _glyph, ...manifest } = plugin.manifest;
+        return {
+          ...plugin,
+          manifest,
+          enabled: true,
+          iconFile: "icon.svg" as const,
+          installed: plugin.installed
+            ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+            : plugin.installed,
+        };
+      });
+      const broken = [
+        // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
+        // never an absolute path (`packages.rs::broken`).
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+      ];
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -11460,13 +11584,13 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
           // Recorded, not performed: see `__cadrePluginInstalls`. The roster it answers with is the
           // one it was given, so nothing new appears -- this scenario is about the dialog, and
           // installing for real is `e2e/plugin-install.spec.ts`'s job against a real daemon.
           installMachinePlugin: async (_machineId, source) => {
             (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
-            return { plugins, broken: [], installing: [] };
+            return { plugins, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11487,7 +11611,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails plugin="Gear Zero Theme" />,
       );
@@ -11506,7 +11630,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <PluginStorePage />,
       );

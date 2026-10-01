@@ -4,6 +4,7 @@ import type {
   MachinePermission,
   MachinePluginBrokenMsg,
   MachinePluginStateMsg,
+  MachinePluginUnreadableMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachinePromptEnhancementResultMsg,
@@ -113,6 +114,8 @@ export interface MachinePluginCapability {
   supportedLevels?: PluginScopeLevelMsg[];
   /** Package directories the daemon found and refused, each with its reason. See `MachineRow.pluginsBroken`. */
   broken?: readonly MachinePluginBrokenMsg[];
+  /** Entries the *reader* of this roster could not read. See `MachineRow.pluginsUnreadable`. */
+  unreadable?: readonly MachinePluginUnreadableMsg[];
   /** Plugin ids with an install still running. See `MachineRow.pluginsInstalling`. */
   installing?: readonly string[];
 }
@@ -131,6 +134,16 @@ export type MachineRow = MachineInfo & {
    * a roster lands; empty when every directory loaded.
    */
   pluginsBroken?: readonly MachinePluginBrokenMsg[];
+  /**
+   * Entries a reader could not read, from the same result as `plugins`: a contribution kind newer
+   * than this build, a manifest that will not parse. The counterpart of `pluginsBroken` -- that one
+   * is a package the *daemon* refused, this one an entry the *client* refused -- and the Store shows
+   * both in one list, because to a person they are one fact: a plugin that is not there.
+   *
+   * Absent until a roster lands; empty when everything in it was readable. A roster read strictly
+   * (by a build that predates the tolerant reader) never fills it.
+   */
+  pluginsUnreadable?: readonly MachinePluginUnreadableMsg[];
   /**
    * Plugin ids the daemon still has an install running for, from the same result as `plugins`. What
    * the Store draws a spinner against, with that plugin's actions disabled.

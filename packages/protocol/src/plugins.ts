@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
+import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 /**
@@ -467,6 +468,71 @@ export const MachinePluginState = z.object({
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 
 /**
+ * Why a package could not be read, as a **category** rather than a sentence.
+ *
+ * A category and not prose because the two are read by different consumers. A sentence is what a
+ * person needs and only the daemon can write it (it is the one that opened the file); a category is
+ * what a *reader in another language* needs, and what a client that met an entry it cannot parse
+ * can honestly produce for itself. So the wire carries both: this list, and the producer's own
+ * `reason` beside it for the detail.
+ *
+ * **Open, not closed**, which is the decision this field most obviously gets wrong. Both fields
+ * that carry it live on a message a *newer daemon* produces, and a closed enum there would be the
+ * very defect this change exists to fix: a daemon that grows a category (a signature check, a
+ * platform mismatch) would make `MachinePluginBroken` fail to parse, then its `broken` array, then
+ * the whole `machine.plugins.result` -- one new word taking out every plugin on the machine. See
+ * `open-enum.ts` for the rule; a category is exactly a value worth keeping and worth degrading.
+ *
+ * The members below are what this build *names*, never what the protocol permits. A reader that
+ * meets one it does not know shows `other`'s sentence, which is what every one of them degrades to
+ * -- a client is not going to invent prose about a failure it has never heard of.
+ */
+export const PLUGIN_UNREADABLE_REASONS = [
+  /** A contribution `kind` this build does not have. The package may be fine on a newer one. */
+  "unknown-contribution",
+  /** Not readable as a manifest: bad JSON, a missing field, a rule in `validate_package` it breaks. */
+  "malformed-manifest",
+  /** The manifest names a file the package does not carry. */
+  "missing-file",
+  /** `engines.cadre` does not admit the build reading it. */
+  "incompatible-engines",
+  /** Anything else. The prose `reason` is the detail, as it was before this field existed. */
+  "other",
+] as const;
+export const PluginUnreadableReason = openEnum(PLUGIN_UNREADABLE_REASONS);
+export type PluginUnreadableReasonMsg = z.infer<typeof PluginUnreadableReason>;
+
+/**
+ * A roster entry a **reader** could not read, when it read the roster per entry instead of refusing
+ * the list. The counterpart of {@link MachinePluginBroken}: that one is a package the *daemon*
+ * refused, this one is an entry the *client* refused, and a Store shows both in one place because to
+ * a person they are one fact -- a plugin that is not there.
+ *
+ * It exists because `PluginContribution` is a closed union, so an arm from a newer build is a hard
+ * parse failure, and the failure used to be taken by the whole `machine.plugins.result`: one arm an
+ * older client does not know and **every** plugin on that machine disappeared. Measured, not
+ * assumed (see the test named for it), and the reason the roster is now read per entry.
+ *
+ * **A refusal may echo only what the caller sent**, which is why there is no path here and no
+ * `directory` as {@link MachinePluginBroken} has. An entry this reader refused is one whose *id* it
+ * may or may not have managed to read, and the daemon is the only party that knows which directory
+ * that was -- and it already says so in its own `broken` list, which is the one the Store offers
+ * Uninstall against. Naming a directory here would be inventing one from a document that failed to
+ * parse, and it would be the reader shipping a path the producer deliberately does not.
+ *
+ * `pluginId` and `name` are both optional because the field that carries them is inside the document
+ * that failed: an entry with an unreadable third contribution has a perfectly good id, and one whose
+ * `manifest` is not an object has neither. A card with neither still says the one thing that is
+ * certainly true -- something on this machine could not be read, and why.
+ */
+export const MachinePluginUnreadable = z.object({
+  pluginId: PluginId.optional(),
+  name: z.string().min(1).max(200).optional(),
+  reason: PluginUnreadableReason,
+});
+export type MachinePluginUnreadableMsg = z.infer<typeof MachinePluginUnreadable>;
+
+/**
  * A package directory the daemon could not load, and why. Reported, never silently dropped.
  *
  * `directory` is **root-relative** — `<id>/<version>` under the installed root, the package's own
@@ -485,6 +551,13 @@ export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 export const MachinePluginBroken = z.object({
   directory: z.string().min(1).max(4096),
   reason: z.string().min(1).max(2000),
+  /**
+   * Which class of failure this is, for a reader that has to label it in its own language. Optional
+   * because a daemon older than this field sends none, and absent means the same as `other`: show
+   * the prose and say nothing more specific. Never a substitute for `reason` -- the category is what
+   * a Store groups by, the sentence is what a person acts on.
+   */
+  category: PluginUnreadableReason.optional(),
 });
 export type MachinePluginBrokenMsg = z.infer<typeof MachinePluginBroken>;
 
@@ -683,6 +756,19 @@ export const MachinePluginsResult = z.object({
    */
   supportedLevels: z.array(PluginScopeLevel).optional(),
   broken: z.array(MachinePluginBroken).optional(),
+  /**
+   * Entries a **reader** could not read, when it read this roster per entry rather than refusing the
+   * list ({@link MachinePluginUnreadable}). Filled by the side that did the tolerant read: a client
+   * that met a contribution arm it does not know, or that found an entry which is not a
+   * `MachinePluginState` at all.
+   *
+   * It rides the result rather than a side channel because the reader that repairs an entry is the
+   * only party that knows the entry was there, and a Store that showed the rest of the roster while
+   * silently dropping the one it could not read would be the defect this field exists to fix. A
+   * daemon does not send it: the daemon builds the roster and refuses a package up front, reporting
+   * that through `broken`.
+   */
+  unreadable: z.array(MachinePluginUnreadable).optional(),
   /** Ids with an install in flight (plan 2 fills this; empty until then). */
   installing: z.array(PluginId).optional(),
   /**

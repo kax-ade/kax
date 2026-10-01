@@ -73,6 +73,7 @@ pub mod generated;
 pub mod legacy;
 pub mod lifecycle;
 pub mod plugin_anchors;
+pub mod plugin_roster;
 pub mod serde_support;
 pub mod spawn_source;
 

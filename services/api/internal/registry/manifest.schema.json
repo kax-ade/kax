@@ -4289,6 +4289,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "category": {
+          "$ref": "#/$defs/PluginUnreadableReason"
         }
       },
       "required": [
@@ -4319,6 +4322,26 @@
       "required": [
         "manifest",
         "enabled"
+      ],
+      "additionalProperties": true
+    },
+    "MachinePluginUnreadable": {
+      "type": "object",
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reason": {
+          "$ref": "#/$defs/PluginUnreadableReason"
+        }
+      },
+      "required": [
+        "reason"
       ],
       "additionalProperties": true
     },
@@ -4540,6 +4563,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginBroken"
+          }
+        },
+        "unreadable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachinePluginUnreadable"
           }
         },
         "installing": {
@@ -7294,6 +7323,17 @@
         "unpublishedAt"
       ],
       "additionalProperties": true
+    },
+    "PluginUnreadableReason": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "unknown-contribution",
+        "malformed-manifest",
+        "missing-file",
+        "incompatible-engines",
+        "other"
+      ]
     },
     "PluginVersion": {
       "type": "string",

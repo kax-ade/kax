@@ -126,6 +126,11 @@ export const OPEN_ENUM_EXPORTS = [
   "PermissionWithdrawalCause",
   "PlanEntryPriority",
   "PlanEntryStatus",
+  // Why a package could not be read. Open for the reason the roster is repaired per entry: a
+  // category is a *label* on a failure, and a closed one would turn a word this build has not
+  // heard of into a `MachinePluginBroken` that fails to parse, then a `broken` array, then the
+  // whole `machine.plugins.result` -- the defect the tolerant reader exists to undo.
+  "PluginUnreadableReason",
   "ProviderAuthMode",
   // Why a prompt enhancement failed or cannot run (#1001). Open so a newer daemon's reason
   // reaches an older composer as a word it can show.
