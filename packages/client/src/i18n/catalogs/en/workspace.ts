@@ -412,10 +412,17 @@ export const workspace = {
     permissionStorage: "Storage",
     permissionDownloads: "Downloads",
     /*
-      The `data:*` and `panel` values are declared and shown here, and not yet enforced (see
-      `PluginPermission`'s comment). Each label says what the permission *reaches*, not that it was
-      checked: a chip reading "Session data" on a plugin that never asked is the disclosure working,
-      and a chip reading "Enforced" would be a promise this build does not keep.
+      Each label says what the permission *reaches*, not that it was checked: a chip reading
+      "Session data" on a plugin that never asked is the disclosure working, and a chip reading
+      "Enforced" would be a promise this build does not keep.
+
+      One chip is now backed by a real check, and the copy does not say so on purpose. A manifest
+      declaring **no** `data:*` value is refused the whole family (#1113), so a row showing no data
+      chip is a row describing a plugin that cannot read — but the chips are still a statement about
+      what a plugin *asked for*, and which ones it declared is still not enforced (a plugin listing
+      only `data:git` reads sessions). Marking the chips as enforced would promise the member-level
+      rule this build does not have; the honest place for the distinction is the row with *no* chip,
+      which is the case the rule is about. See `PluginPermission`'s comment and spec §5.3.1.
     */
     permissionPanel: "Panels",
     permissionDataSessions: "Session data",

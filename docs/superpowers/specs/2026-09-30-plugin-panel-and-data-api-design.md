@@ -764,6 +764,42 @@ Repeated host-side **effects** are the confirm's problem, not the data path's: a
 `effect: "confirm"` method is never auto-retried, and the person answering a confirm is shown the
 call that is about to run, so a replay is a second confirm.
 
+#### 5.3.1 Amendment — the **empty** declaration is enforced (#1113)
+
+Added 2026-10-01, after the independent plugin-API security review
+(`docs/reviews/2026-10-01-plugin-api-security-review.md`, P1-01). **This is not a reversal of the
+deferral above; it is the one case the deferral cannot cover.**
+
+§5.3 stands for every manifest that declares a `data:*` permission. It does **not** stand for one
+that declares none: the paragraph above reasons that a declared permission is a *disclosure*, and a
+disclosure works by being shown. A plugin with `"permissions": []` shows no data chip at all — the
+install screen's list says, by omission, that this plugin does not read — while the family answered
+it exactly as it answered `cadre.git-panel`. That is not an incomplete disclosure but a false one,
+and a list that is wrong is worse than a list that is absent.
+
+So: **a manifest declaring no `data:*` permission is refused every `plugin.data.*` method.** The
+check is at dispatch, once, ahead of the registration lookup (`pluginBridge.ts`, beside the
+namespace check), so it covers the registry arm, the host family and the service fallback alike —
+and it tests the *method the frame named*, because the permission is a property of the caller rather
+than of whichever arm would have run. The refusal names the missing declaration, the one exception
+to this path's opaque-failure rule: it is the host's rule about the caller's own manifest and
+carries nothing the frame did not send.
+
+Three things this deliberately does **not** change, and they are the residual:
+
+- **No member-level enforcement.** A plugin declaring only `data:git` still reaches
+  `plugin.data.sessions.*`. The rule is about an *absence*, and narrowing it to per-member checks
+  would be the enforcement §5.3 defers, arriving through a rule written about the empty case.
+- **No principal change.** A plugin still acts as the signed-in user — the owner's deferral — with
+  no per-plugin identity and no consent flow.
+- **`panel` is not a data permission.** It is about rendering, carries no data reach
+  (`PluginPermission`'s own comment), and a manifest declaring it and nothing else is refused the
+  family exactly like one declaring nothing.
+
+`data:files` counts as a declaration, because by a manifest that declares it, a data permission
+*was* declared. No method consumes it yet (§5.1 item 3), which is why it is not listed in the
+refusal's own wording.
+
 ---
 
 ## 6. D4 — the delegation rule

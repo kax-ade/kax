@@ -122,6 +122,78 @@ test.describe("plugin panel view", () => {
   });
 });
 
+test.describe("the declared-permission gate on the data family", () => {
+  /*
+    The fixture declares `permissions: []` and its frame makes exactly one `plugin.data.*` call on
+    startup, so this is the whole rule end to end: a real manifest, a real bridge, a real dispatch,
+    and a frame that draws what it got back. The unit cases assert the refusal at the session; what
+    these add is that the *pane* wires the gate to the frame's own manifest and that the frame can
+    see and show the answer -- the two halves a dispatch-only test cannot reach.
+  */
+  test("a plugin declaring no data permission is refused, and the refusal names the declaration", async ({ page }) => {
+    await gotoScenario(page, "panel-sections");
+    await openSummary(page);
+
+    const frame = fixture(page);
+    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+    // The frame's own render of the host's answer, which is where a plugin author would meet this.
+    const note = frame.locator("[data-cadre-fixture-data]");
+    await expect(note).toBeVisible();
+    // It names the missing declaration — the one refusal on this path that may, because it is the
+    // host's rule about the caller's own manifest and carries nothing the frame did not send.
+    await expect(note).toContainText("data:sessions");
+    // And not the generic failure, which is what every other refusal here collapses to: a reader
+    // has to be able to tell "you declared nothing" from "the host could not complete this".
+    await expect(note).not.toContainText("could not complete this request");
+    await page.screenshot({ path: "screenshots/plugin-data-refusal-light.png" });
+
+    // The same refusal under the dark tokens: the note is the *frame's* own text, drawn with tokens
+    // the host pushed, so a missing or wrong token would show up here as unreadable copy.
+    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("dark"));
+    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("dark");
+    await expect(note).toBeVisible();
+    await page.screenshot({ path: "screenshots/plugin-data-refusal-dark.png" });
+  });
+
+  test.describe("under a Chinese UI", () => {
+    test.use({ locale: "zh-CN" });
+
+    test("the refusal is legible in the other locale, and is the host's own words", async ({ page }) => {
+      /*
+        The refusal is written by the **host**, not by the frame and not from the i18n catalogue —
+        there is no string a plugin author could be shown in their own language for a rule enforced
+        in the bridge, and the person who needs it is a developer reading their own console. What
+        this case checks is that it does not depend on the interface locale: a frame in a zh-CN host
+        gets the same sentence, which is what makes it worth documenting as the thing to search for.
+      */
+      await gotoScenario(page, "panel-sections");
+      await openSummary(page);
+
+      const frame = fixture(page);
+      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+      await expect(frame).toHaveAttribute("data-cadre-fixture-locale", "zh-CN");
+      const note = frame.locator("[data-cadre-fixture-data]");
+      await expect(note).toBeVisible();
+      await expect(note).toContainText("data:sessions");
+      await page.screenshot({ path: "screenshots/plugin-data-refusal-zh-CN.png" });
+    });
+  });
+
+  test("the same frame renders normally otherwise, so the refusal is the only thing the gate changed", async ({ page }) => {
+    // The gate is the data family's and nothing else's: a plugin with no data permission still gets
+    // its frame, its tokens and its own methods. This is the case that would catch a gate written
+    // too broadly -- at the bridge rather than at the family.
+    await gotoScenario(page, "panel-sections");
+    await openSummary(page);
+
+    const frame = fixture(page);
+    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+    expect(await frame.getAttribute("data-cadre-fixture-plugin")).toBe("cadre.panel-fixture");
+    expect(await frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
+    await expect(frame).toContainText("panel fixture");
+  });
+});
+
 test.describe("the frame theme and locale contract", () => {
   test("a frame starts with the host's tokens, and a theme switch pushes new ones", async ({ page }) => {
     await gotoScenario(page, "panel-sections");

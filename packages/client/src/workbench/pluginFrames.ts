@@ -81,10 +81,55 @@ export function bundledPluginManifests(): readonly PluginManifestMsg[] {
  * permission -- Asset Studio's editor saves its exports from its own document. A widget that only
  * reads state and moves itself gets nothing beyond scripts (the least a frame can run with is the
  * default, not the most), and neither does UI Studio, whose exports are written into the project by
- * the service. This is the one place `permissions` changes what a frame can do.
+ * the service. This is the one place `permissions` changes what a frame *is*; the other, where a
+ * declared permission decides what a frame may *ask for*, is {@link declaresDataPermission}.
  */
 export function pluginFrameSandbox(permissions: readonly PluginPermission[]): string {
   return permissions.includes("downloads") ? "allow-scripts allow-downloads" : "allow-scripts";
+}
+
+/**
+ * The declared permissions that open the `plugin.data.*` family (#1113).
+ *
+ * **The family, not a gate on each member.** What this decides is whether a plugin may use the data
+ * family *at all*; which member it calls is not looked at, so a manifest declaring only `data:git`
+ * still reaches `plugin.data.sessions.*`. That is the deliberate limit of this rule and it is
+ * stated rather than implied: enforcing the members individually is the deferral the owner took,
+ * and this is the one part of it that could not be left standing.
+ *
+ * **Why the *empty* case is the one that had to be fixed.** The declared list is a disclosure, and
+ * disclosure is all it is: §5.3 of the panel/data design and `docs/known-limitations.md` both say
+ * plainly that a declared permission is not checked. That posture holds for a plugin declaring
+ * `data:git` and reading sessions too — the person was told the plugin may read the family, and it
+ * read the family. It does **not** hold for a plugin declaring nothing: the install screen shows it
+ * no data chip at all, so the list reads as "this one cannot read your sessions" while it reads
+ * them anyway. A disclosure that is not merely incomplete but *wrong* is worse than no screen, and
+ * that is what this rule removes.
+ *
+ * **`panel` is not one of these, on purpose.** It is about *rendering* a surface inside a host
+ * panel and carries no data reach of its own — `PluginPermission`'s own comment says so — so a
+ * manifest declaring `panel` and nothing else is refused the family exactly like one declaring
+ * nothing at all. A section that draws itself from data it supplies has nothing to read.
+ *
+ * `data:files` counts, and that follows from the rule being about an *absence*. It is a reserved
+ * value no method consumes yet (see `PluginPermission`), but a manifest that declares it is a
+ * manifest that declared a data permission, which is the whole of the question here.
+ */
+export const PLUGIN_DATA_PERMISSIONS = ["data:sessions", "data:git", "data:files"] as const satisfies readonly PluginPermission[];
+
+/** The prefix every data permission shares, so a value this build does not know still counts. */
+export const PLUGIN_DATA_PERMISSION_PREFIX = "data:";
+
+/**
+ * Whether a manifest's declared permissions open the `plugin.data.*` family.
+ *
+ * Read from the **prefix** rather than from {@link PLUGIN_DATA_PERMISSIONS} so a `data:*` value a
+ * future build adds counts here without a second edit — a list to keep in step is a list that
+ * eventually is not. `undefined` (a manifest no one read) is **not** a declaration: it is refused,
+ * which is the same answer as an empty list and the conservative direction for an unknown.
+ */
+export function declaresDataPermission(permissions: readonly PluginPermission[] | undefined): boolean {
+  return permissions?.some((permission) => permission.startsWith(PLUGIN_DATA_PERMISSION_PREFIX)) === true;
 }
 
 /**
