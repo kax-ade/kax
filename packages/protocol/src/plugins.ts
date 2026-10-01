@@ -222,8 +222,16 @@ export const PluginContributionPanelSection = z.object({
   scope: PluginScope,
   /** A `frame/<id>.html` document, exactly as an editor's. */
   entry: PluginEntry,
-  /** Absent means `iframe`. */
-  frame: PluginFrameKind.optional(),
+  /*
+    **`frame` was removed from this arm (`#1115`).** A section is always a plain sandboxed iframe in
+    host chrome: `frameKindOf` (`workbench/pluginPane.tsx`) is consulted only on the pane path an
+    editor and a `panelView` share, and `PluginSectionFrame` never reads this field. A manifest that
+    declared `{"kind":"panelSection","frame":"native"}` therefore validated and then rendered an
+    iframe with no signal that the request had been ignored -- a field a host silently drops being
+    worse than one that does not exist. See "A panel section is always a plain iframe…" under
+    **Plugins** in `docs/known-limitations.md`, which is where a plugin author is told the same
+    thing in the reader's own terms.
+  */
 });
 export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributionPanelSection>;
 
@@ -231,11 +239,21 @@ export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributio
  * A full-size contribution in the right panel, opened as a workbench tab.
  *
  * The `editor` arm is this kind's file-backed case: both resolve to the same `cadre.pluginEditor`
- * pane and the same persisted tab. The difference is the *input* -- an editor's tab is a fixed
- * per-session surface with nothing a frame can say about which thing inside it is open, while a
- * panel view carries an opaque, plugin-defined input string the frame may change by asking the
- * host to open another instance of it. That is what "click a commit, open that commit" needs, and
- * it is why the two arms both exist rather than one being folded into the other.
+ * pane and the same persisted tab. The difference is what each is *for*: an editor is a fixed
+ * per-session surface, while a panel view is the arm a plugin reaches for when it wants a tab whose
+ * subject the plugin chooses -- "click a commit, open that commit" is the case this exists for.
+ *
+ * **The `input`/`open` half of that is designed and not built.** An earlier version of this comment
+ * stated as fact that a panel view "carries an opaque, plugin-defined input string the frame may
+ * change by asking the host to open another instance of it". Neither exists: there is no `input` on
+ * this arm nor on `PluginPaneRef`, and there is no `cadre-plugin-bridge.open` message. So a frame
+ * opened as a panel view today cannot say what it is showing, and a plugin author who reads a
+ * promise here writes code against an API that is not there -- the failure this comment is
+ * corrected to stop telling (`#1115`, and §3.1 of the design for the intended shape, recorded as
+ * **unbuilt rather than withdrawn**).
+ *
+ * The `frame` field *is* implemented on this arm: a `panelView` declaring `native` takes the
+ * retained-view path, which is also why a `panelSection` no longer has the field.
  */
 export const PluginContributionPanelView = z.object({
   kind: z.literal("panelView"),
