@@ -211,10 +211,42 @@ async function answer(
   if (deps.isPluginInstalled?.(identity.pluginId) === false) throw new Error("this plugin is not enabled on this machine");
   if (pluginDataScope(identity, state.active.contextId) === undefined) throw new Error("this call is not bound to a usable machine or chat");
   const args = asRecord(params);
-  if (source === "daemon") return await forwardData(method, args, identity, deps);
+  /*
+    **One projection, on both paths, and nothing returns ahead of it.**
+
+    The daemon branch used to return here -- `return await forwardData(...)` sat above the
+    `project(...)` call -- so the three forwarded members handed a frame the machine's directory
+    layout while the client-sourced members beside them had it withheld (`#1120`). That was not a
+    decision about the daemon's fields; it was an `if` that happened to come first, and it is the
+    shape that lets the *next* member added on either side inherit whichever behaviour its branch
+    was written in.
+
+    So the source no longer chooses whether to project, only what to read: both branches produce a
+    value, and {@link project} is applied once, below, to whatever came back. A method added later
+    cannot opt out of it by being written on the other branch, and a daemon-sourced method added
+    later cannot forget it -- which a second `project` call at the other `return` would have let it.
+  */
+  const value = source === "daemon"
+    ? await forwardData(method, args, identity, deps)
+    : clientValue(method, pluginDataSourceOf(state), identity, args);
+  return project(value, method, args);
+}
+
+/**
+ * The client-sourced half of {@link answer}: the reader's value, unprojected.
+ *
+ * Split out so the projection happens exactly once, at one `return` -- see {@link answer}. A
+ * reader's `undefined` for a call it cannot serve is a **refusal**, not an empty answer, and the
+ * projection is written to pass it through untouched for that reason.
+ */
+function clientValue(
+  method: PluginDataMethod,
+  source: PluginDataSource,
+  identity: PluginDataAnchors,
+  args: Record<string, unknown>,
+): unknown {
   const reader = CLIENT_READERS[method];
-  if (reader === undefined) return undefined;
-  return project(reader(pluginDataSourceOf(state), identity, args), method, args);
+  return reader === undefined ? undefined : reader(source, identity, args);
 }
 
 /** A reader over the client's own state. `undefined` means "this method has no such reader". */
@@ -467,34 +499,89 @@ export const PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES = 16 * 1024;
 /** Apply a method's redaction to a projection, where it declared one. */
 function project(value: unknown, method: string, params: Record<string, unknown>): unknown {
   const redaction = redactionFor(method, params);
-  if (redaction === undefined || value === undefined || value === null) return value;
+  if (value === undefined || value === null) return value;
   return Array.isArray(value) ? value.map((entry) => redactEntry(entry, redaction)) : redactEntry(value, redaction);
 }
 
 /**
- * The redaction a method applies, or `undefined` for one that carries no free text.
+ * The redaction each member applies, **exhaustively**.
+ *
+ * # Why this is a table rather than a `switch` with a default
+ *
+ * It used to be a `switch` whose `default: return undefined` meant "no redaction", and that default
+ * was the bypass: a member the author forgot to list was not redacted quietly, and `vcs.status`
+ * (client-sourced, absolute `WorktreeInfo.path`) plus all three daemon-sourced git members were
+ * already in that state (`#1120`). A `Record<PluginDataMethod, …>` inverts it — a member added to
+ * {@link PLUGIN_DATA_METHODS} and not given an entry here **does not compile**, so "which members
+ * redact" is a question the type answers rather than one a reviewer has to notice.
+ *
+ * **What the type check does and does not cover, stated because the difference was nearly
+ * overstated here.** The annotation is what enforces totality: an *omitted* key is a `TS2739`/`TS2741`
+ * at this literal, and that was measured rather than assumed. It is not proof against a cast or an
+ * `any` in a later edit, and the runtime case in `pluginDataBridge.test.ts` does **not** close that
+ * gap — it drives every member and asserts no answer carries an absolute path, but a member that
+ * *fell through* to {@link redactionFor}'s fallback would be redacted by that fallback and pass. So
+ * the fallback is why no member is silently unredacted, and the annotation is why no member is
+ * silently unlisted; neither one alone is both, and this comment is where that is written down.
+ *
+ * # The rule the entries follow
  *
  * **Paths are redacted by default; prompts are not.** A pane asking "which rounds did what" should
  * not receive the reader's directory layout to get its answer, and a path is the one field in a
  * projection that is about the *machine* rather than about the conversation — while the prompt is
  * the conversation, and the method that offers it without saying so would be the one that surprises
- * somebody. `redactPrompts` is therefore opt-in per call, per the owner's §11 answer.
+ * somebody. `redactPrompts` is therefore opt-in per call, per the owner's §11 answer, and the one
+ * inversion (`sessions.rounds`, where the prompt is the point of the list) says so where it sits.
+ *
+ * `prompts` is declared `false` for a member whose shape carries no free text at all: it is the
+ * honest value, and it keeps every entry a statement about the member rather than a default.
  */
-function redactionFor(method: string, params: Record<string, unknown>): PluginDataRedaction | undefined {
-  const prompts = params.redactPrompts === true;
-  switch (method) {
-    case PLUGIN_DATA_METHODS.sessionsList:
-    case PLUGIN_DATA_METHODS.sessionsSummary:
-    case PLUGIN_DATA_METHODS.sessionsSubagents:
-      return { paths: true, prompts };
-    case PLUGIN_DATA_METHODS.sessionsRounds:
-      // A round's whole point is its prompt, so a round list is redacted unless asked otherwise —
-      // the opposite default from the session projections, and stated here so the asymmetry reads
-      // as the decision it is rather than as an inconsistency.
-      return { paths: true, prompts: params.redactPrompts !== false };
-    default:
-      return undefined;
-  }
+const PLUGIN_DATA_REDACTIONS: Readonly<Record<PluginDataMethod, (params: Record<string, unknown>) => PluginDataRedaction>> = {
+  [PLUGIN_DATA_METHODS.machine]: () => ({ paths: true, prompts: false }),
+  [PLUGIN_DATA_METHODS.sessionsList]: (params) => ({ paths: true, prompts: params.redactPrompts === true }),
+  [PLUGIN_DATA_METHODS.sessionsSummary]: (params) => ({ paths: true, prompts: params.redactPrompts === true }),
+  [PLUGIN_DATA_METHODS.sessionsSubagents]: (params) => ({ paths: true, prompts: params.redactPrompts === true }),
+  // A round's whole point is its prompt, so a round list is redacted unless asked otherwise — the
+  // opposite default from the session projections, and stated here so the asymmetry reads as the
+  // decision it is rather than as an inconsistency.
+  [PLUGIN_DATA_METHODS.sessionsRounds]: (params) => ({ paths: true, prompts: params.redactPrompts !== false }),
+  /*
+    **The one member whose redaction is declared, not applied — and it is a documented gap rather
+    than an oversight.** `sessions.events` answers with the daemon's own transcript page, whose
+    events are the *vendor's* records: a tool call's arguments, a command line, a path inside an
+    agent's message. Redacting those needs a walk over a shape this layer does not own and cannot
+    keep up with (`redactEntry`'s comment is the argument against a generic walker), so it is
+    deliberately out of scope, stated in the design's §11.1 correction ("nothing redacts paths or
+    prompts out of a transcript event on the way through") and carried on `#1103`. What it does not
+    do is *claim* a redaction it does not perform: the value here is the truthful one.
+  */
+  [PLUGIN_DATA_METHODS.sessionsEvents]: () => ({ paths: false, prompts: false }),
+  [PLUGIN_DATA_METHODS.presence]: () => ({ paths: true, prompts: false }),
+  /*
+    **The member `#1120` did not name and the same defect covered.** `vcs.status` is client-sourced,
+    so it never took the daemon branch — it was unredacted because the old `switch` had no case for
+    it, and it returns `PluginWorktree` rows whose `path` is the checkout directory, absolute. The
+    uniform projection alone would not have fixed it; this entry is what does.
+  */
+  [PLUGIN_DATA_METHODS.vcsStatus]: () => ({ paths: true, prompts: false }),
+  [PLUGIN_DATA_METHODS.vcsSummary]: () => ({ paths: true, prompts: false }),
+  /*
+    A diff is redacted for its `path`-shaped fields, which today are none: `files[].path` is
+    **repository-relative** (`git status`'s own spelling — see `git_view.rs`'s module header) and
+    nested, so `redactEntry`'s shallow walk does not reach it and must not. Declared anyway, because
+    the family's default is paths-redacted and a member that opts out by being written on the daemon
+    branch is the defect this table exists to prevent. A diff's *patch* text is not a path.
+  */
+  [PLUGIN_DATA_METHODS.vcsDiff]: () => ({ paths: true, prompts: false }),
+  [PLUGIN_DATA_METHODS.vcsRemote]: () => ({ paths: true, prompts: false }),
+};
+
+/** The redaction a method applies — total over the family, so no member is silently unredacted. */
+function redactionFor(method: string, params: Record<string, unknown>): PluginDataRedaction {
+  const declared = PLUGIN_DATA_REDACTIONS[method as PluginDataMethod];
+  // A method outside the family never reaches here (`isPluginDataMethod` gates dispatch), and the
+  // redacted direction is the safe one to be wrong in if that ever changes.
+  return declared === undefined ? { paths: true, prompts: false } : declared(params);
 }
 
 /**
@@ -502,24 +589,170 @@ function redactionFor(method: string, params: Record<string, unknown>): PluginDa
  *
  * Shallow and field-directed on purpose. The shapes here are this layer's own and are known, and a
  * generic recursive walker is a thing that silently stops covering a field somebody adds later.
+ *
+ * **The one nested case is named rather than walked**, and it is the reason this is not a two-line
+ * function: `vcs.summary` answers with `VcsSummaryResult`, whose absolute paths sit one level down
+ * inside `repo` (`repo.root`, `repo.mainRoot`) — a shallow walk over the reply's own keys finds
+ * neither, and the leak would survive a fix that looked complete. It is spelled out here instead of
+ * made generic because the shape it belongs to is a named protocol type with a known field list, and
+ * the alternative is a walker whose coverage nobody can check. The test asserts `repo.root`
+ * specifically, so a field moved out of `repo` in a later change fails loudly rather than silently.
+ *
+ * **Nested *list* fields are deliberately not reached**, and for `changes[].path` and
+ * `files[].path` that is correctness rather than a gap: both are repository-relative (`git status`'s
+ * own spelling — `git_view.rs`'s module header), so applying {@link redactedPath} would turn
+ * `crates/a.rs` into `…/a.rs`, a mangled answer about a file that was never about the machine.
  */
 function redactEntry(entry: unknown, redaction: PluginDataRedaction): unknown {
   if (entry === null || typeof entry !== "object") return entry;
   const out: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
   if (redaction.paths) {
-    for (const key of ["cwd", "repoRoot", "path"] as const) {
+    /*
+      Every absolute path field the family answers with, by the type that declares it:
+      `VcsRepoSummary.root`/`mainRoot`, `WorktreeInfo.path`, and the session projections'
+      `cwd`/`repoRoot`. `redactedPath` is what decides whether a value actually is one — the guard is
+      `isAbsolute` rather than "is a non-empty string", because a relative path here is a value the
+      host must pass through rather than fold into a basename it never was.
+    */
+    for (const key of ["cwd", "repoRoot", "path", "root", "mainRoot"] as const) {
       if (typeof out[key] === "string") out[key] = redactedPath(out[key] as string);
     }
+    // `vcs.summary`'s own nesting: see this function's comment.
+    const repo = out.repo;
+    if (repo !== null && typeof repo === "object") {
+      const nested: Record<string, unknown> = { ...(repo as Record<string, unknown>) };
+      for (const key of ["root", "mainRoot"] as const) {
+        if (typeof nested[key] === "string") nested[key] = redactedPath(nested[key] as string);
+      }
+      out.repo = nested;
+    }
+    /*
+      **A remote is not always a URL, and the exception is the machine's.** `VcsRemoteResult.remoteUrl`
+      is "the origin remote's URL, **verbatim**" because `git remote get-url origin` prints whatever
+      the clone was configured with — and for a repository cloned from another directory on this
+      machine (or on a share) that is a *filesystem path*: `/home/u/code/x.git`, or the same behind a
+      `file://` scheme. Redacting every remote as though it were a path would corrupt the ordinary
+      case (`https://github.com/o/r.git` is not the machine's directory layout, and folding it to
+      `…/r.git` would break the GitHub link a panel draws); leaving every remote alone leaks the
+      layout for the local case. So the decision is per value, and {@link redactedRemote} is where it
+      is made.
+
+      `github.owner`/`github.repo` are parsed *from* this URL and carry no path, so they pass through
+      as they are. A PR's `url` is the forge's, not the machine's — the same distinction.
+    */
+    if (typeof out.remoteUrl === "string") out.remoteUrl = redactedRemote(out.remoteUrl);
+    /*
+      **`error` is deliberately not folded, and this is a stated gap rather than an oversight.** The
+      daemon's failures carry `git`'s own stderr as prose (`VcsSummaryResult.error`), and stderr
+      quotes paths — `fatal: cannot change to '/Users/someone/deleted': No such file or directory`
+      is what a deleted checkout produces. So a forwarded member *can* still hand a frame a path
+      through this field, and `redactEntry` cannot close that: the field is a sentence, not a value,
+      and there is no rule that finds a path inside one without mangling the rest of it. The honest
+      fix is upstream (the daemon reports a code, or bounds what it echoes), and folding prose here
+      would be the wrong direction — a mangled error message is a *worse* answer with no privacy gain.
+      Found by an independent review of this change; recorded here rather than implied away.
+    */
   }
   if (redaction.prompts && typeof out.prompt === "string" && out.prompt.length > 0) out.prompt = "[redacted]";
   return out;
 }
 
-/** An absolute path becomes its last segment: a reader can tell two checkouts apart without the tree above them. */
+/**
+ * A remote URL with a filesystem path in it redacted, and a network URL left alone.
+ *
+ * The whole judgement, in one place: a remote names either a **machine** (a local clone, or a
+ * `file://` one) or a **host** (`https://`, `ssh://`, `git@host:path`, or a bare `host:path` SCP
+ * spelling), and only the first is the directory layout the family withholds by default.
+ *
+ * The test is the scheme. A remote with an explicit non-`file` scheme is a network URL whatever its
+ * path looks like, so `https://example.test/Users/alice/x.git` is left as it is — the path there is
+ * the *server's*, and mangling it would break the link rather than hide anything. A `file://` URL
+ * carries the local path in its path component, so that component is what gets folded while the
+ * scheme is kept, so a reader still learns it is a local checkout. Anything else with no scheme at
+ * all is a path if it looks like one and an SCP-style remote (`git@github.com:o/r`) if it does not —
+ * and {@link isAbsolutePath} is the same test the rest of this file uses.
+ */
+function redactedRemote(remote: string): string {
+  /*
+    **A `file:` URL first, and a Windows drive inside one is a path rather than an authority.** The
+    two spellings git produces are `file:///C:/x.git` (an empty authority) and `file://C:\x.git`
+    (which a naive split reads as the host `C:\Users\someone` and then leaves alone, leaking the
+    tree). Testing for the drive *before* splitting is what makes the second one work; both are
+    covered by this branch's cases below.
+  */
+  const fileUrl = /^file:\/\//i.exec(remote);
+  if (fileUrl) {
+    const rest = remote.slice(fileUrl[0].length);
+    if (/^[A-Za-z]:[\\/]/.test(rest)) return `${fileUrl[0]}${redactedPath(rest)}`;
+    const slash = rest.indexOf("/");
+    // `file://host` with no path at all: nothing to fold, and inventing a prefix would be worse.
+    if (slash === -1) return remote;
+    // The authority is kept, so a reader still learns this is a local checkout rather than a forge.
+    return `${fileUrl[0]}${rest.slice(0, slash)}${redactedPath(rest.slice(slash))}`;
+  }
+  /*
+    **A drive letter is not a scheme.** `C://x` matches `scheme://` and would be waved through as a
+    network URL — a real bypass, since `isAbsolutePath` calls it absolute and the projection would
+    otherwise have folded it. Checking the drive first is what closes it.
+
+    **And a scheme is not the only network spelling.** `git@github.com:o/r.git` and `github.com:o/r`
+    are SCP-style remotes with no `//` at all; both are hosts, and neither is a path. The test is
+    "a single-letter-or-`//` scheme, or an `@`-or-host-shaped prefix before a colon, and not a form
+    `isAbsolutePath` recognises" — which is the same question {@link redactedPath} asks, so the two
+    cannot disagree about a value.
+  */
+  const isDrive = /^[A-Za-z]:[\\/]/.test(remote);
+  if (!isDrive && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(remote)) return remote;
+  if (!isAbsolutePath(remote) && /^(?:[^/\\@:]+@)?[^/\\@:]+:[^/\\]/.test(remote)) return remote;
+  return isAbsolutePath(remote) ? redactedPath(remote) : remote;
+}/**
+ * An absolute path becomes its last segment: a reader can tell two checkouts apart without the tree
+ * above them.
+ *
+ * **A relative path is returned unchanged, and that is the whole of the guard.** `VcsChange.path`
+ * and `VcsDiffFile.path` are repository-relative, so folding one would corrupt an answer about a
+ * file rather than withhold anything about the machine — and a plugin drawing "…/a.rs" for a file
+ * git called "a.rs" is a wrong answer with no privacy gain. Absolute is the test, not "contains a
+ * separator", because `crates/a.rs` has a separator and is not the machine's.
+ *
+ * Both separators are accepted, and a UNC/`\\server\share` path folds to its last segment like any
+ * other — the point is to withhold the tree above, and the tree above a share is still the machine.
+ */
 function redactedPath(path: string): string {
-  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
+  /*
+    **Decoded first, and the decoded form is what is folded.** A `file://` URL may percent-encode
+    its separators — `file:///Users%2Fsomeone%2Fcode%2Fx.git` is a path git accepts, and `%2F` is a
+    separator in it — so testing the raw string finds no `/` to split on and returns it whole, with
+    the tree above intact. Decoding for the *decision* and for the *fold*, while returning the
+    original when the escapes are malformed (`decodeURIComponent` throws on a lone `%`), is what
+    makes that case fold rather than leak. A value whose decoded form is not absolute is returned
+    exactly as it came, so nothing a reader sees is rewritten on a guess.
+  */
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    // A malformed escape is not a reason to leave a path unredacted: fall back to the raw string,
+    // which is what the caller would have had before this decode existed.
+    decoded = path;
+  }
+  if (!isAbsolutePath(decoded)) return path;
+  const parts = decoded.replace(/[\\/]+$/, "").split(/[\\/]/);
   const name = parts[parts.length - 1];
   return name === undefined || name === "" ? path : `…/${name}`;
+}
+
+/**
+ * Whether a path is absolute, in either spelling.
+ *
+ * Hand-rolled rather than `node:path.isAbsolute`, which is host-dependent: it answers by the
+ * *client's own* platform, and this decides redaction for a path that came from the **machine's**
+ * filesystem. A Windows checkout read from a macOS client must still be recognised as absolute, so
+ * all three spellings are checked: a leading separator, a drive letter (`C:\…`, `c:/…`), and a UNC
+ * prefix.
+ */
+function isAbsolutePath(path: string): boolean {
+  return /^[\\/]/.test(path) || /^[A-Za-z]:[\\/]/.test(path);
 }
 
 function asRecord(params: unknown): Record<string, unknown> {
