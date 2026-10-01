@@ -11407,8 +11407,8 @@ export const SCENARIOS: Scenario[] = [
       const broken = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
-        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is
@@ -11462,8 +11462,8 @@ export const SCENARIOS: Scenario[] = [
       const broken = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
-        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is
@@ -11520,8 +11520,8 @@ export const SCENARIOS: Scenario[] = [
       const broken = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
-        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is

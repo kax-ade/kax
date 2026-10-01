@@ -92,10 +92,14 @@ test("a package the client could not read is named, with no directory to delete"
   // The daemon's two directories and the reader's three entries, in one list.
   const rows = section.getByRole("listitem");
   await expect(rows).toHaveCount(5);
-  // The category in the reader's own language, not a raw enum member.
-  await expect(section.getByText("Made for a newer version of CADRE — update to read this package.")).toBeVisible();
-  await expect(section.getByText("This package's manifest could not be read.")).toBeVisible();
-  await expect(section.getByText("This package is missing a file its manifest names.")).toBeVisible();
+  // The category in the reader's own language, not a raw enum member -- per row, because the daemon's
+  // rows below carry categories of their own and the same sentence can appear on both sides.
+  await expect(rows.nth(0).getByText("Made for a newer version of CADRE — update to read this package.")).toBeVisible();
+  await expect(rows.nth(1).getByText("This package's manifest could not be read.")).toBeVisible();
+  await expect(rows.nth(2).getByText("This package is missing a file its manifest names.")).toBeVisible();
+  // The daemon's own rows lead with their category, then keep the daemon's sentence verbatim.
+  await expect(rows.nth(4).getByText("This package needs a different version of CADRE.")).toBeVisible();
+  await expect(rows.nth(4).getByText(/does not admit this CADRE/)).toBeVisible();
   // Named by what the failed document gave up, down to the last resort.
   await expect(section.getByText("Timeline", { exact: true })).toBeVisible();
   await expect(section.getByText("cadre.timeline", { exact: true })).toBeVisible();
