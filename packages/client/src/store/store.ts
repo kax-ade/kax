@@ -90,8 +90,16 @@ import { keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
   loadSummaryCardPrefs,
+  loadSummaryCardSections,
+  loadSummarySubagents,
+  rememberSectionFold,
+  rememberSubagentsView,
   type SummaryCardMode,
   type SummaryCardPrefs,
+  type SummaryCardSections,
+  type SummarySectionId,
+  type SummarySubagentsPrefs,
+  type SummarySubagentsView,
 } from "../components/summary/summaryModel.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
@@ -762,6 +770,23 @@ export interface SessionState {
    */
   summaryCard: SummaryCardPrefs;
   /**
+   * Which of the card's sections the reader has folded away, by section id (#1077).
+   *
+   * **Global**, like {@link summaryCard} and for its reason: it describes how this person likes to
+   * read a chat. Sparse, so an absent entry means the section is expanded - the default for every
+   * one of them. See `summaryModel.ts` for the ids and why `git-*` is a string there rather than an
+   * import from the plugin boundary.
+   */
+  summaryCardSections: SummaryCardSections;
+  /**
+   * How far each session's Subagents section is unfolded (#1077), by session id.
+   *
+   * **Per session, unlike {@link summaryCardSections}**: the fold is a preference, this is a claim
+   * about one conversation's agents, and a session that ran forty of them should not leave the next
+   * chat's section unfolded on its behalf. Sparse - `default` is the absence of an entry.
+   */
+  summarySubagents: SummarySubagentsPrefs;
+  /**
    * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
    * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
    * who chose it. In memory only: a restart forgets the choice, which returns the list to its
@@ -1073,6 +1098,18 @@ export interface SessionState {
   setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
   setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
+  /**
+   * Fold or unfold one of the card's sections (#1077).
+   *
+   * `false` **withdraws** the entry rather than storing it, exactly as `setMachineCollapsed` does:
+   * expanded is the default, so the document holds only the sections the reader has folded.
+   */
+  setSummarySectionFolded(id: SummarySectionId, folded: boolean): void;
+  /**
+   * Move one session's Subagents section between its three states (#1077). `"default"` withdraws
+   * the entry, for {@link setSummarySectionFolded}'s reason.
+   */
+  setSummarySubagentsView(sessionId: string, view: SummarySubagentsView): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -1233,6 +1270,10 @@ interface PersistedSettings {
   turnLockExperiment: boolean;
   showAutomatedSessions: boolean;
   summaryCard: SummaryCardPrefs;
+  /** See {@link SessionState.summaryCardSections}. */
+  summaryCardSections: SummaryCardSections;
+  /** See {@link SessionState.summarySubagents}. */
+  summarySubagents: SummarySubagentsPrefs;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -1344,6 +1385,10 @@ function defaultSettings(): PersistedSettings {
     showAutomatedSessions: false,
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
     summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
+    // Every section expanded, and every session's Subagents section in its default state: the
+    // absence of an entry is the default for both. See {@link SessionState.summaryCardSections}.
+    summaryCardSections: {},
+    summarySubagents: {},
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1819,6 +1864,11 @@ function parseSettings(raw: string | null | undefined): {
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
       summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
+      // Both validated entry by entry, and both drop what they cannot read rather than defaulting
+      // it: an id that is no longer a section, and a state that is not one of the three, cost that
+      // entry alone. See `summaryModel.ts`.
+      summaryCardSections: loadSummaryCardSections(persistedFields.summaryCardSections),
+      summarySubagents: loadSummarySubagents(persistedFields.summarySubagents),
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -2293,6 +2343,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     turnLockExperiment: s.turnLockExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
     summaryCard: s.summaryCard,
+    summaryCardSections: s.summaryCardSections,
+    summarySubagents: s.summarySubagents,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -2671,6 +2723,8 @@ export function createSessionStore(options: {
     turnLockExperiment: initial.turnLockExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
     summaryCard: initial.summaryCard,
+    summaryCardSections: initial.summaryCardSections,
+    summarySubagents: initial.summarySubagents,
     revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
@@ -3770,6 +3824,35 @@ export function createSessionStore(options: {
     setSummaryCardDefault: (mode, open) => {
       if (get().summaryCard[mode] === open) return;
       set((s) => ({ summaryCard: { ...s.summaryCard, [mode]: open } }));
+      saveSettings(currentSettings(get));
+    },
+    setSummarySectionFolded: (id, folded) => {
+      const current = get().summaryCardSections;
+      /*
+        Through `rememberSectionFold`, which applies the cap and returns the map **by identity** when
+        nothing would change. Both halves matter. The identity is the no-op guard: a section renders
+        on every streamed token, and a write per render would rewrite the whole settings document per
+        token. The cap has to run *here* and not only in the loader, or the live map grows past it
+        for a whole session and the next launch silently drops the folds it trimmed on the way in -
+        which is how an earlier revision behaved, and an outside review caught it.
+      */
+      const next = rememberSectionFold(current, id, folded);
+      if (next === current) return;
+      set({ summaryCardSections: next });
+      saveSettings(currentSettings(get));
+    },
+    setSummarySubagentsView: (sessionId, view) => {
+      const current = get().summarySubagents;
+      /*
+        The write lives in `summaryModel.ts` rather than here, and it returns the map **by
+        identity** when nothing would change. That is both guards in one place: a repeated call
+        must not rewrite a document that is rewritten whole, and `default` must withdraw the entry
+        rather than store it - the same rule `roundMemory` and `setMachineCollapsed` follow, in the
+        same document.
+      */
+      const next = rememberSubagentsView(current, sessionId, view);
+      if (next === current) return;
+      set({ summarySubagents: next });
       saveSettings(currentSettings(get));
     },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },

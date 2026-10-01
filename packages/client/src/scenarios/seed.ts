@@ -438,6 +438,39 @@ export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 3
 }
 
 /**
+ * A turn that fanned out wide: seven agents still running and twelve finished (#1077).
+ *
+ * Sized for the Subagents section's three states rather than for a realistic turn - the owner's own
+ * scenario is "7 running + 30 completed", and this keeps enough of that shape to show all three
+ * without a screenshot of forty identical rows. The running ones carry no `tool_result`, which is
+ * what the roster reads as "still working"; the finished ones carry one, and one of those is an
+ * error so the completed group is shown to hold a failure too.
+ */
+export function subagentFanOutTranscript(running = 7, completed = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const events: SeedTranscriptEvent[] = [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Fan this out across the seven subsystems." }, ts: ago(300) },
+    { kind: "assistant_text", data: { text: `Spawning ${running + completed} agents - ${running} still running, ${completed} back.` }, ts: ago(299) },
+  ];
+  for (let i = 0; i < running + completed; i += 1) {
+    const call = `fan-${i}`;
+    events.push({
+      kind: "tool_call",
+      data: { toolCallId: call, name: "Agent", input: { description: `${i < running ? "Running" : "Finished"} the ${i}th subsystem` } },
+      ts: ago(290 - i),
+    });
+    if (i >= running) {
+      events.push({
+        kind: "tool_result",
+        data: i === running ? { toolCallId: call, output: "that one did not attach", isError: true } : { toolCallId: call, output: "done", agentId: `fan-child-${i}` },
+        ts: ago(200 - i),
+      });
+    }
+  }
+  return events;
+}
+
+/**
  * A turn with everything the Summary card lists (#1031): a plan mid-way, three delegations - one still
  * running, one back whose child discovery has adopted (`agent-summary-docs`, seeded beside it), one
  * failed - a background command, files written and edited, an image, and an MCP roster. Prose long
