@@ -103,10 +103,18 @@ test.describe.serial("the Summary card's git sections", () => {
   test("draws no git sections when the session's folder is not a repository", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await gotoScenario(page, "session-summary-card-empty");
-    // The card is pinned, so the sections it *does* draw are on screen: the claim is a comparison,
-    // not an absence that a blank card would also satisfy.
+    /*
+      The card is pinned, so the section it *does* draw is on screen: the claim is a comparison, not
+      an absence that a blank card would also satisfy.
+
+      That section is Outputs, not Goals. This asserted `plan` while #1063's always-present sections
+      meant an empty chat still drew one; Goals is hidden when the session has no plan now (owner,
+      2026-10-01: "if goal / loop / subagent are empty, hide this section in the panel"), and Outputs
+      is the one section that keeps its empty state. Asserting on a section that is correctly absent
+      would have made this case fail for a reason that has nothing to do with git.
+    */
     await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
-    await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
+    await expect(page.locator(`${card} [data-summary-section='outputs']`)).toBeVisible();
     await expect(page.locator(`${card} [data-summary-section^='git']`)).toHaveCount(0);
     await expect(page.locator("[data-testid='summary-git-loading']")).toHaveCount(0);
     await expect(page.locator("[data-testid='summary-git-error']")).toHaveCount(0);

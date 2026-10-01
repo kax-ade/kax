@@ -13,7 +13,7 @@ import { createSessionStore, flushConfigWritesForTests, settingsFromDocument } f
 import type { Controller } from "../../store/controller.js";
 import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
 import type { GalleryImage } from "../chatImages/source.js";
-import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle, useSummaryContent } from "./SummaryCard.js";
+import { SummaryCard, SummaryPopoverRoot, SummaryToggle, useSummaryContent } from "./SummaryCard.js";
 import { loadSummaryCardSections } from "./summaryModel.js";
 import { Section } from "./SectionKit.js";
 import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
@@ -89,7 +89,12 @@ function Panel({
         <header>
           <SummaryToggle ref={toggle} state={state} controls="card" />
         </header>
-        <div data-testid="transcript-area" style={summaryReserveStyle(state)}>
+        /*
+          No style at all: the transcript area used to be given `summaryReserveStyle`'s reserve, and
+          the card is a floating panel over a centred column now, so there is nothing to set. The
+          absence is what the mode cases assert on - see the `--summary-card-reserve` expectations.
+        */
+        <div data-testid="transcript-area">
           <p data-testid="outside">the conversation</p>
           <input data-testid="outside-field" aria-label="composer" />
           <SummaryCard
@@ -119,7 +124,13 @@ const host: FileLinkHost = {
   stat: vi.fn(async () => true),
 };
 
-let width = 1200;
+/*
+  A panel wide enough to pin the card. It has to be at least `SUMMARY_CARD_BREAKPOINT_PX` (1384),
+  which is where the *margin* the centred column leaves beside it is wide enough to hold the card —
+  not the old 1200, which came from a breakpoint measured against the reserve the column used to
+  hold open. At 1440 the margin is (1440 - 736) / 2 = 352px, against the card's 300px plus air.
+*/
+let width = 1440;
 
 /** Radix arms its outside-press listener, and returns focus on close, a task after the change. */
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -149,7 +160,7 @@ function mount(
 }
 
 beforeEach(() => {
-  width = 1200;
+  width = 1440;
   resetChatPanelRegistry();
   // jsdom lays nothing out: every panel is as wide as the test says.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
@@ -184,8 +195,15 @@ describe("the Summary card's modes", () => {
     expect(card()?.getAttribute("data-mode")).toBe("wide");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(toggle().getAttribute("aria-controls")).toBe("card");
-    // The transcript area makes room for it.
-    expect(screen.getByTestId("transcript-area").style.getPropertyValue("--summary-card-reserve")).toBe("20.25rem");
+    /*
+      **The transcript is told nothing** (owner, 2026-10-01: "the chat should be in the middle and do
+      not consider the width of the panel. the panel should be like a floating panel"). It used to
+      publish `--summary-card-reserve` so the scroll box could hold a gutter open, which is what put
+      the text off-centre. The card floats over the margin now, so the property is absent and the
+      column's geometry cannot depend on the card at all — which is a stronger guarantee than the
+      old "the gutter is the same whether it is open or closed", and it is the one this asserts.
+    */
+    expect(screen.getByTestId("transcript-area").style.getPropertyValue("--summary-card-reserve")).toBe("");
   });
 
   it("is hidden by default below the breakpoint, and the toggle opens it as a popover", () => {
@@ -336,43 +354,51 @@ describe("the Summary card's sections", () => {
   });
 
   /**
-   * A cleared plan (`entries: []`) means the agent has no plan now, so the Goals section says so -
-   * the same line a chat that never had one shows. It is not a plan with a `0/0` readout: that would
-   * claim the agent is still working to something it has abandoned.
+   * A cleared plan (`entries: []`) means the agent has no plan now, so **the section is not drawn**.
+   *
+   * This is the owner's correction of 2026-10-01: "if goal / loop / subagent are empty, hide this
+   * section in the panel". #1063 had each of the three render a quiet "No plan yet" line, on the
+   * earlier ask that the card show in a brand-new chat; what that gave was three empty states in
+   * every fresh chat. A cleared plan is not a plan with a `0/0` readout for the same reason as
+   * before — that would claim the agent is still working to something it has abandoned — and now it
+   * is also not a section saying so.
    */
-  it("says there is no plan for a cleared one, rather than drawing an empty checklist", () => {
+  it("draws no Goals section for a cleared plan", () => {
     mount({ events: [evt(1, "plan", { entries: [] })], sessions: [summary("s")] });
     expect(screen.queryByTestId("summary-plan")).toBeNull();
-    const goals = card()!.querySelector("[data-summary-section='plan']")!;
-    expect(goals.textContent).toContain("No plan yet");
+    expect(card()!.querySelector("[data-summary-section='plan']")).toBeNull();
   });
 
   /**
-   * #1063, the owner: "if no plan / sub agent, the empty panel should still be shown". The card is
-   * pinned in a wide panel with nothing in it, and every core section says what it is waiting for
-   * instead of the card drawing a blank box.
+   * #1063 asked for the card itself to be shown in an empty chat, and the owner has since narrowed
+   * that to the *card* rather than its sections (2026-10-01): "if goal / loop / subagent are empty,
+   * hide this section in the panel". So the card is still pinned and still on screen in a chat where
+   * nothing has happened — and it now names only what it actually has.
    */
-  it("is shown and pinned in a wide panel with nothing at all in it", () => {
+  it("is pinned in a wide panel with nothing in it, and lists only what it has", () => {
     mount({ events: [evt(1, "user_message", { text: "hi" })], sessions: [summary("s")] });
     expect(card()).not.toBeNull();
     expect(toggle().getAttribute("data-mode")).toBe("wide");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
-    // The three the owner named, each present with its own empty line; Background commands and
-    // Sources have no useful empty state and stay away.
-    expect(sections).toEqual(["plan", "subagents", "outputs"]);
-    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(3);
-    expect(card()!.textContent).toContain("No plan yet");
-    expect(card()!.textContent).toContain("No subagents");
+    /*
+      Outputs alone: Goals, Loop and Subagents are all empty here and all three are hidden now. The
+      plan's and subagents' "No plan yet" lines are gone with them.
+    */
+    expect(sections).toEqual(["outputs"]);
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(1);
+    expect(card()!.textContent).not.toContain("No plan yet");
+    expect(card()!.textContent).not.toContain("No subagents");
+    expect(card()!.textContent).toContain("No files written yet");
   });
 
-  it("draws the sections that have something in them, and the empty lines for the ones that do not", () => {
+  it("hides an empty Goals, Loop or Subagents section but keeps the one that has rows", () => {
     mount({ events: [evt(1, "user_message", { text: "hi" }), PLAN], sessions: [summary("s")] });
     const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
-    expect(sections).toEqual(["plan", "subagents", "outputs"]);
-    // The plan is real; subagents and outputs say they have nothing yet.
+    // The plan is real; the loop and the subagents have nothing and are absent.
+    expect(sections).toEqual(["plan", "outputs"]);
     expect(screen.getByTestId("summary-plan")).toBeDefined();
-    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(2);
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(1);
   });
 
   it("folds a long list behind ↓ N more", () => {
@@ -546,16 +572,30 @@ describe("a contributed section", () => {
     expect(card()!.querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
   });
 
-  it("draws in a chat where nothing else has happened, beside the built-ins' own empty lines", () => {
-    // The counterpart to #1063's always-present sections: the card shows itself and says what each
-    // built-in is waiting for, and a contributed section draws with them rather than only in a chat
-    // that already has content. A section gated on the built-ins having something to say would be
-    // one a reader could never reach in a fresh session -- which is where they would most want it.
+  it("draws in a chat where nothing else has happened", () => {
+    /*
+      A contributed section draws in a fresh chat rather than only in one that already has content:
+      gating it on the built-ins having something to say would be a section a reader could never
+      reach in a new session, which is where they would most want it.
+
+      The built-ins' own empty lines are **gone** as of 2026-10-01 ("if goal / loop / subagent are
+      empty, hide this section in the panel"), so this is the counterpart to that: the card is still
+      drawn in an empty chat and the plugin's section is still reachable there. Outputs keeps its
+      empty line, so `summary-section-empty` is not zero -- only the three the owner named are gone.
+    */
     mount({ store: seeded(SECTION), events: [evt(1, "user_message", { text: "hi" })] });
     openCard();
-    // The three always-present built-ins draw their "nothing yet" lines...
-    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']").length).toBeGreaterThan(0);
-    // ...and the contributed section is there with them.
+    // No plan and no loop, so neither section is drawn...
+    expect(card()!.querySelector("[data-summary-section='plan']")).toBeNull();
+    expect(card()!.querySelector("[data-summary-section='loop']")).toBeNull();
+    /*
+      **Subagents is a different question, and it is drawn here.** The default roster holds two
+      children of this session, and the section is session-wide: it lists every delegation the chat
+      ever made, roster children included, not only those in the loaded transcript. So "empty" for
+      this section means the roster is empty too, which is the case the case below covers.
+    */
+    expect(card()!.querySelector("[data-summary-section='subagents']")).not.toBeNull();
+    // ...and the contributed section is there regardless.
     expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
   });
 });
@@ -594,7 +634,12 @@ describe("the card's remembered state", () => {
         enabled: true,
       }],
     }] as never);
-    mount({ store, events: [evt(1, "user_message", { text: "hi" })] });
+    /*
+      `PLAN` is in the events because the built-in this pairs with has to actually be drawn: Goals is
+      hidden when the session has no plan (2026-10-01), so an event list without one would leave
+      `sectionToggle("plan")` on a null element and the test failing for the wrong reason.
+    */
+    mount({ store, events: [evt(1, "user_message", { text: "hi" }), PLAN] });
 
     // A built-in and a plugin section, folded in turn.
     fireEvent.click(sectionToggle("plan"));
@@ -788,9 +833,15 @@ describe("the Subagents section's three states", () => {
     expect(store.getState().summarySubagents["another"]).toBeUndefined();
   });
 
-  it("keeps an empty section's quiet line rather than a control", () => {
+  it("draws no Subagents section, and no control, when the session has none", () => {
+    /*
+      The inverse of what this case used to hold. It asserted the quiet "No subagents" line, on
+      #1063's ask that the empty panel be shown; the owner replaced that on 2026-10-01 ("if goal /
+      loop / subagent are empty, hide this section in the panel"). So there is no body to fold and
+      no title to fold it with: the section is absent rather than empty.
+    */
     mount({ events: [evt(1, "user_message", { text: "go" })], sessions: [summary("s")] });
-    expect(sectionBody("subagents")).toContain("No subagents");
+    expect(card()!.querySelector("[data-summary-section='subagents']")).toBeNull();
   });
 
   function sectionBody(id: string): string {

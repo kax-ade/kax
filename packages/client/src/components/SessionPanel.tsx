@@ -25,13 +25,11 @@ import {
   SummaryCard,
   SummaryPopoverRoot,
   SummaryToggle,
-  summaryReserveStyle,
   useSummaryContent,
 } from "./summary/SummaryCard.js";
 import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
-import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { GitSections } from "./git/GitSections.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
@@ -1863,10 +1861,10 @@ export function SessionPanel({
         {/*
           The transcript and the Summary card over its top-right corner (#1031). The wrapper is the
           card's containing block, so "top right, below the header" is this box's corner whatever
-          standing notes sit above it; its style is what narrows the text column while the card is
-          pinned beside it, so the two never overlap.
+          standing notes sit above it. It holds no gutter for the card: the card floats over the
+          margin beside the centred column, so there is nothing here to narrow.
         */}
-        <div className="relative flex min-h-0 flex-1 flex-col bg-inherit" style={summaryReserveStyle(summary)}>
+        <div className="relative flex min-h-0 flex-1 flex-col bg-inherit">
         <TranscriptThread
           seam={seam}
           pending={transcriptPending}
@@ -1894,6 +1892,12 @@ export function SessionPanel({
           toggle={summaryToggle}
           onOpenMcp={() => void openMcpPane()}
           /*
+            The loop's three controls (#1063), reached from the card's `Loop` section. Bound to this
+            session here for the same reason the strip's were: the card is a view of `content` and
+            calls nothing itself.
+          */
+          onLoopStatus={(status) => controller.setLoopStatus(sessionId, status)}
+          /*
             The git sections (#1063), behind their own boundary (`components/git/`): one component
             taking the session id, reading the daemon's vcs commands, so moving the whole thing into
             a plugin later is a move rather than a rewrite. Offered only where there is a machine to
@@ -1913,15 +1917,14 @@ export function SessionPanel({
           It used to be nothing: every one of these was full-bleed in the pane less 8px, so in a wide
           pane the input box ran 250px past the text on the left and 570px on the right.
 
-          `summaryReserveStyle` again, because the reserve is inherited from the transcript's wrapper
-          and this is its sibling, not its child. Set by *mode*, like the transcript's, so toggling the
-          card moves neither the text nor the field. `--chat-dock-scrollbar` is the transcript's
+          No reserve here either: the column this dock aligns to is centred on the pane, and the
+          Summary card floats over the margin beside it. `--chat-dock-scrollbar` is the transcript's
           classic scrollbar, which comes out of its column and not out of this one
           (`useTranscriptGutter`).
         */}
         <div
           className="chat-column chat-dock"
-          style={{ ...summaryReserveStyle(summary), ["--chat-dock-scrollbar" as string]: `${transcriptGutter}px` }}
+          style={{ ["--chat-dock-scrollbar" as string]: `${transcriptGutter}px` }}
         >
         {/*
           The question card, above the permission bar for the same reason the bar sits here at all:
@@ -1993,17 +1996,17 @@ export function SessionPanel({
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
         {/*
-          Above the composer: slowest-moving thing first. A loop is a standing instruction to the
-          session and outlives any number of plans. The plan and the agents that used to sit between
-          this and the composer - the agent board and the running strip - live in the Summary card
-          now (#1031). Renders `null` when there is no loop.
+          **The standing strips are gone from here** (#1063). The loop used to sit above the
+          composer, and the plan and the agents before that - the owner's words were "remove the
+          frame of subagents and goals and put everything in the right-top small panel", and that
+          panel is now the only place any of the three is drawn. The loop's three controls live in
+          the card's `Loop` section, reached through `onLoopStatus` below, so there is nothing left
+          on this row.
+
+          `SendFailureNotice` stays: it is not session state at all, it is a statement about *this*
+          send, and the card is a summary of the conversation rather than a place to report a
+          failure the reader just caused.
         */}
-        <AutomationStrip
-          events={events}
-          onPause={() => controller.setLoopStatus(sessionId, "paused")}
-          onResume={() => controller.setLoopStatus(sessionId, "active")}
-          onStop={() => controller.setLoopStatus(sessionId, "cleared")}
-        />
         <SendFailureNotice sessionId={sessionId} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
