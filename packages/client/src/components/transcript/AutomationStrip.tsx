@@ -30,7 +30,7 @@ export function AutomationStrip({
   const automation = useMemo(() => automationOf(events), [events]);
   if (automation.loop === undefined) return null;
   return (
-    <div data-testid="automation-strip" className="mx-2 mb-1 text-xs">
+    <div data-testid="automation-strip" className="mb-1 text-xs">
       <LoopLine row={automation.loop} onPause={onPause} onResume={onResume} onStop={onStop} />
     </div>
   );

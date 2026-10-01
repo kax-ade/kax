@@ -209,7 +209,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
       */
       // Bounded to half the window, with the questions scrolling inside it: the card sits outside the
       // transcript's own scroll area, so a long request used to push Send and Skip off the screen.
-      className="m-2 flex max-h-[50dvh] flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
+      className="my-2 flex max-h-[50dvh] flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
     >
       <div className="flex items-center gap-2">
         <HelpCircle className="h-4 w-4 shrink-0" aria-hidden />
