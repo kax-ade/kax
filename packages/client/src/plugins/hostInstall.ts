@@ -405,6 +405,39 @@ function hostConfirmNonce(): string {
     return sessionId;
   }
   /**
+   * **A plugin's turn, with its attribution, and the only way one leaves this module.**
+   *
+   * The owner's decision on §11.3 is that a turn a plugin sends is attributable everywhere it lands,
+   * and the only thing that can carry that is the client that dispatched it: a plugin acts over the
+   * signed-in person's own socket, so at the daemon the command is indistinguishable from that person
+   * typing. So the origin is built here -- from the bridge's own validated identity, never from
+   * anything a frame sent -- and threaded to the controller, which puts it on `session.input`.
+   *
+   * **A funnel rather than a `pluginOrigin` argument at each call site, and the difference is not
+   * stylistic.** The origin is not a decision a caller makes about a send; it is a property of the
+   * send *having come from a plugin at all*, which is exactly the thing a `PluginIdentity` is. As an
+   * argument it is a thing a caller can forget, and one did: `sendImage` staged its bytes and then
+   * typed the prompt through `sendInput` with **two** arguments, so every image turn entered the
+   * transcript as the person's own -- the defect this function exists to make unrepeatable. Both
+   * senders below call it, and a third would have nothing to pass and nothing to omit.
+   *
+   * The name is the one a person recognises, read from the machine's roster and only when there is
+   * one: no roster, or a manifest with no display name, leaves the turn attributed by id alone
+   * rather than attributed to an invented name.
+   */
+  function sendPluginTurn(sessionId: string, text: string, identity: PluginIdentity): void {
+    sendInput(sessionId, text, {
+      pluginId: identity.pluginId,
+      contributionId: identity.contributionId,
+      ...(identity.machineId === undefined
+        ? {}
+        : (() => {
+            const name = machinePlugin(identity.machineId, identity.pluginId)?.manifest.name;
+            return name === undefined ? {} : { name };
+          })()),
+    });
+  }
+  /**
    * The host's own `plugin.data.*` family, as the bridge wants it: one function from a request to a
    * registration, or `undefined` for a method this build does not answer (which leaves the ordinary
    * service forward and its refusal in place).
@@ -491,21 +524,10 @@ function hostConfirmNonce(): string {
         // Re-checked after the wait, exactly as the bridge re-reads its own authorization: the
         // person can answer a dialog while the session they are answering about goes away.
         if (live.aborted || !canSend(identity, sessionId)) return false;
-        /*
-          **The attribution the plugin's turn carries.** Built here from the bridge's own identity —
-          never from anything the frame sent — so what the transcript names is the plugin the call
-          really came from, and the same value the confirmation just showed the person.
-        */
-        sendInput(sessionId, text, {
-          pluginId: identity.pluginId,
-          contributionId: identity.contributionId,
-          ...(identity.machineId === undefined
-            ? {}
-            : (() => {
-                const name = machinePlugin(identity.machineId, identity.pluginId)?.manifest.name;
-                return name === undefined ? {} : { name };
-              })()),
-        });
+        // `sendPluginTurn` builds the attribution from the bridge's own identity -- never from
+        // anything the frame sent -- so what the transcript names is the plugin the call really came
+        // from, and the same value the confirmation just showed the person.
+        sendPluginTurn(sessionId, text, identity);
         return true;
       }, signal);
     },
@@ -552,7 +574,14 @@ function hostConfirmNonce(): string {
             || pluginSessionWorkspace(store.getState(), identity.machineId, sessionId) !== cwd
             || !pluginSessionWritable(store.getState(), sessionId)) return false;
           const paths = complete.content.flatMap((part) => part.type === "text" ? [part.text] : []);
-          sendInput(sessionId, `${text}\n\n${paths.join("\n")}`);
+          /*
+            **Through the same funnel as the text path**, which is the whole of what was wrong here:
+            this line called `sendInput` with two arguments, so the image turn carried no
+            `pluginOrigin` and read in every viewer's transcript as a turn the person typed. The
+            attribution is not a property of the text path; it is a property of a turn that reached
+            this module from a plugin's frame, and an image is such a turn.
+          */
+          sendPluginTurn(sessionId, `${text}\n\n${paths.join("\n")}`, identity);
           return true;
         }, signal);
       },
