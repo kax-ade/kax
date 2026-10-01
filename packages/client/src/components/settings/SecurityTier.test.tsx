@@ -1,6 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { SecurityTier } from "./SecurityTier.js";
 import type { JoinedServer } from "../../store/context.js";
 
@@ -103,5 +105,25 @@ describe("SecurityTier", () => {
     setup({ secure: true });
     expect(screen.queryByRole("button", { name: "Switch to secure" })).toBeNull();
     expect(screen.getByRole("button", { name: "Switch to normal" })).toBeDefined();
+  });
+});
+
+/** In Chinese (#998): a tier the user cannot read is a security claim they cannot check. */
+describe("SecurityTier in zh-CN", () => {
+  afterEach(async () => {
+    await act(async () => {
+      await changeLocale(DEFAULT_LOCALE);
+    });
+  });
+
+  it("states the tier, the caveat and the controls in Chinese", async () => {
+    await changeLocale("zh-CN");
+    setup({ secure: false });
+    expect(screen.getByTestId("tier-summary").textContent).toMatch(/^普通模式/);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "切换到安全模式" }));
+    expect(screen.getByText(/恢复码只会显示一次/)).toBeDefined();
+    expect(screen.getByRole("button", { name: "取消" })).toBeDefined();
+    expect(screen.queryByText(/Switch to/)).toBeNull();
   });
 });

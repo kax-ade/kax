@@ -118,11 +118,17 @@ describe("WorkspaceSettingsPage layout", () => {
     await changeLocale("zh-CN");
     mount(seed("owner"));
 
-    expect(screen.getByText("常规")).toBeDefined();
-    expect(screen.getByText("邀请")).toBeDefined();
-    expect(screen.getByText("连接")).toBeDefined();
-    expect(screen.getByText("机器")).toBeDefined();
+    // By heading, now that the section bodies are translated too: "连接" is also the Connect button
+    // and "机器" also the Machines section's own (screen-reader) heading.
+    const heading = (name: string) => screen.getByRole("heading", { level: 2, name });
+    expect(heading("常规")).toBeDefined();
+    expect(heading("邀请")).toBeDefined();
+    expect(heading("连接")).toBeDefined();
+    expect(heading("机器")).toBeDefined();
     expect(screen.queryByText("General")).toBeNull();
+    // The Machines section's body (#998), not only its heading. Not `queryByText("Connect")`: the
+    // Connection section's own body is still English, and has a button of that name.
+    expect(screen.getByRole("button", { name: "连接" })).toBeDefined();
   });
 
   /*

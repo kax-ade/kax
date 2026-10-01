@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
+import type { TFunction } from "i18next";
+import { useT } from "../../i18n/index.js";
 import { switchToNormal, switchToSecure, type TierSwitchOutcome } from "../../relay/recovery-tier.js";
 import type { JoinedServer } from "../../store/context.js";
 import { ShowRecoveryCode } from "../signin/RecoveryStep.js";
@@ -68,6 +70,7 @@ export function SecurityTier({
   secureImpl = switchToSecure,
   normalImpl = switchToNormal,
 }: SecurityTierProps) {
+  const t = useT();
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -111,22 +114,15 @@ export function SecurityTier({
         // The account *is* secure and does have a working code -- just not the one this call
         // generated. Saying so plainly beats showing a code that is already dead.
         setSwitched(true);
-        setProblem(
-          "Secure tier is on, but a recovery code was set from somewhere else while this was in " +
-            "flight, so the code generated here is not the live one. Regenerate a code above to get " +
-            "one you can keep.",
-        );
+        setProblem(t("settings.securityTier.raced"));
         setStage({ kind: "idle" });
         return;
       case "no-usk":
-        setProblem("This device does not hold the account's key, so it cannot change the tier.");
+        setProblem(t("settings.securityTier.noUsk"));
         setStage({ kind: "idle" });
         return;
       case "usk-mismatch":
-        setProblem(
-          "The key stored on this device is not the one this account uses, so sealing it here would " +
-            "produce a wrap that opens nothing. Sign in again, or use a device that holds the right key.",
-        );
+        setProblem(t("settings.securityTier.uskMismatch"));
         setStage({ kind: "idle" });
         return;
     }
@@ -152,10 +148,7 @@ export function SecurityTier({
   if (stage.kind === "code") {
     return (
       <div className="grid gap-2">
-        <p className="text-xs text-muted-foreground">
-          Secure tier. Your password can no longer open this account's data -- this code is the only
-          thing that can, apart from a machine that is already signed in.
-        </p>
+        <p className="text-xs text-muted-foreground">{t("settings.securityTier.adoptedSecure")}</p>
         <ShowRecoveryCode recoveryCode={stage.code} onAcknowledged={() => setStage({ kind: "idle" })} />
       </div>
     );
@@ -164,25 +157,18 @@ export function SecurityTier({
   return (
     <div className="grid gap-2">
       <p className="text-xs text-muted-foreground" data-testid="tier-summary">
-        {tierSummary(tier)}
+        {tierSummary(t, tier)}
       </p>
 
       {stage.kind === "adopted-normal" && (
-        <p className="text-xs text-muted-foreground">
-          Normal tier. Signing in on another machine will now unlock your data with this password --
-          no recovery code needed.
-        </p>
+        <p className="text-xs text-muted-foreground">{t("settings.securityTier.adoptedNormal")}</p>
       )}
 
       {stage.kind === "consent" && (
         <div className="grid gap-2 rounded-md border border-border p-2">
           <p className="flex items-start gap-1 text-xs">
             <TriangleAlert className="mt-0.5 size-3 shrink-0 text-destructive" aria-hidden />
-            <span>
-              You will be shown a recovery code once. Keep it: after this, adding a machine needs
-              that code or a machine that is already signed in, and your password alone will not do
-              it. If you lose every machine and the code, the data is not recoverable.
-            </span>
+            <span>{t("settings.securityTier.consent")}</span>
           </p>
           <div className="flex gap-2">
             <Button
@@ -190,13 +176,13 @@ export function SecurityTier({
               disabled={busy}
               // aria-label despite the visible text, so the accessible name does not change to
               // "Switching..." mid-request -- the same reason RegenerateRecoveryCode carries one.
-              aria-label="Switch to secure"
+              aria-label={t("settings.securityTier.secureAria")}
               onClick={() => void run(() => secureImpl(input, fetchImpl))}
             >
-              {busy ? "Switching..." : "Switch to secure"}
+              {busy ? t("settings.securityTier.switching") : t("settings.securityTier.secure")}
             </Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setStage({ kind: "idle" })}>
-              Cancel
+              {t("settings.securityTier.cancel")}
             </Button>
           </div>
         </div>
@@ -205,7 +191,7 @@ export function SecurityTier({
       {stage.kind === "password" && (
         <div className="grid gap-2 rounded-md border border-border p-2">
           <label className="grid gap-1 text-xs">
-            <span>Confirm your account password</span>
+            <span>{t("settings.securityTier.passwordLabel")}</span>
             <Input
               type="password"
               value={password}
@@ -213,25 +199,22 @@ export function SecurityTier({
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
-          <p className="text-xs text-muted-foreground">
-            Your data key is sealed under this password, so a stolen copy of the server's database
-            becomes only as strong as the password is.
-          </p>
+          <p className="text-xs text-muted-foreground">{t("settings.securityTier.passwordNote")}</p>
           <div className="flex gap-2">
             <Button
               size="sm"
               disabled={busy || password === ""}
-              aria-label="Switch to normal"
+              aria-label={t("settings.securityTier.normalAria")}
               onClick={() => void run(async () => {
                 const outcome = await normalImpl({ ...input, password }, fetchImpl);
                 setPassword("");
                 return outcome;
               })}
             >
-              {busy ? "Switching..." : "Switch to normal"}
+              {busy ? t("settings.securityTier.switching") : t("settings.securityTier.normal")}
             </Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setPassword(""); setStage({ kind: "idle" }); }}>
-              Cancel
+              {t("settings.securityTier.cancel")}
             </Button>
           </div>
         </div>
@@ -240,13 +223,13 @@ export function SecurityTier({
       {stage.kind === "idle" && (
         <div className="flex gap-2">
           {tier !== true && (
-            <Button size="sm" variant="outline" aria-label="Switch to secure" onClick={() => setStage({ kind: "consent" })}>
-              Switch to secure
+            <Button size="sm" variant="outline" aria-label={t("settings.securityTier.secureAria")} onClick={() => setStage({ kind: "consent" })}>
+              {t("settings.securityTier.secure")}
             </Button>
           )}
           {tier !== false && (
-            <Button size="sm" variant="outline" aria-label="Switch to normal" onClick={() => setStage({ kind: "password" })}>
-              Switch to normal
+            <Button size="sm" variant="outline" aria-label={t("settings.securityTier.normalAria")} onClick={() => setStage({ kind: "password" })}>
+              {t("settings.securityTier.normal")}
             </Button>
           )}
         </div>
@@ -265,11 +248,7 @@ export function SecurityTier({
  * first would advertise a property nobody asserted -- on the one screen a user consults precisely
  * to find out what is true.
  */
-function tierSummary(secure: boolean | undefined): string {
-  if (secure === undefined) {
-    return "Security tier: unknown -- this server did not report it. Both buttons are offered; the one you press is what takes effect.";
-  }
-  return secure
-    ? "Secure tier: your recovery code unlocks your data. Your password cannot, so a stolen copy of the server's database cannot be attacked by guessing it."
-    : "Normal tier: your account password unlocks your data on any machine you sign in on. A stolen copy of the server's database is only as strong as that password.";
+function tierSummary(t: TFunction, secure: boolean | undefined): string {
+  if (secure === undefined) return t("settings.securityTier.summaryUnknown");
+  return secure ? t("settings.securityTier.summarySecure") : t("settings.securityTier.summaryNormal");
 }

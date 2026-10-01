@@ -256,14 +256,12 @@ export const settings = {
   },
 
   /**
-   * The approval panel, and the one part of the Account section that is translated.
+   * The approval panel -- translated first, and ahead of the rest of the Account section, because
+   * its `compare` line **is** the security mechanism: the user is being asked to reject an approval
+   * whose digits do not match, and a sentence they cannot read is not a mechanism.
    *
-   * That inconsistency is deliberate rather than overlooked. `AccountSettings`, `SecurityTier` and
-   * `RegenerateRecoveryCode` are hard-coded English, and translating the whole section is its own
-   * change; but this panel's `compare` line **is** the security mechanism -- the user is being asked
-   * to reject an approval whose digits do not match, and a sentence they cannot read is not a
-   * mechanism. Leaving it in English would have been the one untranslated string in the product that
-   * costs something more than inconvenience.
+   * `securityTier` and `deleteAccount` below followed (#998). `AccountSettings` and
+   * `RegenerateRecoveryCode` are still hard-coded English.
    */
   deviceApprovals: {
     heading: "Machines waiting to be added",
@@ -280,5 +278,67 @@ export const settings = {
     // Spelled as the idle label so the accessible name does not change mid-request; the screenshot
     // scenarios drive buttons by `aria-label`, so this is load-bearing rather than decorative.
     approveAria: "Approve this machine",
+  },
+  /**
+   * Which passphrase can reach the account's root -- see `components/settings/SecurityTier.tsx`.
+   *
+   * `secureAria` and `normalAria` are the idle labels on purpose: the buttons keep that accessible
+   * name while their visible text says `switching`, so the name does not change mid-request.
+   */
+  securityTier: {
+    /** Never rendered as secure: "the relay did not say" is not "your password cannot reach it". */
+    summaryUnknown:
+      "Security tier: unknown -- this server did not report it. Both buttons are offered; the one you press is what takes effect.",
+    summarySecure:
+      "Secure tier: your recovery code unlocks your data. Your password cannot, so a stolen copy of the server's database cannot be attacked by guessing it.",
+    summaryNormal:
+      "Normal tier: your account password unlocks your data on any machine you sign in on. A stolen copy of the server's database is only as strong as that password.",
+    adoptedSecure:
+      "Secure tier. Your password can no longer open this account's data -- this code is the only thing that can, apart from a machine that is already signed in.",
+    adoptedNormal:
+      "Normal tier. Signing in on another machine will now unlock your data with this password -- no recovery code needed.",
+    consent:
+      "You will be shown a recovery code once. Keep it: after this, adding a machine needs that code or a machine that is already signed in, and your password alone will not do it. If you lose every machine and the code, the data is not recoverable.",
+    secure: "Switch to secure",
+    secureAria: "Switch to secure",
+    normal: "Switch to normal",
+    normalAria: "Switch to normal",
+    switching: "Switching...",
+    cancel: "Cancel",
+    passwordLabel: "Confirm your account password",
+    passwordNote:
+      "Your data key is sealed under this password, so a stolen copy of the server's database becomes only as strong as the password is.",
+    raced:
+      "Secure tier is on, but a recovery code was set from somewhere else while this was in flight, so the code generated here is not the live one. Regenerate a code above to get one you can keep.",
+    noUsk: "This device does not hold the account's key, so it cannot change the tier.",
+    uskMismatch:
+      "The key stored on this device is not the one this account uses, so sealing it here would produce a wrap that opens nothing. Sign in again, or use a device that holds the right key.",
+  },
+  /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
+  deleteAccount: {
+    open: "Delete account...",
+    openAria: "Delete account...",
+    /** `{{host}}` is the relay's host, e.g. `relay.example.com`. */
+    warning:
+      "This deletes your account on {{host}}, and it cannot be undone. Your devices and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace only you use are deleted. Other people lose access to your machines. You are removed from workspaces you share.",
+    passwordLabel: "Your account password",
+    confirm: "Delete account permanently",
+    /** Stable while the request is in flight, as `securityTier.secureAria` is. */
+    confirmAria: "Delete account permanently",
+    deleting: "Deleting...",
+    cancel: "Cancel",
+    close: "Close",
+    passwordRequired: "Enter your account password to delete the account.",
+    passwordIncorrect: "That password is not right. Nothing was deleted.",
+    signedOut: "Your sign-in on this server has expired. Sign in again, then delete the account.",
+    administrator: "Administrator accounts cannot delete themselves here. Ask the relay's operator.",
+    blocked: "Nothing was deleted. These workspaces would be orphaned or destroyed with your account:",
+    /** One list item: the workspace's name, then why it blocks. */
+    blockedItem: "{{workspace}}: {{reason}}",
+    blockedSoleOwner: "other people use it and you are its only owner",
+    blockedInUse: "it still holds another person's machine or archive",
+    /** A reason the relay sent that this build does not know by name -- described, not guessed. */
+    blockedOther: "deleting your account would affect other people's data in it",
+    blockedRemedy: "Remove the other members and what they left there, or ask the relay's operator.",
   },
 };
