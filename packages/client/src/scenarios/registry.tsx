@@ -12403,11 +12403,11 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "long-prompt-clamped",
-    title: "Long prompt clamped",
+    id: "long-prompt",
+    title: "Long prompt",
     description:
-      "A long typed prompt collapsed to a preview with a control to open it, beside a short turn "
-      + "that is left alone and an even longer agent reply that is never clamped.",
+      "A long typed prompt drawn whole, beside a short turn that is left alone and an even longer "
+      + "agent reply that is also drawn whole.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const sessionId = "session-long-prompt";
