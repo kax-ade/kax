@@ -45,17 +45,31 @@ const FRAME_DOCUMENT = `<!doctype html>
 <style>
   /* Nothing here is a copy of the host's palette: every value comes off the bridge, which is the
      whole point of the token contract. A frame that hard-coded these is the defect it fixes. */
-  html, body { margin: 0; }
+  html, body { margin: 0; background: var(--background); color: var(--foreground); }
   [data-cadre-fixture] { padding: 8px; background: var(--background); color: var(--foreground);
     font-family: var(--font-body); font-size: var(--text-sm); border-radius: var(--radius);
     border: 1px solid var(--border); }
   [data-cadre-fixture] small { color: var(--muted-foreground); font-size: var(--text-2xs); }
+  /* The host's refusal on its own line: it is a sentence, not a label, and inline it reads as part
+     of the fixture's own status line rather than as something the host said. */
+  [data-cadre-fixture-data] { display: block; margin-top: 4px; }
 </style>
 <div data-cadre-fixture id="fixture">panel fixture</div>
 <script type="module">
   const root = document.querySelector("[data-cadre-fixture]");
+  /*
+    What the host answered the fixture's one data call, kept so the render below can draw it.
+
+    The fixture declares 'permissions: []', so 'plugin.data.sessions.list' is answered with the
+    host's refusal (#1113) -- and the point of asking at all is that the refusal is **rendered**
+    rather than only asserted at the bridge. A frame that draws a refused read as "no data" is the
+    failure the git panel's own read() exists to avoid; this is the same discipline in the harness.
+  */
+  let dataNote = "";
+  let seenTokens;
   const apply = (tokens) => {
     if (!tokens) return;
+    seenTokens = tokens;
     // Written onto the frame's own root as custom properties, which is what a real frame does with
     // them -- the values are read here and used by this document's own CSS, never the host's.
     for (const [name, value] of Object.entries(tokens.colors)) root.style.setProperty("--" + name, value);
@@ -74,7 +88,8 @@ const FRAME_DOCUMENT = `<!doctype html>
     root.dataset.cadreFixtureBodySize = tokens.type.sm?.size ?? "";
     root.dataset.cadreFixtureRingStyle = tokens.ringStyle ?? "";
     root.innerHTML = "panel fixture \u00b7 " + tokens.mode
-      + " <small>(" + (tokens.colors.background ?? "no background token") + ")</small>";
+      + " <small>(" + (tokens.colors.background ?? "no background token") + ")</small>"
+      + (dataNote ? " <small data-cadre-fixture-data>" + dataNote + "</small>" : "");
   };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
@@ -91,12 +106,26 @@ const FRAME_DOCUMENT = `<!doctype html>
       const message = reply.data;
       if (!message || typeof message.type !== "string") return;
       if (message.type === "cadre-plugin-bridge.tokens") apply(message.tokens);
+      else if (message.type === "cadre-plugin-bridge.error") {
+        dataNote = message.message;
+        apply(seenTokens);
+      }
       else if (message.type === "cadre-plugin-bridge.locale.changed") {
         root.dataset.cadreFixtureLocale = message.locale;
         root.dataset.cadreFixtureLocalePushes = String(Number(root.dataset.cadreFixtureLocalePushes ?? 0) + 1);
       }
     };
     port.start();
+    // One read, and it is the case this fixture is here to make visible: the fixture declares no
+    // 'data:*' permission, so the host refuses it and the refusal is drawn below. The identity
+    // fields come from the 'init' the host minted -- a call must carry the session's own identity,
+    // and the bridge refuses one that does not match.
+    port.postMessage({
+      pluginId: value.pluginId, contributionId: value.contributionId, instanceId: value.instanceId,
+      machineId: value.machineId, sessionId: value.sessionId, workspacePath: value.workspacePath, contextId: value.contextId,
+      type: "cadre-plugin-bridge.call", nonce: "fixture-data-read", ts: Date.now(),
+      method: "plugin.data.sessions.list", params: {},
+    });
     root.dataset.cadreFixtureReady = "true";
   });
 </script>

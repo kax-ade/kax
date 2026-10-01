@@ -44,15 +44,22 @@ export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
  * cosmetic field like `InjectedSpan.kind`. `downloads` lets an editor frame save files from its
  * own document; it is the one permission that changes the frame's `sandbox` attribute.
  *
- * **The `data:*` and `panel` values are declared and shown, but not yet enforced — that is a
- * deliberate deferral, and this comment is where it is recorded.** What stands in for the
- * enforcement today is stated in the plugin-panel-and-data design (§5.3) and is not a second
- * kind of permission: the scope chain decides whether a contribution may stand at a level, a
- * `plugin.data.*` call is routed to the machine its identity names and never to one the payload
- * names, and the daemon applies the caller's share role on every call it forwards. A plugin that
- * declares no `data:*` value still gets the answer; the list is an install-screen disclosure
- * today and a scheduling commitment afterwards. `downloads` remains the only value this client
- * acts on mechanically, because it is the only one with a sandbox attribute to change.
+ * **Most of the list is declared and shown rather than enforced — a deliberate deferral, and this
+ * comment is where it is recorded.** What stands in for enforcement is stated in the
+ * plugin-panel-and-data design (§5.3) and is not a second kind of permission: the scope chain
+ * decides whether a contribution may stand at a level, a `plugin.data.*` call is routed to the
+ * machine its identity names and never to one the payload names, and the daemon applies the
+ * caller's share role on every call it forwards. A plugin that declares `data:git` and reads
+ * sessions is answered, exactly as the deferral says.
+ *
+ * **The one exception is the empty declaration, and it is the case where the disclosure would
+ * otherwise be false** (#1113, spec §5.3.1). A manifest declaring **no** `data:*` value is refused
+ * every `plugin.data.*` method, because the install screen shows such a plugin no data chip at all
+ * — so a list that means "this one does not read" while the plugin reads anyway is worse than no
+ * list. Which `data:*` was declared is still not checked; only whether one was.
+ *
+ * `downloads` remains the value with a `sandbox` attribute to change, and it is the only one that
+ * changes what a frame *is* rather than what it may ask for.
  */
 export const PluginPermission = z.enum([
   "network", "storage", "downloads",

@@ -345,6 +345,23 @@ export const PLUGIN_DATA_PREFIX = "plugin.data.";
 export const PLUGIN_BRIDGE_PREFIX = "cadre-plugin-bridge.";
 
 /**
+ * What a data-family call by a plugin that declared no `data:*` permission becomes (#1113).
+ *
+ * **A refusal that names the declaration, and it is actionable in a way the others are not.** The
+ * envelope checks already name their reason (`"identity mismatch"`, `"request expired"`), so this is
+ * not the only self-explaining refusal here — but it is the only one that tells a plugin author
+ * something they can *change*. Every other reason is about the host's state, the caller's timing or
+ * the caller's framing; this one is about the package's own manifest, which is the one thing the
+ * person reading it controls. It can be specific for the same reason: it carries nothing the frame
+ * did not send, where the refusals that go through {@link PLUGIN_BRIDGE_GENERIC_FAILURE} are opaque
+ * because a handler's text could carry a token or a path. The frame is sandboxed and the install
+ * screen is a surface its author cannot see, so the sentence here is the only place the missing
+ * declaration can be named at the moment it matters.
+ */
+export const PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED =
+  "this plugin declares no data permission: add one of \"data:sessions\" or \"data:git\" to its manifest to use plugin.data.*";
+
+/**
  * The effect class of every `plugin.data.*` method this build knows, and **the whole of them**.
  *
  * A table rather than a field on each registration, because the class is a property of the *method*
@@ -840,6 +857,22 @@ export class PluginBridgeSession {
      * `plugins/pluginBridgeOpen.ts`.
      */
     private readonly openRegistration: ((request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined) | undefined = undefined,
+    /**
+     * Whether the **calling plugin's manifest** declares a `data:*` permission (#1113), read live at
+     * dispatch like `canWrite`.
+     *
+     * A predicate and not a boolean for `canWrite`'s reason: a roster write can change a manifest's
+     * declaration under a frame that is already open, and a value captured when the frame was built
+     * would go on answering with the declaration it was built under. Read through the roster rather
+     * than passed from the pane, so the answer is the same one `machinePlugin` would give anywhere
+     * else — and so this session, which is deliberately manifest-blind (see the module header), needs
+     * to know nothing about *how* the host learns it.
+     *
+     * **Absent is a refusal**, not an admission: a host that cannot answer the question must not
+     * answer it "yes" on a plugin's behalf. That is the safe direction and it is why the test is
+     * `!== true` at the gate rather than a truthiness check on an optional field.
+     */
+    private readonly dataPermissions: (() => boolean) | undefined = undefined,
   ) {}
 
   /**
@@ -975,6 +1008,41 @@ export class PluginBridgeSession {
     }
     const refusal = this.guard(request);
     if (refusal) return refusal;
+
+    /*
+      **The declared-permission gate on the data family (#1113), and it sits here — once, on the
+      family, ahead of the lookup.**
+
+      `this.dataPermissions` answers for the *calling* plugin, read live from the host's own roster
+      exactly as `canWrite` is, so a manifest re-read from disk takes effect on the next call rather
+      than on the next frame. A plugin declaring no `data:*` permission is refused every
+      `plugin.data.*` method, which is the one case where the install screen's list was not merely
+      incomplete but wrong: a plugin showing no data chip read every session and every checkout its
+      scope reached.
+
+      **Before the lookup, and that placement is the rule rather than a convenience.** The permission
+      is a property of the *caller*, so the answer must not depend on which arm happens to be
+      registered or on whether the host wired a family at all. After the lookup there would be two
+      ways to get it wrong: a plugin's own registration would be a quieter route to the same data
+      (the registry is consulted first), and a host that serves no family would refuse with "no
+      handler registered" — a message about the host's wiring for a fact about the caller's manifest.
+      One check on the method the frame named covers every arm and cannot be reasoned past.
+
+      What it deliberately does **not** do is check *which* `data:*` was declared: a plugin
+      declaring only `data:git` still reaches `plugin.data.sessions.*`. Enforcing that is the
+      deferral the owner took (§5.3), and narrowing it here would be enforcement by the back door
+      under a rule that is about the empty case. The residual is stated in the PR and in
+      `docs/known-limitations.md`.
+
+      **The refusal names the missing declaration**, and it can be specific for the same reason every
+      other refusal here cannot: it carries nothing the frame did not send. It is also the one reason
+      on this path a plugin author can *act* on — the others describe the host's state or the
+      caller's framing, where this describes the package's own manifest. See
+      {@link PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED}.
+    */
+    if (request.method.startsWith(PLUGIN_DATA_PREFIX) && this.dataPermissions?.() !== true) {
+      return this.reject(request, PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED);
+    }
 
     /*
       Four arms, in this order, and the order is load-bearing.
@@ -1422,6 +1490,12 @@ export function attachPluginBridge(
    * plugin's own service. See `plugins/pluginBridgeOpen.ts`.
    */
   openRegistration?: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined,
+  /**
+   * Whether the calling plugin's manifest declares a `data:*` permission (#1113). Absent refuses the
+   * whole family, on {@link PluginBridgeSession}'s rule that a host which cannot answer the question
+   * must not answer it "yes".
+   */
+  dataPermissions?: () => boolean,
 ): PluginBridgeHost {
   let session: PluginBridgeSession | undefined;
   let port: MessagePort | undefined;
@@ -1519,7 +1593,7 @@ export function attachPluginBridge(
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
     // must not post at all once that pair is no longer the live one.
-    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration);
+    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration, dataPermissions);
     const boundPort = channel.port1;
     session = boundSession;
     port = boundPort;

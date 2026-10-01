@@ -11,7 +11,7 @@ import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost, type
 import { confirmPluginAction, pluginEffectLabelKey } from "../plugins/pluginConfirm.js";
 import { watchPluginFrameTheme } from "./pluginTokens.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
-import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
+import { bundledPluginManifest, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
 import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginFrameLoader.js";
 import { readPluginAssetText } from "./pluginAssets.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
@@ -678,7 +678,28 @@ export class PluginFrameController {
     // The host's own open family, at its own arm: `cadre-plugin-bridge.open` must be answered here
     // for every plugin, because the alternative is the service forward — a plugin's own `service`
     // answering a name the host owns. See `plugins/pluginBridgeOpen.ts`.
-    (request) => pluginHostRuntime()?.openRegistration?.(request));
+    (request) => pluginHostRuntime()?.openRegistration?.(request),
+    /*
+      The declared-permission gate on the data family (#1113).
+
+      `frameManifest` is the resolution the pane already makes for everything else about this frame —
+      the gating roster's entry, else this build's own copy — and it is called **per call**, not
+      captured, so a roster write lands on the next call exactly as the bridge's own `canWrite` does.
+      Reusing it keeps one answer to "which manifest describes this frame" instead of two that could
+      disagree.
+
+      **What the bundled fallback can and cannot do, stated because the obvious reading is wrong.**
+      It is not a second chance for a machine-bound frame: such a frame is built only from a *roster*
+      entry (`reconcile` reads `rosterEntry`, never `manifestEntry`), and the moment that entry goes
+      the verdict stops being `live` and `teardownFrame` disposes this bridge — so the session that
+      would ask the question is gone before the roster can be missed. What reaches the fallback is an
+      `app`-level frame, which no roster gates by design, and a test harness driving the pane with no
+      daemon behind it. Neither can turn it into an admission: `pluginDataRegistration` answers
+      nothing without a `machineId`, so an admitted app frame reaches the family's own refusal
+      anyway. What the fallback decides, then, is only *which* refusal an app frame gets — and the
+      answer it gives for a manifest it does not hold is a refusal, never a silent yes.
+    */
+    () => declaresDataPermission(frameManifest(target)?.permissions));
     /*
       Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
       the point: the frame's ability to close its own tab lasts exactly as long as the port it would
