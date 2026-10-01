@@ -232,7 +232,11 @@ export function TranscriptToolCall({
             <span className="shrink-0 font-medium">{description.kind === "shell" ? t("session.tool.shell") : toolName}</span>
             {fileRef === undefined ? null : (
               <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
-                <FileLink target={fileRef}>{description.filePath}</FileLink>
+                {/* The tool's own `file_path`, so this is the file the call acted on and not a
+                    reading of prose — `unverified` records why it links without a stat. */}
+                <FileLink target={fileRef} unverified>
+                  {description.filePath}
+                </FileLink>
               </span>
             )}
           </div>

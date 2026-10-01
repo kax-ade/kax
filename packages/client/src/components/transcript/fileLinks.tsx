@@ -24,13 +24,13 @@
 
 import {
   createContext,
-  useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
-import { useOptionalSessionState } from "../../react/context.js";
+import { useOptionalController, useOptionalSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { fileExists as fileExists_, openFilePath as openFilePath_, type FilePosition } from "../openFilePath.js";
@@ -38,7 +38,7 @@ import { segmentPaths, type FileRef } from "./filePaths.js";
 import {
   classifyPath,
   containingFolder,
-  resolveFilePath,
+  resolveCandidates,
   type ScopeContext,
   type ScopeRoot,
 } from "./pathScope.js";
@@ -134,6 +134,7 @@ export function FileLinkProvider({
     (state) => scopeRootsKey(machineId, state.projects.values(), state.worktrees),
     "",
   );
+  const home = useMachineHome(machineId);
 
   const derived = useMemo<FileLinkHost | undefined>(() => {
     if (machineId === "") return undefined;
@@ -144,11 +145,12 @@ export function FileLinkProvider({
         cwd,
         roots: parseScopeRoots(rootsKey),
         ...(pathStyle === "windows" || pathStyle === "posix" ? { pathStyle } : {}),
+        ...(home === "" ? {} : { home }),
       },
       open: openFilePath_,
       stat: fileExists_,
     };
-  }, [machineId, machineName, cwd, pathStyle, rootsKey]);
+  }, [machineId, machineName, cwd, pathStyle, rootsKey, home]);
 
   return (
     <FileLinkContext.Provider value={host ?? derived}>{children}</FileLinkContext.Provider>
@@ -156,31 +158,148 @@ export function FileLinkProvider({
 }
 
 /**
+ * The session machine's home directory, for the `~` a path may open with. Empty until it is known.
+ *
+ * **This is not `os.homedir()` and must not become it.** The home has to be the *session machine's*,
+ * which for a remote session is a different machine's — and the daemon refuses a path that is not
+ * fully qualified, so a `~` joined to the client's own home could only ever be a link that fails.
+ *
+ * **And it is not a share grant either**, which is the subtle half. `fs.roots` answers with the
+ * daemon user's home for an owner, but with the caller's *first grant* for a scoped caller
+ * (`manager.rs`) — and a directory somebody was given access to is not where `~` points. Expanding
+ * `~/.cadre/config.json` to `/srv/project/config.json` would confirm and open an unrelated file that
+ * happens to sit there, presented with exactly the confidence of a right answer. So the response's
+ * own `scoped` flag is honoured: a scoped caller gets no home, and their `~/…` paths render as
+ * prose.
+ *
+ * Fetched **once per machine** and then cached forever, unlike a stat: a home directory does not
+ * change under a running daemon, and this would otherwise be a round trip per provider mount.
+ * Failure is silent and permanent for that machine — no `~` path links, and every other path is
+ * unaffected, because this only ever decides what a `~` resolves to.
+ *
+ * **State rather than a bare `home`, and the machine id travels with it.** Returning the string
+ * alone would leave a reader that has just switched machines holding the *previous* machine's home
+ * for one render — long enough for a mounted `~` link to resolve against it, and long enough for
+ * that wrong answer to be what gets cached under the new machine's key.
+ */
+interface MachineHome {
+  readonly machineId: string;
+  readonly home: string;
+}
+
+const HOMES = new Map<string, string>();
+const NO_HOME: MachineHome = { machineId: "", home: "" };
+
+/** Test seam: forget the homes, as a fresh page would. */
+export function resetMachineHomes(): void {
+  HOMES.clear();
+}
+
+function useMachineHome(machineId: string): string {
+  const controller = useOptionalController();
+  const [known, setKnown] = useState<MachineHome>(() =>
+    machineId === "" ? NO_HOME : { machineId, home: HOMES.get(machineId) ?? "" },
+  );
+
+  useEffect(() => {
+    if (machineId === "" || controller === undefined) return;
+    /*
+      `browseRoots` is asked for by name rather than assumed, because a controller in this tree is
+      sometimes a partial fixture — the transcript's own component tests mount an `AppProvider` over
+      an object literal, and a test that stubs three methods should not be the reason a message stops
+      drawing. A controller without it is a controller that cannot answer this question, which is the
+      same outcome as one that fails: no `~` links, and every other path unaffected.
+    */
+    if (typeof controller.browseRoots !== "function") return;
+    const cached = HOMES.get(machineId);
+    if (cached !== undefined) {
+      setKnown({ machineId, home: cached });
+      return;
+    }
+    let alive = true;
+    /* Started from a resolved promise so a fixture that throws or returns nothing is a rejected
+       chain rather than a render-time exception — the test seam should not be able to take the
+       transcript down, and the `catch` below is the only thing that has to handle it. */
+    void Promise.resolve()
+      .then(() => controller.browseRoots(machineId))
+      .then((answer) => {
+        // A scoped answer's `home` is the caller's first grant, not a home — see the doc above.
+        const home = answer.scoped === true ? "" : answer.home;
+        HOMES.set(machineId, home);
+        if (alive) setKnown({ machineId, home });
+      })
+      .catch(() => {
+        // No daemon, no answer. The `~` paths in this conversation render as prose, which is what
+        // they did before this hook existed.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [controller, machineId]);
+
+  // Never another machine's home, even for the one render before the effect above has run.
+  return known.machineId === machineId ? known.home : "";
+}
+
+/**
  * What a stat found, remembered for a moment.
  *
  * A **TTL rather than a permanent cache**, because the agent creates files continuously: a
  * remembered "missing" would otherwise outlive the `Write` that fixes it by the whole life of the
- * page, and the reader would be told a file that exists does not. Thirty seconds is long enough
- * that moving the pointer along a line of grep output costs one stat rather than twenty.
+ * page.
+ *
+ * Two TTLs, because the two answers age at completely different rates. A file that exists stays
+ * existing: five minutes, and a reader scrolling a long transcript up and down pays for it once. A
+ * file that is *not* there is the answer most likely to become wrong, and the one the owner is
+ * complaining about — so it is held for seconds, which is long enough to collapse a line of twenty
+ * grep hits into one question and short enough that the `Write` two messages later starts linking
+ * while the reader is still looking at it.
  */
-const VERIFIED = new Map<string, { at: number; exists: boolean | undefined }>();
-const VERIFY_TTL_MS = 30_000;
+const VERIFIED = new Map<string, { at: number; path: string | undefined }>();
+const EXISTS_TTL_MS = 5 * 60_000;
+const MISSING_TTL_MS = 15_000;
 
 /**
  * How many answers are kept.
  *
- * A cap rather than nothing, because the key is `(machine, path)` and the page can live for days:
- * a reader sweeping the pointer down a long grep result adds an entry per line, and nothing here
- * would ever have removed one. Oldest-first eviction, which insertion-ordered `Map` gives for free.
- * Generous enough that it is never the reason a hover re-stats in practice.
+ * A cap rather than nothing, because the key is `(machine, spelling)` and the page can live for
+ * days: a reader sweeping through a long transcript adds an entry per distinct path, and nothing
+ * here would ever have removed one. Oldest-first eviction, which insertion-ordered `Map` gives for
+ * free.
  */
 const VERIFY_MAX = 512;
 
-function remember(key: string, exists: boolean | undefined): void {
+/**
+ * The answer for a key, with the time it was learned — or `undefined` when there is none to trust.
+ *
+ * **Three results, and the difference is the whole point.** A `{ path }` that has one is a file the
+ * machine confirmed. A `{ path: null }` is a remembered negative — nothing was there. `undefined` is
+ * *nothing known*, which is both "never asked" and "asked, and the answer has expired"; the caller
+ * then asks again.
+ *
+ * `undefined` and `{ path: null }` must stay distinct all the way to the renderer: one says the
+ * check has not run, the other says the machine looked and found nothing, and only the second is a
+ * reason to take an underline away.
+ *
+ * The age is returned with the answer because the **TTL is measured from when it was learned, not
+ * from when it was read**. A reader who mounts a link fourteen seconds after a miss was cached must
+ * re-check in one second, not fifteen: otherwise a stale answer's life restarts every time the
+ * transcript is scrolled back, and a file the agent wrote in between never gets its underline.
+ */
+function answerFor(key: string): { path: string | null; age: number } | undefined {
+  const seen = VERIFIED.get(key);
+  if (seen === undefined) return undefined;
+  const ttl = seen.path === undefined ? MISSING_TTL_MS : EXISTS_TTL_MS;
+  const age = Date.now() - seen.at;
+  if (age >= ttl) return undefined;
+  return { path: seen.path ?? null, age };
+}
+
+function remember(key: string, path: string | undefined): void {
   // Deleted first so a refreshed entry moves to the back of the insertion order rather than
   // keeping its original place and being evicted while it is the one in use.
   VERIFIED.delete(key);
-  VERIFIED.set(key, { at: Date.now(), exists });
+  VERIFIED.set(key, { at: Date.now(), path });
   while (VERIFIED.size > VERIFY_MAX) {
     const oldest = VERIFIED.keys().next();
     if (oldest.done === true) break;
@@ -188,67 +307,272 @@ function remember(key: string, exists: boolean | undefined): void {
   }
 }
 
+
+/**
+ * What a probe learned — **three outcomes, and they are not two**.
+ *
+ * `unknown` is the one that matters: it is not a miss, and treating it as one is how a file this
+ * machine simply could not be asked about gets silently unlinked.
+ *
+ * `missing` on the unknown arm is the **decided** half of a partly-unknown probe: the candidates
+ * that answered "not there". Without it, a link previously confirmed at `A` would survive a
+ * re-check in which `A` itself answered `false` and only some *other* candidate was unknown — the
+ * reader would keep a destination this machine had just said is gone.
+ */
+type ProbeResult =
+  | { readonly kind: "found"; readonly path: string }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unknown"; readonly missing: readonly string[] };
+
+/**
+ * Probes that are already in the air, so a repeated path is asked about **once even before the
+ * first answer lands**.
+ *
+ * The cache above only helps the *second* render. A transcript that names one file in twenty
+ * consecutive lines mounts twenty links in one commit, all of which find the cache empty and ask.
+ * Kept per resolved question, the same width as the cache, so one path that resolves three ways is
+ * one three-step probe rather than three. Dropped the moment it settles, so a stale rejection can
+ * never be handed out.
+ *
+ * **Uncapped, and bounded by construction rather than by a number.** It holds only requests that
+ * are *in flight*, and every one of them settles on its own: the daemon client's own timers close a
+ * request (10s idle, five minutes whole-life), the no-filesystem case returns without a request at
+ * all, and the provider's own seam is awaited rather than left dangling. So the map's size is the
+ * number of distinct paths rendered in one burst, and it drains — which is the opposite of the cache
+ * above, whose entries persist by design and therefore do need a cap.
+ *
+ * An earlier version of this carried a cap *and* a sequence number, because evicting a probe that
+ * had not settled let a second probe start for the same question, and the older one could then
+ * deliver a stale miss over the newer one's answer. Removing the eviction removes the race rather
+ * than guarding it: with nothing evicted, a question has exactly one probe, and there is no
+ * ordering left to get wrong.
+ */
+const PENDING = new Map<string, Promise<ProbeResult>>();
+
 /** Test seam: forget what was verified, as a fresh page would. */
 export function resetVerifiedFiles(): void {
   VERIFIED.clear();
+  PENDING.clear();
 }
 
 /**
- * One path, as a link - or as plain text when nothing here could open it.
+ * Did any of the candidates exist?
  *
- * Three states a reader can tell apart, and each says something the others do not:
- *
- * - **inside the project** — an underlined path, and nothing else. The common case earns no mark.
- * - **outside it** — the same link with a small `↗`, and a tooltip naming the folder and machine.
- *   This is the whole of the honesty owed by the deferred permission decision (spec §6): the file
- *   opens, and the reader is told it is not part of this project.
- * - **not found** — muted, and still clickable, because a stat is a moment in time and a `Write`
- *   two lines further down the transcript may already have created it.
+ * **A miss is only reported when every candidate reported a miss.** A missing filesystem seam, an
+ * unreachable machine, a refusal — anything that leaves the answer *unknown* — makes the whole
+ * result unknown rather than missing, because the candidate that came back unknown may have been
+ * the file. That distinction is what keeps a relay sharee's confirmed files linked.
  */
-export function FileLink({ target, children }: { target: FileRef; children: ReactNode }) {
+async function probe(host: FileLinkHost, candidates: readonly string[]): Promise<ProbeResult> {
+  let unknown = false;
+  const missing: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      const exists = await host.stat(host.machineId, candidate);
+      if (exists === true) return { kind: "found", path: candidate };
+      if (exists === undefined) unknown = true;
+      else missing.push(candidate);
+    } catch {
+      // A stat that *threw* says nothing about the file - only that the seam failed.
+      unknown = true;
+    }
+  }
+  return unknown ? { kind: "unknown", missing } : { kind: "missing" };
+}
+
+/**
+ * Resolve, then probe, remembering a **decided** answer and nothing else.
+ *
+ * An `unknown` writes to no cache at all — neither map — so the next reader asks again rather than
+ * reading a negative nobody confirmed. Rejects are impossible by construction ({@link probe}
+ * swallows what the seam throws), so the `.then` below is the only continuation.
+ */
+function verify(host: FileLinkHost, key: string, candidates: readonly string[]): Promise<ProbeResult> {
+  const pending = PENDING.get(key);
+  if (pending !== undefined) return pending;
+  const run = probe(host, candidates).then((result) => {
+    if (result.kind !== "unknown") {
+      remember(key, result.kind === "found" ? result.path : undefined);
+    }
+    // Identity-checked: a settled probe removes itself and only itself, so a later one for the same
+    // question — which `resetVerifiedFiles` can force in a test — is never dropped by its successor.
+    if (PENDING.get(key) === run) PENDING.delete(key);
+    return result;
+  });
+  PENDING.set(key, run);
+  return run;
+}
+
+/**
+ * One path, as a link - or as plain text when this machine does not have it.
+ *
+ * **Existence decides whether there is a link at all**, which is the rule that used to be the other
+ * way round: the link was drawn on the grammar's say-so and a stat only muted its colour, so a path
+ * nobody could open was still underlined, still clickable, and still pointed at by the cursor. The
+ * reader is told the truth by what is *there*: a file this machine confirms opens and is
+ * underlined; anything else is the words it was written as.
+ *
+ * Three things follow from asking the machine, and each is the reason for a piece of the shape
+ * above. The answer is not available at render time, so the text draws plain first and the
+ * underline appears when the answer does - never a spinner, never a broken link, and a check that
+ * fails or hangs leaves prose. The answer is cached both ways, so a transcript that repeats a path
+ * asks once. And it is asked about several candidates in order, because a reading of *where* the
+ * writer meant is a guess only the filesystem can settle.
+ *
+ * `unverified` is the escape hatch for a caller that already holds a file rather than a reading of
+ * one - see {@link FileLinkProps.unverified}. It skips the question entirely, and the link is drawn.
+ */
+export function FileLink({
+  target,
+  unverified = false,
+  children,
+}: {
+  target: FileRef;
+  unverified?: boolean;
+  children: ReactNode;
+}) {
   const t = useT();
   const host = useFileLinkHost();
-  const absolute = useMemo(
-    () => (host === undefined ? undefined : resolveFilePath(target, host.scope)),
+  const candidates = useMemo(
+    () => (host === undefined ? [] : resolveCandidates(target, host.scope)),
     [host, target],
   );
-  const [missing, setMissing] = useState(false);
+  /*
+    Keyed on the **candidates** rather than on the spelling alone, and the machine in front of them.
+    A spelling is not a question: `src/App.tsx` under session A's cwd and the same words under
+    session B's are two different files, and a cache that merged them would hand one conversation
+    the other's answer — a confirmed file that opens the wrong path, or a miss that hides a real
+    one. The resolved list *is* the question, so it is the key. The machine stays in it because a
+    transcript can be read beside another machine's, where the same absolute path is another file
+    again.
+  */
+  const key = useMemo(
+    () => (host === undefined ? undefined : `${host.machineId}\u0000${candidates.join("\u0000")}`),
+    [host, candidates],
+  );
+  /*
+    **The answer carries its key.** `found` is not "the file this link has" but "what was learned
+    about *this* question", so a link whose target or machine changes renders from the new question
+    rather than from the last one's answer — without this, a component reused across two paths would
+    draw the second one's label over the first one's `absolute` until its own check landed, and a
+    link that is not clickable would be.
+  */
+  const [answer, setAnswer] = useState<{ key: string; path: string | null } | undefined>(() => {
+    if (key === undefined || unverified) return undefined;
+    const seen = answerFor(key);
+    return seen === undefined ? undefined : { key, path: seen.path };
+  });
   const [failure, setFailure] = useState<string | undefined>();
 
-  const verify = useCallback(() => {
-    if (host === undefined || absolute === undefined) return;
-    const key = `${host.machineId}\u0000${absolute}`;
-    const seen = VERIFIED.get(key);
-    if (seen !== undefined && Date.now() - seen.at < VERIFY_TTL_MS) {
-      setMissing(seen.exists === false);
-      return;
-    }
-    void host
-      .stat(host.machineId, absolute)
-      .then((exists) => {
-        remember(key, exists);
-        setMissing(exists === false);
-      })
-      .catch(() => {
-        // A stat that *threw* says nothing about the file - only that the seam failed. Marking
-        // the link missing on that would blame the file for a transport error.
-      });
-  }, [host, absolute]);
+  useEffect(() => {
+    if (unverified || host === undefined || key === undefined || candidates.length === 0) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /*
+      What is currently on screen for **this** key, carried in the closure chain rather than read off
+      the render this effect belongs to.
 
-  if (host === undefined || absolute === undefined) return <>{children}</>;
+      A closure over the `answer` state would be stale by exactly one settle: this effect does not
+      re-run when `answer` changes, so a re-check that confirmed a miss and a later one that came
+      back unknown would resurrect the original positive — a file the machine had already said is
+      gone. A plain local, reassigned on every settle, is the value the last settle actually wrote.
+    */
+    let shown: string | null | undefined;
+
+    /*
+      **`unknown` is not `missing`, but it is not a licence to keep a denied path either.** The rule
+      is about the *path*, not the probe: a candidate that answered `false` inside an unknown probe
+      has been denied, so a link shown at that exact candidate goes with it. Anything the unknown
+      probe could not rule out leaves what is on screen alone.
+
+      The re-check is then scheduled from the answer that resulted, so **the TTL is a timer rather
+      than a thing only consulted when the effect happens to re-run**: `host`, `target` and
+      `candidates` are stable for a transcript nobody is editing, so nothing would otherwise revisit
+      a path that was missing when it was first read — and the `Write` two messages later would
+      never bring its underline back.
+    */
+    const settle = (next: ProbeResult): void => {
+      if (!alive) return;
+      timer = undefined;
+      const kept =
+        typeof shown === "string" && next.kind === "unknown" && !next.missing.includes(shown)
+          ? shown
+          : next.kind === "found"
+            ? next.path
+            : next.kind === "missing"
+              ? null
+              : // Unknown, and the shown path was among the denied: nothing is known and nothing
+                // may be claimed, so the link goes rather than being carried on a stale answer.
+                shown === null
+                ? null
+                : undefined;
+      shown = kept;
+      setAnswer(kept === undefined ? undefined : { key, path: kept });
+      if (kept !== undefined) {
+        timer = setTimeout(tick, kept === null ? MISSING_TTL_MS : EXISTS_TTL_MS);
+      }
+    };
+
+    /** Ask again. A positive stays on screen while this runs; a negative has nothing to keep. */
+    const tick = (): void => {
+      if (!alive) return;
+      void verify(host, key, candidates).then(settle);
+    };
+
+    const seen = answerFor(key);
+    if (seen !== undefined) {
+      shown = seen.path;
+      setAnswer({ key, path: seen.path });
+      // The remainder of the cached answer's life, not a fresh one — see `answerFor`.
+      const ttl = seen.path === null ? MISSING_TTL_MS : EXISTS_TTL_MS;
+      timer = setTimeout(tick, Math.max(0, ttl - seen.age));
+      return () => {
+        alive = false;
+        if (timer !== undefined) clearTimeout(timer);
+      };
+    }
+    void verify(host, key, candidates).then(settle);
+    return () => {
+      alive = false;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [unverified, host, key, candidates]);
+
+  /*
+    **An unknown answer never takes a link away.** The live effect's `settle` reads the previous
+    answer for that case, and this reads the cache for a key the component has not settled on yet —
+    a link whose target changed shows the new question's cached answer rather than flashing back to
+    prose for a frame. That read is a `Map` lookup on a module-level cache and mutates nothing; the
+    only thing in it that varies is the clock, which is what the TTL is about.
+  */
+  const settled =
+    key === undefined || unverified
+      ? undefined
+      : answer !== undefined && answer.key === key
+        ? answer.path
+        : (answerFor(key)?.path ?? undefined);
+
+  /*
+    `unverified` is the escape hatch for a caller that already holds a file rather than a reading of
+    one — the `Edit` / `Write` tool call's own `file_path`, which `ToolCall.tsx` takes from the
+    vendor's schema. That path is the file the tool acted on, so it links whether or not this machine
+    can be asked about it: an agent writes into a path this client cannot stat precisely when the
+    reader most wants to look. The check is not *skipped* so much as never asked, and the first
+    candidate is what opens.
+  */
+  const absolute = unverified ? candidates[0] : (settled ?? undefined);
+  if (absolute === undefined || host === undefined) return <>{children}</>;
 
   const scope = classifyPath(absolute, host.scope);
   const outside = scope === "outside";
   const title = failure
     ? failure
-    : missing
-      ? t("session.transcript.fileMissing", { machine: host.machineName })
-      : outside
-        ? t("session.transcript.fileOutside", {
-            folder: containingFolder(absolute),
-            machine: host.machineName,
-          })
-        : t("session.transcript.fileOpen", { path: absolute });
+    : outside
+      ? t("session.transcript.fileOutside", {
+          folder: containingFolder(absolute),
+          machine: host.machineName,
+        })
+      : t("session.transcript.fileOpen", { path: absolute });
 
   const click = () => {
     setFailure(undefined);
@@ -270,18 +594,16 @@ export function FileLink({ target, children }: { target: FileRef; children: Reac
       type="button"
       data-cadre-file-link={absolute}
       data-cadre-file-scope={scope}
-      data-cadre-file-missing={missing ? "" : undefined}
+      data-cadre-file-unverified={unverified ? "" : undefined}
       title={title}
       onClick={click}
-      onPointerEnter={verify}
-      onFocus={verify}
       /* `-my-0.5 py-0.5` and no horizontal padding, for the reason `MentionedText` records: a
          trigger inside a paragraph must not re-space the paragraph, and padding beside a word read
          as a double space because the text run after it already begins with the writer's own. */
       className={cn(
         "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
         FOCUS_RING,
-        missing || failure ? "text-muted-foreground [.bg-primary_&]:text-inherit" : "text-inherit",
+        "text-inherit",
         failure ? "decoration-destructive" : "",
       )}
     >

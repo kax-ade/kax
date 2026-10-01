@@ -29,10 +29,21 @@ const KNOWN_EXTENSIONS = new Set([
   "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "tsv", "ipynb",
 ]);
 
-/** Files whose whole name is the name — no extension to key on. */
+/**
+ * Files whose whole name is the name — no extension to key on.
+ *
+ * Two kinds of entry, and the **dotfiles are the second kind**: `.env` has no stem for
+ * {@link isKnownFile} to find, so under a "stem, then extension" rule it is a name and has to be
+ * listed as one. Which is the same answer `KNOWN_EXTENSIONS` already gives it — `env` is in both
+ * tables — and the reason a bare `.ts` and a bare `.env` must stop being treated alike: `.ts` is
+ * an extension with no file under it and appeared 785 times in one corpus of transcripts, while
+ * `.env` is a file every Rust and Node project has.
+ */
 const KNOWN_NAMES = new Set([
   "Makefile", "Dockerfile", "Cargo.toml", "CLAUDE.md", "AGENTS.md", "README.md", "LICENSE",
   "Justfile", "Procfile", "Gemfile", "Rakefile", "package.json", "tsconfig.json",
+  ".env", ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig", ".npmrc", ".nvmrc",
+  ".prettierrc", ".eslintrc", ".babelrc", ".npmignore",
 ]);
 
 /** A scheme and `//`, with a scheme of **two or more** letters — so `C:/work` is not a URL. */
@@ -40,12 +51,6 @@ const URL_LIKE = /^[a-z][a-z0-9+.-]+:\/\//iu;
 
 /** Schemes with no `//` that are still not files. */
 const OPAQUE_SCHEME = /^(?:mailto|data|javascript|tel|about|blob):/iu;
-
-/** `C:\` or `C:/`, either case. */
-const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/u;
-
-/** An explicitly rooted path: absolute POSIX, or relative said out loud. */
-const ROOTED = /^(?:\/|\.\.?\/)/u;
 
 /**
  * One run of a message: plain text, or a path to render as a link.
@@ -76,68 +81,104 @@ const TRAILING = /[.,;:!?)\]}]+$/u;
 const LEADING = /^[([{]+/u;
 
 /**
+ * `~/` or `~\`, the only home-relative spellings this client can resolve.
+ *
+ * A bare `~` and `~user/…` need the machine's passwd database, and the browser has none. This is
+ * the *grammar's* half of the rule; the base it is joined to is `scope.home`, which
+ * `pathScope.resolveCandidates` supplies.
+ */
+const HOME_PREFIX = /^~[/\\]+/u;
+
+/**
  * Is this candidate a file path?
  *
- * Two ways to qualify, and needing *either* rather than both is what makes `App.tsx` and
- * `/etc/hosts` both work while `and/or` works as neither:
+ * **The last segment must name a file** — an extension or a name from the tables above. One rule,
+ * and the *root* of the path deliberately does not substitute for it.
  *
- * 1. **the last segment is a known file** — an extension or a name from the tables above;
- * 2. **the path is explicitly rooted** — `/`, `./`, `../` or a drive letter — *and* has a segment
- *    after that root.
+ * It used to: an explicitly rooted path qualified on two segments alone, so that `/etc/hosts` and
+ * `C:/work/notes.txt` would work without extensions. Measuring what that cost, over 160 local
+ * transcripts, is what removed it — of 41,960 absolute-path-shaped tokens in that corpus, **27,952
+ * (67%) named nothing that existed**, and the rule that admitted them was the one drawn around the
+ * root. The families are not edge cases:
  *
- * A bare separator is not enough by itself, which is the rule that matters most in prose:
- * `and/or`, `read/write`, `n/a` and `24/7` all contain one, and all of them appear in agent output
- * far more often than an extensionless file does.
+ * - **HTTP routes** — `/auth/verify` (362 occurrences), `/auth/login` (190), `/auth/register`
+ *   (165), `/relay/v1` (126), `/enroll/machine` (100). Two segments, rooted, and every one of them
+ *   a URL path on a server rather than a file on this machine.
+ * - **Another checkout, or one since deleted** — a single `/…/.claude/worktrees/<name>` directory
+ *   appears 735 times, real when it was written and gone after the merge.
  *
- * **`~/…` is rejected**, deliberately and despite being common. Nothing in this client knows the
- * machine's home directory, and the daemon refuses a path that is not fully qualified
- * (`cadre-fs`'s authorizer: "a relative path is refused, not resolved"), so a `~` link could only
- * ever be a link that always fails. Plain text is the more honest rendering of a path we cannot
- * open.
+ * A path whose last segment is not a known file is therefore **prose until something authoritative
+ * says otherwise**. Extensionless files stay unlinked — `scripts/build`, `bin/cadre`, a directory —
+ * and that is a false negative we take deliberately, because the only caller that can rule on one
+ * is a tool call, and that caller does not come through here: `tool-line.ts` reads `file_path` out
+ * of the vendor's own schema and hands it to {@link trustedFileRef}, which asks no questions. Note
+ * the cost of the old rule is not only dead links — it is also that a *real* file,
+ * `/work/cadre`, was underlined by the same grammar that underlined `/auth/login`, so the underline
+ * told the reader nothing about which of the two would open.
+ *
+ * **A bare filename still counts** (`App.tsx`, `Cargo.toml`): whether it exists is not this
+ * module's question and never was. `qualifies` decides what is worth *asking about*; the answer
+ * comes from the machine, through `FileLink`.
+ *
+ * Also rejected, all pinned by tests: a URL or an opaque scheme; a `www.` prefix; a bare `~` or a
+ * `~user` form, neither of which can be resolved; and a cursor — nothing but separators and dots.
+ *
+ * `and/or`, `read/write`, `n/a` and `24/7` are rejected by the same rule as before, on their last
+ * segment: this was never the check that kept them out.
  */
 function qualifies(path: string): boolean {
   if (path.length === 0) return false;
   if (URL_LIKE.test(path) || OPAQUE_SCHEME.test(path)) return false;
   if (/^www\./iu.test(path)) return false;
-  if (path.startsWith("~")) return false;
   // Nothing but separators and dots is a cursor, not a file: `/`, `./`, `../`, `...`.
   if (/^[./\\]+$/u.test(path)) return false;
+  // `~/…` is a path; `~` and `~user/…` are spellings nothing here can turn into one.
+  if (path.startsWith("~") && !HOME_PREFIX.test(path)) return false;
 
   const segments = path.split(/[/\\]/u).filter((segment) => segment.length > 0);
   const last = segments[segments.length - 1];
-  if (last !== undefined && isKnownFile(last)) return true;
-
-  /*
-    A rooted path with no recognisable filename needs **two** segments, and the closing tag of an
-    HTML element is why. `remarkHtmlAsText` renders markup an agent emitted as literal text, so
-    `</b>` reaches this as the candidate `/b` - rooted, one segment, and by the old rule a link. It
-    split the very text node the "show embedded HTML as text" rule exists to keep whole.
-
-    Nothing is lost by the tightening: a one-segment absolute path is `/tmp` or `/etc`, which are
-    directories, and this opens files. `C:/x` still qualifies, its drive being the first segment.
-  */
-  const rooted = ROOTED.test(path) || WINDOWS_DRIVE.test(path);
-  return rooted && segments.length >= 2;
+  return last !== undefined && isKnownFile(last);
 }
 
 function isKnownFile(segment: string): boolean {
   if (KNOWN_NAMES.has(segment)) return true;
   const dot = segment.lastIndexOf(".");
-  // `.env` is a name, not an extension-less dotfile: a leading dot at index 0 leaves no stem, and
-  // the table is consulted on what follows it either way.
-  if (dot < 0 || dot === segment.length - 1) return false;
+  /*
+    **A dot at index 0 with no other dot is an extension, not a filename.** `.ts`, `.rs` and `.go`
+    are how an agent writes "a TypeScript file" — 785, 733 and 385 occurrences in one corpus — and
+    the table below used to accept every one of them, because it consulted what follows the dot and
+    never asked whether anything preceded it. The dotfiles that *are* files are unaffected: `.env`
+    and `.gitignore` are in `KNOWN_NAMES`, which is tested first and which is the only honest way to
+    tell the two apart — the difference is not in the spelling, it is in which of them a project
+    actually contains.
+  */
+  if (dot <= 0 || dot === segment.length - 1) return false;
   return KNOWN_EXTENSIONS.has(segment.slice(dot + 1).toLowerCase());
 }
 
 /** `:42`, `:42:7`, or `#L42` at the end of a candidate. */
 const POSITION = /(?::(\d+)(?::(\d+))?|#L(\d+))$/u;
 
+/*
+  **A relaxation used to live here, and the measurement is why it does not.** `qualifies` cannot see
+  a rooted path whose last segment has no known extension — `../../react/context.js`,
+  `./internal/server` — and over one corpus of 160 transcripts that looked like a real gap. It was
+  not: allowing a known extension *anywhere* in the last segment caught **132** occurrences against
+  the strict rule's **141,726**, and the bulk of those were not files — `.bak` files, and posix
+  regular expressions such as `/screenshots\.spec\.ts/`, where the slashes are regex delimiters
+  rather than directories. A rule that is 0.09% of the traffic and wrong about most of it is not
+  worth the branch.
+
+  What that costs is a relative fixed path — `./src/App.tsx` links because `App.tsx` is a known
+  file, `./internal/server` does not. What it does not cost is the tool-call path, which was always
+  the load-bearing half: a tool's own `file_path` is a path by declaration and reaches the reader
+  through {@link trustedFileRef}, which never asked this grammar anything.
+*/
+
 /**
  * Split the position suffix off a candidate.
- *
- * Run **before** the qualification test, so `src/App.tsx:42` is judged as `src/App.tsx`. A Windows
- * drive is not a position: `C:\x` has already had its colon consumed by {@link WINDOWS_DRIVE}, and
- * this pattern requires digits after the colon in any case.
+ * Run **before** the qualification test, so `src/App.tsx:42` is judged as `src/App.tsx`, and it
+ * requires digits after the colon, so a Windows drive (`C:\x`) is never read as one.
  */
 function splitPosition(candidate: string): FileRef {
   const match = POSITION.exec(candidate);
@@ -180,17 +221,22 @@ export function parseFileRef(candidate: string): FileRef | undefined {
  * `tool-line.ts` read this value out of a `file_path` field, so it is a file by declaration and
  * there is nothing left to infer.
  *
- * The two refusals that survive are the ones that are not about *whether* it is a file but about
- * whether this client could open it: a URL is not a path, and `~` cannot be resolved without the
- * machine's home directory (see {@link qualifies}).
+ * The one refusal that survives is the one that is not about *whether* it is a file but about
+ * whether this client could open it: a URL is not a path. `~/…` is accepted here, on the same terms
+ * as in the grammar — it is a path, and whether it opens is `FileLink`'s question.
  */
 export function trustedFileRef(path: string): FileRef | undefined {
   const trimmed = path.trim();
   if (trimmed.length === 0) return undefined;
-  if (URL_LIKE.test(trimmed) || OPAQUE_SCHEME.test(trimmed) || trimmed.startsWith("~")) {
+  if (URL_LIKE.test(trimmed) || OPAQUE_SCHEME.test(trimmed) || isBareTilde(trimmed)) {
     return undefined;
   }
   return splitPosition(trimmed);
+}
+
+/** `~` alone, or the `~user/…` form — spellings with no base this client can join them to. */
+function isBareTilde(path: string): boolean {
+  return path.startsWith("~") && !HOME_PREFIX.test(path);
 }
 
 /** Where a path sits in a run of text, half-open as `String.prototype.slice` takes it. */
