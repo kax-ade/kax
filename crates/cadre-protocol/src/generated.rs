@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -658,6 +658,8 @@ pub enum AutomationOrigin {
     GoalContinuation,
     /// `loop_fire`
     LoopFire,
+    /// `plugin`
+    Plugin,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -670,7 +672,7 @@ pub enum AutomationOrigin {
 
 impl AutomationOrigin {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire"];
+    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -678,6 +680,7 @@ impl AutomationOrigin {
         match self {
             Self::GoalContinuation => "goal_continuation",
             Self::LoopFire => "loop_fire",
+            Self::Plugin => "plugin",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -694,6 +697,7 @@ impl From<String> for AutomationOrigin {
         match value.as_str() {
             "goal_continuation" => Self::GoalContinuation,
             "loop_fire" => Self::LoopFire,
+            "plugin" => Self::Plugin,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -4017,6 +4021,8 @@ pub struct MachinePermissionsResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginBroken {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub category: Option<PluginUnreadableReason>,
     pub directory: String,
     pub reason: String,
 }
@@ -4034,6 +4040,18 @@ pub struct MachinePluginState {
     pub manifest: PluginManifest,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub shadowed: Option<PluginShadowed>,
+}
+
+/// `#/$defs/MachinePluginUnreadable`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePluginUnreadable {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(rename = "pluginId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_id: Option<PluginId>,
+    pub reason: PluginUnreadableReason,
 }
 
 /// `#/$defs/MachinePluginsAssetReadCmd`
@@ -4177,6 +4195,8 @@ pub struct MachinePluginsResult {
     #[serde(rename = "supportsProjectContext", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub supports_project_context: Option<bool>,
     pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub unreadable: Option<Vec<MachinePluginUnreadable>>,
 }
 
 impl MachinePluginsResult {
@@ -5897,6 +5917,10 @@ pub enum PluginContribution {
     PluginContributionTheme(PluginContributionTheme),
     /// `kind`: `service`
     PluginContributionService(PluginContributionService),
+    /// `kind`: `panelSection`
+    PluginContributionPanelSection(PluginContributionPanelSection),
+    /// `kind`: `panelView`
+    PluginContributionPanelView(PluginContributionPanelView),
 }
 
 impl<'de> serde::Deserialize<'de> for PluginContribution {
@@ -5924,6 +5948,12 @@ impl<'de> serde::Deserialize<'de> for PluginContribution {
                 .map_err(D::Error::custom),
             Some("service") => serde_json::from_value(value)
                 .map(Self::PluginContributionService)
+                .map_err(D::Error::custom),
+            Some("panelSection") => serde_json::from_value(value)
+                .map(Self::PluginContributionPanelSection)
+                .map_err(D::Error::custom),
+            Some("panelView") => serde_json::from_value(value)
+                .map(Self::PluginContributionPanelView)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "PluginContribution: unknown `kind` {other:?}"
@@ -5954,6 +5984,51 @@ impl PluginContributionEditor {
 
 /// `#/$defs/PluginContributionId`
 pub type PluginContributionId = String;
+
+/// `#/$defs/PluginContributionPanelSection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionPanelSection {
+    pub entry: PluginEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub frame: Option<PluginFrameKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon: Option<PluginIcon>,
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub panel: PluginPanelId,
+    pub scope: PluginScope,
+    #[serde(rename = "sizeHint", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub size_hint: Option<PluginSectionSizeHint>,
+    pub title: PluginContributionTitle,
+}
+
+impl PluginContributionPanelSection {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "panelSection";
+}
+
+/// `#/$defs/PluginContributionPanelView`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionPanelView {
+    pub entry: PluginEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub frame: Option<PluginFrameKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon: Option<PluginIcon>,
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub scope: PluginScope,
+    pub title: PluginContributionTitle,
+}
+
+impl PluginContributionPanelView {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "panelView";
+}
 
 /// `#/$defs/PluginContributionService`
 ///
@@ -6285,6 +6360,13 @@ pub struct PluginManifest {
 /// `#/$defs/PluginPackageDirectory`
 pub type PluginPackageDirectory = String;
 
+/// `#/$defs/PluginPanelId`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginPanelId {
+    #[serde(rename = "summary")]
+    Summary,
+}
+
 /// `#/$defs/PluginPermission`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginPermission {
@@ -6394,6 +6476,15 @@ pub enum PluginScopeLevel {
     Project,
     #[serde(rename = "session")]
     Session,
+}
+
+/// `#/$defs/PluginSectionSizeHint`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginSectionSizeHint {
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "full")]
+    Full,
 }
 
 /// `#/$defs/PluginServiceAccess`
@@ -6543,6 +6634,19 @@ pub struct PluginThemeSurface {
     pub pop_shadow: Option<PluginThemeLength>,
 }
 
+/// `#/$defs/PluginTurnOrigin`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginTurnOrigin {
+    #[serde(rename = "contributionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub contribution_id: Option<PluginContributionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+}
+
 /// `#/$defs/PluginUnpublishResult`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6552,6 +6656,102 @@ pub struct PluginUnpublishResult {
     #[serde(rename = "unpublishedAt")]
     pub unpublished_at: Timestamp,
 }
+
+/// `#/$defs/PluginUnreadableReason`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PluginUnreadableReason {
+    /// `unknown-contribution`
+    UnknownContribution,
+    /// `malformed-manifest`
+    MalformedManifest,
+    /// `missing-file`
+    MissingFile,
+    /// `incompatible-engines`
+    IncompatibleEngines,
+    /// `other`
+    Other,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl PluginUnreadableReason {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["unknown-contribution", "malformed-manifest", "missing-file", "incompatible-engines", "other"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::UnknownContribution => "unknown-contribution",
+            Self::MalformedManifest => "malformed-manifest",
+            Self::MissingFile => "missing-file",
+            Self::IncompatibleEngines => "incompatible-engines",
+            Self::Other => "other",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for PluginUnreadableReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "unknown-contribution" => Self::UnknownContribution,
+            "malformed-manifest" => Self::MalformedManifest,
+            "missing-file" => Self::MissingFile,
+            "incompatible-engines" => Self::IncompatibleEngines,
+            "other" => Self::Other,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for PluginUnreadableReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for PluginUnreadableReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PluginUnreadableReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
 
 /// `#/$defs/PluginVersion`
 pub type PluginVersion = String;
@@ -8990,6 +9190,8 @@ pub struct SessionInput {
     pub client_msg_id: ClientMsgId,
     #[serde(default = "default_session_input_mentions")]
     pub mentions: Vec<MentionRef>,
+    #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
     #[serde(rename = "sessionId")]
@@ -11270,6 +11472,8 @@ pub struct UserMessageData {
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub origin: Option<AutomationOrigin>,
+    #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_origin: Option<PluginTurnOrigin>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -11357,6 +11561,10 @@ pub struct VcsDescriptor {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VcsDiffCmd {
+    #[serde(rename = "fileOffset", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file_offset: Option<i64>,
+    #[serde(rename = "maxBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_bytes: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(rename = "sessionId")]
@@ -11396,11 +11604,15 @@ pub struct VcsDiffResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
     pub files: Vec<VcsDiffFile>,
+    #[serde(rename = "patchTruncatedFiles", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub patch_truncated_files: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub target: String,
+    #[serde(rename = "totalFiles", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_files: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub truncated: Option<bool>,
     pub r#type: String,

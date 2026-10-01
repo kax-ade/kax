@@ -238,5 +238,10 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     //
     // 29 with `SubagentStatus` (#1034): a newer daemon's state for a subagent must degrade to a
     // word the agent list can show, not fail the snapshot that carries its tokens and activity.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 29);
+    //
+    // 30 with `PluginUnreadableReason`: why a package could not be read rides a plugin roster, and a
+    // closed enum meeting a newer daemon's category would fail `MachinePluginBroken`, then the
+    // `broken` array, then the whole `machine.plugins.result` -- every plugin on the machine gone
+    // from the Store over one word, which is the defect the per-entry roster read exists to undo.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 30);
 }

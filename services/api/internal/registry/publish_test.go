@@ -216,6 +216,8 @@ func assertRefused(t *testing.T, err error, mentions ...string) {
 const (
 	frameEntry   = "frame/hello.html"
 	serviceEntry = "service/hello.mjs"
+	sectionEntry = "frame/hello.section.html"
+	viewEntry    = "frame/hello.view.html"
 )
 
 // manifestFields is the fixture manifest as data, so a test can change one field and re-serialise.
@@ -239,6 +241,17 @@ func manifestFields() map[string]any {
 				"runtime": "node", "entry": serviceEntry,
 				"methods": []any{map[string]any{"name": "greet", "access": "read"}},
 				"scope":   map[string]any{"min": "app", "max": "session"},
+			},
+			// The two panel kinds. Both name a frame document, so both are held to it.
+			map[string]any{
+				"kind": "panelSection", "id": "cadre.hello.section", "title": "Hello",
+				"panel": "summary", "entry": sectionEntry,
+				"scope": map[string]any{"min": "app", "max": "session"},
+			},
+			map[string]any{
+				"kind": "panelView", "id": "cadre.hello.view", "title": "Hello",
+				"entry": viewEntry,
+				"scope": map[string]any{"min": "app", "max": "session"},
 			},
 		},
 	}
@@ -289,15 +302,43 @@ func reorderTopLevel(t *testing.T, raw []byte) []byte {
 	return out.Bytes()
 }
 
-// packageFiles is a well-formed package: the manifest, the two files it names, and an icon.
+// packageFiles is a well-formed package: the manifest, the four documents it names, and an icon.
 func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 	t.Helper()
 	return []archiveEntry{
 		{name: "manifest.json", body: manifest},
 		{name: frameEntry, body: []byte("<!doctype html><title>hello</title>")},
 		{name: serviceEntry, body: []byte("export const greet = () => \"hi\";\n")},
+		{name: sectionEntry, body: []byte("<!doctype html><title>section</title>")},
+		{name: viewEntry, body: []byte("<!doctype html><title>view</title>")},
 		{name: "icon.svg", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
 	}
+}
+
+// withoutEntries is packageFiles minus the members named. The icon tests used to write
+// `packageFiles(...)[:3]` for "everything but the icon", which said that only for as long as the
+// fixture ended at four entries: #1080 added the two panel documents the manifest also names, so
+// the slice silently began dropping them too and the archive under test stopped being one the
+// manifest described. `checkNamedFiles` then refused it, correctly -- the fixture was what had
+// drifted, not the check. Naming the member to remove is what survives a fixture that grows.
+func withoutEntries(t *testing.T, entries []archiveEntry, names ...string) []archiveEntry {
+	t.Helper()
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		drop[name] = true
+	}
+	kept := make([]archiveEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !drop[entry.name] {
+			kept = append(kept, entry)
+		}
+	}
+	// A rename in packageFiles would otherwise turn this into a silent no-op, and the test that
+	// uses it would go on passing while asserting nothing about the member it meant to remove.
+	if len(kept) == len(entries) {
+		t.Fatalf("none of %v is in the fixture, so removing them proves nothing", names)
+	}
+	return kept
 }
 
 // archiveEntry is one member of a fixture archive. `kind` is a tar type flag; `link` is a link
@@ -516,7 +557,7 @@ func TestPublishStoresAZipArchive(t *testing.T) {
 func TestPublishStoresNoIconWhenTheArchiveHasNone(t *testing.T) {
 	fixture := openPublish(t, "publish_no_icon")
 	manifest := manifestJSON(t, manifestFields())
-	files := packageFiles(t, manifest)[:3] // everything but icon.svg
+	files := withoutEntries(t, packageFiles(t, manifest), "icon.svg")
 	archive := tarGz(t, files)
 
 	result, err := fixture.publish(archive, "any")
@@ -547,7 +588,7 @@ func TestPublishPrefersTheSvgIconAndRecordsAPngOne(t *testing.T) {
 
 	fixture := openPublish(t, "publish_icon_png")
 	manifest := manifestJSON(t, manifestFields())
-	files := append(packageFiles(t, manifest)[:3], archiveEntry{name: "icon.png", body: png})
+	files := append(withoutEntries(t, packageFiles(t, manifest), "icon.svg"), archiveEntry{name: "icon.png", body: png})
 	result, err := fixture.publish(tarGz(t, files), "any")
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -821,7 +862,7 @@ func TestPublishRefusesBytesThatAreNeitherFormat(t *testing.T) {
 
 func TestPublishRefusesAnArchiveWithNoManifest(t *testing.T) {
 	fixture := openPublish(t, "publish_no_manifest")
-	files := packageFiles(t, manifestJSON(t, manifestFields()))[1:]
+	files := withoutEntries(t, packageFiles(t, manifestJSON(t, manifestFields())), "manifest.json")
 
 	_, err := fixture.publish(tarGz(t, files), "any")
 
@@ -874,7 +915,7 @@ func TestPublishRefusesAManifestThatDisagreesWithTheRoute(t *testing.T) {
 }
 
 func TestPublishRefusesAFileTheManifestNamesAndTheArchiveLacks(t *testing.T) {
-	for _, missing := range []string{frameEntry, serviceEntry} {
+	for _, missing := range []string{frameEntry, serviceEntry, sectionEntry, viewEntry} {
 		t.Run(missing, func(t *testing.T) {
 			fixture := openPublish(t, "publish_missing_file")
 			manifest := manifestJSON(t, manifestFields())
@@ -1266,4 +1307,80 @@ func sortedNames(files map[string][]byte) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// checkNamedFiles, without a database.
+//
+// The publish flow's own coverage of this rule needs Postgres (`openPublish`), so it skips wherever
+// DATABASE_URL is unset -- which is exactly the machine a publisher-facing refusal is least likely
+// to be checked on. The function is a pure function of a manifest and a file map, so holding it
+// here costs nothing and runs everywhere. It is the registry's mirror of the daemon's
+// `validate_package`: a kind that names a frame document and is not walked here is a package this
+// service publishes and no CADRE can load.
+func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
+	files := map[string][]byte{frameEntry: nil, sectionEntry: nil, viewEntry: nil}
+	cases := []struct {
+		name string
+		// Built by the same helper the rest of this file uses, so the fixture cannot describe a
+		// contribution the routes would not.
+		contribution []map[string]any
+		wantErr      string
+	}{
+		{
+			name:         "an editor's document",
+			contribution: []map[string]any{{"kind": "editor", "id": "a", "entry": frameEntry}},
+		},
+		{
+			name:         "a widget's document",
+			contribution: []map[string]any{{"kind": "widget", "id": "a", "entry": frameEntry}},
+		},
+		{
+			// The two panel kinds. Each names a `frame/<name>.html` exactly as an editor does, so
+			// each is held to it; before this the registry published a package whose section had no
+			// document and the daemon then refused to load it.
+			name:         "a panel section's document",
+			contribution: []map[string]any{{"kind": "panelSection", "id": "a", "panel": "summary", "entry": sectionEntry}},
+		},
+		{
+			name:         "a panel view's document",
+			contribution: []map[string]any{{"kind": "panelView", "id": "a", "entry": viewEntry}},
+		},
+		{
+			name:         "a panel section whose document the archive lacks",
+			contribution: []map[string]any{{"kind": "panelSection", "id": "a", "panel": "summary", "entry": "frame/absent.html"}},
+			wantErr:      "frame/absent.html is missing from the package",
+		},
+		{
+			name:         "a panel view whose document the archive lacks",
+			contribution: []map[string]any{{"kind": "panelView", "id": "a", "entry": "frame/absent.html"}},
+			wantErr:      "frame/absent.html is missing from the package",
+		},
+		{
+			// A theme names no file, and neither does `icon`. Neither may be asked for one.
+			name:         "a theme, which names nothing",
+			contribution: []map[string]any{{"kind": "theme", "id": "a"}},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest, err := readManifest(manifestJSON(t, map[string]any{
+				"id": testPluginID, "name": "Hello", "version": testVersion,
+				"engines": map[string]any{"cadre": ">=0.2.0"}, "permissions": []any{},
+				"contributions": testCase.contribution,
+			}))
+			if err != nil {
+				t.Fatalf("readManifest: %v", err)
+			}
+			err = checkNamedFiles(manifest, files)
+			if testCase.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, testCase.wantErr)
+			}
+		})
+	}
 }

@@ -97,6 +97,26 @@ updates:
       # default unsafe SIMD engine in our own codec, not a new copy.
       - dependency-name: base64
         versions: ['>= 0.23']
+      # `muda` is a **direct dev-dependency of the shell**, and the whole point of naming it there is
+      # that it is *the same copy tauri builds the menu with* (see the comment on the line in
+      # `packages/client/src-tauri/Cargo.toml`): `menu.rs` parses accelerators with muda's own
+      # `FromStr` and compares them as values, because tauri drops one that fails to parse.
+      #
+      # 0.20 is a breaking release and does not stay in step with tauri. tauri 2.11.6 still requires
+      # `muda = 0.19`, so a 0.20 here compiles a second copy of the whole menu library beside the one
+      # tauri uses - with a second `keyboard-types` under it - **whenever the tests are built**, which
+      # is the only build that pulls in a dev-dependency. The tests would then parse accelerators
+      # with a different muda than the one production builds the menu with, which is exactly the
+      # property #989's tests exist to check. It also rewrote the API they use: `Accelerator::new` and
+      # `KeyAccelerator::new` take `Modifiers` rather than `Option<Modifiers>`, which is four call
+      # sites in `menu.rs` (all in its `#[cfg(test)]` module, `Accelerator::new(Some(..), ..)`) and a
+      # compile error (`E0308`) without them (#1013).
+      #
+      # Move it when tauri does, and then check the menu, not just the tests: 0.20 also changes how
+      # the Super modifier is spelled (the `META` keyboard-types variant) and adds physical-vs-logical
+      # `Accelerator` handling, both of which #989's Cmd+W / Cmd+Shift+W work sits directly on.
+      - dependency-name: muda
+        versions: ['>= 0.20']
 
   # --- Go: the relay/API services and the protocol conformance runner ----------------------------
   # `services/api/go.mod`'s `go` line is a deliberate floor and its `toolchain` line is mirrored

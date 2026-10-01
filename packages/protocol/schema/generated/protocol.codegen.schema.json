@@ -802,7 +802,8 @@
       "minLength": 1,
       "x-open-enum": [
         "goal_continuation",
-        "loop_fire"
+        "loop_fire",
+        "plugin"
       ]
     },
     "AutomationSource": {
@@ -4288,6 +4289,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "category": {
+          "$ref": "#/$defs/PluginUnreadableReason"
         }
       },
       "required": [
@@ -4318,6 +4322,26 @@
       "required": [
         "manifest",
         "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "MachinePluginUnreadable": {
+      "type": "object",
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reason": {
+          "$ref": "#/$defs/PluginUnreadableReason"
+        }
+      },
+      "required": [
+        "reason"
       ],
       "additionalProperties": false
     },
@@ -4539,6 +4563,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginBroken"
+          }
+        },
+        "unreadable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachinePluginUnreadable"
           }
         },
         "installing": {
@@ -6232,6 +6262,12 @@
         },
         {
           "$ref": "#/$defs/PluginContributionService"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionPanelSection"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionPanelView"
         }
       ]
     },
@@ -6271,6 +6307,83 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128
+    },
+    "PluginContributionPanelSection": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "panelSection"
+        },
+        "panel": {
+          "$ref": "#/$defs/PluginPanelId"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
+        },
+        "sizeHint": {
+          "$ref": "#/$defs/PluginSectionSizeHint"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "entry": {
+          "$ref": "#/$defs/PluginEntry"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
+        }
+      },
+      "required": [
+        "kind",
+        "panel",
+        "id",
+        "title",
+        "scope",
+        "entry"
+      ],
+      "additionalProperties": false
+    },
+    "PluginContributionPanelView": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "panelView"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "entry": {
+          "$ref": "#/$defs/PluginEntry"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "scope",
+        "entry"
+      ],
+      "additionalProperties": false
     },
     "PluginContributionService": {
       "type": "object",
@@ -6705,6 +6818,12 @@
       "maxLength": 256,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
     },
+    "PluginPanelId": {
+      "type": "string",
+      "enum": [
+        "summary"
+      ]
+    },
     "PluginPermission": {
       "type": "string",
       "enum": [
@@ -6919,6 +7038,13 @@
         "machine",
         "project",
         "session"
+      ]
+    },
+    "PluginSectionSizeHint": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
       ]
     },
     "PluginServiceAccess": {
@@ -7162,6 +7288,26 @@
       },
       "additionalProperties": false
     },
+    "PluginTurnOrigin": {
+      "type": "object",
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "contributionId": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "pluginId"
+      ],
+      "additionalProperties": false
+    },
     "PluginUnpublishResult": {
       "type": "object",
       "properties": {
@@ -7177,6 +7323,17 @@
         "unpublishedAt"
       ],
       "additionalProperties": false
+    },
+    "PluginUnreadableReason": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "unknown-contribution",
+        "malformed-manifest",
+        "missing-file",
+        "incompatible-engines",
+        "other"
+      ]
     },
     "PluginVersion": {
       "type": "string",
@@ -9584,6 +9741,9 @@
         "queueWhenBusy": {
           "type": "boolean",
           "default": false
+        },
+        "pluginOrigin": {
+          "$ref": "#/$defs/PluginTurnOrigin"
         }
       },
       "required": [
@@ -11887,6 +12047,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AutomationOrigin"
+        },
+        "pluginOrigin": {
+          "$ref": "#/$defs/PluginTurnOrigin"
         }
       },
       "required": [
@@ -12038,6 +12201,16 @@
         "target": {
           "type": "string",
           "minLength": 1
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        },
+        "fileOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
         }
       },
       "required": [
@@ -12106,6 +12279,14 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "totalFiles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "patchTruncatedFiles": {
+          "type": "integer",
+          "minimum": 0
         },
         "error": {
           "type": "string"

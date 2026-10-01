@@ -29,10 +29,19 @@ import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" wit
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
+import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
 
-/** The document a frame is built from, as one editor or widget contribution declares it. */
+/**
+ * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
+ * widget, a panel section and a panel view all become a sandboxed frame, and the host decision
+ * that differs between them (a tab, a floating box, a section) is made where the frame is placed,
+ * not here. A theme and a service have no frame and are absent on purpose.
+ */
+export type PluginFrameContributionKind = "editor" | "widget" | "panelSection" | "panelView";
+
+/** The document a frame is built from, as one frame-bearing contribution declares it. */
 export interface PluginFrameEntry {
-  kind: "editor" | "widget";
+  kind: PluginFrameContributionKind;
   /** `frame/<name>.html`, relative to the package: the path `readPluginAsset` asks the machine for. */
   entry: string;
   /** The plugin's declared permissions -- what {@link pluginFrameSandbox} decides the sandbox from. */
@@ -48,7 +57,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 
@@ -87,9 +96,17 @@ export function pluginFrameSandbox(permissions: readonly PluginPermission[]): st
 export function pluginFrameEntry(plugin: MachinePluginStateMsg | undefined, contributionId: string): PluginFrameEntry | undefined {
   if (plugin === undefined) return undefined;
   for (const contribution of plugin.manifest.contributions) {
-    if ((contribution.kind === "editor" || contribution.kind === "widget") && contribution.id === contributionId) {
+    if (isPluginFrameContribution(contribution) && contribution.id === contributionId) {
       return { kind: contribution.kind, entry: contribution.entry, permissions: plugin.manifest.permissions };
     }
   }
   return undefined;
+}
+
+/** Whether this contribution is one the host builds a sandboxed frame from -- see {@link PluginFrameContributionKind}. */
+export function isPluginFrameContribution(
+  contribution: PluginManifestMsg["contributions"][number],
+): contribution is Extract<PluginManifestMsg["contributions"][number], { entry: string }> & { kind: PluginFrameContributionKind } {
+  return contribution.kind === "editor" || contribution.kind === "widget"
+    || contribution.kind === "panelSection" || contribution.kind === "panelView";
 }

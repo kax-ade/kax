@@ -5,6 +5,7 @@ import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import { resolvePluginFrameLoader } from "../workbench/pluginFrameLoader.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
+import { PANEL_FIXTURE_FRAMES, PANEL_FIXTURE_PLUGIN_ID } from "./pluginPanelFixture.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -307,6 +308,11 @@ void resolvePluginFrameLoader();
 */
 setPluginAssetSource({
   async read(_machineId, pluginId, path) {
+    // The panel fixture is a package the *client* owns -- a manifest and two documents beside this
+    // file -- because `plugins/` is a submodule and the panel kinds' host half is what these
+    // scenarios exercise. Everything else comes off the dev server's copy of a built package.
+    const fixture = pluginId === PANEL_FIXTURE_PLUGIN_ID ? PANEL_FIXTURE_FRAMES[path] : undefined;
+    if (fixture !== undefined) return new TextEncoder().encode(fixture);
     const response = await fetch(`/plugin-frames/${pluginId}/${path}`);
     if (!response.ok) throw new Error(`plugin asset ${pluginId}/${path}: ${response.status}`);
     return new Uint8Array(await response.arrayBuffer());

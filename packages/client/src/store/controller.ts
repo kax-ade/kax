@@ -12,6 +12,7 @@ import type {
   LoopSchedule,
   MachinePluginBrokenMsg,
   MachinePluginStateMsg,
+  MachinePluginUnreadableMsg,
   PluginInstallOutcomeMsg,
   PluginInstallRequestMsg,
   PluginScopeLevelMsg,
@@ -255,6 +256,14 @@ export interface MachinePluginsSnapshot {
   plugins: readonly MachinePluginStateMsg[];
   broken: readonly MachinePluginBrokenMsg[];
   /**
+   * Entries the reader of this roster could not read, beside `broken` for the same reason and always
+   * an array for the same reason: "none reported" and "none unreadable" read the same to the Store.
+   * Filled by the tolerant reader a client runs on a roster its schema refuses -- see
+   * `decodeDaemonEventTolerant` -- so it is empty on every daemon-originated result and on every
+   * roster this build could read whole.
+   */
+  unreadable: readonly MachinePluginUnreadableMsg[];
+  /**
    * Plugin ids with an install still running on the machine, as the daemon reports them.
    *
    * Always an array, for `broken`'s reason: a daemon that predates installs sends none, and "none
@@ -473,7 +482,7 @@ export interface Controller {
    * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
    * `ops@example.com` can never silently withhold somebody's message.
    */
-  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[]): void;
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
   /**
    * Withdraw one of **your own** queued messages. Silent when it has already gone — a `remove`
    * races the flush that would have delivered it, and the loser of that race is asking for
@@ -1066,9 +1075,26 @@ export interface Controller {
    */
   readVcsSummary(sessionId: string): Promise<VcsSummaryResultMsg>;
   /** One unified diff: `worktree:<path>` for a file's uncommitted changes, `commit:<sha>` for a commit. */
-  readVcsDiff(sessionId: string, target: string): Promise<VcsDiffResultMsg>;
+  /**
+   * One diff. `maxBytes` bounds the patch bytes the daemon assembles, and **absent means the
+   * daemon's own default** (512 KiB) — which is right for the desktop client, whose transport
+   * carries it, and wrong for a plugin, whose reply the frame bridge refuses above 64 KiB. The
+   * plugin path therefore always names one (`plugins/pluginDataBridge.ts`).
+   */
+  readVcsDiff(sessionId: string, target: string, maxBytes?: number): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
+  /**
+   * One **byte-bounded** page of a session's transcript, for the plugin data family.
+   *
+   * Separate from {@link loadOlderHistory} rather than reusing it, for three reasons that are all
+   * about what the caller is: it takes a `maxBytes` the caller chooses (the plugin path clamps to
+   * the bridge's envelope, which is smaller than any transcript window), it returns the raw events
+   * instead of applying them to the store — a plugin's read must not move the reader's scrollback —
+   * and it does not consume the store's own cursor, because a plugin paging does not advance where
+   * the person is reading.
+   */
+  readSessionHistory(sessionId: string, before: string | undefined, maxBytes: number): Promise<SessionHistoryResultMsg>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -1722,7 +1748,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * exactly this route, not a second one. Two paths into `session.input` would mean two answers to
    * "what happens when it does not go", and this one already has one.
    */
-  function sendInput(sessionId: string, text: string, mentions: readonly MentionRef[] = []): void {
+  function sendInput(
+    sessionId: string,
+    text: string,
+    mentions: readonly MentionRef[] = [],
+    /**
+     * The plugin that asked for this turn, when one did.
+     *
+     * Threaded to the wire rather than kept client-side, so the attribution reaches every viewer and
+     * survives a restart — see `SessionInput.pluginOrigin`. The daemon carries it into the
+     * `user_message`, which is what makes it an attribution rather than a badge the sender's own
+     * window draws for itself.
+     */
+    pluginOrigin?: { pluginId: string; contributionId?: string; name?: string },
+  ): void {
     const { userId } = store.getState();
     /**
      * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
@@ -1753,6 +1792,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * predates the field ignores it and behaves exactly as it does today.
          */
         queueWhenBusy: true,
+        ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
       },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
@@ -3331,7 +3371,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, installing: snapshot.installing }, store.getState().active.contextId);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, unreadable: snapshot.unreadable, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
     // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
@@ -4109,6 +4149,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         supportsProjectContext: event.supportsProjectContext,
         supportedLevels: event.supportedLevels,
         broken: event.broken ?? [],
+        unreadable: event.unreadable ?? [],
         installing: event.installing ?? [],
         installed: event.installed,
       });
@@ -6086,11 +6127,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsSummary,
       );
     },
-    readVcsDiff(sessionId, target) {
+    readVcsDiff(sessionId, target, maxBytes) {
       return askVcs<VcsDiffResultMsg>(
         sessionId,
         `vcs.diff ${sessionId} ${target}`,
-        (requestId, machineId) => ({ type: "vcs.diff", machineId, requestId, sessionId, target }),
+        (requestId, machineId) => ({
+          type: "vcs.diff",
+          machineId,
+          requestId,
+          sessionId,
+          target,
+          // **Omitted rather than sent as `undefined`.** The field is optional on the wire and an
+          // older daemon ignores it either way, but a command carrying an explicit `undefined` is a
+          // different object from one that does not carry it — and this is the shape a test
+          // compares. Only a caller that named a budget puts one on the wire.
+          ...(maxBytes === undefined ? {} : { maxBytes }),
+        }),
         pendingVcsDiff,
       );
     },
@@ -6100,6 +6152,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         `vcs.remote ${sessionId}`,
         (requestId, machineId) => ({ type: "vcs.remote", machineId, requestId, sessionId }),
         pendingVcsRemote,
+      );
+    },
+    readSessionHistory(sessionId, before, maxBytes) {
+      return askVcs<SessionHistoryResultMsg>(
+        sessionId,
+        `session.history ${sessionId}`,
+        (requestId, machineId) => ({
+          type: "session.history",
+          machineId,
+          requestId,
+          sessionId,
+          maxBytes,
+          ...(before === undefined ? {} : { before }),
+        }),
+        pendingHistory,
       );
     },
     async createWorkspace(name) {

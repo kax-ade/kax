@@ -178,9 +178,10 @@ export function TranscriptToolCall({
       data-tool-call={orphan ? undefined : toolName}
       data-tool-kind={description.kind}
       data-tool-state={state}
-      // No indent of its own: every call is drawn inside a `ToolRun`, which carries the `ml-2` and the
-      // measure, so a lone call and a grouped one share one left edge. `min-w-0` so a flex parent is
-      // never widened by a long unbroken target.
+      // No indent of its own: every call is drawn inside a `ToolRun`, which carries the measure, so a
+      // lone call and a grouped one share one left edge — and that edge is the agent's prose since
+      // #1094. The four pixels to the icon come from the button's own `px-1` below. `min-w-0` so a
+      // flex parent is never widened by a long unbroken target.
       className="w-full min-w-0 text-xs leading-relaxed"
     >
       {orphan ? null : (
@@ -232,7 +233,11 @@ export function TranscriptToolCall({
             <span className="shrink-0 font-medium">{description.kind === "shell" ? t("session.tool.shell") : toolName}</span>
             {fileRef === undefined ? null : (
               <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
-                <FileLink target={fileRef}>{description.filePath}</FileLink>
+                {/* The tool's own `file_path`, so this is the file the call acted on and not a
+                    reading of prose — `unverified` records why it links without a stat. */}
+                <FileLink target={fileRef} unverified>
+                  {description.filePath}
+                </FileLink>
               </span>
             )}
           </div>

@@ -497,44 +497,41 @@ test("a mirror from another machine is not drawn as the reader's own", async ({ 
 });
 
 /**
- * A long typed prompt is a preview until asked otherwise, and expanding it must not move the
- * bubble off its own side: the clamp is a length change, not a layout change.
+ * A long typed prompt is drawn **whole** (#1078, the owner: "always show full user prompt").
+ *
+ * What this replaces asserted the opposite - a preview, a control, and that expanding moved
+ * nothing - so the parts worth keeping are kept: the turn is still on the right, still inside the
+ * measure, and its whole text is on screen with no control anywhere near it. The test that named
+ * the removed feature is gone rather than rewritten, because "there is no toggle" is one assertion
+ * and the interesting claim is that the *last words* of a 600-character prompt are on screen.
  */
-test("a long prompt is clamped, expands in place, and keeps its side", async ({ page }) => {
-  await gotoScenario(page, "long-prompt-clamped");
+test("a long prompt is drawn in full, with no control to reveal it", async ({ page }) => {
+  await gotoScenario(page, "long-prompt");
   const viewport = page.getByLabel("transcript");
   /**
-   * By `data-turn`, not by its opening words. Expanded, the prompt is markdown - and it happens to
-   * begin "1. ", so CommonMark reads it as an ordered list and the "1." becomes a *marker* rather
-   * than text. A text locator would therefore find the collapsed bubble and lose the expanded one.
+   * By `data-turn`, not by its opening words. The prompt begins "1. ", so CommonMark reads it as an
+   * ordered list and the "1." becomes a *marker* rather than text - a text locator would miss it.
    */
   const bubble = viewport.locator("[data-turn=user]").filter({ hasText: "we should only show the files" });
-  const toggle = page.getByRole("button", { name: /show the whole prompt/i });
 
-  // Exactly one, on the one long *human* turn - the agent's reply below is longer still and
-  // carries no control at all. The complaint was prompts burying the answer, and the answer is
-  // what people are reading.
-  await expect(toggle).toHaveCount(1);
-  await expect(viewport.getByText(/The explorer now scopes to whichever entry/)).toBeVisible();
-  const collapsed = await bubble.boundingBox();
-  expect(await bubble.innerText()).toContain("…");
-  expect(await bubble.innerText()).not.toContain("every single time");
+  // No control of either name, on any turn: the whole feature is gone, not merely defaulted off.
+  await expect(page.getByRole("button", { name: /show the whole prompt/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show less" })).toHaveCount(0);
 
-  await toggle.click();
+  // The end of the turn, which only the *last* of the prompt's five numbered points reaches. A
+  // truncated or re-clamped render would keep the opening and drop this.
+  await expect(viewport.getByText(/every single time/)).toBeVisible();
+  await expect(viewport.getByText(/however long it runs\./)).toBeVisible();
+  expect(await bubble.innerText()).not.toContain("…");
 
-  await expect(page.getByRole("button", { name: "Show less" })).toBeVisible();
-  const expanded = await bubble.boundingBox();
-  expect(await bubble.innerText()).toContain("every single time");
-  expect(expanded!.height).toBeGreaterThan(collapsed!.height);
-  // Same right gutter - the "keeps its side" half of the name.
-  expect(expanded!.x + expanded!.width).toBeCloseTo(collapsed!.x + collapsed!.width, 0);
-  // And the same measure. Parked behind a `TODO(#38)` while the bubble's cap was `75ch`, because
-  // `ch` is a glyph-metric unit and the transcript was still swapping in its webfont: the
-  // collapsed box was measured against the fallback face and the expanded one against
-  // `Hanken Grotesk`, which on the windows-latest runner read 525 against 588. Restored with the
-  // fix rather than rewritten to pass, because the assertion was right and the product was wrong.
-  // The width no longer depends on *when* it is read; the test below is what holds that.
-  expect(expanded!.width).toBeCloseTo(collapsed!.width, 0);
+  // Still the reader's own turn, on the right and inside the column, however tall it grows.
+  const box = (await bubble.boundingBox())!;
+  const column = await columnOf(viewport);
+  expect(column.right - (box.x + box.width)).toBeLessThan(EDGE_SLACK);
+  expect(box.x).toBeGreaterThanOrEqual(column.left - EDGE_SLACK);
+
+  // And the agent's reply below it - longer still - is drawn in full as it always was.
+  await expect(viewport.getByText(/The prompt above is the third one, folded\./)).toBeVisible();
 });
 
 /**
@@ -566,7 +563,7 @@ test("the transcript's measure survives the webfont swap", async ({ page }) => {
     await route.continue();
   });
 
-  await gotoScenario(page, "long-prompt-clamped");
+  await gotoScenario(page, "long-prompt");
   const viewport = page.getByLabel("transcript");
   const bubble = viewport.locator("[data-turn=user]").filter({ hasText: "we should only show the files" });
   /**
@@ -1043,14 +1040,15 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // the four pixels being half the `ml-2`), which is exactly why it is the wrong thing to measure:
   // a row spanning the column has a centre near the column's whether or not it is centred *on* it.
   //
-  // Against the tool *run*, not the call inside it: a call sits one further `ml-2` in, under its
-  // run's header, so comparing with it would pin the row eight pixels to the right of the edge it
-  // is supposed to share.
+  // Against the tool run's **icon**, not its box (#1094). Both rows now hang on the prose's edge
+  // with the paragraph's own `px-1` inside them, but in different places: on the log row itself, so
+  // its `<summary>` starts four pixels in, and on the run's *button*, so the run's box starts at the
+  // edge and its icon four pixels in. The two first glyphs share a column; the two boxes do not.
   const status = viewport.locator("summary").filter({ hasText: "[info] compacting" });
   await expect(status).toBeVisible();
   const statusBox = (await status.boundingBox())!;
-  const runBox = (await page.locator("[data-tool-run]").first().boundingBox())!;
-  expect(statusBox.x).toBeCloseTo(runBox.x, 0);
+  const runIcon = (await page.locator("[data-tool-run] button > svg").first().boundingBox())!;
+  expect(Math.abs(statusBox.x - runIcon.x)).toBeLessThanOrEqual(1);
 
   const detail = viewport.getByText(/Dropped 12 tool results/);
   await expect(detail).toBeHidden();
@@ -1623,7 +1621,14 @@ test.describe("transcript markdown", () => {
     await expect(transcript.locator("h4", { hasText: "What I found" })).toBeVisible();
     await expect(transcript.locator("h5", { hasText: "Options" })).toBeVisible();
     await expect(transcript.locator("ol li")).toHaveCount(2);
-    await expect(transcript.locator("pre code")).toContainText("socket.write(frame)");
+    /*
+      Scoped to the **agent's** turn, and that scoping is load-bearing now (#1078). The fixture's
+      second human turn also opens a fence, and until the prompt clamp was removed that turn was
+      drawn as plain text - so `pre code` matched once, on the agent's block, by accident. With the
+      clamp gone both fences are real code blocks and an unscoped locator is a strict-mode
+      violation. The claim is about the agent's markdown, so say so.
+    */
+    await expect(transcript.locator("[data-turn=assistant] pre code")).toContainText("socket.write(frame)");
     await expect(transcript.locator("table tbody tr")).toHaveCount(2);
     await expect(transcript.locator("blockquote")).toContainText("stop being a lie");
     // The defect that started this: an agent bubble reading `forward.ts`, backticks and all.
@@ -1720,21 +1725,21 @@ test.describe("transcript markdown", () => {
   });
 
   /**
-   * A preview is a cut at a character count and markdown is not character-local, so the clamped
-   * form stays plain: the fence marker is still on screen and nothing has been parsed into a code
-   * block that would swallow the rest of the prompt.
+   * A human turn that opens a fence it never closes is markdown like any other (#1078). It used to
+   * be the counter-example that kept the *preview* plain text: a cut at a character count lands
+   * inside the fence, and an unterminated one swallows the rest of the message. With the cut gone
+   * there is one rendering path, so the assertion is now simply that a human turn's fence is a real
+   * `<pre>` from the first paint rather than literal backticks.
    */
-  test("keeps a clamped prompt preview plain and renders it once expanded", async ({ page }) => {
+  test("renders a human turn's unclosed fence as a code block", async ({ page }) => {
     await gotoScenario(page, "markdown-transcript");
     const transcript = page.getByLabel("transcript");
-    const bubble = transcript.getByText("```sql", { exact: false });
-    await expect(bubble).toBeVisible();
-
-    const toggle = transcript.getByRole("button", { name: /show the whole prompt/i });
-    const before = await transcript.locator("pre").count();
-    await toggle.click();
-    await expect(transcript.locator("pre")).toHaveCount(before + 1);
-    await expect(transcript.locator("pre code", { hasText: "SELECT session_id" })).toBeVisible();
+    // The `sql` fence is in the *user* bubble - the reader's own turn, drawn whole.
+    const bubble = transcript.locator("[data-turn=user]").filter({ hasText: "WHERE session_id" });
+    await expect(bubble.locator("pre code")).toContainText("SELECT session_id");
+    // And the literal backticks are gone: nothing was left as unparsed text.
+    expect(await bubble.innerText()).not.toContain("```");
+    await expect(transcript.getByRole("button", { name: /show the whole prompt/i })).toHaveCount(0);
   });
 });
 

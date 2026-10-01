@@ -17,10 +17,15 @@ export const summary = {
   },
   subagents: {
     title: "子代理",
+    aria: "本次会话中的子代理",
     empty: "暂无子代理",
     open: "在右侧面板中打开 {{name}}",
     tokens: "{{count}} 个令牌",
     statusDone: "已完成",
+    moreRunning_one: "还有 {{count}} 个运行中的子代理",
+    moreRunning_other: "还有 {{count}} 个运行中的子代理",
+    moreDone_one: "还有 {{count}} 个已完成的子代理",
+    moreDone_other: "还有 {{count}} 个已完成的子代理",
   },
   shells: {
     title: "后台命令",
@@ -57,5 +62,9 @@ export const summary = {
   sources: {
     title: "来源",
     open: "在 MCP 服务器面板中查看 {{name}}",
+  },
+  section: {
+    collapse: "收起此区段",
+    expand: "展开此区段",
   },
 };

@@ -272,11 +272,14 @@ export function mirrorTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
- * One short prompt and one long one, so the clamp and the un-clamped case sit in a single shot.
+ * One short prompt and one long one, with an even longer agent reply between them.
  *
- * The long turn is 300-odd characters of ordinary typed prose, which is the shape the clamp exists
- * for: real transcripts run 290-499 characters with nothing injected, so they carry no payload
- * disclosure and simply bury the reply the reader came for.
+ * Both human turns render in full now (#1078, the owner: "always show full user prompt"). The long
+ * turn is 300-odd characters of ordinary typed prose, which is exactly the shape that used to fold:
+ * real transcripts run 290-499 characters with nothing injected, so they buried the reply the
+ * reader came for - and the owner's answer is that the wall is the message, so the transcript shows
+ * it whole. What the fixture still proves is the *other* half of the old rule: the agent's reply is
+ * longer than the prompt and is drawn whole too, in the same shot.
  */
 export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -288,12 +291,14 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
         userId: "gui-scenario",
         name: "You",
         /*
-          Long enough to clamp **at the full width of the pane**, which is what the measure is now:
-          a bubble is the pane less a gutter rather than a fixed 75-character column. At 384
-          characters this used to fold into a preview and stopped doing so the moment the measure
-          widened — the case survived, the fixture no longer reached it, and the test that reads
-          "expanded is taller than collapsed" went green-adjacent by measuring two identical boxes.
-          Sized against the 1280px viewport the suite runs at, with room to spare.
+          Long enough to have been clamped **at the full width of the pane**, which is what the
+          measure is now: a bubble is the pane less a gutter rather than a fixed 75-character
+          column. At 384 characters this folded into a preview until the measure widened, at which
+          point it stopped - the case survived, the fixture no longer reached it, and the test that
+          read "expanded is taller than collapsed" went green-adjacent by measuring two identical
+          boxes. That test is gone with the clamp (#1078); the length stays, so the scenario still
+          exercises a prompt several times taller than the short turn above it. Sized against the
+          1280px viewport the suite runs at, with room to spare.
         */
         text:
           "1. we should only show the files related to the current project in the file explorer. "
@@ -307,8 +312,8 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
           + "should change what the agent said, which I do want in full, however long it runs.",
       },
     },
-    // Longer than the clamp threshold on purpose: the agent's answer is what the reader is here
-    // for, so it must stay whole while the prompt above it folds. One shot shows both rules.
+    // Longer than the prompt above on purpose, and drawn whole too: the agent's answer is what the
+    // reader is here for, and one shot shows both rules.
     {
       kind: "assistant_text",
       data: {
@@ -399,6 +404,61 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
 }
 
 /**
+ * One group header per summary case (#1094), each run split from the next by a line of speech so
+ * `planAgentRun` draws them as separate groups: three commands, two edits, two subagents, a two-verb
+ * run, a five-verb run (which names two and counts the rest), the same shape under a thought (so the
+ * summary is drawn after a label), and a mixed run still in flight. Claude's tool names, so every
+ * verb is reachable.
+ */
+export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  let n = 0;
+  /** `output: null` leaves the call without a result, so it is still in flight. */
+  const call = (name: string, input: Record<string, unknown>, output: string | null, at: number): SeedTranscriptEvent[] => {
+    const id = `ts-${(n += 1)}`;
+    return [
+      { kind: "tool_call", data: { toolCallId: id, name, input }, ts: ago(at) },
+      ...(output === null ? [] : [{ kind: "tool_result" as const, data: { toolCallId: id, output }, ts: ago(at - 1) }]),
+    ];
+  };
+  const bash = (command: string, at: number, output: string | null = "ok") => call("Bash", { command }, output, at);
+  const edit = (file: string, at: number) => call("Edit", { file_path: file, old_string: "a", new_string: "b" }, "ok", at);
+  const read = (file: string, at: number) => call("Read", { file_path: file }, "…", at);
+  const grep = (pattern: string, at: number) => call("Grep", { pattern }, "3 matches", at);
+  const agent = (description: string, at: number) => call("Agent", { description, subagent_type: "general-purpose", prompt: description }, "done", at);
+  const say = (text: string, at: number): SeedTranscriptEvent => ({ kind: "assistant_text", data: { text }, ts: ago(at) });
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Tidy the reconnect path and its tests." }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    say("Checking the tree first.", secondsIn - 1),
+    ...bash("git status", secondsIn - 2), ...bash("git log -3 --oneline", secondsIn - 4), ...bash("pnpm -r typecheck", secondsIn - 6),
+    say("Two files need the new order.", secondsIn - 8),
+    ...edit("packages/relay/src/forward.ts", secondsIn - 9), ...edit("packages/relay/src/ack.ts", secondsIn - 11),
+    say("Splitting the review between two agents.", secondsIn - 13),
+    ...agent("Audit the transport for the same defect", secondsIn - 14), ...agent("Sweep the i18n catalogs", secondsIn - 16),
+    say("Applying the fix and re-running the suite.", secondsIn - 18),
+    ...bash("pnpm --filter @cadre/relay test", secondsIn - 19), ...edit("packages/relay/test/reconnect.test.ts", secondsIn - 21),
+    ...bash("pnpm --filter @cadre/relay test reconnect", secondsIn - 23), ...edit("packages/relay/src/forward.ts", secondsIn - 25),
+    ...bash("git diff --stat", secondsIn - 27),
+    say("Cross-checking the callers before committing.", secondsIn - 29),
+    ...bash("rg -n replaceSocket", secondsIn - 30), ...bash("rg -n markDelivered", secondsIn - 32), ...bash("rg -n flushWindow", secondsIn - 34),
+    ...edit("packages/relay/src/window.ts", secondsIn - 36), ...edit("packages/relay/src/socket.ts", secondsIn - 38),
+    ...read("packages/relay/README.md", secondsIn - 40), ...grep("TODO\\(reconnect\\)", secondsIn - 42),
+    ...agent("Check the docs mention the order", secondsIn - 44),
+    say("Checking the published notes.", secondsIn - 45),
+    // A thought ahead of the calls makes it the group's label, with the summary drawn after it.
+    { kind: "agent_thought_chunk", data: { text: "Weighing whether the release notes and the migration guide both need the new reconnect order spelled out" }, ts: ago(secondsIn - 45) },
+    ...bash("git log -1 --format=%s", secondsIn - 45), ...bash("git tag --contains HEAD", secondsIn - 45),
+    ...edit("docs/migration.md", secondsIn - 45), ...read("docs/release-notes.md", secondsIn - 45),
+    ...call("WebFetch", { url: "https://example.com/changelog", prompt: "find the reconnect entry" }, "…", secondsIn - 45),
+    ...agent("Draft the migration note", secondsIn - 45),
+    say("Last pass while the e2e shard runs.", secondsIn - 46),
+    ...bash("pnpm --filter @cadre/relay lint", secondsIn - 47), ...edit("packages/relay/CHANGELOG.md", secondsIn - 49),
+    ...bash("pnpm --filter @cadre/client test:e2e --shard 3/4", 2, null),
+  ];
+}
+
+/**
  * A tool group whose header carries the agent's latest thinking instead of "Ran N commands" (#1029),
  * for either vendor: Codex's reasoning summaries arrive as `thinking` statuses led by a bold title,
  * Claude's thinking as `agent_thought_chunk`s. Two finished groups and one still running, so the shot
@@ -430,6 +490,39 @@ export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 3
     ...run("th-5", "pnpm --filter @cadre/relay test reconnect", "✓ 11 passed", 5),
     { kind: "tool_call", data: { toolCallId: "th-6", name: vendor === "codex" ? "exec_command" : "Bash", input: vendor === "codex" ? { cmd: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } : { command: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } }, ts: ago(2) },
   ];
+}
+
+/**
+ * A turn that fanned out wide: seven agents still running and twelve finished (#1077).
+ *
+ * Sized for the Subagents section's three states rather than for a realistic turn - the owner's own
+ * scenario is "7 running + 30 completed", and this keeps enough of that shape to show all three
+ * without a screenshot of forty identical rows. The running ones carry no `tool_result`, which is
+ * what the roster reads as "still working"; the finished ones carry one, and one of those is an
+ * error so the completed group is shown to hold a failure too.
+ */
+export function subagentFanOutTranscript(running = 7, completed = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const events: SeedTranscriptEvent[] = [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Fan this out across the seven subsystems." }, ts: ago(300) },
+    { kind: "assistant_text", data: { text: `Spawning ${running + completed} agents - ${running} still running, ${completed} back.` }, ts: ago(299) },
+  ];
+  for (let i = 0; i < running + completed; i += 1) {
+    const call = `fan-${i}`;
+    events.push({
+      kind: "tool_call",
+      data: { toolCallId: call, name: "Agent", input: { description: `${i < running ? "Running" : "Finished"} the ${i}th subsystem` } },
+      ts: ago(290 - i),
+    });
+    if (i >= running) {
+      events.push({
+        kind: "tool_result",
+        data: i === running ? { toolCallId: call, output: "that one did not attach", isError: true } : { toolCallId: call, output: "done", agentId: `fan-child-${i}` },
+        ts: ago(200 - i),
+      });
+    }
+  }
+  return events;
 }
 
 /**
@@ -865,10 +958,10 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
       data: {
         userId: "gui-scenario",
         name: "You",
-        text: "Have a look at packages/client/src/App.tsx and tell me where the guard went.",
+        text: "Have a look at packages/client/src/sample.ts and tell me where the guard went.",
       },
     },
-    { kind: "tool_call", data: { toolCallId: "f1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
+    { kind: "tool_call", data: { toolCallId: "f1", name: "Read", input: { file_path: "packages/client/src/sample.ts" } } },
     { kind: "tool_result", data: { toolCallId: "f1", output: "     1\timport { useMemo } from \"react\";" } },
     { kind: "tool_call", data: { toolCallId: "f2", name: "Grep", input: { pattern: "openFileEditor" } } },
     {
@@ -884,7 +977,7 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
       kind: "assistant_text",
       data: {
         text:
-          "The guard is in `packages/client/src/App.tsx:42`, and the helper it calls lives in "
+          "The guard is in `packages/client/src/sample.ts:42`, and the helper it calls lives in "
           + "packages/client/src/workbench/services.ts:889. I wrote the run up to "
           + "C:/Temp/cadre-scratch/report.md, which is outside the project.\n\n"
           + "Nothing else changed — the relay at relay.example.com is untouched, and the read/write "
@@ -893,6 +986,24 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
     },
     { kind: "tool_call", data: { toolCallId: "f3", name: "Edit", input: { file_path: "C:/Temp/cadre-scratch/report.md" } } },
     { kind: "tool_result", data: { toolCallId: "f3", output: "Updated 1 file" } },
+    /*
+      The paths that are *not* files, in the two largest families the harvest turned up — an HTTP
+      route, and a worktree directory that existed when it was written and a merge removed it. Both
+      are written exactly like the paths above, and neither may draw an underline: what decides is
+      the fixture filesystem the scenario installs, not what the words look like. `PreviewEmpty.tsx`
+      in the grep output above is the third state in one shot — a real file the fixture does not
+      hold, so it reads as prose even though its sibling on the line before it is a link.
+    */
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Unrelated, for comparison: the route is POST /auth/verify and it is handled at "
+          + "services/api/internal/server. The old checkout was at "
+          + "/work/cadre/.claude/worktrees/gone, which no longer exists. Version v0.2.19 ships "
+          + "console.log daemon.info .ts .",
+      },
+    },
   ];
 }
 
@@ -984,9 +1095,13 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
  * plus a turn carrying embedded HTML, which must appear as literal text rather than as markup or
  * as nothing at all.
  *
- * The human turns are here for the other half of the decision: the second one is over the
- * clamp threshold and opens a fence it never closes, which is the case that makes a
- * markdown-rendered *preview* impossible (see `PROMPT_PREVIEW_LIMIT` in `transcript/parts.tsx`).
+ * The human turns are here for the other half of the decision: the second one opens a fence it
+ * never closes, and is now drawn as markdown from the start (#1078 removed the clamp). It used to
+ * be the case that made a markdown-rendered *preview* impossible — the preview had to stay plain
+ * text, because a cut at 240 characters lands inside the fence and the code block swallows the rest
+ * of the prompt. With the cut gone there is no half-parsed form to avoid, and the turn renders
+ * exactly as the expanded one always did. What the fixture pins now is that an unterminated fence
+ * in a *human* turn is parsed rather than escaped, in the bubble's own prose colours.
  */
 export function markdownTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -1046,7 +1161,7 @@ export function markdownTranscriptSample(): SeedTranscriptEvent[] {
         name: "You",
         text:
           "Take the second one. For reference here is the query I was running when it happened, "
-          + "which is long enough to be clamped and opens a fence it never closes:\n\n"
+          + "which opens a fence it never closes:\n\n"
           + "```sql\nSELECT session_id, seq, ts, kind, length(payload) AS bytes\n"
           + "FROM session_events\nWHERE session_id = $1 AND seq BETWEEN $2 AND $3\n"
           + "ORDER BY seq ASC",

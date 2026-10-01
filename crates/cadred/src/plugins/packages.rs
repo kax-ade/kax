@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 use cadre_protocol::generated::{
     MachinePluginBroken, PluginContribution, PluginIconFile, PluginManifest, PluginServiceRuntime,
+    PluginUnreadableReason,
 };
 
 use crate::paths::InstalledPluginRecord;
@@ -152,6 +153,15 @@ impl LoadedPackage {
                 PluginContribution::PluginContributionWidget(widget) => {
                     paths.push(widget.entry.clone())
                 }
+                // A panel section and a panel view are frames too, so their documents are as
+                // readable as an editor's -- `asset.read` is what the host hands a frame, and a
+                // section whose document this refused would be a section that never loads.
+                PluginContribution::PluginContributionPanelSection(section) => {
+                    paths.push(section.entry.clone())
+                }
+                PluginContribution::PluginContributionPanelView(view) => {
+                    paths.push(view.entry.clone())
+                }
                 PluginContribution::PluginContributionTheme(_)
                 | PluginContribution::PluginContributionService(_) => {}
             }
@@ -241,8 +251,45 @@ pub fn read_manifest(path: &Path) -> Result<PluginManifest, String> {
 /// `validatePluginManifest`'s own, word for word, so a person who meets one in the Plugin Store and
 /// again in a client-side check is reading one rule, not two.
 pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), String> {
+    check_package(dir, manifest).map_err(|refusal| refusal.reason)
+}
+
+/// Why a package directory was refused: the sentence a person reads, and the class of failure a
+/// reader in another language labels it with.
+///
+/// Both, because the two are read by different consumers (`MachinePluginBroken`'s own comment):
+/// only the daemon can write the sentence, and a Store that has to say "made for a newer CADRE" in
+/// Chinese needs a category it can translate rather than an English sentence it would have to parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageRefusal {
+    pub category: PluginUnreadableReason,
+    pub reason: String,
+}
+
+impl PackageRefusal {
+    fn new(category: PluginUnreadableReason, reason: String) -> Self {
+        Self { category, reason }
+    }
+
+    fn malformed(reason: String) -> Self {
+        Self::new(PluginUnreadableReason::MalformedManifest, reason)
+    }
+}
+
+/// [`validate_package`], keeping which rule broke.
+///
+/// A named file that is not on disk is `missing-file`. Every other rule here is
+/// `malformed-manifest`: an id outside the grammar, a second service, a node service without an
+/// `entry` or `methods` *field*, and a named path that leaves the package. The last one is a
+/// manifest defect rather than a missing file even though it is about a path -- the path is refused
+/// by its grammar before anything looks on disk, and "the package does not carry this file" would
+/// send a person looking for a file that must never be there.
+fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRefusal> {
     if !is_plugin_id(&manifest.id) {
-        return Err(format!("id {:?} is not a plugin id", manifest.id));
+        return Err(PackageRefusal::malformed(format!(
+            "id {:?} is not a plugin id",
+            manifest.id
+        )));
     }
     // The icon is not in this list: nothing declares it any more. It is probed off the directory
     // (`discovered_icon_file`), so it exists by construction and a package without one is fine --
@@ -253,26 +300,30 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
         match contribution {
             PluginContribution::PluginContributionEditor(editor) => named.push(&editor.entry),
             PluginContribution::PluginContributionWidget(widget) => named.push(&widget.entry),
+            PluginContribution::PluginContributionPanelSection(section) => {
+                named.push(&section.entry)
+            }
+            PluginContribution::PluginContributionPanelView(view) => named.push(&view.entry),
             PluginContribution::PluginContributionTheme(_) => {}
             PluginContribution::PluginContributionService(service) => {
                 services += 1;
                 if services > 1 {
-                    return Err(format!(
+                    return Err(PackageRefusal::malformed(format!(
                         "contributions[{index}] ({}): a package declares at most one service",
                         service.id
-                    ));
+                    )));
                 }
                 if matches!(service.runtime, None | Some(PluginServiceRuntime::Node)) {
                     let place = format!("contributions[{index}] ({})", service.id);
                     if service.entry.is_none() {
-                        return Err(format!(
+                        return Err(PackageRefusal::malformed(format!(
                             "{place}: a node service must name its entry under service/"
-                        ));
+                        )));
                     }
                     if service.methods.is_none() {
-                        return Err(format!(
+                        return Err(PackageRefusal::malformed(format!(
                             "{place}: a node service must list the methods the router may admit"
-                        ));
+                        )));
                     }
                 }
                 if let Some(entry) = service.entry.as_deref() {
@@ -283,10 +334,15 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
     }
     for relative in named {
         if !stays_inside(relative) {
-            return Err(format!("{relative:?} is not a path inside the package"));
+            return Err(PackageRefusal::malformed(format!(
+                "{relative:?} is not a path inside the package"
+            )));
         }
         if !package_file(dir, relative).is_file() {
-            return Err(format!("{relative} is missing from the package"));
+            return Err(PackageRefusal::new(
+                PluginUnreadableReason::MissingFile,
+                format!("{relative} is missing from the package"),
+            ));
         }
     }
     Ok(())
@@ -308,14 +364,33 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
 /// The range does not parse, or does not include `daemon`. The second names both sides, because
 /// the person reading it is deciding whether to update the app or drop the package.
 pub fn engine_admits(manifest: &PluginManifest, daemon: &semver::Version) -> Result<(), String> {
+    check_engines(manifest, daemon).map_err(|refusal| refusal.reason)
+}
+
+/// [`engine_admits`], keeping which of its two refusals it was.
+///
+/// Only a range that parses and excludes this daemon is `incompatible-engines`. A range that does
+/// not parse is `malformed-manifest`: "made for another CADRE" would send a person looking for an
+/// update, and no build satisfies a range that is not one -- the same reason the roster reader calls
+/// a contribution with no `kind` malformed rather than from the future.
+fn check_engines(
+    manifest: &PluginManifest,
+    daemon: &semver::Version,
+) -> Result<(), PackageRefusal> {
     let range = &manifest.engines.cadre;
-    let requirement = semver::VersionReq::parse(range)
-        .map_err(|err| format!("engines.cadre {range:?} is not a semver range: {err}"))?;
+    let requirement = semver::VersionReq::parse(range).map_err(|err| {
+        PackageRefusal::malformed(format!(
+            "engines.cadre {range:?} is not a semver range: {err}"
+        ))
+    })?;
     let release = semver::Version::new(daemon.major, daemon.minor, daemon.patch);
     if requirement.matches(&release) {
         Ok(())
     } else {
-        Err(format!("needs CADRE {range} and this daemon is {daemon}"))
+        Err(PackageRefusal::new(
+            PluginUnreadableReason::IncompatibleEngines,
+            format!("needs CADRE {range} and this daemon is {daemon}"),
+        ))
     }
 }
 
@@ -389,7 +464,12 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                                     manifest.id,
                                     root_relative(bundled, &first.dir)
                                 );
-                                roster.broken.push(broken(bundled, &dir, reason));
+                                roster.broken.push(broken(
+                                    bundled,
+                                    &dir,
+                                    PluginUnreadableReason::Other,
+                                    reason,
+                                ));
                                 continue;
                             }
                             let installed = bundled_record(&manifest);
@@ -405,7 +485,7 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                                 },
                             );
                         }
-                        Err(reason) => roster.broken.push(broken(bundled, &dir, reason)),
+                        Err(refusal) => roster.broken.push(refused(bundled, &dir, refusal)),
                     }
                 }
             }
@@ -413,6 +493,7 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                 roster.broken.push(broken(
                     bundled,
                     bundled,
+                    PluginUnreadableReason::Other,
                     format!("the bundled plugin root cannot be read: {err}"),
                 ));
             }
@@ -423,9 +504,12 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
     let index = match read_index(&roots.state_dir) {
         Ok(index) => index,
         Err(reason) => {
-            roster
-                .broken
-                .push(broken(&plugins_dir, &plugins_dir, reason));
+            roster.broken.push(broken(
+                &plugins_dir,
+                &plugins_dir,
+                PluginUnreadableReason::Other,
+                reason,
+            ));
             return roster;
         }
     };
@@ -441,6 +525,7 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
             roster.broken.push(broken(
                 &plugins_dir,
                 &plugins_dir,
+                PluginUnreadableReason::Other,
                 format!("installed.json names a plugin id {id:?} that is not a directory name"),
             ));
             continue;
@@ -449,6 +534,7 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
             roster.broken.push(broken(
                 &plugins_dir,
                 &plugins_dir.join(id),
+                PluginUnreadableReason::Other,
                 format!(
                     "installed.json names a version {:?} for {id} that is not a directory name",
                     record.version
@@ -461,9 +547,14 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
             if &manifest.id == id && manifest.version == record.version {
                 Ok(manifest)
             } else {
-                Err(format!(
-                    "installed.json says {id} {} but the package is {} {}",
-                    record.version, manifest.id, manifest.version
+                // The index and the directory disagree: neither is unreadable, so this is `other`
+                // and the sentence says which two things do not match.
+                Err(PackageRefusal::new(
+                    PluginUnreadableReason::Other,
+                    format!(
+                        "installed.json says {id} {} but the package is {} {}",
+                        record.version, manifest.id, manifest.version
+                    ),
                 ))
             }
         });
@@ -485,13 +576,14 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                     },
                 );
             }
-            Err(reason) => roster.broken.push(broken(&plugins_dir, &dir, reason)),
+            Err(refusal) => roster.broken.push(refused(&plugins_dir, &dir, refusal)),
         }
     }
     for dir in unrecorded_package_dirs(&plugins_dir, &index) {
         roster.broken.push(broken(
             &plugins_dir,
             &dir,
+            PluginUnreadableReason::Other,
             "not recorded in installed.json".to_string(),
         ));
     }
@@ -575,11 +667,53 @@ fn is_single_segment(name: &str) -> bool {
 /// the shape of their checkout. A root-relative name says everything the reader needs (`<id>/<version>`
 /// under the plugins root; the package's directory name under a bundled root) and is also the shape
 /// `machine.plugins.uninstall`'s `directory` takes, so what the Store lists is what may be sent back.
-fn broken(root: &Path, dir: &Path, reason: String) -> MachinePluginBroken {
+///
+/// Every entry carries a `category`, always `Some`: `None` is what an *older* daemon sends, and a
+/// reader treats it as `other`, so a daemon that knows the class of a failure has no reason to leave
+/// it for the reader to guess.
+fn broken(
+    root: &Path,
+    dir: &Path,
+    category: PluginUnreadableReason,
+    reason: String,
+) -> MachinePluginBroken {
     MachinePluginBroken {
         directory: root_relative(root, dir),
-        reason,
+        reason: bounded_reason(reason),
+        category: Some(category),
     }
+}
+
+/// The most a `broken` reason may be: `MachinePluginBroken.reason`'s `.max(2000)`, which zod counts
+/// in UTF-16 code units.
+const BROKEN_REASON_MAX: usize = 2000;
+
+/// `reason`, cut to the bound the schema holds it to.
+///
+/// A reason quotes the manifest's own words -- an id, a range, a file name -- and a manifest may be up
+/// to [`MANIFEST_MAX_BYTES`], so nothing about the sentence itself keeps it short. Sent unbounded, one
+/// over-long reason is a `broken` entry a client's schema refuses, and a client that read the roster
+/// strictly would lose every plugin on the machine over the one package it was trying to report.
+/// The clamp is here, at the producer, so the roster this daemon sends is one its own schema admits.
+fn bounded_reason(reason: String) -> String {
+    if reason.encode_utf16().count() <= BROKEN_REASON_MAX {
+        return reason;
+    }
+    let mut units = 0;
+    let mut end = 0;
+    for (index, ch) in reason.char_indices() {
+        units += ch.len_utf16();
+        if units > BROKEN_REASON_MAX {
+            break;
+        }
+        end = index + ch.len_utf8();
+    }
+    reason[..end].to_string()
+}
+
+/// [`broken`] for a [`PackageRefusal`], which already knows its category.
+fn refused(root: &Path, dir: &Path, refusal: PackageRefusal) -> MachinePluginBroken {
+    broken(root, dir, refusal.category, refusal.reason)
 }
 
 /// `dir` under `root`, `/`-joined, with the platform's separator and any drive prefix gone.
@@ -616,10 +750,16 @@ pub fn daemon_version() -> semver::Version {
 
 /// Everything one directory has to pass, in the order a person would want to hear about it:
 /// unreadable, then built for another CADRE, then incomplete.
-fn load_one(dir: &Path, daemon: &semver::Version) -> Result<PluginManifest, String> {
-    let manifest = read_manifest(&dir.join("manifest.json"))?;
-    engine_admits(&manifest, daemon)?;
-    validate_package(dir, &manifest)?;
+///
+/// The refusal keeps its category rather than flattening to a sentence, because by the time the
+/// caller pushes it the only thing left to tell a missing file from a bad manifest would be the
+/// prose. Every [`read_manifest`] failure -- an I/O error, a file over the cap, text that is not
+/// JSON, JSON that is not a `PluginManifest` -- is `malformed-manifest`: in each case the package
+/// cannot be read as a manifest, and the vocabulary is deliberately no finer than that.
+fn load_one(dir: &Path, daemon: &semver::Version) -> Result<PluginManifest, PackageRefusal> {
+    let manifest = read_manifest(&dir.join("manifest.json")).map_err(PackageRefusal::malformed)?;
+    check_engines(&manifest, daemon)?;
+    check_package(dir, &manifest)?;
     Ok(manifest)
 }
 
@@ -687,31 +827,16 @@ pub(crate) fn stays_inside(relative: &str) -> bool {
         })
 }
 
-/// The Zod `PluginId` grammar: `^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$`. One or two
-/// names of lower-case letters, digits and `-`, each starting with a letter or digit, joined by a
-/// single `.` -- and therefore one plain path segment with no separator, no `..`, no drive.
+/// The Zod `PluginId` grammar: `^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$`, and
+/// therefore one plain path segment with no separator, no `..`, no drive.
 ///
 /// Public because the installer checks it too, and earlier: [`validate_package`] applies it as one
 /// rule among several, while an install has to know the id is a directory name *before* it makes a
-/// directory out of it.
+/// directory out of it. The grammar itself lives in `cadre-protocol`, where the roster reader that
+/// repairs a client's view of this same roster holds a scraped id to it too -- one grammar, not two.
 #[must_use]
 pub fn is_plugin_id(id: &str) -> bool {
-    let name = |part: &str| {
-        part.len() <= 64
-            && part
-                .bytes()
-                .next()
-                .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    };
-    let mut parts = id.split('.');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(first), None, None) => name(first),
-        (Some(first), Some(second), None) => name(first) && name(second),
-        _ => false,
-    }
+    cadre_protocol::plugin_roster::is_plugin_id(id)
 }
 
 #[cfg(test)]
@@ -1596,6 +1721,193 @@ mod tests {
         assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
     }
 
+    /// `directory -> category` over a roster's `broken` list, `None` shown as a failure of its own:
+    /// a daemon that knows the class of a refusal must say it.
+    fn categories(roster: &Roster) -> BTreeMap<String, PluginUnreadableReason> {
+        roster
+            .broken
+            .iter()
+            .map(|b| {
+                (
+                    b.directory.clone(),
+                    b.category
+                        .clone()
+                        .unwrap_or_else(|| panic!("no category on {b:?}")),
+                )
+            })
+            .collect()
+    }
+
+    /// Each of `load_one`'s refusals keeps the class of failure it was, so a Store can say "made for
+    /// a newer CADRE" or "missing a file" in its own language rather than parsing English.
+    ///
+    /// The four the vocabulary names, one package each, beside the rules that fall under
+    /// `malformed-manifest` although they are not a parse failure: a range that is not a range, a node
+    /// service with no `methods` field, and a named path that leaves the package.
+    #[test]
+    fn every_bundled_refusal_carries_the_category_of_its_failure() {
+        use PluginUnreadableReason::{IncompatibleEngines, MalformedManifest, MissingFile, Other};
+        let root = temp("categories");
+        let bundled = root.join("bundled");
+        // A named frame document that is not on disk.
+        write_package(&bundled.join("noframe"), "noframe", "1.0.0", "*", false);
+        // Not JSON at all.
+        std::fs::create_dir_all(bundled.join("garbage")).unwrap();
+        std::fs::write(bundled.join("garbage").join("manifest.json"), "{ not json").unwrap();
+        // JSON, but not a `PluginManifest`: `engines` is required.
+        std::fs::create_dir_all(bundled.join("shapeless")).unwrap();
+        std::fs::write(
+            bundled.join("shapeless").join("manifest.json"),
+            r#"{ "id": "shapeless", "name": "S", "version": "1.0.0", "permissions": [], "contributions": [] }"#,
+        )
+        .unwrap();
+        // A real range this daemon is not in.
+        write_package(&bundled.join("future"), "future", "1.0.0", ">=9.0.0", true);
+        // Not a range at all: no build satisfies it, so "update CADRE" is not the answer.
+        write_package(
+            &bundled.join("norange"),
+            "norange",
+            "1.0.0",
+            "not a range",
+            true,
+        );
+        // A named path that leaves the package: refused by grammar, before anything looks on disk.
+        write_manifest_with(&bundled.join("escape"), "escape", "../secret.html");
+        // An id outside the grammar.
+        write_manifest_with(&bundled.join("badid"), "Bad", "frame/x.html");
+        std::fs::create_dir_all(bundled.join("badid").join("frame")).unwrap();
+        std::fs::write(bundled.join("badid").join("frame").join("x.html"), "").unwrap();
+        // A node service with no `methods` field.
+        std::fs::create_dir_all(bundled.join("nomethods").join("service")).unwrap();
+        std::fs::write(bundled.join("nomethods").join("service").join("s.mjs"), "").unwrap();
+        std::fs::write(bundled.join("nomethods").join("manifest.json"), r#"{
+            "id": "nomethods", "name": "N", "version": "1.0.0", "engines": { "cadre": "*" }, "permissions": [],
+            "contributions": [{ "kind": "service", "id": "n.s", "name": "N", "entry": "service/s.mjs",
+                "scope": { "min": "project", "max": "session" } }]
+        }"#).unwrap();
+        // Two directories claiming one id: the second is `other`, not a manifest defect.
+        write_package(&bundled.join("twin-1"), "twin", "1.0.0", "*", true);
+        write_package(&bundled.join("twin-2"), "twin", "1.0.0", "*", true);
+
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+        assert_eq!(
+            categories(&roster),
+            BTreeMap::from([
+                ("badid".to_string(), MalformedManifest),
+                ("escape".to_string(), MalformedManifest),
+                ("future".to_string(), IncompatibleEngines),
+                ("garbage".to_string(), MalformedManifest),
+                ("noframe".to_string(), MissingFile),
+                ("nomethods".to_string(), MalformedManifest),
+                ("norange".to_string(), MalformedManifest),
+                ("shapeless".to_string(), MalformedManifest),
+                ("twin-2".to_string(), Other),
+            ]),
+            "{:?}",
+            roster.broken
+        );
+        // The sentence is unchanged by the category beside it: the public validators still answer
+        // with exactly the prose they did, which is what `cadre plugin pack` and the installer print.
+        let noframe = roster
+            .broken
+            .iter()
+            .find(|b| b.directory == "noframe")
+            .unwrap();
+        assert_eq!(
+            noframe.reason,
+            "frame/noframe.editor.html is missing from the package"
+        );
+    }
+
+    /// The installed root's refusals that are about the *index*, not about a package's contents,
+    /// are `other`: an unrecorded directory, an index that disagrees with its directory, an index
+    /// entry whose id is not a directory name, and an index that will not parse. And a package under
+    /// the installed root that is itself broken keeps its own category, as a bundled one does.
+    #[test]
+    fn installed_root_refusals_are_categorized_by_what_went_wrong() {
+        use PluginUnreadableReason::{IncompatibleEngines, Other};
+        let root = temp("installed-categories");
+        let state = root.join("state");
+        // Recorded as 2.0.0, holds 2.0.1: the index and the disk disagree.
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "a", "2.0.0"),
+            "a",
+            "2.0.1",
+            "*",
+            true,
+        );
+        // Recorded and self-consistent, but built for another CADRE.
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "b", "1.0.0"),
+            "b",
+            "1.0.0",
+            ">=9.0.0",
+            true,
+        );
+        // On disk, recorded nowhere.
+        write_package(
+            &crate::paths::plugin_package_dir(&state, "c", "1.0.0"),
+            "c",
+            "1.0.0",
+            "*",
+            true,
+        );
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.insert("a".into(), record("2.0.0"));
+            index.plugins.insert("b".into(), record("1.0.0"));
+            index.plugins.insert("../x".into(), record("1.0.0"));
+            true
+        })
+        .unwrap();
+        let roots = PackageRoots {
+            bundled: None,
+            state_dir: state.clone(),
+        };
+        assert_eq!(
+            categories(&load_roster(&roots, &version())),
+            BTreeMap::from([
+                ("a/2.0.0".to_string(), Other),
+                ("b/1.0.0".to_string(), IncompatibleEngines),
+                ("c/1.0.0".to_string(), Other),
+                ("plugins".to_string(), Other),
+            ])
+        );
+
+        // An index that will not parse is one entry on the directory, and `other`.
+        std::fs::write(
+            crate::paths::installed_plugins_index_path(&state),
+            "{ not json",
+        )
+        .unwrap();
+        assert_eq!(
+            categories(&load_roster(&roots, &version())),
+            BTreeMap::from([("plugins".to_string(), Other)])
+        );
+    }
+
+    /// A bundled root that cannot be listed is `other`: nothing about any package was read.
+    #[test]
+    fn an_unreadable_bundled_root_is_categorized_other() {
+        let root = temp("unreadable-root-category");
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(root.join("absent")),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+        assert_eq!(
+            categories(&roster),
+            BTreeMap::from([("absent".to_string(), PluginUnreadableReason::Other)])
+        );
+    }
+
     #[test]
     fn the_checkout_layout_prefers_dist_over_the_source_directory() {
         let root = temp("checkout");
@@ -1629,10 +1941,51 @@ mod tests {
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
+                // **Ten since the git panel plugin** (AlayaGear/gear-cadre-plugins#5). This list is
+                // the *bundled* set, so adding a plugin to the `plugins/` submodule is what moves
+                // it — the assertion is what caught the pin, which is the job it is here for.
+                "cadre.git-panel",
                 "cadre.godot-play",
                 "cadre.ui-studio",
                 "cadre.zero-theme"
             ]
+        );
+    }
+
+    /// A refusal is bounded the way the schema bounds it, at the producer.
+    ///
+    /// A reason quotes the manifest's own words, so a package whose id is two thousand characters
+    /// long produces a sentence longer than `MachinePluginBroken.reason`'s `.max(2000)`. Sent as is,
+    /// that one `broken` entry is one a client's schema refuses -- and a client reading the roster
+    /// strictly loses every plugin on the machine over the package it was trying to report. The
+    /// directory is still reported, under its own name, with a reason that fits.
+    #[test]
+    fn a_refusal_quoting_an_over_long_id_is_cut_to_the_schema_bound() {
+        let root = temp("long-reason");
+        let bundled = root.join("bundled");
+        let long_id = "x".repeat(2_100);
+        // No frame on disk: its file name would be the id, past any filesystem's limit, and the id is
+        // refused before any named file is looked for.
+        write_package(&bundled.join("long"), &long_id, "1.0.0", ">=0.1.0", false);
+        write_package(&bundled.join("fine"), "fine", "1.0.0", ">=0.1.0", true);
+
+        let roster = load_roster(
+            &PackageRoots {
+                bundled: Some(bundled),
+                state_dir: root.join("state"),
+            },
+            &version(),
+        );
+
+        assert!(roster.packages.contains_key("fine"), "{:?}", roster.broken);
+        let [refusal] = roster.broken.as_slice() else {
+            panic!("one refusal, got {:?}", roster.broken);
+        };
+        assert_eq!(refusal.directory, "long");
+        assert_eq!(refusal.reason.encode_utf16().count(), BROKEN_REASON_MAX);
+        assert_eq!(
+            refusal.category,
+            Some(PluginUnreadableReason::MalformedManifest)
         );
     }
 }

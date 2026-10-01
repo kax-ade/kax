@@ -23,7 +23,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
-import { FileText, Image as ImageIcon, Paperclip, SendHorizontal, X } from "lucide-react";
+import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import type { SessionEventMsg, Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
@@ -39,7 +39,7 @@ import {
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
-import { AssistantPart, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { AssistantPart, USER_PART_COMPONENTS, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
@@ -661,7 +661,7 @@ function AssistantMessage() {
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
       {answers ? (
-        <MessageActions messageId={id} side="assistant" text={messageText(content)} pinned />
+        <MessageActions messageId={id} side="assistant" text={messageText(content)} />
       ) : null}
     </MessagePrimitive.Root>
   );
@@ -805,15 +805,68 @@ function UserMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { name, userId, mine, grouped } = useUserTurn();
+  const { name, userId, mine, grouped, plugin, automation } = useUserTurn();
   return (
     <MessagePrimitive.Root
       className={cn("group/message flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
     >
       <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
+      <ComposedBy plugin={plugin} automation={automation} />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
       <MessageActions messageId={id} side="user" text={messageText(content)} align="end" />
     </MessagePrimitive.Root>
+  );
+}
+
+/**
+ * **Who composed this turn, when it was not the person whose name is above it.**
+ *
+ * The reason the attribution is a protocol field rather than a sender-side badge: a turn a plugin
+ * typed arrives looking exactly like a turn the human typed — same role, same bubble — and the only
+ * thing that separates them is this line. It draws in every viewer and after a restart, because what
+ * it reads came with the event.
+ *
+ * # It reports; it does not attest
+ *
+ * `SessionInput.pluginOrigin` is a **claim by the sending client**, and the daemon cannot check it:
+ * a plugin calls over the signed-in person's own socket, so the daemon has nothing to compare
+ * against. Any signed-in client can put any plugin id there, and doing so implicates an installed
+ * plugin in a turn the person did not see. Two consequences, both deliberate:
+ *
+ * - the label says **"reported by"**, not "verified" or "from" — a reader should not read this as
+ *   provenance, because a claim rendered as a fact is a lie the UI told on someone else's behalf;
+ * - the **id** is shown beside the name, unlike an author's, because a manifest's display name is
+ *   the plugin's own claim about itself and the id is the half a reader can check against their own
+ *   installed list.
+ *
+ * What it is genuinely for is the ordinary case: a turn the user *did* consent to, said honestly,
+ * to every viewer. It is not a defence against a client that lies, and no rendering can make it one.
+ */
+function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automation?: string }) {
+  const tr = useT();
+  if (plugin === undefined && automation === undefined) return null;
+  // One line, no markup: a manifest name is attacker-influenced and this is the host document.
+  const label = plugin !== undefined
+    ? tr("session.transcript.composedByPlugin", { plugin: plugin.name ?? plugin.pluginId })
+    // A `"plugin"` event whose identity could not be read — an older peer, or a field the daemon
+    // dropped. The class still says a machine composed it, which is the honest reading; naming no
+    // plugin is better than inventing one.
+    : automation === "plugin"
+      ? tr("session.transcript.composedByPluginUnnamed")
+      : automation === "goal_continuation"
+        ? tr("session.transcript.composedByGoal")
+        : automation === "loop_fire"
+          ? tr("session.transcript.composedByLoop")
+          // An `AutomationOrigin` this build has never heard of. Said as "automatically" rather than
+          // named, which is what an open enum is for — a newer daemon's class still reads as *not a
+          // person* here, which is the one thing this line must never get wrong.
+          : tr("session.transcript.composedAutomatically");
+  return (
+    <p className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-cadre-composed-by={plugin?.pluginId ?? automation}>
+      <Plug className="h-3 w-3" aria-hidden />
+      <span>{label}</span>
+      {plugin === undefined ? null : <code className="font-mono">{plugin.pluginId}</code>}
+    </p>
   );
 }
 
@@ -1588,26 +1641,18 @@ export function TranscriptThread({
         */
         /*
           **A fixed text column (#1063).** The column is `--chat-measure` wide (a design token,
-          `styles.css`) and the reader's text never runs past it. Both paddings are derived from the
-          same expression - centring the column, one measure wide, in the pane - and the right one
-          *adds* `--summary-card-reserve`, so the column is the scroll box's whole content box and the
-          card's gutter sits entirely outside it. `1rem` is the floor, which is what a narrow pane
-          gets; `[&>*]:max-w-chat` caps the column when the floor applies and the box is wider than
-          the measure.
+          `styles.css`) and the reader's text never runs past it. The geometry - both paddings, the
+          reserve and the `> *` cap - is `chat-column` in `styles.css` now, because the composer's
+          dock takes the same class and the two must not be able to disagree about where the column
+          is (#1085). What was here was the same expression written out as two arbitrary values.
 
           **`--summary-card-reserve` is set by the *mode*, not by whether the card is open**
           (`summaryReserveStyle`). That is the owner's complaint answered: opening and closing the
           card changes neither margin, so no line of text moves - in a wide pane the gutter is
           reserved either way, and in a narrow or multi-panel one the card is a popover over the
           transcript and the reserve is unset entirely.
-
-          **Why the paddings differ.** Making them equal - centring the column in the *pane* rather
-          than beside the card - puts the card over the right of the column below about 1350px, which
-          the e2e specs caught as overlapping boxes. A rule between two days is centred on this
-          element's content box (see `Meta`), so it is centred on the *column*; `log-row-alignment`
-          asserts that, and says why the column rather than the pane is the right thing to centre on.
         */
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit pl-[max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))] pr-[calc(max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))_+_var(--summary-card-reserve,0px))] [&>*]:max-w-chat py-2 text-sm [overflow-anchor:none]"
+        className="chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.
@@ -1924,7 +1969,7 @@ export function TranscriptComposer({
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative p-2">
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2">
       {overlay}
       {/*
         The dropzone *is* the card. Making the bordered block and the drop target one element is what

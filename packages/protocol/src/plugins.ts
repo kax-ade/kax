@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
+import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 /**
@@ -141,6 +142,21 @@ export const PluginInstanceId = z.string().min(1).max(128);
 export const PluginFrameKind = z.enum(["iframe", "native"]);
 export type PluginFrameKindMsg = z.infer<typeof PluginFrameKind>;
 
+/**
+ * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
+ * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
+ * the host loads. A name this build does not know draws the fallback.
+ */
+export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"]);
+export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
+export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
+export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
+export const PluginIcon = z.object({
+  glyph: PluginIconGlyph,
+  tone: PluginIconTone,
+});
+export type PluginIconMsg = z.infer<typeof PluginIcon>;
+
 export const PluginContributionEditor = z.object({
   kind: z.literal("editor"),
   id: PluginContributionId,
@@ -163,6 +179,68 @@ export const PluginContributionWidget = z.object({
   scope: PluginScope,
 });
 export type PluginContributionWidgetMsg = z.infer<typeof PluginContributionWidget>;
+
+/** The host panels a section may be placed in. Closed, one member today: a section names a panel
+ *  the host already draws, and a panel this build does not draw is refused rather than ignored. */
+export const PluginPanelId = z.enum(["summary"]);
+export type PluginPanelIdMsg = z.infer<typeof PluginPanelId>;
+
+/** How much room a section may take when the panel is short. Closed, like every other length in a
+ *  manifest: a size is one of two layouts, never a number. */
+export const PluginSectionSizeHint = z.enum(["compact", "full"]);
+export type PluginSectionSizeHintMsg = z.infer<typeof PluginSectionSizeHint>;
+
+/**
+ * A section added to a host panel the host itself draws -- a sandboxed frame in host chrome.
+ *
+ * The host owns everything a plugin cannot be trusted to draw: the section's seam, its title row
+ * and icon, whether it is collapsed, the placeholder for a state that is not live, and the frame's
+ * lifecycle. The frame owns only its own contents. That split is the whole reason this is a frame
+ * and not a React component: a contribution never runs code in the host page.
+ *
+ * `panel` and `sizeHint` are closed enums rather than free strings for the same reason every other
+ * field here is closed (contrast a `theme`'s fields): a manifest is data, and data must not name a
+ * surface or a layout this build does not have.
+ */
+export const PluginContributionPanelSection = z.object({
+  kind: z.literal("panelSection"),
+  /** Which host panel. Closed on purpose: a section names a panel the host already draws. */
+  panel: PluginPanelId,
+  id: PluginContributionId,
+  title: PluginContributionTitle,
+  /** The same named-glyph set every other contribution uses -- `{ glyph, tone }`, never a URL. */
+  icon: PluginIcon.optional(),
+  /** How much room the section may take when the panel is short; absent means `default` room. */
+  sizeHint: PluginSectionSizeHint.optional(),
+  scope: PluginScope,
+  /** A `frame/<id>.html` document, exactly as an editor's. */
+  entry: PluginEntry,
+  /** Absent means `iframe`. */
+  frame: PluginFrameKind.optional(),
+});
+export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributionPanelSection>;
+
+/**
+ * A full-size contribution in the right panel, opened as a workbench tab.
+ *
+ * The `editor` arm is this kind's file-backed case: both resolve to the same `cadre.pluginEditor`
+ * pane and the same persisted tab. The difference is the *input* -- an editor's tab is a fixed
+ * per-session surface with nothing a frame can say about which thing inside it is open, while a
+ * panel view carries an opaque, plugin-defined input string the frame may change by asking the
+ * host to open another instance of it. That is what "click a commit, open that commit" needs, and
+ * it is why the two arms both exist rather than one being folded into the other.
+ */
+export const PluginContributionPanelView = z.object({
+  kind: z.literal("panelView"),
+  id: PluginContributionId,
+  title: PluginContributionTitle,
+  icon: PluginIcon.optional(),
+  scope: PluginScope,
+  entry: PluginEntry,
+  /** Absent means `iframe`. */
+  frame: PluginFrameKind.optional(),
+});
+export type PluginContributionPanelViewMsg = z.infer<typeof PluginContributionPanelView>;
 
 /**
  * A declarative theme, as data.
@@ -268,6 +346,8 @@ export const PluginContribution = z.discriminatedUnion("kind", [
   PluginContributionWidget,
   PluginContributionTheme,
   PluginContributionService,
+  PluginContributionPanelSection,
+  PluginContributionPanelView,
 ]);
 export type PluginContributionMsg = z.infer<typeof PluginContribution>;
 
@@ -304,20 +384,6 @@ export const PluginSettingField = z.object({
 });
 export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 
-/**
- * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
- * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
- * the host loads. A name this build does not know draws the fallback.
- */
-export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"]);
-export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
-export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
-export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
-export const PluginIcon = z.object({
-  glyph: PluginIconGlyph,
-  tone: PluginIconTone,
-});
-export type PluginIconMsg = z.infer<typeof PluginIcon>;
 
 export const PluginManifest = z.object({
   id: PluginId,
@@ -402,6 +468,71 @@ export const MachinePluginState = z.object({
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 
 /**
+ * Why a package could not be read, as a **category** rather than a sentence.
+ *
+ * A category and not prose because the two are read by different consumers. A sentence is what a
+ * person needs and only the daemon can write it (it is the one that opened the file); a category is
+ * what a *reader in another language* needs, and what a client that met an entry it cannot parse
+ * can honestly produce for itself. So the wire carries both: this list, and the producer's own
+ * `reason` beside it for the detail.
+ *
+ * **Open, not closed**, which is the decision this field most obviously gets wrong. Both fields
+ * that carry it live on a message a *newer daemon* produces, and a closed enum there would be the
+ * very defect this change exists to fix: a daemon that grows a category (a signature check, a
+ * platform mismatch) would make `MachinePluginBroken` fail to parse, then its `broken` array, then
+ * the whole `machine.plugins.result` -- one new word taking out every plugin on the machine. See
+ * `open-enum.ts` for the rule; a category is exactly a value worth keeping and worth degrading.
+ *
+ * The members below are what this build *names*, never what the protocol permits. A reader that
+ * meets one it does not know shows `other`'s sentence, which is what every one of them degrades to
+ * -- a client is not going to invent prose about a failure it has never heard of.
+ */
+export const PLUGIN_UNREADABLE_REASONS = [
+  /** A contribution `kind` this build does not have. The package may be fine on a newer one. */
+  "unknown-contribution",
+  /** Not readable as a manifest: bad JSON, a missing field, a rule in `validate_package` it breaks. */
+  "malformed-manifest",
+  /** The manifest names a file the package does not carry. */
+  "missing-file",
+  /** `engines.cadre` does not admit the build reading it. */
+  "incompatible-engines",
+  /** Anything else. The prose `reason` is the detail, as it was before this field existed. */
+  "other",
+] as const;
+export const PluginUnreadableReason = openEnum(PLUGIN_UNREADABLE_REASONS);
+export type PluginUnreadableReasonMsg = z.infer<typeof PluginUnreadableReason>;
+
+/**
+ * A roster entry a **reader** could not read, when it read the roster per entry instead of refusing
+ * the list. The counterpart of {@link MachinePluginBroken}: that one is a package the *daemon*
+ * refused, this one is an entry the *client* refused, and a Store shows both in one place because to
+ * a person they are one fact -- a plugin that is not there.
+ *
+ * It exists because `PluginContribution` is a closed union, so an arm from a newer build is a hard
+ * parse failure, and the failure used to be taken by the whole `machine.plugins.result`: one arm an
+ * older client does not know and **every** plugin on that machine disappeared. Measured, not
+ * assumed (see the test named for it), and the reason the roster is now read per entry.
+ *
+ * **A refusal may echo only what the caller sent**, which is why there is no path here and no
+ * `directory` as {@link MachinePluginBroken} has. An entry this reader refused is one whose *id* it
+ * may or may not have managed to read, and the daemon is the only party that knows which directory
+ * that was -- and it already says so in its own `broken` list, which is the one the Store offers
+ * Uninstall against. Naming a directory here would be inventing one from a document that failed to
+ * parse, and it would be the reader shipping a path the producer deliberately does not.
+ *
+ * `pluginId` and `name` are both optional because the field that carries them is inside the document
+ * that failed: an entry with an unreadable third contribution has a perfectly good id, and one whose
+ * `manifest` is not an object has neither. A card with neither still says the one thing that is
+ * certainly true -- something on this machine could not be read, and why.
+ */
+export const MachinePluginUnreadable = z.object({
+  pluginId: PluginId.optional(),
+  name: z.string().min(1).max(200).optional(),
+  reason: PluginUnreadableReason,
+});
+export type MachinePluginUnreadableMsg = z.infer<typeof MachinePluginUnreadable>;
+
+/**
  * A package directory the daemon could not load, and why. Reported, never silently dropped.
  *
  * `directory` is **root-relative** — `<id>/<version>` under the installed root, the package's own
@@ -420,6 +551,13 @@ export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 export const MachinePluginBroken = z.object({
   directory: z.string().min(1).max(4096),
   reason: z.string().min(1).max(2000),
+  /**
+   * Which class of failure this is, for a reader that has to label it in its own language. Optional
+   * because a daemon older than this field sends none, and absent means the same as `other`: show
+   * the prose and say nothing more specific. Never a substitute for `reason` -- the category is what
+   * a Store groups by, the sentence is what a person acts on.
+   */
+  category: PluginUnreadableReason.optional(),
 });
 export type MachinePluginBrokenMsg = z.infer<typeof MachinePluginBroken>;
 
@@ -618,6 +756,19 @@ export const MachinePluginsResult = z.object({
    */
   supportedLevels: z.array(PluginScopeLevel).optional(),
   broken: z.array(MachinePluginBroken).optional(),
+  /**
+   * Entries a **reader** could not read, when it read this roster per entry rather than refusing the
+   * list ({@link MachinePluginUnreadable}). Filled by the side that did the tolerant read: a client
+   * that met a contribution arm it does not know, or that found an entry which is not a
+   * `MachinePluginState` at all.
+   *
+   * It rides the result rather than a side channel because the reader that repairs an entry is the
+   * only party that knows the entry was there, and a Store that showed the rest of the roster while
+   * silently dropping the one it could not read would be the defect this field exists to fix. A
+   * daemon does not send it: the daemon builds the roster and refuses a package up front, reporting
+   * that through `broken`.
+   */
+  unreadable: z.array(MachinePluginUnreadable).optional(),
   /** Ids with an install in flight (plan 2 fills this; empty until then). */
   installing: z.array(PluginId).optional(),
   /**

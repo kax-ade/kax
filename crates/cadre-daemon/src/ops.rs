@@ -1672,10 +1672,15 @@ impl SessionManager {
                     });
                     if busy {
                         let now = state.now();
-                        let queued = state
-                            .sessions
-                            .get_mut(&session_id)
-                            .map(|s| s.enqueue(&who.user_id, &who.name, &command.text, &now));
+                        let queued = state.sessions.get_mut(&session_id).map(|s| {
+                            s.enqueue(
+                                &who.user_id,
+                                &who.name,
+                                &command.text,
+                                &now,
+                                command.plugin_origin.clone(),
+                            )
+                        });
                         match queued {
                             Some(Ok(())) => {
                                 // **D4 applies to a queued message too.** The badge tracks whether
@@ -1874,6 +1879,23 @@ impl SessionManager {
                 let mut data = json!({
                     "userId": who.user_id, "name": who.name, "text": command.text,
                 });
+                /*
+                  **The attribution, written where the transcript is.**
+
+                  A plugin acts over the signed-in person's own socket, so at this point the command
+                  is indistinguishable from that person typing: the claim can only come from the
+                  client that dispatched it, and it is carried into the event rather than kept
+                  client-side so it reaches *every* viewer and survives a restart. That is the whole
+                  reason this is a protocol field (see `SessionInput.plugin_origin`).
+
+                  Copied rather than trusted: it is a claim about consent that already happened, not
+                  an authorization, and the checks that mattered -- the client's own gesture, this
+                  daemon's share role -- have both run before this line.
+                */
+                if let Some(origin) = &command.plugin_origin {
+                    data["origin"] = json!(crate::automation::ORIGIN_PLUGIN);
+                    data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
+                }
                 if to_send != command.text {
                     data["fullText"] = json!(to_send);
                     data["injected"] = Value::Array(spans);

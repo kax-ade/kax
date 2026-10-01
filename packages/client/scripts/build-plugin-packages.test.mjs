@@ -22,14 +22,31 @@ test("listPackages finds every plugins/<dir>/manifest.json and skips directories
   assert.deepEqual(listPackages(root).map((p) => p.id), ["a"]);
 });
 
-test("frameOutputs maps each editor/widget contribution to the plugin-frames.json entry that builds it", () => {
-  const frames = { "a.editor": { plugin: "a", entry: "a.html" }, "loader": { entry: "l.html", loader: true } };
+test("frameOutputs maps every frame-bearing contribution to the plugin-frames.json entry that builds it", () => {
+  const frames = {
+    "a.editor": { plugin: "a", entry: "a.html" },
+    "a.section": { plugin: "a", entry: "s.html" },
+    "a.view": { plugin: "a", entry: "v.html" },
+    "loader": { entry: "l.html", loader: true },
+  };
   const manifest = { id: "a", contributions: [
     { kind: "editor", id: "a.editor", entry: "frame/a.editor.html" },
+    { kind: "panelSection", id: "a.section", entry: "frame/a.section.html" },
+    { kind: "panelView", id: "a.view", entry: "frame/a.view.html" },
+    // A kind with no frame document at all, which must not be asked for one.
     { kind: "service", id: "a.service", runtime: "native" },
+    { kind: "theme", id: "a.theme" },
   ] };
-  assert.deepEqual(frameOutputs(manifest, frames), [{ name: "a.editor", entry: "a.html", spec: frames["a.editor"], out: "frame/a.editor.html" }]);
+  assert.deepEqual(frameOutputs(manifest, frames), [
+    { name: "a.editor", entry: "a.html", spec: frames["a.editor"], out: "frame/a.editor.html" },
+    { name: "a.section", entry: "s.html", spec: frames["a.section"], out: "frame/a.section.html" },
+    { name: "a.view", entry: "v.html", spec: frames["a.view"], out: "frame/a.view.html" },
+  ]);
   assert.throws(() => frameOutputs({ id: "a", contributions: [{ kind: "editor", id: "a.other", entry: "frame/a.other.html" }] }, frames), /no plugin-frames\.json entry builds a\.other/);
+  // A frame-bearing kind whose document no entry builds throws rather than being skipped: a
+  // contribution skipped here is one the package ships without its document, which the daemon then
+  // refuses to serve.
+  assert.throws(() => frameOutputs({ id: "a", contributions: [{ kind: "panelSection", id: "a.other", entry: "frame/a.other.html" }] }, frames), /no plugin-frames\.json entry builds a\.other/);
 });
 
 test("without rustc the host triple is inferred from node, and pnpmArchitecture reads it the same way", () => {

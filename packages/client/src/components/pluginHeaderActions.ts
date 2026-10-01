@@ -10,8 +10,12 @@ export interface PluginHeaderAction {
 }
 
 /**
- * Every `editor` contribution an entry point standing at `level` may offer, from every **enabled**
- * plugin on this machine, in manifest order.
+ * Every `editor` or `panelView` contribution an entry point standing at `level` may offer, from
+ * every **enabled** plugin on this machine, in manifest order.
+ *
+ * Both arms open a right-panel tab through the same resolver, so both are offered here: a
+ * `panelView` is a tab whose contents a frame chooses, an `editor` one whose tab is a fixed surface.
+ * Offering only the editor would leave the newer arm reachable from nowhere.
  *
  * Two rules, both design's by name. "A disabled plugin is visible in settings but unavailable
  * elsewhere" -- the header and the sidebar are the "elsewhere" this feeds, so a plugin that is
@@ -25,7 +29,8 @@ export function pluginHeaderActions(plugins: readonly MachinePluginStateMsg[] | 
   const actions: PluginHeaderAction[] = [];
   for (const plugin of plugins) {
     for (const contribution of plugin.manifest.contributions) {
-      if (contribution.kind !== "editor" || !contributionOffered(plugin, contribution.id, level, installed)) continue;
+      if ((contribution.kind !== "editor" && contribution.kind !== "panelView")
+        || !contributionOffered(plugin, contribution.id, level, installed)) continue;
       actions.push({ pluginId: plugin.manifest.id, contributionId: contribution.id, title: contribution.title });
     }
   }

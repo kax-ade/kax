@@ -34,10 +34,18 @@ export const summary = {
   },
   subagents: {
     title: "Subagents",
+    /** The section's accessible name, for the scroll region that holds an unfolded list. */
+    aria: "Subagents in this session",
     empty: "No subagents",
     open: "Open {{name}} in the right panel",
     tokens: "{{count}} tokens",
     statusDone: "done",
+    /** `{{count}}` is how many running agents are *not* listed; presses move to the all-running state. */
+    moreRunning_one: "{{count}} more running agent",
+    moreRunning_other: "{{count}} more running agents",
+    /** Same, for the completed group; presses move to the all-agents state. */
+    moreDone_one: "{{count}} more completed agent",
+    moreDone_other: "{{count}} more completed agents",
   },
   shells: {
     title: "Background commands",
@@ -83,5 +91,10 @@ export const summary = {
   sources: {
     title: "Sources",
     open: "Show {{name}} in the MCP servers panel",
+  },
+  /** The collapse control a plugin section's host-drawn title row carries. */
+  section: {
+    collapse: "Collapse this section",
+    expand: "Expand this section",
   },
 };

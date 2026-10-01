@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
-import { useRef, useState } from "react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { useRef, useState, type ReactNode } from "react";
+import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 
 const openedSubagent = vi.hoisted(() => vi.fn(async (_id: string) => {}));
 vi.mock("../openSubagent.js", async (importOriginal) => ({
@@ -9,11 +9,13 @@ vi.mock("../openSubagent.js", async (importOriginal) => ({
   openSubagent: openedSubagent,
 }));
 import { AppProvider } from "../../react/context.js";
-import { createSessionStore } from "../../store/store.js";
+import { createSessionStore, flushConfigWritesForTests, settingsFromDocument } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
 import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
 import type { GalleryImage } from "../chatImages/source.js";
 import { SummaryCard, SummaryPopoverRoot, SummaryToggle, summaryReserveStyle, useSummaryContent } from "./SummaryCard.js";
+import { loadSummaryCardSections } from "./summaryModel.js";
+import { Section } from "./SectionKit.js";
 import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
 
 const controller = {} as unknown as Controller;
@@ -66,6 +68,7 @@ function Panel({
   onOpenShell,
   onOpenDiff = () => {},
   onOpenImage = () => {},
+  git,
 }: {
   events: readonly SessionEventMsg[];
   onOpenMcp?: () => void;
@@ -73,6 +76,8 @@ function Panel({
   onOpenShell?: (id: string, task: string) => void;
   onOpenDiff?: (id: string, path: string) => void;
   onOpenImage?: (image: GalleryImage) => void;
+  /** The card's git slot, which the app fills with `<GitSections />`. */
+  git?: ReactNode;
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const content = useSummaryContent("s", events);
@@ -96,6 +101,7 @@ function Panel({
             onOpenMcp={onOpenMcp}
             onOpenDiff={onOpenDiff}
             onOpenImage={onOpenImage}
+            {...(git === undefined ? {} : { git })}
             {...(onOpenSubagent ? { onOpenSubagent } : {})}
             {...(onOpenShell ? { onOpenShell } : {})}
           />
@@ -160,6 +166,17 @@ afterEach(() => {
 
 const card = () => screen.queryByTestId("summary-card");
 const toggle = () => screen.getByTestId("summary-toggle");
+
+/**
+ * Make sure the card is on screen, whichever shell the mode chose.
+ *
+ * A wide panel pins it **open** by default, so clicking the toggle there would close it -- which is
+ * how a test asserting on its contents ends up looking at a null card. This clicks only when there
+ * is nothing to click at.
+ */
+function openCard(): void {
+  if (card() === null) fireEvent.click(toggle());
+}
 
 describe("the Summary card's modes", () => {
   it("is pinned open by default in a wide panel of its own", () => {
@@ -413,4 +430,370 @@ describe("opening what the Summary card lists", () => {
     fireEvent.click(screen.getByTestId("summary-source"));
     expect(onOpenMcp).toHaveBeenCalled();
   });
+});
+
+/**
+ * A contributed section: a plugin's frame inside the card, in host-drawn chrome.
+ *
+ * The frame itself cannot load in jsdom (the loader, the port and the document read are all
+ * `pluginBridge.test.ts`'s and `pluginPane.test.ts`'s business). What this case is about is the
+ * *card's* half: that a `panelSection` in the roster becomes a section, that the host draws its
+ * chrome rather than the plugin, and that collapsing it takes the frame host away -- which is what
+ * tears a frame down, since a hidden-but-live frame would keep the port that is its authority.
+ */
+describe("a contributed section", () => {
+  const SECTION = {
+    kind: "panelSection", panel: "summary", id: "acme.notes.commits", title: "Commits",
+    entry: "frame/notes.html", scope: { min: "session", max: "session" }, sizeHint: "compact",
+  };
+  const manifest = (contribution: unknown): PluginManifestMsg => ({
+    id: "acme.notes", name: "Notes", version: "1.0.0", engines: { cadre: "*" },
+    permissions: [], contributions: [contribution],
+  } as unknown as PluginManifestMsg);
+
+  /**
+   * A store whose machine reports this plugin. `enabled` is the *machine's* answer and the
+   * installed record is the person's, so both are set: that pairing is the two enablement layers a
+   * section goes through, and setting only one would let a broken offer rule pass.
+   */
+  function seeded(contribution: unknown, enabled = true) {
+    const store = createSessionStore();
+    store.setState({ installedPlugins: ["acme.notes"] });
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [{ manifest: manifest(contribution), enabled }],
+    }]);
+    return store;
+  }
+
+  it("draws a panelSection from the roster, in the host's chrome, beside the built-in ones", () => {
+    mount({ store: seeded(SECTION) });
+    openCard();
+
+    const node = card()!.querySelector("[data-cadre-plugin-section]");
+    expect(node).not.toBeNull();
+    expect(node!.getAttribute("data-cadre-plugin-section")).toBe("acme.notes:acme.notes.commits");
+    // The host draws the title row, so the section cannot look unlike a built-in one.
+    expect(node!.querySelector("h3")!.textContent).toContain("Commits");
+    // And it is in the same list as the built-ins, drawn after every one of them.
+    const ids = [...card()!.querySelectorAll("[data-summary-section]")].map((n) => n.getAttribute("data-summary-section"));
+    expect(ids.at(-1)).toBe("plugin:acme.notes:acme.notes.commits");
+  });
+
+  it("is absent while the machine has the plugin off, and appears when it turns it on", () => {
+    mount({ store: seeded(SECTION, false) });
+    openCard();
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).toBeNull();
+
+    cleanup();
+    mount({ store: seeded(SECTION) });
+    openCard();
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
+  });
+
+  it("collapses to its title row and takes the frame host away with it", () => {
+    mount({ store: seeded(SECTION) });
+    openCard();
+    const section = () => card()!.querySelector("[data-cadre-plugin-section]")!;
+    expect(section().querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+
+    // `sizeHint: "compact"` is what makes the control exist at all.
+    const collapse = within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(collapse);
+
+    // The title row stays -- the section is still findable -- and the body does not. A hidden-but-
+    // live frame would keep its MessagePort, which is the authority to call host methods.
+    expect(section().querySelector("h3")!.textContent).toContain("Commits");
+    expect(section().querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+    expect(within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits")
+      .getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("has no collapse control when the manifest asks for full room", () => {
+    const { sizeHint: _dropped, ...noHint } = SECTION;
+    mount({ store: seeded(noHint) });
+    openCard();
+    const section = card()!.querySelector("[data-cadre-plugin-section]") as HTMLElement;
+    expect(within(section).queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits")).toBeNull();
+  });
+
+  it("opens a section again when a roster update takes its collapse control away", async () => {
+    // The reader's collapse state is keyed by section id and outlives a roster write, so a section
+    // re-declared from `compact` to `full` would stay collapsed with no control to expand it --
+    // a section the reader can never get back. The card derives `collapsed` from what the manifest
+    // says now, so the two cannot disagree.
+    const store = seeded(SECTION);
+    mount({ store });
+    openCard();
+    const collapse = () => screen.queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
+    fireEvent.click(collapse()!);
+    expect(collapse()!.getAttribute("aria-expanded")).toBe("false");
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+
+    // The machine re-reports the same plugin with the section asking for full room.
+    const { sizeHint: _dropped, ...full } = SECTION;
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [{ manifest: manifest(full), enabled: true }],
+    }]);
+    // The store notifies synchronously; the section list is derived in a memo, so the re-render is
+    // the next commit.
+    await tick();
+
+    // No control, and therefore no collapse: the body is back.
+    expect(collapse()).toBeNull();
+    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+  });
+
+  it("draws in a chat where nothing else has happened, beside the built-ins' own empty lines", () => {
+    // The counterpart to #1063's always-present sections: the card shows itself and says what each
+    // built-in is waiting for, and a contributed section draws with them rather than only in a chat
+    // that already has content. A section gated on the built-ins having something to say would be
+    // one a reader could never reach in a fresh session -- which is where they would most want it.
+    mount({ store: seeded(SECTION), events: [evt(1, "user_message", { text: "hi" })] });
+    openCard();
+    // The three always-present built-ins draw their "nothing yet" lines...
+    expect(card()!.querySelectorAll("[data-testid='summary-section-empty']").length).toBeGreaterThan(0);
+    // ...and the contributed section is there with them.
+    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
+  });
+});
+
+/**
+ * The card's remembered fold and the Subagents section's three states (#1077).
+ *
+ * The owner's bug was that a collapse did not survive the card closing and reopening. Everything
+ * here goes through the **store**, not component state, so each case is really asking "is this in
+ * the document the app reloads from" - which is why the last one reads `localStorage` directly.
+ */
+describe("the card's remembered state", () => {
+  const section = (id: string) => document.querySelector(`[data-summary-section="${id}"]`) as HTMLElement;
+  const sectionToggle = (id: string) => within(section(id)).getByTestId("summary-section-toggle");
+
+  /*
+    **One state for both kinds of section**, which is the integration #1077 asked for. A plugin's
+    section used to keep its collapse in a `useState<ReadonlySet<string>>` in the card body: it
+    survived a remount but not the card closing, and the owner's report is precisely that the fold
+    has to survive that. Both now read `summaryCardSections`, so neither can drift from the other.
+  */
+  it("stores a plugin section's fold in the same place as a built-in one", () => {
+    const store = createSessionStore();
+    store.setState({ installedPlugins: ["acme.notes"] });
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-09-03T00:00:00.000Z",
+      plugins: [{
+        manifest: {
+          id: "acme.notes", name: "Notes", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
+          contributions: [{
+            kind: "panelSection", panel: "summary", id: "acme.notes.commits", title: "Commits",
+            entry: "frame/notes.html", scope: { min: "session", max: "session" }, sizeHint: "compact",
+          }],
+        },
+        enabled: true,
+      }],
+    }] as never);
+    mount({ store, events: [evt(1, "user_message", { text: "hi" })] });
+
+    // A built-in and a plugin section, folded in turn.
+    fireEvent.click(sectionToggle("plan"));
+    fireEvent.click(screen.getByTestId("summary-section-toggle-acme.notes-acme.notes.commits"));
+    expect(store.getState().summaryCardSections).toEqual({ plan: true, "acme.notes:acme.notes.commits": true });
+
+    // The plugin section's id is the one the roster minted, and it round-trips through the loader
+    // even though this module cannot enumerate it.
+    expect(loadSummaryCardSections({ ...store.getState().summaryCardSections })).toEqual({
+      plan: true, "acme.notes:acme.notes.commits": true,
+    });
+  });
+
+  it("folds a section, and it is still folded after the card closes and reopens", () => {
+    width = 900;
+    mount();
+    // Closed to begin with, below the breakpoint; open it on the reader's own click.
+    fireEvent.click(toggle());
+    expect(section("plan").getAttribute("data-folded")).toBeNull();
+    expect(sectionToggle("plan").getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(sectionToggle("plan"));
+    expect(section("plan").getAttribute("data-folded")).toBe("");
+    expect(sectionToggle("plan").getAttribute("aria-expanded")).toBe("false");
+    // The body is gone, and `aria-controls` with it - an id naming a missing element is an error.
+    expect(screen.queryByTestId("summary-plan")).toBeNull();
+    expect(sectionToggle("plan").getAttribute("aria-controls")).toBeNull();
+
+    // Close the card and open it again. The clamp's whole complaint was that this lost the fold.
+    fireEvent.click(toggle());
+    expect(card()).toBeNull();
+    fireEvent.click(toggle());
+    expect(card()).not.toBeNull();
+    expect(section("plan").getAttribute("data-folded")).toBe("");
+    expect(screen.queryByTestId("summary-plan")).toBeNull();
+  });
+
+  it("keeps each section's fold independent, and unfolding one restores just that one", () => {
+    mount();
+    fireEvent.click(sectionToggle("subagents"));
+    fireEvent.click(sectionToggle("sources"));
+
+    expect(section("subagents").getAttribute("data-folded")).toBe("");
+    expect(section("sources").getAttribute("data-folded")).toBe("");
+    expect(section("plan").getAttribute("data-folded")).toBeNull();
+    expect(section("outputs").getAttribute("data-folded")).toBeNull();
+
+    fireEvent.click(sectionToggle("subagents"));
+    expect(section("subagents").getAttribute("data-folded")).toBeNull();
+    // The neighbour is untouched: unfolding one section is not a reset of the rest.
+    expect(section("sources").getAttribute("data-folded")).toBe("");
+  });
+
+  it("survives a restart: a store built from what was written shows the same fold", async () => {
+    const { store } = mount();
+    fireEvent.click(sectionToggle("subagents"));
+    fireEvent.click(sectionToggle("outputs"));
+    await flushConfigWritesForTests();
+
+    // What the next launch reads. `settingsFromDocument` is the boot path's own parser, so this is
+    // the whole round trip rather than a read of the in-memory map.
+    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const reloaded = createSessionStore({ settings: settingsFromDocument(JSON.stringify(written)) });
+    expect(reloaded.getState().summaryCardSections).toEqual({ subagents: true, outputs: true });
+
+    // Unfolding removes the entry rather than storing `false`, so an untouched section never
+    // accumulates one — and the document stays as small as the reader's actual choices.
+    fireEvent.click(sectionToggle("subagents"));
+    await flushConfigWritesForTests();
+    const after = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(after.summaryCardSections).toEqual({ outputs: true });
+    expect(store.getState().summaryCardSections).toEqual({ outputs: true });
+  });
+
+  it("folds a git section, whose id crosses the plugin boundary as a plain string", () => {
+    // The real `Section`, reached through the card's git slot exactly as `GitSections` reaches it.
+    mount({ git: <Section id="git-commits" title="Commits">the history</Section> });
+    expect(section("git-commits")).not.toBeNull();
+    expect(section("git-commits").textContent).toContain("the history");
+    fireEvent.click(sectionToggle("git-commits"));
+    expect(section("git-commits").getAttribute("data-folded")).toBe("");
+  });
+
+  it("writes nothing while the card merely renders, and nothing on a fold that undoes itself", async () => {
+    mount();
+    // Rendering the card - every section, every row - must not write. If a section wrote its
+    // "expanded" on mount the document would carry an entry per section on every fresh install.
+    await flushConfigWritesForTests();
+    // Nothing at all: rendering the card - every section, every row - must not write. If a section
+    // wrote its "expanded" on mount, a fresh install would carry an entry per section before the
+    // reader had touched anything.
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+
+    // A press writes; pressing again withdraws the entry rather than storing `false`, so a reader
+    // who folds and unfolds leaves the document exactly as they found it.
+    fireEvent.click(sectionToggle("subagents"));
+    await flushConfigWritesForTests();
+    const folded = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(folded.summaryCardSections).toEqual({ subagents: true });
+
+    fireEvent.click(sectionToggle("subagents"));
+    await flushConfigWritesForTests();
+    const unfolded = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(unfolded.summaryCardSections).toEqual({});
+  });
+});
+
+describe("the Subagents section's three states", () => {
+  /** `n` running delegations and `m` finished ones, as the roster and transcript would report. */
+  function fanOut(running: number, done: number): SessionEventMsg[] {
+    const events: SessionEventMsg[] = [evt(1, "user_message", { text: "go" })];
+    for (let i = 0; i < running + done; i += 1) {
+      const id = `toolu_${i}`;
+      events.push(evt(10 + i * 2, "tool_call", { toolCallId: id, name: "Agent", input: { description: `agent ${i}` } }));
+      // Only the finished ones get a result, which is what makes the roster report them done.
+      if (i >= running) events.push(evt(11 + i * 2, "tool_result", { toolCallId: id, output: "done", agentId: `agt${i}` }));
+    }
+    return events;
+  }
+
+  const rows = () => screen.getAllByTestId("summary-subagent");
+
+  it("shows every running agent and no control when there are four", () => {
+    mount({ events: fanOut(4, 0), sessions: [summary("s")] });
+    expect(rows()).toHaveLength(4);
+    expect(screen.queryByTestId("summary-subagents-more-running")).toBeNull();
+    expect(screen.queryByTestId("summary-subagents-more-done")).toBeNull();
+  });
+
+  it("folds to five running agents and offers the other two", () => {
+    mount({ events: fanOut(7, 0), sessions: [summary("s")] });
+    expect(rows()).toHaveLength(5);
+    expect(screen.getByTestId("summary-subagents-more-running").textContent).toBe("2 more running agents");
+
+    fireEvent.click(screen.getByTestId("summary-subagents-more-running"));
+    // State two: every running agent, and the control that got here is gone.
+    expect(rows()).toHaveLength(7);
+    expect(screen.queryByTestId("summary-subagents-more-running")).toBeNull();
+  });
+
+  it("names the completed agents the third state would add, and shows all of them", () => {
+    mount({ events: fanOut(7, 30), sessions: [summary("s")] });
+    fireEvent.click(screen.getByTestId("summary-subagents-more-running"));
+    expect(screen.getByTestId("summary-subagents-more-done").textContent).toBe("25 more completed agents");
+
+    fireEvent.click(screen.getByTestId("summary-subagents-more-done"));
+    // Every one of the 37, held by the card's own scroll region - there is no row cap to make the
+    // controls' counts a lie, and no second scroll box (see `subagentGroups`).
+    expect(rows()).toHaveLength(37);
+    expect(screen.queryByTestId("summary-subagents-more-done")).toBeNull();
+    expect(screen.queryByTestId("summary-subagents-more-running")).toBeNull();
+  });
+
+  it("reaches the third state from the first when five or fewer are running", () => {
+    mount({ events: fanOut(2, 30), sessions: [summary("s")] });
+    expect(screen.queryByTestId("summary-subagents-more-running")).toBeNull();
+    fireEvent.click(screen.getByTestId("summary-subagents-more-done"));
+    expect(rows()).toHaveLength(32);
+  });
+
+  /*
+    **The fold and the view are independent**, which is how the two states this card remembers
+    interact: the fold hides the section, the view says how far its list is unfolded. Folding
+    Subagents must not reset the view, or unfolding it again would show a different list.
+  */
+  it("keeps the subagents view through a fold and an unfold of the section", () => {
+    const { store } = mount({ events: fanOut(7, 0), sessions: [summary("s")] });
+    fireEvent.click(screen.getByTestId("summary-subagents-more-running"));
+    expect(rows()).toHaveLength(7);
+
+    const toggle = () =>
+      within(document.querySelector("[data-summary-section='subagents']") as HTMLElement).getByTestId("summary-section-toggle");
+    fireEvent.click(toggle());
+    expect(screen.queryAllByTestId("summary-subagent")).toHaveLength(0);
+    // Folded, and the view is untouched underneath.
+    expect(store.getState().summarySubagents).toEqual({ s: "allRunning" });
+
+    fireEvent.click(toggle());
+    expect(rows()).toHaveLength(7);
+  });
+
+  it("keeps the state per session, and across a close and a reopen", () => {
+    const { store } = mount({ events: fanOut(7, 0), sessions: [summary("s")] });
+    fireEvent.click(screen.getByTestId("summary-subagents-more-running"));
+    expect(store.getState().summarySubagents).toEqual({ s: "allRunning" });
+
+    fireEvent.click(toggle());
+    fireEvent.click(toggle());
+    expect(rows()).toHaveLength(7);
+    // A second panel on a different session is not carried along by the first one's state.
+    expect(store.getState().summarySubagents["another"]).toBeUndefined();
+  });
+
+  it("keeps an empty section's quiet line rather than a control", () => {
+    mount({ events: [evt(1, "user_message", { text: "go" })], sessions: [summary("s")] });
+    expect(sectionBody("subagents")).toContain("No subagents");
+  });
+
+  function sectionBody(id: string): string {
+    return document.querySelector(`[data-summary-section="${id}"]`)?.textContent ?? "";
+  }
 });

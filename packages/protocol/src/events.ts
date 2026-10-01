@@ -19,7 +19,7 @@ import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionTaskOutputResult } from "./task-output.js";
-import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
+import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import {
@@ -639,8 +639,49 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
  * automated round with no head, which is the defect this field exists to prevent. `origin` is what
  * lets a client draw them as machine-authored without throwing the structure away.
  */
-export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire"]);
+export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin"]);
 export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
+
+/**
+ * The plugin that composed a turn, when one did — see {@link UserMessageData.origin}.
+ *
+ * **Its own field rather than a richer `origin`, and the two are not alternatives.** `origin` is an
+ * *open* enum: a value this build has never heard of is carried through rather than rejected
+ * (`open-enum.ts`), which is exactly what makes adding `"plugin"` safe across versions — and also
+ * exactly why it cannot carry the plugin's identity. An open enum holding a plugin id would be a
+ * string this build cannot interpret, and an older daemon would pass it through unread. So the class
+ * of the turn is the enum and the *who* is this struct, which the schema can describe and every peer
+ * can validate.
+ *
+ * # Why the identity has to travel on the command rather than be inferred
+ *
+ * The alternative is to infer "a plugin did this" at the daemon from the connection, and it does not
+ * work: a plugin's call arrives over the *signed-in person's* own socket, so at the daemon it is
+ * indistinguishable from that person typing. The claim has to be made by the client that dispatched
+ * it and carried with the turn, or it is not a claim at all.
+ *
+ * # What it does and does not reach
+ *
+ * It rides the event into every viewer's transcript and survives a restart, because it is a field on
+ * the event rather than a client-side decoration — that is the whole reason the protocol change was
+ * worth paying for. It does **not** reach an archive: an archive is the vendor's own transcript
+ * bytes, which record nothing about who called CADRE's plugin API. See `docs/known-limitations.md`.
+ */
+export const PluginTurnOrigin = z.object({
+  pluginId: PluginId,
+  /** The contribution that made the call, for a plugin with more than one entry point. */
+  contributionId: PluginContributionId.optional(),
+  /**
+   * The plugin's display name as its own manifest gave it.
+   *
+   * A copy rather than a lookup, deliberately: a reader of a transcript — another machine's client,
+   * a log, an export — may have no roster for the plugin at all, and an id alone would render as an
+   * opaque string. The manifest is the plugin's own claim about itself and is not verified here,
+   * which is why the id travels beside it and is what anything security-relevant keys on.
+   */
+  name: z.string().min(1).max(200).optional(),
+});
+export type PluginTurnOrigin = z.infer<typeof PluginTurnOrigin>;
 
 /**
  * A human turn.
@@ -694,6 +735,14 @@ export const UserMessageData = z.object({
    * derivations working untouched and still lets a reader see the turn was not theirs.
    */
   origin: AutomationOrigin.optional(),
+  /**
+   * The plugin that composed this turn, when one did — see {@link PluginTurnOrigin}.
+   *
+   * Present exactly when `origin` is `"plugin"`, and carried so the attribution survives reaching
+   * another viewer and a replay. Absent for every human turn and for CADRE's own automation, which
+   * have no plugin to name.
+   */
+  pluginOrigin: PluginTurnOrigin.optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 

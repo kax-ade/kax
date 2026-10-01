@@ -1,7 +1,6 @@
 /**
- * #1035: a subagent opens in its own tab from the delegation's tool row and from the per-turn
- * "Subagents (N)" list, its tab says whose subagent it is and shows the child's own transcript, and a
- * subagent never becomes a sidebar row of its own.
+ * #1035: a subagent opens in its own tab from the delegation's tool row, its tab says whose subagent
+ * it is and shows the child's own transcript, and a subagent never becomes a sidebar row of its own.
  *
  * `serial`: every case opens editors into one persisted buddy layout (see `subagents.spec.ts`).
  */
@@ -13,16 +12,10 @@ const DONE = "agent-c0ffee5eed0000001";
 const CHAT_LIST = "chats";
 
 test.describe.serial("subagents open in a panel", () => {
-  test("the per-turn list names every subagent and opens one beside the chat", async ({ page }) => {
+  test("the delegation's own tool row opens that subagent beside the chat", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-turn-list");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-
-    const list = page.locator("[data-turn-summary-section='subagents']");
-    await expect(list.getByText("Subagents (5)")).toBeVisible();
-    const statuses = await list.locator("[data-subagent-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-subagent-status")));
-    expect(statuses).toEqual(["running", "completed", "completed", "failed", "cancelled"]);
-
-    await list.locator(`[data-testid='turn-subagent-open'][data-session-id='${DONE}']`).click();
+    await page.locator(`[data-testid='tool-subagent-open'][data-session-id='${DONE}']`).click();
     const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${DONE}']`);
     await expect(pane).toHaveCount(1);
     const header = pane.getByTestId("subagent-header");
@@ -35,10 +28,9 @@ test.describe.serial("subagents open in a panel", () => {
     await expect(pane).toContainText("Three have no test");
   });
 
-  test("the delegation's own tool row opens the same tab, and the header links back", async ({ page }) => {
+  test("the header links back to the parent chat", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-turn-list");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-
     await page.locator(`[data-testid='tool-subagent-open'][data-session-id='${DONE}']`).click();
     const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${DONE}']`);
     await expect(pane).toHaveCount(1);

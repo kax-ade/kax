@@ -24,8 +24,12 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { pluginDataRegistration, type PluginDataDeps } from "./pluginDataBridge.js";
+import { confirmPluginAction, pluginEffectLabelKey } from "./pluginConfirm.js";
+import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
 import { isPluginInstalled } from "../workbench/pluginScope.js";
+import { machinePlugin } from "../workbench/pluginRegistry.js";
 import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
@@ -40,7 +44,7 @@ import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets">>;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets" | "pluginConfirmationsOff">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -164,6 +168,15 @@ export function pluginAgentSessions(state: PluginWriteState, identity: PluginIde
  */
 export const PLUGIN_HOST_CALL_TIMEOUT_MS = 125_000;
 
+/**
+ * What a gated machine write answers when nobody allowed it.
+ *
+ * An error rather than a silent no-op: the gated methods *return* the staged path, so a quiet
+ * `undefined` would reach the caller as "staging produced nothing" -- indistinguishable from a disk
+ * failure, and the kind of ambiguity that has a plugin retrying a write nobody agreed to.
+ */
+export const PLUGIN_WRITE_DENIED_MESSAGE = "the person did not allow this write";
+
 /** The `localStorage` key widget preferences lived under before they joined the GUI document. */
 export const LEGACY_WIDGET_PREFS_KEY = "cadre.pluginWidgets";
 
@@ -206,13 +219,28 @@ export interface PluginHostDeps {
    * `StoreApi<SessionState>` satisfies it. The subscription cancels sends when access is lost.
    */
   store: { getState(): PluginWriteState; subscribe?(listener: (state: PluginWriteState) => void): () => void };
-  /** The controller's own `sendInput`: what `host.sendAgent` types into the session. */
-  sendInput(sessionId: string, text: string): void;
+  /**
+   * The controller's own `sendInput`: what `host.sendAgent` types into the session.
+   *
+   * The last argument is the attribution a plugin's turn carries — see
+   * `SessionInput.pluginOrigin`. It is optional so the composer's own call sites (and every test)
+   * keep their existing shape, and it is passed only by the two paths that type on a plugin's
+   * behalf.
+   */
+  sendInput(sessionId: string, text: string, pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
   /** The same per-machine filesystem seam the Explorer uses. */
   fileSystemFor(machineId: string): FileSystem | undefined;
   /** Reuse the composer's filesystem staging path for a plugin's PNG attachment. */
   makeDir?: AttachmentStagingDeps["makeDir"];
   writeFile?: AttachmentStagingDeps["writeFile"];
+  /**
+   * The controller's own git and transcript readers, for the `plugin.data.*` family.
+   *
+   * Forwarded rather than reimplemented: `readVcsSummary` and its siblings resolve the machine from
+   * the *session's own store row*, so a plugin's read is routed by the same code path the git panel
+   * uses. A second implementation here would be a second place for `#1007`'s routing bug to live.
+   */
+  data?: Omit<PluginDataDeps, "getState" | "isPluginInstalled">;
 }
 
 /** The live objects an installed host owns, handed back so a test can assert against them. */
@@ -220,6 +248,14 @@ export interface InstalledPluginHost {
   readonly client: PluginClient;
   readonly transfers: AssetStudioTransfers;
   readonly runtime: PluginHostRuntime;
+  /**
+   * The `plugin.data.*` family, for the pane to hand to {@link attachPluginBridge}.
+   *
+   * Returned as a value rather than registered globally because it answers for every plugin: it is
+   * not keyed by any `(pluginId, contributionId, method)` triple, so it has no registry entry to
+   * install. See `plugins/pluginDataBridge.ts`.
+   */
+  readonly dataRegistration: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined;
   /**
    * Un-install all three seams (the runtime, the asset source and the widget-preference storage),
    * unregister every plugin's methods and dispose both clients.
@@ -232,6 +268,20 @@ export interface InstalledPluginHost {
 }
 
 /**
+ * The daemon-forwarding half of the data family when the host was built without one.
+ *
+ * A method with no reader **throws** rather than answering `undefined`: the family's members are
+ * named, so a build that cannot serve one is a build whose wiring is incomplete, and a silent
+ * `undefined` would reach a plugin as "there is nothing here" — the one answer a data method must
+ * never invent.
+ */
+const EMPTY_DATA_READERS: Omit<PluginDataDeps, "getState" | "isPluginInstalled"> = {
+  readVcsSummary: () => Promise.reject(new Error("vcs reads are not wired in this build")),
+  readVcsDiff: () => Promise.reject(new Error("vcs reads are not wired in this build")),
+  readVcsRemote: () => Promise.reject(new Error("vcs reads are not wired in this build")),
+};
+
+/**
  * Build the production runtime, install it, and register Asset Studio's and UI Studio's methods
  * against the bridge.
  *
@@ -240,7 +290,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -266,6 +316,76 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       lifetime.signal.removeEventListener("abort", cancel);
     }
   }
+  /**
+   * The refusal a gated write reports when nobody allowed it.
+   *
+   * A thrown error rather than a silent no-op: the two callers are methods whose *result* is the
+   * staged path, so answering `undefined` would reach the caller as "staging produced nothing" and
+   * be indistinguishable from a disk problem. The bridge collapses it to its generic failure at the
+   * port, which is the same thing the frame would learn from any other refusal.
+   */
+  async function confirmWrite(identity: PluginIdentity, signal: AbortSignal | undefined): Promise<boolean> {
+    /*
+      **Asked, with or without a chat.** A frame opened on a project has no session by construction
+      (`openPlugin` truncates to the contribution's `min`, and Asset Studio's is `project`), so an
+      earlier version that refused every sessionless write outright refused Save in exactly the place
+      the studio is opened from -- and refused it before the bypass below was consulted, so the
+      Settings toggle could not rescue it either.
+
+      The sentence does not need a chat: `effectWriteFile` is "Write files on ‹machine›", which
+      names the machine and nothing else, and the dialog already drops "Allow for this chat" when
+      there is no chat to scope a standing grant to. So a sessionless write is still a gesture in
+      host-owned UI, which is all D4 requires; it simply cannot be granted for longer than one call.
+    */
+    return await confirmSend(identity, identity.sessionId, { text: "", method: "host.bytes.put" }, signal);
+  }
+
+  /**
+   * Raise the host's confirmation for a send, and answer whether a person allowed it.
+   *
+   * Honours the user-level bypass, which is read live: with it on, this is `true` without a dialog
+   * and the send proceeds exactly as it did before the rule existed. That is the whole of what the
+   * setting means, and the install copy says so.
+   *
+   * The sentence names the plugin and the chat, and shows the text verbatim -- `payloadOf`'s job in
+   * `PluginConfirmDialog.tsx`, which renders it as text because it came from the frame.
+   */
+/** A per-call token for the confirm surface's own bookkeeping. Minted here, never by the frame. */
+function hostConfirmNonce(): string {
+  return `send-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+  async function confirmSend(
+    identity: PluginIdentity,
+    /** `undefined` only for a machine write from a frame with no chat -- see {@link confirmWrite}. */
+    sessionId: string | undefined,
+    /**
+     * What the confirmation shows. `text` is the payload; `method` and `attachment` are the two
+     * fields that make the sentence describe the operation *actually* about to happen rather than a
+     * neighbouring one — see {@link sendImage}.
+     */
+    disclosure: { text: string; method: string; attachment?: { fileName: string; bytes: number } },
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    if (store.getState().pluginConfirmationsOff === true) return true;
+    // The name a person installed, from the machine's roster; the id when no roster has landed.
+    // `machinePlugin` is the same lookup the pane uses, so both surfaces name the plugin alike.
+    const pluginName = identity.machineId === undefined
+      ? identity.pluginId
+      : machinePlugin(identity.machineId, identity.pluginId)?.manifest.name ?? identity.pluginId;
+    return await confirmPluginAction({
+      nonce: hostConfirmNonce(),
+      pluginId: identity.pluginId,
+      contributionId: identity.contributionId,
+      instanceId: identity.instanceId ?? "",
+      machineId: identity.machineId,
+      sessionId,
+      method: disclosure.method,
+      params: { text: disclosure.text, ...(disclosure.attachment === undefined ? {} : { attachment: disclosure.attachment }) },
+      effect: "confirm",
+    }, { pluginName, effectLabel: pluginEffectLabelKey(disclosure.method) }, signal);
+  }
+
   function canSend(identity: PluginIdentity, sessionId: string): boolean {
     const state = store.getState();
     const session = state.sessions.get(sessionId);
@@ -284,6 +404,23 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     if (signal?.aborted || !pluginAgentSessions(store.getState(), identity).some((s) => s.sessionId === sessionId)) return undefined;
     return sessionId;
   }
+  /**
+   * The host's own `plugin.data.*` family, as the bridge wants it: one function from a request to a
+   * registration, or `undefined` for a method this build does not answer (which leaves the ordinary
+   * service forward and its refusal in place).
+   *
+   * Built here rather than registered, because the family is not keyed by any plugin's identity --
+   * it answers for every plugin, including one that ships no client code at all. `getState` is read
+   * live on every call for the same reason `canWrite` is: a snapshot captured at boot would answer
+   * every later question with the roster as it was.
+   */
+  const dataRegistration = (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined =>
+    pluginDataRegistration(request, {
+      getState: () => store.getState() as unknown as ReturnType<PluginDataDeps["getState"]>,
+      ...(data ?? EMPTY_DATA_READERS),
+      isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
+    });
+
   const runtime: PluginHostRuntime = {
     chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
     currentContextId: () => store.getState().active.contextId,
@@ -295,14 +432,37 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     },
     anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
     isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
+    // The `plugin.data.*` family, and the bypass it is read beside. Both are functions of live state
+    // for the same reason `canWrite` is: a setting toggled after a pane opened must take effect on
+    // the next action, in either direction.
+    pluginConfirmationsOff: () => store.getState().pluginConfirmationsOff === true,
+    dataRegistration,
     // Any store change may move a machine or a chat; the pane compares the derived state and acts
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
-    stage: (identity, bytes, signal) => transfers.stage(identity, bytes, signal),
+    /*
+      **The machine-write half of the delegation rule, gated here for `sendInput`'s reason.**
+
+      `stage` and `upload` are the two runtime members that put bytes on a machine's disk: they are
+      what `host.bytes.put`'s `stage` kind and Asset Studio's `upload` ultimately reach, and every
+      other path to `transfers.stage` goes through one of them. A gate at the registrations would be
+      a gate per caller, and the fourth caller would not have one.
+
+      A host that writes a file *for* a plugin is doing something the person did not watch, which is
+      the whole of what this rule is about; that the file lands under `.cadre/` rather than beside
+      the sources is what decides how alarming it is, not whether it was seen.
+    */
+    stage: async (identity, bytes, signal) => {
+      if (!await confirmWrite(identity, signal)) throw new Error(PLUGIN_WRITE_DENIED_MESSAGE);
+      return await transfers.stage(identity, bytes, signal);
+    },
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
+      // `upload` takes no caller's signal, so this one is the host's alone -- aborted by the
+      // teardown of the whole host, which is the only lifetime it has to respect.
+      if (!await confirmWrite(identity, lifetime.signal)) throw new Error(PLUGIN_WRITE_DENIED_MESSAGE);
       return await transfers.upload(identity, request, bytes);
     },
     async download(identity: PluginIdentity, token: DownloadTokenMsg): Promise<AssetStudioDownloadResult> {
@@ -312,17 +472,75 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       return sending(identity, async (live) => {
         const sessionId = await targetSession(identity, text, live);
         if (!sessionId || live.aborted || !canSend(identity, sessionId)) return false;
-        sendInput(sessionId, text);
+        /*
+          **The delegation gate, and it is here rather than in each caller.**
+
+          `requiresWrite` answers "may this viewer mutate this machine"; this answers the different
+          question the design calls the delegation rule: has the *person* seen what is about to
+          happen. A session-bound frame reaches this with no picker and no gesture of any kind --
+          `targetSession` returns its own bound session because its identity already is one -- so
+          without this, a widget mounted a week ago types into a running agent on the strength of
+          having been opened once.
+
+          At the seam and not at the registrations, because there are three callers today
+          (`host.sendAgent` from Asset Studio and UI Studio, `scene.improve` from the 3D previewer,
+          plus `sendImage`) and a gate per caller is a gate the fourth caller forgets. Everything
+          below this line is the same code path for all of them.
+        */
+        if (!await confirmSend(identity, sessionId, { text, method: "host.sendAgent" }, live)) return false;
+        // Re-checked after the wait, exactly as the bridge re-reads its own authorization: the
+        // person can answer a dialog while the session they are answering about goes away.
+        if (live.aborted || !canSend(identity, sessionId)) return false;
+        /*
+          **The attribution the plugin's turn carries.** Built here from the bridge's own identity —
+          never from anything the frame sent — so what the transcript names is the plugin the call
+          really came from, and the same value the confirmation just showed the person.
+        */
+        sendInput(sessionId, text, {
+          pluginId: identity.pluginId,
+          contributionId: identity.contributionId,
+          ...(identity.machineId === undefined
+            ? {}
+            : (() => {
+                const name = machinePlugin(identity.machineId, identity.pluginId)?.manifest.name;
+                return name === undefined ? {} : { name };
+              })()),
+        });
         return true;
       }, signal);
     },
     ...(makeDir && writeFile ? {
       async sendImage(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }, signal?: AbortSignal): Promise<boolean> {
+        // The same gate as `sendInput`, and for a strictly larger effect: this one writes bytes to
+        // the machine's disk *and* types into the session.
         return sending(identity, async (live) => {
           const sessionId = await targetSession(identity, text, live);
           if (!sessionId || !pluginSessionWritable(store.getState(), sessionId)) return false;
           const cwd = pluginSessionWorkspace(store.getState(), identity.machineId, sessionId);
           if (!cwd || !placeable(cwd)) return false;
+          /*
+            Confirmed **before** the staging write, and described as what it is.
+
+            Two things this disclosure has to carry, and the first is the one an earlier version got
+            wrong: the method's own key and the attachment itself, not just the text. Approving "send
+            this text" while a *different* payload rides along as an image is consent for a sentence
+            and a grant to an unrelated byte stream — the file name and size are what make the
+            sentence describe the operation a person is actually allowing.
+
+            The second: this method's first effect is bytes on the machine's disk, so the ask must
+            come before `adapter.add`. A confirmation that arrives after the write is asking about
+            something that has already happened.
+          */
+          if (!await confirmSend(identity, sessionId, {
+            text,
+            method: "host.sendImage",
+            attachment: { fileName: image.fileName, bytes: image.bytes.byteLength },
+          }, live)) return false;
+          // The same re-read the bridge makes after its own wait: a person can answer this while the
+          // session moves or this viewer loses write access, and the staging write below must not
+          // happen on the strength of authority that has since gone.
+          if (live.aborted || !pluginSessionWritable(store.getState(), sessionId)) return false;
+          if (pluginSessionWorkspace(store.getState(), identity.machineId, sessionId) !== cwd) return false;
           const adapter = createStagingAttachmentAdapter({ machineId: identity.machineId, cwd, makeDir, writeFile });
           const pending = await adapter.add({ file: new File([new Uint8Array(image.bytes)], image.fileName, { type: "image/png" }) });
           // The library permits streamed attachment adapters; this one always returns a promise.
@@ -396,6 +614,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     client,
     transfers,
     runtime,
+    dataRegistration,
     dispose(): void {
       if (disposed) return;
       disposed = true;

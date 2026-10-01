@@ -77,7 +77,7 @@ export function QueueStrip({
       */
       role="status"
       aria-label={t("session.queue.aria", { count: entries.length })}
-      className="mx-2 mb-1 rounded-md border border-border bg-accent px-3 py-2"
+      className="mb-1 rounded-md border border-border bg-accent px-3 py-2"
     >
       {/* Wraps, so a narrow pane or a longer translation drops the actions under the heading
           instead of pushing them out of the strip. */}

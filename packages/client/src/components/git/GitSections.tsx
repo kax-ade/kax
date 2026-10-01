@@ -66,7 +66,7 @@ export function GitSections({ sessionId, onOpenDiff = defaultOpenDiff, enabled =
   if (!enabled) return null;
   if (state.load === "loading" && state.repo === undefined) {
     return (
-      <Section id="git" title={t("summary.git.branchTitle")}>
+      <Section id="git-branch" title={t("summary.git.branchTitle")}>
         <p data-testid="summary-git-loading" className="px-1 pb-1 text-xs text-muted-foreground">
           {t("summary.git.loading")}
         </p>
@@ -77,7 +77,7 @@ export function GitSections({ sessionId, onOpenDiff = defaultOpenDiff, enabled =
     // Not a repo is an ordinary answer and draws nothing; a failure says what failed.
     if (state.error === undefined) return null;
     return (
-      <Section id="git" title={t("summary.git.branchTitle")}>
+      <Section id="git-branch" title={t("summary.git.branchTitle")}>
         <p data-testid="summary-git-error" className="px-1 pb-1 text-xs text-destructive">
           {t("summary.git.failed", { reason: state.error })}
         </p>

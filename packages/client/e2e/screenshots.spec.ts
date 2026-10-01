@@ -97,6 +97,43 @@ for (const mode of ["light", "dark"]) for (const [id, width] of [
 }
 
 /*
+  The Subagents section's three states (#1077), in both themes, driven at the real controls rather
+  than seeded into the state: the section is a disclosure with no prop behind it, and a hand-built
+  open panel would be a picture of markup nobody ships. The card is pinned in a wide panel, so the
+  three captures are one page in three states.
+
+  A fourth capture is the fold itself: a section closed by pressing its own title, which is the
+  control the owner's bug was about.
+*/
+for (const mode of ["light", "dark"]) for (const [step, shot] of [
+  ["default", "subagents-state-1"],
+  ["allRunning", "subagents-state-2"],
+  ["all", "subagents-state-3"],
+  ["folded", "summary-section-folded"],
+] as const) {
+  test(`captures ${shot}-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoScenario(page, "session-subagents-three-states", { query: { mode } });
+    const card = page.locator("[data-testid='summary-card']").first();
+    await expect(card).toBeVisible();
+
+    if (step === "folded") {
+      // The plan section, folded by its title - the owner's "collapse state" bug.
+      await card.locator("[data-summary-section='plan'] [data-testid='summary-section-toggle']").click();
+      await expect(card.locator("[data-summary-section='plan']")).toHaveAttribute("data-folded", "");
+    } else {
+      if (step !== "default") {
+        await card.getByTestId("summary-subagents-more-running").click();
+      }
+      if (step === "all") {
+        await card.getByTestId("summary-subagents-more-done").click();
+      }
+    }
+    await page.screenshot({ path: `screenshots/${shot}-${mode}.png`, fullPage: false });
+  });
+}
+
+/*
   The card's **git** sections (#1063), in both themes: the section list itself, and the two ways a
   diff opens beside the chat - a commit from the branch's history, and one file's uncommitted
   changes. Each of these is a workbench scenario with the card behind the header toggle, so the
@@ -181,3 +218,53 @@ for (const mode of ["light", "dark"]) for (const width of [1280, 720]) {
     await page.screenshot({ path: `screenshots/plugin-polish-${mode}-${width}.png` });
   });
 }
+
+/*
+  The message action row (#1079): the reported bug was that it was only on screen under the pointer,
+  so the shot that shows the fix has to be a *hover*, and the other two states a reader reaches the
+  row by - keyboard focus, and neither. Both themes, because the row rests at `muted-foreground` and
+  that is a colour which has a different contrast floor on each.
+
+  `message-actions-narrow` is captured above with the others, at the scenario's own width; the
+  tooltip states are taken at a narrow viewport too, because "not clipped by the gutter" is a claim
+  about the case where there is a gutter to be clipped by.
+*/
+for (const mode of ["light", "dark"]) {
+  test(`captures message-actions-tooltip-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 800 });
+    await gotoScenario(page, "message-actions-narrow", { query: { mode } });
+    const copy = page.locator("[data-message-actions='user']").first().getByTestId("message-copy");
+    await copy.hover();
+    // The label is delayed on purpose; wait for it rather than photographing the delay.
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.screenshot({ path: `screenshots/message-actions-tooltip-${mode}.png`, fullPage: false });
+  });
+
+  test(`captures message-actions-focus-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 800 });
+    await gotoScenario(page, "message-actions-narrow", { query: { mode } });
+    const copy = page.locator("[data-message-actions='user']").first().getByTestId("message-copy");
+    await copy.focus();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.screenshot({ path: `screenshots/message-actions-focus-${mode}.png`, fullPage: false });
+  });
+}
+
+/*
+  The row in Chinese (#1079): the tooltip is the surface whose text length changes most with the
+  locale, and the backend's own long form is a full sentence -- so this is where an unclipped label
+  has the least room and the wrap bound has to hold.
+*/
+test("captures message-actions-tooltip-zh", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+    Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
+    Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
+  });
+  await page.setViewportSize({ width: 720, height: 800 });
+  await gotoScenario(page, "message-actions-narrow");
+  await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
+  await page.locator("[data-message-actions='user']").first().getByTestId("message-branch").hover();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await page.screenshot({ path: "screenshots/message-actions-tooltip-zh.png", fullPage: false });
+});

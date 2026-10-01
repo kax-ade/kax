@@ -25,7 +25,9 @@ import type {
   PluginCatalogEntryMsg,
   PluginInstallRequestMsg,
   PluginSettingFieldMsg,
+  PluginUnreadableReasonMsg,
 } from "@cadre/protocol";
+import { PLUGIN_UNREADABLE_REASONS } from "@cadre/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -73,8 +75,19 @@ const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manife
 type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
+/**
+ * The two contribution kinds that open a right-panel tab through the same resolver: an `editor` and
+ * a `panelView`. Everything the Store does with one -- whether it may be offered, which anchor to
+ * open it at, what its label is -- applies to the other, because the tab is the same tab.
+ */
+type TabContribution = Extract<Contribution, { kind: "editor" | "panelView" }>;
+const isTabContribution = (contribution: Contribution): contribution is TabContribution =>
+  contribution.kind === "editor" || contribution.kind === "panelView";
+
 const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
   editor: "workspace.pluginStore.kindEditor",
+  panelView: "workspace.pluginStore.kindPanelView",
+  panelSection: "workspace.pluginStore.kindPanelSection",
   widget: "workspace.pluginStore.kindWidget",
   theme: "workspace.pluginStore.kindTheme",
   service: "workspace.pluginStore.kindService",
@@ -100,6 +113,41 @@ const PERMISSION_KEYS = {
   "data:git": "workspace.pluginStore.permissionDataGit",
   "data:files": "workspace.pluginStore.permissionDataFiles",
 } as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
+
+/**
+ * Why a package could not be read, in the reader's words.
+ *
+ * **The category and not the reason, for the entries this client refused.** A `pluginsUnreadable`
+ * entry has no producer-authored sentence to show: the document it would have come from is the one
+ * that failed to parse, and the client is not going to invent prose about a file it never read.
+ *
+ * Keyed off `PLUGIN_UNREADABLE_REASONS`, so adding a member on this side is a compile error until
+ * it has a string, and **looked up with a fallback to `other`** -- the set is *open* on the wire, so
+ * a newer daemon's category is a word this build has never seen and the honest answer for it is the
+ * same sentence as for `other`. A `satisfies` on a plain `Record<...>` cannot express that, which is
+ * why the build check and the runtime lookup are two statements here.
+ */
+const UNREADABLE_KEYS = {
+  "unknown-contribution": "workspace.pluginStore.unreadableUnknownContribution",
+  "malformed-manifest": "workspace.pluginStore.unreadableMalformedManifest",
+  "missing-file": "workspace.pluginStore.unreadableMissingFile",
+  "incompatible-engines": "workspace.pluginStore.unreadableIncompatibleEngines",
+  other: "workspace.pluginStore.unreadableOther",
+} as const satisfies Record<(typeof PLUGIN_UNREADABLE_REASONS)[number], MessageKey>;
+
+/**
+ * The sentence for a category, degrading one this build does not know to `other`'s.
+ *
+ * **Own properties only.** The category is a string a peer chose, and a plain-object lookup also
+ * reads the prototype: `toString` would resolve to `Object.prototype.toString`, which the
+ * translator then throws on mid-render, and `__proto__` would render as `[object Object]`. Both are
+ * members the open enum admits, so the check has to be here rather than at the schema.
+ */
+function unreadableKey(reason: PluginUnreadableReasonMsg): MessageKey {
+  return Object.hasOwn(UNREADABLE_KEYS, reason)
+    ? UNREADABLE_KEYS[reason as keyof typeof UNREADABLE_KEYS]
+    : UNREADABLE_KEYS.other;
+}
 
 function contributionName(contribution: Contribution): string {
   return "title" in contribution ? contribution.title : contribution.name;
@@ -389,7 +437,7 @@ function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: strin
   </label>;
 }
 
-const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
+const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "panelView", "panelSection", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
 /** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
@@ -1055,7 +1103,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * lives on this page's machine, else on the machine alone -- and `openPlugin` fills in a project
    * from the active project's checkouts here, asking which when several could serve.
    */
-  async function openEditor(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
+  async function openEditor(plugin: PluginState, editor: TabContribution) {
     if (!machineId) return;
     const requestedFrom = getWorkspaceRoute();
     const mine = generation.current;
@@ -1142,6 +1190,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   // one lists package directories the daemon found and could not load at all, so there is nothing to
   // install or enable. Provenance and enablement are different questions about the same package.
   const notLoaded = machine?.pluginsBroken ?? [];
+  // The same reading, from the other side: entries this *client* could not read out of a roster the
+  // daemon sent -- a contribution kind newer than this build. Kept beside `notLoaded` rather than
+  // merged, because the two answer different questions (a directory to remove vs. a package that
+  // arrived and could not be understood) and only one of them can be acted on.
+  const unreadable = machine?.pluginsUnreadable ?? [];
   // Plugin ids the daemon says it is still installing. Absent on a daemon that predates installs,
   // which reads as none -- the same way `pluginsBroken` absent reads as nothing broken.
   const installingIds = new Set(machine?.pluginsInstalling ?? []);
@@ -1218,9 +1271,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
 
   const machineName = machine?.name || machineId || t("workspace.home.thisMachine");
 
-  const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
-    (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
-  );
+  const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(isTabContribution);
   /** A service declares what runs it; only a Node service is short of anything when the machine has no Node. */
   const needsNode = (plugin: PluginState) =>
     nodeRuntime !== undefined
@@ -1228,7 +1279,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editors = plugin.manifest.contributions.filter(isTabContribution);
     const editor = editors[0];
     const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
     /*
@@ -1514,16 +1565,29 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
           ) : null}
         </div>
         {/*
-          What the daemon found and refused. Directory and reason verbatim, in monospace, because
-          both are the daemon's own words about one package -- a paraphrase would cost the reader the
-          exact file name in the reason. The directory is **root-relative** (`<id>/<version>`, or a
-          bundled package's own directory name), never the machine's absolute path: the daemon does
-          not send one, because a roster is readable by a collaborator who has no business knowing
-          the owner's user name or checkout layout. It is also exactly what
-          `machine.plugins.uninstall` takes as its `directory`, which is how the Delete on each row
-          removes one.
+          What the daemon found and refused, and what this client could not read.
+
+          **One list, two producers, and the reason they are one list is that to a person they are
+          one fact**: a plugin that is not there. `pluginsBroken` is a package *directory* the daemon
+          could not load -- a manifest that will not parse, an engine range that does not admit this
+          build, a named file that is absent -- and `pluginsUnreadable` is an entry a *reader* could
+          not read, which is what a contribution kind newer than this build produces. Both used to be
+          the same disappearance from the catalog with nothing said.
+
+          Directory and reason verbatim, in monospace, because both are the producer's own words
+          about one package -- a paraphrase would cost the reader the exact file name in the reason.
+          The directory is **root-relative** (`<id>/<version>`, or a bundled package's own directory
+          name), never the machine's absolute path: the daemon does not send one, because a roster is
+          readable by a collaborator who has no business knowing the owner's user name or checkout
+          layout. It is also exactly what `machine.plugins.uninstall` takes as its `directory`, which
+          is how the Delete on each row removes one.
+
+          An **unreadable** entry has neither a directory nor, sometimes, an id -- the document that
+          would have carried them is the one that failed -- so it is named by whatever it got far
+          enough to say, and it offers no Delete: this page has no directory to send, so a button
+          would be a control that can only refuse.
         */}
-        {notLoaded.length > 0 ? (
+        {notLoaded.length > 0 || unreadable.length > 0 ? (
           <section aria-labelledby="plugin-store-not-loaded" className="grid gap-3 pb-3">
             <SectionHeading
               id="plugin-store-not-loaded"
@@ -1531,9 +1595,38 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
               aside={t("workspace.pluginStore.notLoadedLead", { machine: machineName })}
             />
             <ul className="grid gap-2">
+              {unreadable.map((entry, index) => (
+                <li
+                  // A refused entry has no stable key -- the id is frequently the thing that failed
+                  // to parse -- so this is its position in the list the producer sent, which is the
+                  // only identity it has and is stable for as long as the list is.
+                  key={`unreadable-${index}`}
+                  className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs"
+                >
+                  <span className="break-words font-medium">
+                    {entry.name ?? entry.pluginId ?? t("workspace.pluginStore.unreadableUnknown")}
+                  </span>
+                  {/* The category, in the reader's own language, and *then* whatever else the
+                      producer had to say. A card that showed only a raw sentence would be English
+                      prose in a Chinese UI; one that showed only the category would lose the file
+                      name the daemon put in its reason. */}
+                  <span className="break-words text-muted-foreground">{t(unreadableKey(entry.reason))}</span>
+                  {entry.pluginId !== undefined && entry.name !== undefined ? (
+                    <code className="break-all font-mono text-muted-foreground">{entry.pluginId}</code>
+                  ) : null}
+                </li>
+              ))}
               {notLoaded.map((entry) => (
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
+                  {/* The category first, in the reader's language, when the daemon gave one -- then its
+                      own sentence verbatim. The sentence carries the file name a person needs and only
+                      the daemon could write it; the category is what makes the row readable under a
+                      Chinese UI, where the sentence alone would be English prose. An older daemon sends
+                      no category, and the row reads exactly as it did. */}
+                  {entry.category !== undefined ? (
+                    <span className="break-words text-muted-foreground">{t(unreadableKey(entry.category))}</span>
+                  ) : null}
                   <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
                   {/* Removed by *directory*, because a package the daemon could not read has no id to
                       name it by. The daemon refuses a directory `installed.json` still names, telling

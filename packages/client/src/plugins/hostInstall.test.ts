@@ -1,5 +1,6 @@
 import { tauriGodotNative } from "./godotPlayNative.js";
 import { pluginAgentTarget } from "./agentTarget.js";
+import { hasStandingConsent, pluginConfirmPending, resetPluginConfirm } from "./pluginConfirm.js";
 /**
  * The production plugin host: the write rule, the filename it puts on a download, the download
  * itself, and what one `installPluginHost` owns.
@@ -35,7 +36,7 @@ import {
   type PluginBridgeCallRequest,
   type PluginBridgeCallResult,
 } from "../workbench/pluginBridge.js";
-import { ASSET_TRANSFER_DISPOSED_MESSAGE } from "./assetStudioTransfers.js";
+import { ASSET_TRANSFER_DISPOSED_MESSAGE, ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE } from "./assetStudioTransfers.js";
 import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
   PLUGIN_HOST_CALL_TIMEOUT_MS,
@@ -99,6 +100,47 @@ function joinedServer(userId: string): JoinedServer {
  * whole of cases 3-5: no key at all is a session nobody has broadcast presence for, an empty array
  * is a roster that names nobody.
  */
+/**
+ * Answer the host's confirmation as a person would: wait for it to be raised, then choose.
+ *
+ * The gate is asynchronous and deliberately so -- the whole point is that nothing happens between
+ * the question and the answer -- so a test cannot simply assert the effect after awaiting the call.
+ * It has to answer, and answering is what proves the effect was gated on a gesture at all.
+ *
+ * Module scope rather than one describe's, because three suites below drive the same gate.
+ */
+async function allowSend(granted = true): Promise<void> {
+  expect(await answerSendIfAsked(granted), "the host never asked").toBe(true);
+  /*
+    A turn after the answer, so the gated operation's continuation actually runs.
+
+    `answerSendIfAsked` resolves the surface's promise, which schedules the awaiting handler as a
+    microtask -- so a caller that asserted on the effect immediately after `await allowSend()` would
+    be racing the very thing it is checking. One macrotask turn is enough for every chain here,
+    because each `await` on the way is a promise and none of them is a timer.
+  */
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * {@link allowSend}, for a case that may legitimately raise nothing: answers if a question appeared,
+ * and reports whether one did.
+ *
+ * Needed because the gate sits after the delivery check, so some outcomes refuse before asking — and
+ * "was a question raised" is then an assertion of its own rather than a precondition of the test. A
+ * macrotask turn per poll, not a microtask: several awaits sit between the call and the question, so
+ * a microtask-only loop can outrun them.
+ */
+async function answerSendIfAsked(granted = true, standing = false): Promise<boolean> {
+  for (let tick = 0; tick < 50 && pluginConfirmPending() === undefined; tick += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  const pending = pluginConfirmPending();
+  if (pending === undefined) return false;
+  pending.finish(granted, standing);
+  return true;
+}
+
 function writeState(options: {
   kind?: "relay" | "local";
   roster?: PresenceViewer[];
@@ -355,7 +397,11 @@ describe("plugin image delivery", () => {
     });
     const image = { fileName: "hero.png", bytes: new Uint8Array([137, 80, 78, 71]) };
     try {
-      expect(await host.runtime.sendImage!(IDENTITY, "Improve this sprite", image)).toBe(true);
+      const allowed = host.runtime.sendImage!(IDENTITY, "Improve this sprite", image);
+      // Confirmed **before** the write: this method's first effect is bytes on disk, so the ask has
+      // to arrive ahead of `adapter.add` rather than after it.
+      await allowSend();
+      expect(await allowed).toBe(true);
       expect(writes).toHaveLength(2);
       expect(writes[1]).toMatchObject({ machineId: MACHINE, bytes: image.bytes, overwrite: false });
       expect(writes[1]!.path).toMatch(/^\/workspace\/game\/\.cadre\/attachments\/.+-hero\.png$/);
@@ -381,8 +427,15 @@ describe("plugin image delivery", () => {
       });
       try {
         const pending = host.runtime.sendImage!(IDENTITY, "Improve", { fileName: "hero.png", bytes: new Uint8Array([1]) });
-        if (failure === "write") await expect(pending).rejects.toThrow("offline");
-        else expect(await pending).toBe(false);
+        /*
+          The expectation is attached **before** the answer, because answering now yields a turn and
+          the "write" case rejects inside that turn. Attaching it afterwards left the rejection
+          unhandled for a tick, which vitest reports as an unhandled error and fails the file on --
+          correctly, since an unhandled rejection is how a real caller would lose the failure too.
+        */
+        const settled = failure === "write" ? expect(pending).rejects.toThrow("offline") : pending.then((value) => expect(value).toBe(false));
+        await allowSend();
+        await settled;
         expect(sendInput).not.toHaveBeenCalled();
       } finally { host.dispose(); }
     }
@@ -391,6 +444,7 @@ describe("plugin image delivery", () => {
 
 describe("installPluginHost", () => {
   afterEach(() => {
+    resetPluginConfirm();
     resetPluginBridgeMethods();
     resetPluginHostRuntime();
     resetPluginAssetsForTest();
@@ -554,6 +608,10 @@ describe("installPluginHost", () => {
       { projectId: "p-1", fileName: "hero.png" },
       new Uint8Array([1, 2, 3, 4]),
     );
+    // The machine write is gated like any other: staging puts bytes on somebody's disk, and having
+    // write *authority* is not the same as the person having seen what is about to be written.
+    expect(fake.sent.some((c) => c.type === "fs.mkdir")).toBe(false);
+    await allowSend();
 
     // The staging directory is made first (a fresh workspace has none), then the file is written.
     const mkdir = fake.sent.find((c) => c.type === "fs.mkdir");
@@ -606,9 +664,13 @@ describe("installPluginHost", () => {
 
   it("forwards `sendInput` to the controller under the identity's session, and refuses without one", async () => {
     const { host, typed } = install();
-    expect(await host.runtime.sendInput(IDENTITY, "draw a knight")).toBe(true);
+    const allowed = host.runtime.sendInput(IDENTITY, "draw a knight");
+    await allowSend();
+    expect(await allowed).toBe(true);
     expect(typed).toEqual([[SESSION, "draw a knight"]]);
+    // No session to bind to: refused before any question is asked, so nothing is raised.
     expect(await host.runtime.sendInput({ ...IDENTITY, sessionId: undefined }, "nowhere")).toBe(false);
+    expect(pluginConfirmPending()).toBeUndefined();
     expect(typed).toHaveLength(1);
     host.dispose();
   });
@@ -793,7 +855,7 @@ describe("installPluginHost", () => {
 });
 
 describe("project AI delivery", () => {
-  afterEach(() => { pluginAgentTarget()?.finish(); resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
+  afterEach(() => { pluginAgentTarget()?.finish(); resetPluginConfirm(); resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
   it("waits for confirmation and refuses cancellation or revocation between confirmation and sending", async () => {
     for (const outcome of ["send", "resume", "occupied", "unsupported", "cancel", "revoke", "offline"] as const) {
       const state = writeState({});
@@ -810,6 +872,19 @@ describe("project AI delivery", () => {
         expect(sendInput).not.toHaveBeenCalled();
         expect(pluginAgentTarget()).toBeDefined();
         pluginAgentTarget()!.finish(outcome === "cancel" ? undefined : SESSION);
+        /*
+          The **second** question, and it is the delegation rule's: choosing a chat says where the
+          text would go, and this says whether it goes at all.
+
+          Whether it is asked at all is the ordering, and the test asserts that rather than assuming
+          it: the gate sits *after* the delivery check, so a call that could not be delivered is
+          refused without a question rather than asked about and then refused. `cancel` chose no
+          chat, `occupied` chose one not accepting plugin input and `unsupported` one whose vendor
+          cannot be prompted — none of them has anything to ask about, and a dialog about an
+          already-impossible send is exactly the noise that trains somebody to dismiss dialogs.
+        */
+        const asked = await answerSendIfAsked();
+        if (outcome === "cancel" || outcome === "occupied" || outcome === "unsupported") expect(asked).toBe(false);
         if (outcome === "revoke") state.presence.set(SESSION, [{ userId: LOCAL_USER, name: "Me", role: "observer" }]);
         if (outcome === "offline") state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: false });
         const accepted = outcome === "send" || outcome === "resume";
@@ -818,6 +893,225 @@ describe("project AI delivery", () => {
       } finally { host.dispose(); }
     }
   });
+  /*
+    The delegation rule's own cases, and they are the reason the gate exists rather than a nicety on
+    top of it: `requiresWrite` asks whether this viewer may mutate the machine, and that question is
+    answered *yes* for every case below. What it does not ask is whether the person has seen what is
+    about to happen.
+  */
+  it("refuses the send when the person says no, and types nothing", async () => {
+    const state = writeState({});
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const allowed = host.runtime.sendInput(IDENTITY, "delete the repository");
+      expect(sendInput).not.toHaveBeenCalled();
+      await allowSend(false);
+      expect(await allowed).toBe(false);
+      expect(sendInput).not.toHaveBeenCalled();
+    } finally { host.dispose(); }
+  });
+
+  it("asks for a session-bound frame, which is the case with no picker and no gesture of its own", async () => {
+    // The defect the rule was written for: a session-bound frame's identity *is* a target, so
+    // `targetSession` returns it with nothing asked. Before the gate this reached `sendInput` with
+    // no human involved at all.
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const allowed = host.runtime.sendInput(IDENTITY, "run the tests");
+      expect(pluginAgentTarget()).toBeUndefined();
+      await allowSend();
+      expect(await allowed).toBe(true);
+      // The attribution rides the send, so the transcript names the plugin that composed the turn.
+      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests", {
+        pluginId: ASSET_STUDIO_PLUGIN_ID,
+        contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+      });
+    } finally { host.dispose(); }
+  });
+
+  it("sends without asking once the person has turned the confirmations off", async () => {
+    const state = writeState({});
+    state.pluginConfirmationsOff = true;
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      expect(await host.runtime.sendInput(IDENTITY, "run the tests")).toBe(true);
+      expect(pluginConfirmPending()).toBeUndefined();
+      expect(sendInput).toHaveBeenCalledWith(SESSION, "run the tests", {
+        pluginId: ASSET_STUDIO_PLUGIN_ID,
+        contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+      });
+    } finally { host.dispose(); }
+  });
+
+  it("stops asking after 'allow for this chat' — the owner's second choice", async () => {
+    /*
+      The standing consent, and the reason it exists rather than the gate being per-call: a plugin
+      that acts on every turn would otherwise raise a dialog on every turn, and a dialog that appears
+      that often is one somebody learns to dismiss without reading. Once per `(plugin, chat)` is a
+      question a person can actually answer.
+    */
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const first = host.runtime.sendInput(IDENTITY, "first");
+      await answerSendIfAsked(true, true);
+      expect(await first).toBe(true);
+      expect(sendInput).toHaveBeenCalledTimes(1);
+      // The second send is not asked about at all: nothing was raised, and it went through.
+      expect(await host.runtime.sendInput(IDENTITY, "second")).toBe(true);
+      expect(pluginConfirmPending()).toBeUndefined();
+      expect(sendInput).toHaveBeenCalledTimes(2);
+    } finally { host.dispose(); }
+  });
+
+  it("scopes a standing consent to the plugin and the chat, not to the machine", async () => {
+    // A grant for one chat must not become a grant for every chat on that machine: the sentence the
+    // person answered said "in this chat", and a wider reading is a different consent.
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const first = host.runtime.sendInput(IDENTITY, "first");
+      await answerSendIfAsked(true, true);
+      await first;
+      expect(hasStandingConsent(IDENTITY.pluginId, SESSION)).toBe(true);
+      // Another plugin, and another chat: neither holds the grant.
+      expect(hasStandingConsent("cadre.other", SESSION)).toBe(false);
+      expect(hasStandingConsent(IDENTITY.pluginId, "s-other")).toBe(false);
+    } finally { host.dispose(); }
+  });
+
+  it("never records a standing grant from a refusal, however it is spelled", async () => {
+    // `standing` only ever extends a yes. A refusal that also granted would be the worst of both.
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const denied = host.runtime.sendInput(IDENTITY, "no");
+      await answerSendIfAsked(false, true);
+      expect(await denied).toBe(false);
+      expect(hasStandingConsent(IDENTITY.pluginId, SESSION)).toBe(false);
+      expect(sendInput).not.toHaveBeenCalled();
+    } finally { host.dispose(); }
+  });
+
+  it("refuses a machine write when the person says no, and writes nothing", async () => {
+    /*
+      The other half of the rule, and the half a send-only gate would have left open: `stage` and
+      `upload` put bytes on a machine's disk. `requiresWrite` says this viewer *may* write; it does
+      not say the person has seen what is about to be written, which is the whole distinction the
+      delegation rule is about.
+    */
+    const state = writeState({});
+    const fake = createFakeEngine();
+    const host = installPluginHost({ engine: fake.engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    const pending = host.runtime.stage!(IDENTITY, new Uint8Array([1, 2, 3]));
+    // Attached before the answer: answering yields a turn, and the rejection lands inside it.
+    const settled = expect(pending).rejects.toThrow(/did not allow/);
+    await answerSendIfAsked(false);
+    await settled;
+    expect(fake.sent.some((c) => c.type === "fs.mkdir" || c.type === "fs.writeFile")).toBe(false);
+    host.dispose();
+  });
+
+  /*
+    A frame opened on a project has no chat by construction -- Asset Studio's `min` scope is
+    `project` -- so these three are the studio's Save from its own entry point. An earlier version
+    refused every one of them outright, before the bypass was read, which left Save dead there.
+  */
+  it("asks about a staging write from a frame with no chat, and writes nothing when refused", async () => {
+    const state = writeState({});
+    const fake = createFakeEngine();
+    const host = installPluginHost({ engine: fake.engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    try {
+      const pending = host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]));
+      const settled = expect(pending).rejects.toThrow(/did not allow/);
+      for (let tick = 0; tick < 50 && pluginConfirmPending() === undefined; tick += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      // Asked, and asked as what it is: a machine write, with no chat to name or grant against.
+      expect(pluginConfirmPending()?.method).toBe("host.bytes.put");
+      expect(pluginConfirmPending()?.sessionId).toBeUndefined();
+      expect(pluginConfirmPending()?.effectLabel).toBe("plugin.confirm.effectWriteFile");
+      await answerSendIfAsked(false);
+      await settled;
+      expect(fake.sent.some((c) => c.type === "fs.mkdir")).toBe(false);
+    } finally { host.dispose(); }
+  });
+
+  it("lets a staging write from a frame with no chat through once the person allows it", async () => {
+    const state = writeState({});
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    try {
+      const pending = host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]));
+      // This harness has no workspace for the frame, so a write that got past the gate fails on
+      // exactly that, one step later -- which is the observable difference between "allowed" and
+      // "refused" here. Named rather than "anything but the denial", so an unrelated error cannot pass.
+      const settled = expect(pending).rejects.toThrow(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      await allowSend(true);
+      await settled;
+    } finally { host.dispose(); }
+  });
+
+  it("honours the bypass for a staging write from a frame with no chat", async () => {
+    // The setting says "every installed plugin does those things without asking"; a sessionless
+    // write is one of those things, so it must not be the one the toggle cannot reach.
+    const state = writeState({});
+    state.pluginConfirmationsOff = true;
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput: vi.fn(), fileSystemFor: () => undefined });
+    try {
+      await expect(host.runtime.stage!({ ...IDENTITY, sessionId: undefined }, new Uint8Array([1]))).rejects.toThrow(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      expect(pluginConfirmPending()).toBeUndefined();
+    } finally { host.dispose(); }
+  });
+
+  it("reads the bypass live, so turning it off re-arms the gate on the very next send", async () => {
+    // A captured boolean would let a person turn the setting back on and still be acted on without
+    // being asked, for the life of the pane. It is read from the store on every call for that reason.
+    const state = writeState({});
+    state.pluginConfirmationsOff = true;
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      expect(await host.runtime.sendInput(IDENTITY, "first")).toBe(true);
+      state.pluginConfirmationsOff = false;
+      const second = host.runtime.sendInput(IDENTITY, "second");
+      await allowSend(false);
+      expect(await second).toBe(false);
+      expect(sendInput).toHaveBeenCalledTimes(1);
+    } finally { host.dispose(); }
+  });
+
+  it("hands the surface the plugin id, the payload and a catalog key, never a sentence the frame chose", async () => {
+    /*
+      The sentence is the gesture: a person cannot consent to "an action" by a plugin they cannot
+      name, about a payload they cannot read. Both halves come from the host -- the name from the
+      machine's roster, the text from the call -- and the effect is a key into the app's own
+      catalogs rather than a string that travelled up from the sandbox.
+    */
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    try {
+      const allowed = host.runtime.sendInput(IDENTITY, "<img src=x onerror=alert(1)>");
+      for (let tick = 0; tick < 50 && pluginConfirmPending() === undefined; tick += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+      const pending = pluginConfirmPending();
+      expect(pending).toBeDefined();
+      expect(pending!.pluginId).toBe(IDENTITY.pluginId);
+      expect(pending!.sessionId).toBe(SESSION);
+      expect(pending!.params).toEqual({ text: "<img src=x onerror=alert(1)>" });
+      expect(pending!.effectLabel).toBe("plugin.confirm.effectSendInput");
+      pending!.finish(true);
+      await allowed;
+    } finally { host.dispose(); }
+  });
+
   it("cancels the selector when the host is disposed", async () => {
     const state = writeState({});
     state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);

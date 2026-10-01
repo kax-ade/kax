@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_DOC, createLocalConfigStore, type ConfigStore } from "./configStore.js";
+import { MAX_REMEMBERED_SECTIONS } from "../components/summary/summaryModel.js";
 import { emptyContext } from "./context.js";
 import {
   adoptConfig,
@@ -852,5 +853,109 @@ describe("the Summary card's defaults", () => {
     expect(settingsFromDocument(JSON.stringify({ summaryCard: { wide: "no", narrow: true } })).summaryCard)
       .toEqual({ wide: true, narrow: true });
     expect(settingsFromDocument(JSON.stringify({ summaryCard: 7 })).summaryCard).toEqual({ wide: true, narrow: false });
+  });
+});
+
+describe("the card's folds and the subagents view", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  it("writes on a fold, withdraws on an unfold, and does not write when neither changes", async () => {
+    const { store, documents, writes } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setSummarySectionFolded("subagents", true);
+    await flushConfigWritesForTests();
+    expect(settingsIn(documents).summaryCardSections).toEqual({ subagents: true });
+
+    /*
+      **The guard, exercised through the write count rather than the final document.** Comparing
+      JSON alone cannot tell a no-op from a write that happened to be redundant, and the early
+      return is exactly what stops a re-render from rewriting a document that is rewritten whole -
+      a section draws on every streamed token, so an unguarded setter is a write per token.
+    */
+    const settled = writes.length;
+    session.getState().setSummarySectionFolded("subagents", true);
+    await flushConfigWritesForTests();
+    expect(writes).toHaveLength(settled);
+
+    // A real change still writes, so the guard is not simply "never writes".
+    session.getState().setSummarySectionFolded("outputs", true);
+    await flushConfigWritesForTests();
+    expect(writes.length).toBeGreaterThan(settled);
+
+    session.getState().setSummarySectionFolded("subagents", false);
+    await flushConfigWritesForTests();
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).summaryCardSections).toEqual({ outputs: true });
+  });
+
+  it("keeps each session's subagents view, withdraws `default`, and is stable on a repeat", async () => {
+    const { store, documents, writes } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setSummarySubagentsView("s-1", "allRunning");
+    session.getState().setSummarySubagentsView("s-2", "all");
+    await flushConfigWritesForTests();
+    expect(session.getState().summarySubagents).toEqual({ "s-1": "allRunning", "s-2": "all" });
+
+    /*
+      A repeat of the **most recent** write returns the same map by identity, so the store's
+      `next === current` guard skips the write entirely - the property that keeps a live subagent
+      list, which re-derives on every streamed event, from rewriting the document per event.
+
+      The most recent, not just any key: re-writing an older one has to move it to the end of the
+      insertion order, or the cap in `trimViews` would eventually evict the entry the reader is
+      using. So that case legitimately produces a new map, which is `roundMemory`'s rule.
+    */
+    const held = session.getState().summarySubagents;
+    const settled = writes.length;
+    session.getState().setSummarySubagentsView("s-2", "all");
+    await flushConfigWritesForTests();
+    expect(session.getState().summarySubagents).toBe(held);
+    expect(writes).toHaveLength(settled);
+
+    // `default` is the absence of an entry, not a stored one: the document does not grow a row per
+    // session the reader opened and looked at.
+    session.getState().setSummarySubagentsView("s-2", "default");
+    await flushConfigWritesForTests();
+    expect(settingsIn(documents).summarySubagents).toEqual({ "s-1": "allRunning" });
+    expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
+      .getState().summarySubagents).toEqual({ "s-1": "allRunning" });
+  });
+
+  /*
+    The cap has to bind the **live** map, not only the loader. An earlier revision copied the map by
+    hand in the setter and capped only on the way in, so a session could grow it past the cap and
+    the next launch silently dropped the folds it trimmed. Driven through the store's own setter.
+  */
+  it("caps the plugin folds as they are made, not only when the document is read back", () => {
+    const session = createSessionStore();
+    session.getState().setSummarySectionFolded("plan", true);
+    for (let i = 0; i < MAX_REMEMBERED_SECTIONS + 10; i += 1) {
+      session.getState().setSummarySectionFolded(`acme.p${i}:sec`, true);
+    }
+    const live = session.getState().summaryCardSections;
+    expect(Object.keys(live).filter((id) => id.includes(":"))).toHaveLength(MAX_REMEMBERED_SECTIONS);
+    // The built-in survived every one of those writes.
+    expect(live.plan).toBe(true);
+  });
+
+  it("reads a hand-edited value, dropping ids that are no longer sections and states that are not states", () => {
+    const parsed = settingsFromDocument(JSON.stringify({
+      summaryCardSections: { subagents: true, "git-changes": true, "not-a-section": true, outputs: false },
+      summarySubagents: { "s-1": "all", "s-2": "nonsense", "s-3": "default", "s-4": 7 },
+    }));
+    expect(parsed.summaryCardSections).toEqual({ subagents: true, "git-changes": true });
+    expect(parsed.summarySubagents).toEqual({ "s-1": "all" });
   });
 });

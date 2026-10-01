@@ -40,6 +40,7 @@ import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
+import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
@@ -167,7 +168,9 @@ import {
   agentThinkingTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
+  toolSummaryTranscript,
   summaryCardTranscript,
+  subagentFanOutTranscript,
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
@@ -267,6 +270,20 @@ declare global {
        * frame document comes from the asset source (`scenarios/main.tsx`).
        */
       setPluginFrameLoader(state: PluginFrameLoaderState): void;
+      /**
+       * Test hook: switch the app's colour mode, exactly as the Appearance setting does.
+       *
+       * `theme/apply.ts` rewrites the resolved tokens on the document from this, which is the one
+       * change a plugin frame cannot see for itself -- so this is how the theme-push contract is
+       * exercised against a *running* frame rather than against a freshly-granted one.
+       */
+      setThemeMode(mode: "light" | "dark"): void;
+      /**
+       * Test hook: change the host UI language, as the Appearance setting does. It sets `lang` on
+       * the document, which is both what a newly-granted frame reads and what pushes a change to a
+       * running one.
+       */
+      setLocale(locale: "en" | "zh-CN"): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -1195,6 +1212,39 @@ function ScenarioTypeaheadMenu({
 }
 
 /**
+ * A prompt long enough to wrap down a narrow transcript, for the action-row shots (#1079).
+ *
+ * Real prose rather than a repeated word: the case the row has to survive is a prompt that *wraps*,
+ * and a wall of one token would exercise a different layout (a single unbreakable line) than the
+ * multi-line prompt the owner is actually typing.
+ */
+const LONG_PROMPT =
+  "The transcript is the whole product and I keep losing my place in it. Scroll to the answer I "
+  + "was reading when I switched to the editor, keep the agent's work rows folded while I read, and "
+  + "put the file each tool touched on the row itself rather than behind a disclosure, because the "
+  + "disclosure is what I am clicking and then scrolling away from.\n\n"
+  + "While you are in there, the timestamps are doing two jobs at once and neither well. A turn "
+  + "wants one time, at the start, and the tool rows under it want durations rather than clock "
+  + "readings - I cannot tell a slow command from a fast one by comparing two absolute times I would "
+  + "have to remember.\n\n"
+  + "Do not change the fold rule for the closing message; that one is right.";
+
+/**
+ * A transcript holding exactly one long prompt, and nothing else (#1079).
+ *
+ * No assistant turn: the subject is the row under the prompt, and an agent answer below it would
+ * push the prompt up the pane and make the two screenshots harder to compare than they need to be.
+ * `content` is what the row's Copy copies, so the shot's prompt and its clipboard text are the one
+ * string.
+ */
+function messageActionsTranscript(text: string): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text } },
+  ];
+}
+
+/**
  * A transcript with the answer's **Branch in new chat** pressed, so the dialog it opens is the shot
  * (#1027). Pressed through the real button, like `ScenarioOpenUserCard`, so the wiring from a message
  * to the pane's dialog is what is photographed rather than a dialog rendered on its own.
@@ -1396,7 +1446,7 @@ function registryCatalogScenarios(): Scenario[] {
       store,
       {
         ...controller,
-        readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], installing: [] }),
+        readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the
@@ -1405,7 +1455,7 @@ function registryCatalogScenarios(): Scenario[] {
         */
         installMachinePlugin: async (_machineId, source) => {
           (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
-          if (source.kind !== "registry") return { plugins: options.plugins, broken: [], installing: [] };
+          if (source.kind !== "registry") return { plugins: options.plugins, broken: [], unreadable: [], installing: [] };
           const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
           const arrived: MachinePluginStateMsg = {
             ...landed,
@@ -1420,7 +1470,7 @@ function registryCatalogScenarios(): Scenario[] {
           };
           const plugins = [...options.plugins.filter((plugin) => plugin.manifest.id !== source.pluginId), arrived];
           store.getState().setMachinePlugins("machine-studio", plugins);
-          return { plugins, broken: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
+          return { plugins, broken: [], unreadable: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
         },
       },
       <PluginStorePage registryClientForTests={client} />,
@@ -2406,6 +2456,7 @@ function WorkbenchBoot({
   markdownSideBySide = false,
   markdownScrollLine,
   pressSplitEditor = false,
+  pressWaitingRow = false,
   pressMcpStrip = false,
   chooseFile = false,
   openSearch = false,
@@ -2451,6 +2502,8 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
   /** Press VS Code's Split Editor button once everything else has settled. */
   pressSplitEditor?: boolean;
+  /** Press the "Waiting for N background agents" row so the capture shows its expansion. */
+  pressWaitingRow?: boolean;
   /** Press the MCP strip above the composer, and settle on the column it opens. */
   pressMcpStrip?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
@@ -2788,6 +2841,20 @@ function WorkbenchBoot({
         await nextFrame();
         await nextFrame();
       }
+      if (pressWaitingRow) {
+        // Pressed **after everything else has settled**: the row mounts with the last chunk of the
+        // transcript, so a click that lands mid-boot is undone when the view re-renders under it.
+        // Bounded, and it throws rather than shooting a closed row and calling it expanded.
+        let opened = false;
+        for (let attempt = 0; attempt < 60 && !opened; attempt += 1) {
+          const row = document.querySelector<HTMLElement>("[data-testid='waiting-agents'] button");
+          if (row === null) throw new Error("pressWaitingRow: no waiting-agents row in the transcript");
+          if (row.getAttribute("aria-expanded") !== "true") row.click();
+          await nextFrame();
+          opened = document.querySelector("[data-waiting-agent]") !== null;
+        }
+        if (!opened) throw new Error("pressWaitingRow: the row did not open");
+      }
       if (pressSplitEditor) {
         // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
         // markup, and pressing what the user presses is the whole point of shooting this one.
@@ -3067,6 +3134,12 @@ function WorkbenchBoot({
           store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
         setPluginFrameLoader: setPluginFrameLoaderForTest,
+        setThemeMode(mode) {
+          store.getState().setThemeMode(mode);
+        },
+        setLocale(locale) {
+          store.getState().setLocale(locale);
+        },
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
@@ -3459,6 +3532,13 @@ function workbenchScenario(
      * human. For the per-turn "Subagents (N)" list and a finished subagent's tab (#1035).
      */
     subagentOutcomes?: boolean;
+    /**
+     * Three agents Claude launched into the background, all still running: the transcript shows the
+     * CLI's "Waiting for N background agents to finish" row (#1082).
+     */
+    backgroundAgents?: boolean;
+    /** With `backgroundAgents`, press the waiting row so it is captured expanded. */
+    pressWaitingRow?: boolean;
     /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
     edits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
@@ -3504,6 +3584,12 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    /**
+     * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
+     * one right-panel view. It is the only package here that exercises the two panel kinds, because
+     * `plugins/` is a submodule and the host half of those kinds is what it exists to test.
+     */
+    panelFixtureEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
@@ -3561,7 +3647,13 @@ function workbenchScenario(
     store.getState().applyEvent({ type: "session.list.result", sessions: options.mirroredSessions });
   }
   if (options.pluginEnabled) {
-    const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+    // The panel fixture is not a bundled package, so it joins the roster here rather than in
+    // `BUNDLED_PLUGIN_ROSTER` -- which parses every entry with the wire schema and must keep
+    // describing exactly what the app ships.
+    const roster = options.panelFixtureEnabled === true
+      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture()]
+      : BUNDLED_PLUGIN_ROSTER;
+    const enabled = roster.map((plugin) => ({
       ...plugin,
       enabled: plugin.manifest.id === "cadre.asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "cadre.desktop-pet")
@@ -3571,7 +3663,8 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
-        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets"),
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
+        || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -3671,6 +3764,16 @@ function workbenchScenario(
             { kind: "subagent" as const, data: { subagentId: "a1d1f8561a527f516", toolCallId: "toolu_sub_a", status: "running", totalTokens: 48200, lastToolName: "Edit", canStop: true, canBackground: true } },
           ]
         : []),
+      ...(options.backgroundAgents
+        ? [
+            { kind: "assistant_text" as const, data: { text: "Three refactors in flight. I'll carry on with the parser while they finish." } },
+            // The live reports (#1054), as the pump writes them: a whole snapshot per agent, marked
+            // `background` because the spawning call returned without waiting for it.
+            { kind: "subagent" as const, data: { subagentId: "bg-godel", toolCallId: "toolu_bg_1", status: "running", background: true, name: "Godel", agentType: "general-purpose", description: "Port the shell subsystem", totalTokens: 131_400, durationMs: 24 * 60_000 + 54_000, lastToolName: "Edit", canStop: true } },
+            { kind: "subagent" as const, data: { subagentId: "bg-mcclintock", toolCallId: "toolu_bg_2", status: "running", background: true, name: "McClintock", agentType: "general-purpose", description: "Locating user_block in claude/normalize.rs", totalTokens: 81_500, durationMs: 23 * 60_000, lastToolName: "Grep", canStop: true } },
+            { kind: "subagent" as const, data: { subagentId: "bg-tesla", toolCallId: "toolu_bg_3", status: "completed", background: true, name: "Tesla", agentType: "Explore", description: "Audit the transcript for plan frames", totalTokens: 37_700, durationMs: 8 * 60_000 + 34_000, summary: "Found 14 frames with no plan" } },
+          ]
+        : []),
       ...(options.shells
         ? [
             // The real shapes: a `Bash` run in the background, its result naming the task, and for
@@ -3765,6 +3868,23 @@ function workbenchScenario(
       { kind: "user_message", data: { text: "Write the migration for the parent column." } },
       { kind: "assistant_text", data: { text: "Done - one additive ALTER TABLE, guarded for reruns." } },
     ]);
+  }
+  if (options.backgroundAgents) {
+    // The running ones as child sessions, so the row's Open has somewhere to go.
+    for (const [index, id] of ["bg-godel", "bg-mcclintock"].entries()) {
+      seedSession(
+        store,
+        claudeSession(`agent-${id}`, EDITOR_CWD, {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 2,
+          parentSessionId: "session-editor", parentToolCallId: `toolu_bg_${index + 1}`,
+          name: id === "bg-godel" ? "Port the shell subsystem" : "Locating user_block", state: "alive", startedAt: minutesAgo(25),
+          tracked: false,
+        }),
+      );
+      seedTranscript(store, `agent-${id}`, [
+        { kind: "assistant_text", data: { text: id === "bg-godel" ? "Moving the shell exec path onto the ported PTY." : "Grepping the normalizer for the block boundary." } },
+      ]);
+    }
   }
   if (options.subagentOutcomes) {
     // The completed child, adopted by discovery like the ones above, with a transcript shaped like a
@@ -3920,6 +4040,7 @@ function workbenchScenario(
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
+            pressWaitingRow={options.pressWaitingRow === true}
             pressMcpStrip={options.pressMcpStrip}
             chooseFile={options.chooseFile}
             openSearch={options.openSearch}
@@ -8043,26 +8164,64 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * **Every surface a file path reaches a reader through**, and the words that must *not* become
-     * links. What to look at:
+     * **Every surface a file path reaches a reader through**, and every word that must *not* become
+     * a link. What to look at:
      *
      * - the `Read(...)` and `Edit(...)` arguments, underlined — and the tool's *name* beside them
      *   still folding the call, which is why the two are separate controls;
-     * - the paths in the agent's prose, in a code span and bare, with `:889` carried along;
-     * - the grep output, where two hits are two links;
-     * - the `C:/Temp/...` pair, which carry the `↗` that says they are outside this project — the
-     *   session's cwd is `C:/work/cadre`;
-     * - and the three that must stay plain: `relay.example.com`, `read/write`, `design`. An
-     *   underline under any of those is the failure this grammar exists to avoid.
+     * - the **confirmed** paths underlined — `packages/client/src/sample.ts` in a code span, bare,
+     *   in grep output, and with a `:889` carried along — because the fixture filesystem below holds
+     *   each of them;
+     * - the **unconfirmed** ones as plain text, which is the owner's bug and the point of this
+     *   shot: `/auth/verify` and `/work/cadre/.claude/worktrees/gone` look like paths, are written
+     *   like paths, and are not files on this machine, so nothing about them invites a press;
+     * - the `C:/Temp/...` pair, which *are* fixture files and so carry the `↗` that says they are
+     *   outside this project — the session's cwd is `C:/work/cadre`;
+     * - and the ones the grammar itself keeps plain: `relay.example.com`, `read/write`, `design`.
      */
     id: "session-file-links",
     title: "Session - file paths as links",
     description:
-      "Paths named in tool calls, prose, and tool output, each one clickable and each opening in "
-      + "the right-hand group. A path outside the project opens too and is marked; a hostname, an "
-      + "'and/or' and a bare word stay plain text.",
+      "Paths named in tool calls, prose, and tool output. Only the ones this machine actually has "
+      + "are underlined; an API route and a deleted worktree stay plain text; a real file outside "
+      + "the project opens and is marked; a hostname, an 'and/or' and a bare word stay plain text.",
     render() {
       const { store, controller } = createScenarioContext();
+      /*
+        The filesystem is what decides the underline now, so this scenario has to *have* one — the
+        same reason the chat-image scenarios install theirs. Two real files inside the project, one
+        outside it, and deliberately nothing at the paths the transcript names as fake.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same conversation under the dark tokens.
+     *
+     * The distinction this shot exists to prove is carried by **weight and colour** rather than by
+     * shape — an underline on the confirmed paths and nothing on the rest — so it has to hold up
+     * against the agent's filled bubble as well as the page, which is the one place a theme change
+     * could quietly erase it.
+     */
+    id: "session-file-links-dark",
+    title: "Session - file paths as links (dark)",
+    description:
+      "The same transcript under the dark tokens: the confirmed paths still read as underlined and "
+      + "the unconfirmed ones still read as prose, against both the page and the agent's bubble.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      installMemoryFileSystem({
+        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+      });
       const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
@@ -8476,6 +8635,28 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller, mock } = createScenarioContext();
       const [sessionId] = seedSummaryChats(store, false, mock);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-subagents-three-states",
+    title: "Session - the Subagents section's three states",
+    description:
+      "A turn that fanned out to 19 agents: 7 still running, 12 back. The default state lists five "
+      + "running agents and offers \"2 more running agents\"; the second lists all seven and offers "
+      + "\"7 more completed agents\"; the third lists every one of the 19 inside a scroll region. The "
+      + "state is per session and persists, like the section fold.",
+    render() {
+      const { store, controller, mock } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-fan-out";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 40 }), {
+        active: true,
+      });
+      seedTranscript(store, sessionId, subagentFanOutTranscript());
+      // The git sections read the daemon; without this they sit on "Reading git…" and the card
+      // mixes a feature under test with a request that never lands.
+      answerVcs(mock, sessionId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -9802,6 +9983,17 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
+      /*
+        `./notes.md` is in the sample, and since #1076 a path is a link only when the machine has
+        the file — so the scenario needs one, or the e2e case that asserts the label and the real
+        destination are both on screen finds nothing to assert against. `forward.ts` is here for the
+        same reason, and `docs/` deliberately is not: the sample names it, nothing holds it, and a
+        path the machine does not have is prose now rather than a broken link.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/notes.md": "# Notes\n",
+        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+      });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
       // nothing at all, and a real popup would make "did not navigate" untestable.
@@ -9914,6 +10106,17 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
+      /*
+        `./notes.md` is in the sample, and since #1076 a path is a link only when the machine has
+        the file — so the scenario needs one, or the e2e case that asserts the label and the real
+        destination are both on screen finds nothing to assert against. `forward.ts` is here for the
+        same reason, and `docs/` deliberately is not: the sample names it, nothing holds it, and a
+        path the machine does not have is prose now rather than a broken link.
+      */
+      installMemoryFileSystem({
+        "C:/work/cadre/notes.md": "# Notes\n",
+        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+      });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
       // nothing at all, and a real popup would make "did not navigate" untestable.
@@ -10402,6 +10605,32 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Each group header summarised by kind (#1094): "Ran 3 commands", "Edited 2 files", "Created 2
+     * agents", a two-kind run, a four-kind run that names its two largest and counts the rest, and a
+     * mixed run still in flight. Its `-dark` twin is the other theme; the zh-CN shots switch the
+     * locale on this same page rather than duplicating it.
+     */
+    id: "tool-rows-summary",
+    title: "Tool rows - group headers by kind",
+    description: "Every group header case: uniform commands, edits and agents, two kinds, four kinds, and one running.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "tool-rows-summary-dark",
+    title: "Tool rows - group headers by kind (dark)",
+    description: "The same group headers under the dark tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -11118,12 +11347,12 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, roster);
-            return { plugins: roster, broken: [], installing: [] };
+            return { plugins: roster, broken: [], unreadable: [], installing: [] };
           },
           setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
             roster = roster.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
             store.getState().setMachinePlugins(machineId, roster);
-            return { plugins: roster, broken: [], installing: [] };
+            return { plugins: roster, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11149,7 +11378,7 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] };
+            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11168,7 +11397,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], unreadable: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails />,
       );
@@ -11189,7 +11418,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -11201,7 +11430,10 @@ export const SCENARIOS: Scenario[] = [
     description:
       "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
       + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
-      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded.",
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -11225,15 +11457,136 @@ export const SCENARIOS: Scenario[] = [
       const broken = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
-        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
       ];
-      seedPluginRoster(store, "machine-studio", plugins, { broken });
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
       return renderComponent(
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken, installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-not-loaded-dark",
+    title: "Plugin Store — packages that could not be loaded (dark)",
+    description:
+      "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
+      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
+        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        // A package installed from a local directory beside the bundled ones: the badge that says
+        // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
+        // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
+        // the package root, which `PluginIcon` draws as a `blob:` `<img>` from the machine's bytes.
+        const { icon: _glyph, ...manifest } = plugin.manifest;
+        return {
+          ...plugin,
+          manifest,
+          enabled: true,
+          iconFile: "icon.svg" as const,
+          installed: plugin.installed
+            ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+            : plugin.installed,
+        };
+      });
+      const broken = [
+        // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
+        // never an absolute path (`packages.rs::broken`).
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+      ];
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-not-loaded-zh-CN",
+    title: "Plugin Store — packages that could not be loaded (zh-CN, dark)",
+    description:
+      "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
+      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
+      + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
+      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      // The host language chosen the way Settings → Appearance chooses it, so every category reads in
+      // Chinese -- which is why the reason travels as a category: a label a reader can translate.
+      store.getState().setLocale("zh-CN");
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
+        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        // A package installed from a local directory beside the bundled ones: the badge that says
+        // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
+        // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
+        // the package root, which `PluginIcon` draws as a `blob:` `<img>` from the machine's bytes.
+        const { icon: _glyph, ...manifest } = plugin.manifest;
+        return {
+          ...plugin,
+          manifest,
+          enabled: true,
+          iconFile: "icon.svg" as const,
+          installed: plugin.installed
+            ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+            : plugin.installed,
+        };
+      });
+      const broken = [
+        // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
+        // never an absolute path (`packages.rs::broken`).
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+      ];
+      // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
+      // directory and, in the third case, no id either: the document that would have held them is
+      // the one that failed, and a reader that invents either would be inventing a path.
+      const unreadable = [
+        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { reason: "missing-file" as const },
+      ];
+      seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken, unreadable, installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -11258,13 +11611,13 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
           // Recorded, not performed: see `__cadrePluginInstalls`. The roster it answers with is the
           // one it was given, so nothing new appears -- this scenario is about the dialog, and
           // installing for real is `e2e/plugin-install.spec.ts`'s job against a real daemon.
           installMachinePlugin: async (_machineId, source) => {
             (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
-            return { plugins, broken: [], installing: [] };
+            return { plugins, broken: [], unreadable: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -11285,7 +11638,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails plugin="Gear Zero Theme" />,
       );
@@ -11304,7 +11657,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -12224,11 +12577,11 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "long-prompt-clamped",
-    title: "Long prompt clamped",
+    id: "long-prompt",
+    title: "Long prompt",
     description:
-      "A long typed prompt collapsed to a preview with a control to open it, beside a short turn "
-      + "that is left alone and an even longer agent reply that is never clamped.",
+      "A long typed prompt drawn whole, beside a short turn that is left alone and an even longer "
+      + "agent reply that is also drawn whole.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const sessionId = "session-long-prompt";
@@ -13496,6 +13849,44 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-waiting-agents",
+    title: "Buddy - waiting for background agents (light)",
+    description:
+      "A chat that launched three agents into the background, two of them still running. Below the "
+      + "answer, the CLI's own line: \"Waiting for 2 background agents to finish\", opening to each "
+      + "agent's status, running time, tokens and a Stop, with a row per agent (#1082).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", backgroundAgents: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-open",
+    title: "Buddy - waiting for background agents, expanded (light)",
+    description: "The same turn with the row opened, listing every background agent it started.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", backgroundAgents: true, pressWaitingRow: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-dark",
+    title: "Buddy - waiting for background agents (dark)",
+    description:
+      "A chat that launched three agents into the background, two of them still running. Below the "
+      + "answer, the CLI's own line: \"Waiting for 2 background agents to finish\", opening to each "
+      + "agent's status, running time, tokens and a Stop, with a row per agent (#1082).",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", backgroundAgents: true });
+    },
+  },
+  {
+    id: "buddy-waiting-agents-open-dark",
+    title: "Buddy - waiting for background agents, expanded (dark)",
+    description: "The same turn with the row opened, listing every background agent it started.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", backgroundAgents: true, pressWaitingRow: true });
+    },
+  },
+  {
     id: "buddy-subagent-done-open",
     title: "Buddy - a finished subagent open beside its parent (light)",
     description:
@@ -13606,6 +13997,39 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-sections",
+    title: "Plugin panel section and panel view",
+    description:
+      "A client-owned fixture package with one Summary-card section and one right-panel view. The "
+      + "section is a sandboxed frame inside host-drawn chrome -- the host owns the seam, the title "
+      + "row, the icon and the collapse -- and the view opens as a real workbench tab. Both read "
+      + "the host's resolved design tokens and its locale off the bridge.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-sections-dark",
+    title: "Plugin panel section and panel view (dark)",
+    description:
+      "The same fixture under the dark tokens. The e2e spec pairs this scenario with a zh-CN browser "
+      + "locale (`test.use`), which is the pair the theme and locale contract exists for: a frame can "
+      + "read neither off the host document.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
       });
     },
   },
@@ -14683,12 +15107,69 @@ export const SCENARIOS: Scenario[] = [
     id: "branch-message-actions",
     title: "Branch in new chat - the message action row",
     description:
-      "A conversation with the icon row under the agent's answer (#1027): Copy, and Branch in new "
-      + "chat. The row rests under the answer; under a prompt it comes up on hover.",
+      "A conversation with the icon row under both messages (#1027, #1079): Copy, and Branch in "
+      + "new chat. Since #1079 both rows are always drawn, and a real tooltip names each button.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-at-rest",
+    title: "Message actions - both rows always drawn (#1079)",
+    description:
+      "The reported bug: the Copy and Branch icons under a prompt used to be `opacity-0` until a "
+      + "hover, which left them unfindable and reflowed the message as they appeared. Both rows are "
+      + "now drawn from the first paint and rest at muted-foreground, lifting to foreground on hover.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-at-rest-dark",
+    title: "Message actions - the same, dark (#1079)",
+    description:
+      "The always-drawn action rows on a dark palette, where a muted rest state has a different "
+      + "contrast floor to clear than it does on the light one.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-long-prompt",
+    title: "Message actions - under a long, multi-line prompt (#1079)",
+    description:
+      "The row has to survive a prompt that fills the transcript. A wrapped, multi-line prompt is "
+      + "the case where a hover-revealed row reflowed the most, and where a `title=` tooltip on the "
+      + "last line of the bubble had the least room to be read.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store, "session-claude", messageActionsTranscript(LONG_PROMPT));
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "message-actions-narrow",
+    title: "Message actions - a narrow pane (#1079)",
+    description:
+      "The same long prompt in a 22rem pane, which is what a split editor hands this surface. The "
+      + "action row wraps rather than widening the message, and the tooltip leaves the transcript's "
+      + "overflow to be drawn by the portal - so it is readable rather than clipped by the gutter.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-claude", messageActionsTranscript(LONG_PROMPT));
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full border-x border-border" style={{ width: "22rem" }}>
+          <SessionPanel sessionId={sessionId} />
+        </div>,
+      );
     },
   },
   {

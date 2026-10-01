@@ -90,8 +90,16 @@ import { keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
   loadSummaryCardPrefs,
+  loadSummaryCardSections,
+  loadSummarySubagents,
+  rememberSectionFold,
+  rememberSubagentsView,
   type SummaryCardMode,
   type SummaryCardPrefs,
+  type SummaryCardSections,
+  type SummarySectionId,
+  type SummarySubagentsPrefs,
+  type SummarySubagentsView,
 } from "../components/summary/summaryModel.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
@@ -334,6 +342,23 @@ export interface SessionState {
    * `hostInstall.ts` adopts that key once. See `workbench/pluginWidgets.ts`.
    */
   pluginWidgets: Record<string, PluginWidgetPrefs>;
+  /**
+   * **Let installed plugins act without asking.**
+   *
+   * Off by default, and the name says what it does rather than what it is: with this on, a plugin's
+   * gated actions — typing into a session, writing to the machine, sending data off it — run without
+   * the confirmation the host would otherwise draw (see D4, `pluginBridge.ts`).
+   *
+   * It is **per user, not per plugin**, which is the honest shape of the choice: a per-plugin
+   * exemption would have to name plugins the user has not installed yet, and the thing being decided
+   * is whether *this person* wants to be asked, not whether *that plugin* is trustworthy.
+   *
+   * What it does **not** cover, and the Settings copy says so: a `node` service. A service is a child
+   * process of the daemon running with the daemon's own reach and no authorization of its own, so
+   * the gesture rule cannot bind it either way — see the packages spec and §6.1 of the panel/data
+   * design.
+   */
+  pluginConfirmationsOff: boolean;
   /**
    * Which rounds of which conversations the reader has opened or folded **by hand**.
    *
@@ -745,6 +770,23 @@ export interface SessionState {
    */
   summaryCard: SummaryCardPrefs;
   /**
+   * Which of the card's sections the reader has folded away, by section id (#1077).
+   *
+   * **Global**, like {@link summaryCard} and for its reason: it describes how this person likes to
+   * read a chat. Sparse, so an absent entry means the section is expanded - the default for every
+   * one of them. See `summaryModel.ts` for the ids and why `git-*` is a string there rather than an
+   * import from the plugin boundary.
+   */
+  summaryCardSections: SummaryCardSections;
+  /**
+   * How far each session's Subagents section is unfolded (#1077), by session id.
+   *
+   * **Per session, unlike {@link summaryCardSections}**: the fold is a preference, this is a claim
+   * about one conversation's agents, and a session that ran forty of them should not leave the next
+   * chat's section unfolded on its behalf. Sparse - `default` is the absence of an entry.
+   */
+  summarySubagents: SummarySubagentsPrefs;
+  /**
    * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
    * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
    * who chose it. In memory only: a restart forgets the choice, which returns the list to its
@@ -1056,6 +1098,18 @@ export interface SessionState {
   setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
   setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
+  /**
+   * Fold or unfold one of the card's sections (#1077).
+   *
+   * `false` **withdraws** the entry rather than storing it, exactly as `setMachineCollapsed` does:
+   * expanded is the default, so the document holds only the sections the reader has folded.
+   */
+  setSummarySectionFolded(id: SummarySectionId, folded: boolean): void;
+  /**
+   * Move one session's Subagents section between its three states (#1077). `"default"` withdraws
+   * the entry, for {@link setSummarySectionFolded}'s reason.
+   */
+  setSummarySubagentsView(sessionId: string, view: SummarySubagentsView): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -1120,6 +1174,8 @@ export interface SessionState {
   seedInstalledPlugins(pluginIds: readonly string[]): void;
   /** Replace the widget preferences wholesale; `workbench/pluginWidgets.ts` is the only writer. */
   setPluginWidgets(prefs: Record<string, PluginWidgetPrefs>): void;
+  /** Turn the plugin-confirmation bypass on or off. See {@link SessionState.pluginConfirmationsOff}. */
+  setPluginConfirmationsOff(off: boolean): void;
   /**
    * Record the reader's expansion choice for one round, or withdraw it with `undefined`.
    *
@@ -1214,6 +1270,10 @@ interface PersistedSettings {
   turnLockExperiment: boolean;
   showAutomatedSessions: boolean;
   summaryCard: SummaryCardPrefs;
+  /** See {@link SessionState.summaryCardSections}. */
+  summaryCardSections: SummaryCardSections;
+  /** See {@link SessionState.summarySubagents}. */
+  summarySubagents: SummarySubagentsPrefs;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -1226,6 +1286,8 @@ interface PersistedSettings {
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
+  /** See {@link SessionState.pluginConfirmationsOff}. */
+  pluginConfirmationsOff: boolean;
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
@@ -1323,6 +1385,10 @@ function defaultSettings(): PersistedSettings {
     showAutomatedSessions: false,
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
     summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
+    // Every section expanded, and every session's Subagents section in its default state: the
+    // absence of an entry is the default for both. See {@link SessionState.summaryCardSections}.
+    summaryCardSections: {},
+    summarySubagents: {},
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1334,6 +1400,7 @@ function defaultSettings(): PersistedSettings {
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
     pluginWidgets: {},
+    pluginConfirmationsOff: false,
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
@@ -1787,10 +1854,21 @@ function parseSettings(raw: string | null | undefined): {
       pluginCatalogCheckedAt: timestampOrUndefined(persistedFields.pluginCatalogCheckedAt),
       // Same strictness: an experiment is on only when somebody literally switched it on.
       turnLockExperiment: persistedFields.turnLockExperiment === true,
+      /*
+        Same strictness, and it matters more here than for either neighbour: this is the switch that
+        removes a gate. A truthy reading of a hand-edited `"true"` would let every installed plugin
+        act without asking, so anything but a literal `true` is off.
+      */
+      pluginConfirmationsOff: persistedFields.pluginConfirmationsOff === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
       summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
+      // Both validated entry by entry, and both drop what they cannot read rather than defaulting
+      // it: an id that is no longer a section, and a state that is not one of the three, cost that
+      // entry alone. See `summaryModel.ts`.
+      summaryCardSections: loadSummaryCardSections(persistedFields.summaryCardSections),
+      summarySubagents: loadSummarySubagents(persistedFields.summarySubagents),
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -2265,6 +2343,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     turnLockExperiment: s.turnLockExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
     summaryCard: s.summaryCard,
+    summaryCardSections: s.summaryCardSections,
+    summarySubagents: s.summarySubagents,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -2276,6 +2356,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     zeroPluginsSplitVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
+    pluginConfirmationsOff: s.pluginConfirmationsOff,
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
@@ -2642,6 +2723,8 @@ export function createSessionStore(options: {
     turnLockExperiment: initial.turnLockExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
     summaryCard: initial.summaryCard,
+    summaryCardSections: initial.summaryCardSections,
+    summarySubagents: initial.summarySubagents,
     revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
@@ -2655,6 +2738,7 @@ export function createSessionStore(options: {
     installedPlugins: initial.installedPlugins,
     disabledAppPlugins: initial.disabledAppPlugins,
     pluginWidgets: initial.pluginWidgets,
+    pluginConfirmationsOff: initial.pluginConfirmationsOff ?? false,
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
@@ -3575,11 +3659,11 @@ export function createSessionStore(options: {
       });
     },
     setMachinePlugins: (machineId, plugins, capability, contextId) => {
-      const { supportsProjectContext, supportedLevels, broken, installing } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined, installing: undefined };
+      const { supportsProjectContext, supportedLevels, broken, unreadable, installing } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined, unreadable: undefined, installing: undefined };
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const row = ctx.machines.get(machineId);
         if (row === undefined) return UNCHANGED;
-        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsInstalling: installing, pluginsError: undefined });
+        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsUnreadable: unreadable, pluginsInstalling: installing, pluginsError: undefined });
       });
     },
     clearMachinePlugins: (machineId) => {
@@ -3587,8 +3671,8 @@ export function createSessionStore(options: {
         if (!context.machines.has(machineId)) continue;
         get().patchContext(contextId, (ctx) => {
           const row = ctx.machines.get(machineId);
-          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined)) return UNCHANGED;
-          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
+          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsUnreadable === undefined && row.pluginsInstalling === undefined)) return UNCHANGED;
+          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsUnreadable: _unreadable, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
           ctx.machines = new Map(ctx.machines).set(machineId, withoutPlugins);
         });
       }
@@ -3596,12 +3680,12 @@ export function createSessionStore(options: {
     clearAllMachinePlugins: () => {
       // The Node resolution goes with the roster: both were learned from the connection that is gone.
       for (const [contextId, context] of get().contexts) {
-        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined || machine.pluginsInstalling !== undefined)) continue;
+        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined || machine.pluginsUnreadable !== undefined || machine.pluginsInstalling !== undefined)) continue;
         get().patchContext(contextId, (ctx) => {
           const machines = new Map(ctx.machines);
           for (const [machineId, row] of machines) {
-            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined) continue;
-            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
+            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsUnreadable === undefined && row.pluginsInstalling === undefined) continue;
+            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsUnreadable: _unreadable, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
             machines.set(machineId, withoutPlugins);
           }
           ctx.machines = machines;
@@ -3742,6 +3826,35 @@ export function createSessionStore(options: {
       set((s) => ({ summaryCard: { ...s.summaryCard, [mode]: open } }));
       saveSettings(currentSettings(get));
     },
+    setSummarySectionFolded: (id, folded) => {
+      const current = get().summaryCardSections;
+      /*
+        Through `rememberSectionFold`, which applies the cap and returns the map **by identity** when
+        nothing would change. Both halves matter. The identity is the no-op guard: a section renders
+        on every streamed token, and a write per render would rewrite the whole settings document per
+        token. The cap has to run *here* and not only in the loader, or the live map grows past it
+        for a whole session and the next launch silently drops the folds it trimmed on the way in -
+        which is how an earlier revision behaved, and an outside review caught it.
+      */
+      const next = rememberSectionFold(current, id, folded);
+      if (next === current) return;
+      set({ summaryCardSections: next });
+      saveSettings(currentSettings(get));
+    },
+    setSummarySubagentsView: (sessionId, view) => {
+      const current = get().summarySubagents;
+      /*
+        The write lives in `summaryModel.ts` rather than here, and it returns the map **by
+        identity** when nothing would change. That is both guards in one place: a repeated call
+        must not rewrite a document that is rewritten whole, and `default` must withdraw the entry
+        rather than store it - the same rule `roundMemory` and `setMachineCollapsed` follow, in the
+        same document.
+      */
+      const next = rememberSubagentsView(current, sessionId, view);
+      if (next === current) return;
+      set({ summarySubagents: next });
+      saveSettings(currentSettings(get));
+    },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);
@@ -3798,6 +3911,11 @@ export function createSessionStore(options: {
     },
     setPluginWidgets: (prefs) => {
       set({ pluginWidgets: prefs });
+      saveSettings(currentSettings(get));
+    },
+    setPluginConfirmationsOff: (off) => {
+      if (get().pluginConfirmationsOff === off) return;
+      set({ pluginConfirmationsOff: off });
       saveSettings(currentSettings(get));
     },
     setMachineCollapsed: (machineId, collapsed) => {

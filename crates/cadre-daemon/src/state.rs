@@ -2198,6 +2198,14 @@ impl State {
             let mut data = json!({
                 "userId": message.user_id, "name": message.name, "text": part.text,
             });
+            // **The attribution survives the queue**, which is the ordinary path for a plugin's
+            // send: the GUI always asks the daemon to queue, so a message into a busy session waits
+            // here before it is logged. Dropping it would attribute the turn to the person whose
+            // socket it arrived on — the exact failure `SessionInput.plugin_origin` prevents.
+            if let Some(origin) = &message.plugin_origin {
+                data["origin"] = json!(crate::automation::ORIGIN_PLUGIN);
+                data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
+            }
             if let Some(chars) = part.injected_chars() {
                 data["fullText"] = json!(part.sent);
                 data["injected"] = json!([{

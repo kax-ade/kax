@@ -294,6 +294,14 @@ export const THINKING_HEARTBEAT_PHASE = "thinking_tokens";
 export type CadreAuthor = { userId: string; name: string };
 
 /**
+ * The plugin that composed a turn, as a reader sees it — see `UserMessageData.pluginOrigin`.
+ *
+ * A named shape rather than the raw event data: what reaches a renderer is what this file decided to
+ * expose, so a field added to the wire next year cannot appear in the UI by default.
+ */
+export type CadrePluginOrigin = { pluginId: string; contributionId?: string; name?: string };
+
+/**
  * How long the round this prompt opened has been going, as the two instants it spans.
  *
  * # Why it hangs off the **prompt** and not off the agent's messages
@@ -1392,6 +1400,44 @@ export function eventsToMessages(
         // key is what every older event has and must keep meaning "an ordinary turn".
         if (Array.isArray(d.mentions) && d.mentions.length > 0) {
           custom["mentions"] = d.mentions as CadreMentions;
+        }
+        /*
+          **Who composed this turn, when nobody typed it.**
+
+          `origin` alone says *that* automation produced it; `pluginOrigin` says which plugin asked,
+          and it is carried here so a reader sees it in any viewer and after a restart — which is the
+          whole reason it is a protocol field rather than a badge the sender's own window draws. The
+          id is what a reader keys on and the name is what they recognise; both are rendered, and
+          both are text, because a plugin's manifest name is chosen by the plugin.
+
+          Carried as a small named shape rather than the raw event data, so a renderer cannot reach
+          a field this file did not decide to expose.
+        */
+        /*
+          **The class first, and independently of the identity.**
+
+          These were one `if`/`else if` and must not be: a `{"origin": "plugin"}` whose `pluginOrigin`
+          is missing or malformed — an older peer, a hand-written command, a field the daemon dropped
+          — took the plugin branch, failed the id check inside it, and set *neither* key. The turn
+          then rendered as an ordinary human message while explicitly declaring itself
+          machine-authored, which is the one thing this line must never get wrong. The class is what
+          a reader dispatches on; the identity is an enrichment of it.
+        */
+        const origin = typeof d.origin === "string" && d.origin.length > 0 ? d.origin.slice(0, 64) : undefined;
+        if (origin !== undefined) custom["automationOrigin"] = origin;
+        if (origin === "plugin") {
+          const p = (d.pluginOrigin ?? undefined) as { pluginId?: unknown; contributionId?: unknown; name?: unknown } | undefined;
+          // A malformed identity is dropped, not invented: the class above still says a machine
+          // composed this, which is the honest reading of an event whose identity cannot be read.
+          if (p !== null && typeof p === "object" && typeof p.pluginId === "string" && p.pluginId.length > 0) {
+            custom["pluginOrigin"] = {
+              pluginId: p.pluginId,
+              ...(typeof p.contributionId === "string" ? { contributionId: p.contributionId } : {}),
+              // A name the manifest gave itself, and not verified anywhere. Bounded here so a
+              // hostile manifest cannot make one row taller than the window.
+              ...(typeof p.name === "string" && p.name.length > 0 ? { name: p.name.slice(0, 100) } : {}),
+            } satisfies CadrePluginOrigin;
+          }
         }
         out.push({
           role: "user",

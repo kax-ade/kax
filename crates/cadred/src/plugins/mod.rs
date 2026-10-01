@@ -535,6 +535,9 @@ fn result(
         revision: None,
         plugins: view.plugins,
         broken: Some(view.broken),
+        // Never filled by a daemon: `unreadable` is what a *reader* reports about entries it could
+        // not read. The daemon refuses a package up front and says so in `broken`, with a category.
+        unreadable: None,
         // Empty here and filled in by whoever knows: a `PluginsStore` is one read of two directories
         // and holds no installs, while `PluginsShared` owns them (`PluginsShared::installing`) and
         // stamps this on every answer it makes. `Some(empty)` rather than `None` so a client reading
@@ -1850,6 +1853,15 @@ pub(crate) mod test_support {
                         Some(widget.entry.clone())
                     }
                     PluginContribution::PluginContributionService(service) => service.entry.clone(),
+                    // The two panel arms name a frame document the same way an editor does, so this
+                    // fixture materialises it the same way -- otherwise a bundled package that
+                    // declares one would be written out without its document and fail validation.
+                    PluginContribution::PluginContributionPanelSection(section) => {
+                        Some(section.entry.clone())
+                    }
+                    PluginContribution::PluginContributionPanelView(view) => {
+                        Some(view.entry.clone())
+                    }
                     PluginContribution::PluginContributionTheme(_) => None,
                 };
                 if let Some(entry) = entry {
@@ -2406,7 +2418,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 9, "cadre.asset-studio, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help and cadre.gear-zero-assets");
+        assert_eq!(store.list().plugins.len(), 10, "cadre.asset-studio, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets and cadre.git-panel");
         let zero = store
             .list()
             .plugins
@@ -2628,7 +2640,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 9);
+        assert_eq!(result.plugins.len(), 10);
     }
 
     #[test]

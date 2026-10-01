@@ -406,11 +406,13 @@ describe("transcript rendering", () => {
       }),
     ]);
     const line = screen.getByText("[info] Switched model to opus");
-    // `text-center` until the machinery rows moved into the tool column; the *indent* is what this
-    // can still check here, and only that — jsdom reports every box as 0×0, so where the row
-    // actually lands is `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
+    // `text-center` until the machinery rows moved into the tool column, and `ml-2` until that band
+    // was pulled onto the prose's own edge (#1094). What is left to check here is that it is drawn as
+    // a machinery row at all — jsdom reports every box as 0×0, so where the row actually lands is
+    // `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
     expect(line.dataset["machineryRow"]).toBe("info");
-    expect(line.className).toContain("ml-2");
+    expect(line.className).not.toContain("ml-2");
+    expect(line.className).toContain("px-1");
     expect(line.className).toContain("text-muted-foreground");
     // Nothing to unfold: the pair it moved between is not on screen in any form.
     expect(container.querySelector("details")).toBeNull();
@@ -721,45 +723,37 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * A long typed prompt is a preview until the reader asks for the rest.
+   * A long typed prompt is drawn whole (#1078, the owner: "always show full user prompt").
    *
-   * Measured from a real transcript: the largest human turns run 290-499 characters with nothing
-   * injected, so they carry no payload disclosure and simply bury the reply underneath them.
+   * Replaces the clamp test. The old one was measured from a real transcript - the largest human
+   * turns run 290-499 characters - and the conclusion it drew was that they bury the reply. The
+   * owner's answer is that the wall is the message: the reader of a long prompt is its author, and
+   * a control pressed on every turn costs more than the scroll it saves.
    */
-  it("clamps a long human turn to a preview and expands it on demand", () => {
+  it("draws a long human turn in full, with no control", () => {
     const long = `${"word ".repeat(120)}end`;
     mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
 
-    const toggle = screen.getByRole("button", { name: /show the whole prompt/i });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(long)).toBeNull();
-    // The preview really is a prefix of the prompt, not a re-wording of it.
-    const preview = screen.getByText(/^word word/);
-    expect(preview.textContent!.length).toBeLessThan(long.length);
-    expect(long.startsWith(preview.textContent!.replace(/…$/, ""))).toBe(true);
-
-    fireEvent.click(toggle);
+    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+    // The whole turn, and its last word - which only an unclamped render reaches.
     expect(screen.getByText(long)).toBeDefined();
-    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+    expect(bubbleFor(long).textContent).toContain("end");
+    expect(bubbleFor(long).textContent).not.toContain("…");
   });
 
-  /**
-   * A preview must never show a character the person did not type. `slice` counts UTF-16 code
-   * units, so a cut landing inside a surrogate pair leaves a lone half that renders as `�`;
-   * the reported length counts code points for the same reason - an emoji is one character to
-   * whoever typed it.
-   */
-  it("does not cut an astral character in half, and counts characters not code units", () => {
-    // 239 spaceless characters, then an emoji straddling the 240th code unit.
-    const long = `${"a".repeat(239)}\u{1F600}${"b".repeat(80)}`;
-    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
-
-    const preview = screen.getByText(/^a{50}/);
-    expect(preview.textContent).not.toContain("�");
-    expect([...preview.textContent!].every((ch) => ch === "a" || ch === "…")).toBe(true);
-    expect(screen.getByRole("button", { name: /show the whole prompt/i }).textContent).toContain(
-      [...long].length.toLocaleString(),
+  it("draws a 5,000-character prompt in full, with nothing to press", () => {
+    // The owner's own shape of a wall - a pasted document rather than a typed sentence.
+    const huge = Array.from({ length: 100 }, (_, i) => `Paragraph ${i}: ${"lorem ipsum dolor sit amet ".repeat(15)}`).join(
+      "\n\n",
     );
+    expect(huge.length).toBeGreaterThan(5000);
+    const { container } = mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: huge })]);
+    expect(container.textContent).toContain("Paragraph 99");
+    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+    // Nothing written on the way: there is no state for this turn at all any more.
+    expect(container.textContent).not.toContain("…\nParagraph");
   });
 
   it("leaves a short human turn and every agent turn unclamped", () => {
@@ -775,18 +769,23 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * "What I typed" and "what the model received" are different questions, so a long turn that also
-   * carries a differing payload keeps both controls rather than merging them into one.
+   * "What I typed" and "what the model received" are different questions, and removing the prompt
+   * clamp leaves the **second** control standing: it is the only thing that can answer "what was
+   * the agent actually sent", and collapsing the two is how injected machine output comes to read
+   * as something a person said (#1078 removed the first, not this one).
    */
-  it("keeps the prompt toggle and the payload disclosure apart", () => {
+  it("keeps the payload disclosure, and no longer offers a prompt toggle beside it", () => {
     const long = `${"word ".repeat(120)}end`;
     const { container } = mount(
       [evt(0, "user_message", { userId: "u-2", name: "Grace", text: long, fullText: `<agents-instructions/>\n${long}`, injected: [{ kind: "agents_instructions", chars: 22 }] })],
       { viewerUserId: "u-2" },
     );
-    expect(screen.getByRole("button", { name: /show the whole prompt/i })).toBeDefined();
     expect(container.querySelector("details")).not.toBeNull();
     expect(screen.getByText(/full input sent to the model/)).toBeDefined();
+    // The prompt itself is on screen in full, not behind a control - the two are now one control
+    // apart where they used to be two.
+    expect(screen.getByText(long)).toBeDefined();
+    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
   });
 
   /** A rewritten slash command strips nothing, so the toggle must not be gated on `injected`. */
@@ -1330,20 +1329,21 @@ describe("transcript markdown", () => {
   });
 
   /**
-   * A preview is a cut at a character count, and markdown is not character-local: cutting inside a
-   * fence would leave it open, and an open fence swallows the rest of the message into a code
-   * block. So the clamped form stays plain text and only the expanded one is parsed.
+   * A human turn is parsed as markdown from the first paint, however long (#1078).
+   *
+   * This used to be the counter-example that kept the *preview* plain text - the cut landed inside
+   * the fence, and an open fence swallows the rest of the message into a code block. With the cut
+   * gone there is one rendering path, so the fence is a real `<pre>` immediately, and the literal
+   * backticks are nowhere on screen.
    */
-  it("leaves a clamped prompt preview as plain text and renders markdown once expanded", () => {
+  it("parses a long human turn's fence as markdown from the first paint", () => {
     const text = `\`\`\`sql\nSELECT ${"col, ".repeat(60)}\nFROM t;\n\`\`\``;
     expect(text.length).toBeGreaterThan(240);
     const { container } = mount([evt(0, "user_message", { text })]);
-    // Nothing was parsed: the fence marker is still on screen and there is no code block.
-    expect(container.querySelector("pre")).toBeNull();
-    expect(container.textContent).toContain("```sql");
-
-    fireEvent.click(screen.getByRole("button", { name: /show the whole prompt/i }));
     expect(container.querySelector("pre")).not.toBeNull();
+    expect(container.querySelector("pre")!.textContent).toContain("SELECT col");
+    expect(container.textContent).not.toContain("```sql");
+    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
   });
 });
 

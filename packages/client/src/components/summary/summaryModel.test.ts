@@ -2,11 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { joinSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import {
+  MAX_REMEMBERED_SECTIONS,
   SUMMARY_CARD_BREAKPOINT_PX,
   loadSummaryCardPrefs,
+  loadSummaryCardSections,
+  loadSummarySubagents,
+  rememberSectionFold,
   sessionOutputs,
+  subagentGroups,
   summaryCardMode,
   summarySubagents,
+  type SummarySubagent,
 } from "./summaryModel.js";
 
 /** The runs `useSessionSubagents` would hand the card, for these events and roster. */
@@ -222,5 +228,216 @@ describe("summarySubagents", () => {
     const rows = summarySubagents(runs, roster.map((session) => ({ session, title: "t" })));
     expect(rows.map((row) => [row.name, row.status])).toEqual([["Read the parser", "running"], ["Profile it", "cancelled"]]);
     expect(rows[0]!.activity).toBeUndefined();
+  });
+});
+
+/** One row as the card gets it, with only the fields the grouping reads spelled out. */
+function subagentRow(index: number, status: SummarySubagent["status"]) {
+  return { key: `k${index}`, name: `agent ${index}`, status };
+}
+
+/**
+ * The Subagents section's three states (#1077).
+ *
+ * Table-tested rather than read off the component, which is what the rest of this module does and
+ * for the same reason: "why is this row on the card" belongs in a test, and a live list that
+ * re-groups as agents start and finish is exactly where an off-by-one in a count stops being
+ * obvious on screen. The numbers are the owner's own scenarios.
+ */
+describe("subagentGroups", () => {
+  const runningOf = (n: number, offset = 0) =>
+    Array.from({ length: n }, (_, i) => subagentRow(offset + i, "running"));
+  const doneOf = (n: number, offset = 0) =>
+    Array.from({ length: n }, (_, i) => subagentRow(offset + i, "done"));
+
+  it("shows every running agent, and no control, when there are five or fewer", () => {
+    const groups = subagentGroups(runningOf(4), "default");
+    expect(groups.running).toHaveLength(4);
+    expect(groups.done).toEqual([]);
+    expect(groups.moreRunning).toBeUndefined();
+    expect(groups.moreDone).toBeUndefined();
+    expect(groups.unfolded).toBe(false);
+  });
+
+  it("folds to five running agents and names the two it is not showing", () => {
+    const groups = subagentGroups([...runningOf(7), ...doneOf(3, 100)], "default");
+    expect(groups.running.map((row) => row.name)).toEqual(["agent 0", "agent 1", "agent 2", "agent 3", "agent 4"]);
+    // A turn that fanned out past the page is the case the owner named, so the completed group is
+    // not drawn at all while more than a page is running.
+    expect(groups.done).toEqual([]);
+    expect(groups.moreRunning).toBe(2);
+    expect(groups.moreDone).toBeUndefined();
+    expect(groups.unfolded).toBe(false);
+  });
+
+  it("unfolds every running agent and then offers the completed ones", () => {
+    const groups = subagentGroups([...runningOf(7), ...doneOf(30, 100)], "allRunning");
+    expect(groups.running).toHaveLength(7);
+    expect(groups.done).toHaveLength(5);
+    expect(groups.moreRunning).toBeUndefined();
+    expect(groups.moreDone).toBe(25);
+    expect(groups.next).toBe("all");
+    expect(groups.unfolded).toBe(true);
+  });
+
+  it("draws every agent in the third state, running and completed together", () => {
+    const groups = subagentGroups([...runningOf(7), ...doneOf(30, 100)], "all");
+    expect(groups.running).toHaveLength(7);
+    expect(groups.done).toHaveLength(30);
+    expect(groups.moreRunning).toBeUndefined();
+    expect(groups.moreDone).toBeUndefined();
+    expect(groups.next).toBeUndefined();
+    expect(groups.unfolded).toBe(true);
+  });
+
+  it("reaches the third state from the first, when five or fewer are running", () => {
+    const groups = subagentGroups([...runningOf(2), ...doneOf(30, 100)], "default");
+    expect(groups.running).toHaveLength(2);
+    expect(groups.done).toHaveLength(5);
+    expect(groups.moreDone).toBe(25);
+    // Straight to `all`: there is nothing left to reveal in the running group, so an intermediate
+    // state would draw the same rows under a control that had already done its job.
+    expect(groups.next).toBe("all");
+  });
+
+  it("re-counts as agents finish, without anything being stored", () => {
+    const rows = [...runningOf(7), ...doneOf(30, 100)];
+    const before = subagentGroups(rows, "allRunning");
+    expect([before.running.length, before.done.length, before.moreDone]).toEqual([7, 5, 25]);
+
+    // One of the seven ends: the *same* row, with its status changed - which is what the roster
+    // hands over when a delegation completes. It moves groups, and both counts follow on the same
+    // render because neither is cached.
+    const finished = rows.map((row, index) => (index === 0 ? { ...row, status: "done" as const } : row));
+    const after = subagentGroups(finished, "allRunning");
+    // The running group loses one and the completed group gains it, which is what the control's
+    // count reports: it is the total's shortfall, not the page's.
+    expect([after.running.length, after.done.length, after.moreDone]).toEqual([6, 5, 26]);
+  });
+
+  it("moves a state that has been emptied back to the default on its own", () => {
+    // The reader unfolded `allRunning`; every agent has since finished, so the state that was
+    // reached from a fan-out of seven now has nothing to show. The honest answer is the default.
+    const rows = [...runningOf(7), ...doneOf(3, 100)];
+    const unfolded = subagentGroups(rows, "allRunning");
+    expect(unfolded.moreDone).toBeUndefined();
+
+    const allDone = rows.map((row) => ({ ...row, status: "done" as const }));
+    const after = subagentGroups(allDone, "allRunning");
+    expect(after.running).toEqual([]);
+    // The completed group is drawn a page at a time and the control names the shortfall: all ten
+    // rows are done, five are shown, five more. Nothing about the stored state changed; only the
+    // rows underneath it did.
+    expect(after.done).toHaveLength(5);
+    expect(after.moreDone).toBe(5);
+    expect(after.unfolded).toBe(false);
+  });
+
+  it("counts failed and cancelled agents as completed", () => {
+    const rows = [
+      ...runningOf(1),
+      subagentRow(100, "done"),
+      subagentRow(101, "failed"),
+      subagentRow(102, "cancelled"),
+    ];
+    const groups = subagentGroups(rows, "all");
+    expect(groups.running).toHaveLength(1);
+    expect(groups.done.map((row) => row.status)).toEqual(["done", "failed", "cancelled"]);
+    expect(groups.moreDone).toBeUndefined();
+  });
+
+  it("falls back to the default state when the stored one has nothing left to reveal", () => {
+    // Every session gets here eventually: the reader unfolded a fan-out, the agents finished.
+    const groups = subagentGroups(runningOf(3), "allRunning");
+    expect(groups.running).toHaveLength(3);
+    expect(groups.moreRunning).toBeUndefined();
+  });
+
+  it("draws every row of a wide fan-out in the third state, rather than a capped subset", () => {
+    /*
+      **No row cap, and that is the correction of an earlier revision.** A cap would leave the
+      counts on the two controls lying: with 250 completed agents the default promises "245 more",
+      and a cap at 200 would reveal 195 and then withdraw the control, putting fifty agents
+      permanently out of reach behind a number that said they were there. The owner's bound is
+      "scrollable" - the card's own scroll region - which is where the height is actually handled.
+    */
+    const many = [...runningOf(250), ...doneOf(250, 1000)];
+    const groups = subagentGroups(many, "all");
+    expect(groups.running).toHaveLength(250);
+    expect(groups.done).toHaveLength(250);
+    expect(groups.unfolded).toBe(true);
+  });
+
+  it("draws an empty section's own empty state, not a control", () => {
+    const groups = subagentGroups([], "default");
+    expect(groups.running).toEqual([]);
+    expect(groups.done).toEqual([]);
+    expect(groups.moreRunning).toBeUndefined();
+    expect(groups.moreDone).toBeUndefined();
+  });
+});
+
+describe("the Subagents view's stored form", () => {
+  it("keeps the two unfolded states and drops everything else", () => {
+    expect(loadSummarySubagents(undefined)).toEqual({});
+    expect(loadSummarySubagents(["all"])).toEqual({});
+    expect(loadSummarySubagents({ s1: "all", s2: "allRunning", s3: "default" })).toEqual({ s1: "all", s2: "allRunning" });
+    // `default` is the absence of an entry, so a hand-edited document cannot pin one.
+    expect(loadSummarySubagents({ s3: "default", s4: 7, s5: null })).toEqual({});
+  });
+});
+
+describe("the folded-sections document", () => {
+  it("keeps only ids that are still sections, and only literal `true`", () => {
+    expect(loadSummaryCardSections(undefined)).toEqual({});
+    expect(loadSummaryCardSections("plan")).toEqual({});
+    expect(loadSummaryCardSections({ plan: true, outputs: true })).toEqual({ plan: true, outputs: true });
+    // A section that was renamed or removed takes its entry with it rather than lingering for ever.
+    expect(loadSummaryCardSections({ "git": true, "old-section": true, plan: "yes" })).toEqual({});
+  });
+});
+
+/**
+ * The fold map's cap and its validator (#1077), each the answer to a defect an outside review found.
+ */
+describe("the folded-sections cap", () => {
+  const pluginIds = (n: number) => Array.from({ length: n }, (_, i) => `acme.p${i}:sec`);
+
+  it("never evicts a built-in fold, however many plugin folds follow it", () => {
+    // An early `plan` fold, then more plugin folds than the cap holds. Trimming by recency alone
+    // dropped `plan` - a fold the reader uses every day - on the next launch.
+    let map = rememberSectionFold({}, "plan", true);
+    for (const id of pluginIds(MAX_REMEMBERED_SECTIONS + 20)) map = rememberSectionFold(map, id, true);
+    expect(map.plan).toBe(true);
+    // And the plugin entries are the ones bounded: the oldest twenty went.
+    const plugins = Object.keys(map).filter((id) => id.includes(":"));
+    expect(plugins).toHaveLength(MAX_REMEMBERED_SECTIONS);
+    expect(map["acme.p0:sec"]).toBeUndefined();
+    expect(map[`acme.p${MAX_REMEMBERED_SECTIONS + 19}:sec`]).toBe(true);
+  });
+
+  it("applies the cap on the way in, too, so a document already over it is bounded", () => {
+    const raw: Record<string, boolean> = { plan: true };
+    for (const id of pluginIds(MAX_REMEMBERED_SECTIONS + 5)) raw[id] = true;
+    const loaded = loadSummaryCardSections(raw);
+    expect(loaded.plan).toBe(true);
+    expect(Object.keys(loaded).filter((id) => id.includes(":"))).toHaveLength(MAX_REMEMBERED_SECTIONS);
+  });
+
+  it("returns the same map when the fold would change nothing", () => {
+    const map = rememberSectionFold({}, "plan", true);
+    expect(rememberSectionFold(map, "plan", true)).toBe(map);
+    expect(rememberSectionFold(map, "outputs", false)).toBe(map);
+  });
+
+  it("refuses a key carrying the snapshot separator, so it cannot split into two folds", () => {
+    // The card reads the fold set as one string joined by NUL; a stored NUL would come back out as
+    // two members - losing the real key and folding `plan`, which nobody touched.
+    expect(loadSummaryCardSections({ "p:c\u0000plan": true })).toEqual({});
+    expect(loadSummaryCardSections({ "p:c\u0007": true })).toEqual({});
+    // A real plugin id is still kept.
+    expect(loadSummaryCardSections({ "acme.notes:acme.notes.commits": true })).toEqual({
+      "acme.notes:acme.notes.commits": true,
+    });
   });
 });

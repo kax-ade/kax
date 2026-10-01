@@ -51,5 +51,10 @@
   "cadre.gear-zero-help.delivery": {
     "plugin": "cadre.gear-zero-help",
     "entry": "gear-zero-delivery.html"
+  },
+  "cadre.git-panel.summary": {
+    "plugin": "cadre.git-panel",
+    "entry": "git-panel.html",
+    "package": "@cadre/git-panel-plugin"
   }
 }
