@@ -187,8 +187,17 @@ function frameStatus(target: { machineId?: string; rosterMachineId?: string; plu
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
 function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
-  // Every frame-bearing kind declares `frame` the same way, so this is a question about the
-  // contribution rather than about which arm it is: a `panelView` may be native too.
+  /*
+    **Which kinds bear a `frame` is now a real question, not a formality.** Every arm used to declare
+    it the same way, so `"frame" in contribution` was a shape test that happened to be true for all
+    of them. `panelSection` no longer declares it (`#1115`: the field validated and was read nowhere,
+    and a section is always a plain iframe in host chrome), so an editor and a `panelView` are the
+    two arms that answer here and a section must not.
+
+    The narrowing is what makes that safe: `contribution.frame` is reached only after `in` has proved
+    the arm carries the field, and TypeScript drops `panelSection` from the union at exactly that
+    line. A section reaching this function therefore reads as `iframe` -- which is what it is.
+  */
   return contribution !== undefined && "frame" in contribution && contribution.frame === "native" ? "native" : "iframe";
 }
 

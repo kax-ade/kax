@@ -13,6 +13,8 @@ import {
   PluginCall,
   PluginContribution,
   PluginContributionEditor,
+  PluginContributionPanelSection,
+  PluginContributionPanelView,
   PluginContributionService,
   PluginContributionTheme,
   PluginError,
@@ -574,5 +576,92 @@ describe("machine.plugins.install / uninstall", () => {
     expect(validateUninstall(cmd({ directory: "asset-studio/1.0.0" }))).toEqual([]);
     expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
     expect(validateUninstall(cmd({}))).toHaveLength(1);
+  });
+});
+
+/**
+ * `#1115`: every field a contribution arm declares must be read by a host path.
+ *
+ * # Why an exact field set rather than a behaviour test
+ *
+ * A test that drove the host would catch this defect where it was found — in the render — but only
+ * for the fields somebody thought to drive, and the defect is precisely a field nobody drives. So
+ * this asserts the *shape* of each arm instead: the exact key set, held against a literal. Adding a
+ * field fails here until whoever adds it comes to this list, and the list's comment is where they
+ * read what the field has to have before it may join.
+ *
+ * # What the three removed fields were
+ *
+ * `PluginContributionPanelView`'s doc comment promised an opaque `input` a frame could carry and a
+ * `cadre-plugin-bridge.open` message it could ask the host to open another instance with. Neither
+ * was ever built — there is no `input` on the arm nor on `PluginPaneRef`, and no `open` message
+ * anywhere in the repo — so the promise came out of the comment (the arm's key set never had it).
+ * `panelSection.frame` *was* on the arm: it validated, and `PluginSectionFrame` never read it, so
+ * `{"kind":"panelSection","frame":"native"}` parsed and then rendered a plain iframe with no signal
+ * that the request had been dropped. That one is gone from `plugins.ts`, and the two cases below are
+ * what stop it coming back without an implementation behind it.
+ */
+describe("a declared field is one a host reads", () => {
+  /** The keys of an arm's schema, as the zod object declares them. */
+  const keysOf = (arm: unknown): string[] =>
+    Object.keys((arm as { shape: Record<string, unknown> }).shape).sort();
+
+  it("declares exactly PanelSection's implemented fields", () => {
+    /*
+      `frame` is absent, and that is the assertion `#1115` asked for: a section is always a plain
+      sandboxed iframe in host chrome, `frameKindOf` is never consulted on the section path, and a
+      manifest declaring `native` here would be read by nothing. `panel`, `sizeHint`, `icon` and
+      `entry` are each read by `pluginSummarySections` / the section frame / the daemon's file list.
+
+      **If you are adding a field here:** it needs a host path that reads it, in the same change.
+      A field a host silently ignores is worse than one that does not exist, because a plugin author
+      writes against the schema and gets no error.
+    */
+    expect(keysOf(PluginContributionPanelSection)).toEqual([
+      "entry", "icon", "id", "kind", "panel", "scope", "sizeHint", "title",
+    ]);
+    // And the negative, stated directly so a reader does not have to diff two lists to see it.
+    expect(keysOf(PluginContributionPanelSection)).not.toContain("frame");
+  });
+
+  it("declares exactly PanelView's implemented fields, and `frame` is one of them", () => {
+    /*
+      `panelView` *does* read `frame`: `frameKindOf`'s only caller is the pane path an editor and a
+      panel view share, so a view declaring `native` takes the retained-view path. That is the
+      distinction the two arms now differ by, and it is why this case asserts the opposite of the
+      one above rather than reusing it.
+
+      No `input`: see this block's header. Adding one is a protocol change with a host method behind
+      it, not a field addition.
+    */
+    expect(keysOf(PluginContributionPanelView)).toEqual([
+      "entry", "frame", "icon", "id", "kind", "scope", "title",
+    ]);
+    expect(keysOf(PluginContributionPanelView)).not.toContain("input");
+  });
+
+  it("strips a panel section's `frame` rather than honouring it, so an old manifest keeps loading", () => {
+    /*
+      The behavioural half, and the one that matters to a plugin author who used the field. A manifest
+      written against the *old* schema — `{"kind":"panelSection","frame":"native"}` — keeps parsing:
+      the field is not refused, and it is not honoured either. zod **strips** an unknown key rather
+      than rejecting it (see `schema/README.md`'s "Why two artifacts"), so the field simply does not
+      arrive on the parsed contribution.
+
+      **Stripping rather than refusing is the deliberate choice here**, and the reason is the same
+      one the permissive artifact exists for: a manifest that ships today keeps loading tomorrow.
+      Refusing it would be the louder option, and it would break every installed package that had
+      ever declared the field for no safety gain — the section was already rendering as a plain
+      iframe, so nothing about what a person sees changes. What changes is that the outcome is now
+      *defined* rather than incidental: before, the field was accepted and silently ignored by every
+      host path; now it is accepted and explicitly absent, and the arm's doc comment says so.
+    */
+    const { frame: _frame, ...withoutFrame } = { ...sectionContribution, frame: "native" };
+    expect(PluginContribution.safeParse(withoutFrame).success).toBe(true);
+    expect(PluginContribution.safeParse({ ...sectionContribution, frame: "native" }).success).toBe(true);
+    const parsed = PluginContribution.parse({ ...sectionContribution, frame: "native" });
+    expect(parsed).not.toHaveProperty("frame");
+    // And the stripped result is exactly the arm without the field, not a partial one.
+    expect(parsed).toEqual(withoutFrame);
   });
 });

@@ -5992,8 +5992,6 @@ pub type PluginContributionId = String;
 pub struct PluginContributionPanelSection {
     pub entry: PluginEntry,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub frame: Option<PluginFrameKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub icon: Option<PluginIcon>,
     pub id: PluginContributionId,
     pub kind: String,
