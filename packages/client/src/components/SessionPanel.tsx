@@ -181,13 +181,14 @@ const COMMAND_ACK_MS = 10_000;
 /**
  * The layer over a locked composer while another process is running the conversation.
  *
- * `inset-2` follows `ComposerPrimitive.Root`'s `p-2` and `rounded-xl` follows `COMPOSER_CARD`, so
+ * `inset-x-0 inset-y-2` follows `ComposerPrimitive.Root`'s `py-2` (the card is flush with the chat
+ * column side to side, #1085) and `rounded-xl` follows `COMPOSER_CARD`, so
  * the layer covers the card and nothing else - the field is visible through it, dimmed, which is
  * how the reader learns it exists and is not theirs to type into. One line, centred; the copy is
  * the whole content, whether the element is the button that opens the dialog or the observer's note.
  */
 const OCCUPIED_OVERLAY =
-  "absolute inset-2 z-10 flex items-center justify-center rounded-xl bg-background/60 px-4 text-center text-xs text-muted-foreground backdrop-blur-[1.5px]";
+  "absolute inset-x-0 inset-y-2 z-10 flex items-center justify-center rounded-xl bg-background/60 px-4 text-center text-xs text-muted-foreground backdrop-blur-[1.5px]";
 
 /**
  * The one take-over that interrupts a **person** rather than ending a process, and the three
@@ -1901,6 +1902,20 @@ export function SessionPanel({
         />
         </div>
         {/*
+          **The dock: everything under the transcript, in the transcript's own column (#1085).**
+
+          `chat-column` is the class the transcript's scroll box takes (`styles.css`), so the question
+          card, the permission bar, the strips, the take-over layer and the composer's card have the
+          same left and right edges as the text above them - one declaration, not a second measure.
+          It used to be nothing: every one of these was full-bleed in the pane less 8px, so in a wide
+          pane the input box ran 250px past the text on the left and 570px on the right.
+
+          `summaryReserveStyle` again, because the reserve is inherited from the transcript's wrapper
+          and this is its sibling, not its child. Set by *mode*, like the transcript's, so toggling the
+          card moves neither the text nor the field.
+        */}
+        <div className="chat-column chat-dock" style={summaryReserveStyle(summary)}>
+        {/*
           The question card, above the permission bar for the same reason the bar sits here at all:
           it is the thing being waited on, and it must not scroll away. Both can be present — an
           agent can ask a question and then request a tool it needs regardless — and neither hides
@@ -1946,15 +1961,15 @@ export function SessionPanel({
               withdrawal={withdrawal}
             />
           ) : status !== "running" ? (
-            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+            <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionSessionEnded")}
             </div>
           ) : occupied ? (
-            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+            <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionOccupied")}
             </div>
           ) : isObserver ? (
-            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+            <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionObserver")}
             </div>
           ) : (
@@ -2003,7 +2018,7 @@ export function SessionPanel({
             role="note"
             data-testid="subagent-read-only"
             aria-label={t("session.subagents.readOnlyAria")}
-            className="m-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+            className="my-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
           >
             {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
             <button
@@ -2138,7 +2153,7 @@ export function SessionPanel({
             <p
               role="note"
               aria-label={t("session.sessionPanel.resumesAria")}
-              className="mx-2 mb-1 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+              className="mb-1 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
             >
               {t("session.sessionPanel.composerResumes", { vendor: vendorName })}
             </p>
@@ -2236,6 +2251,7 @@ export function SessionPanel({
           />
           </>
         )}
+        </div>
       </TranscriptRuntimeProvider>
     </div>
     </SummaryPopoverRoot>

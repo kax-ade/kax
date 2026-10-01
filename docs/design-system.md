@@ -88,7 +88,10 @@ The rules:
   transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
   and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
   runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
-  below; the composer still uses its own `max-w-2xl`, which is deliberately narrower.
+  below. The geometry is one class, `chat-column` in `styles.css`, and the session composer's dock
+  takes it too (with `chat-dock`, which leaves room for the round rail when the transcript shows
+  one), so the input box has the same left and right edges as the text above it (#1085);
+  `e2e/composer-column.spec.ts` measures both.
 - **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1100px) wide,
   with no other chat panel on screen, pins the Summary card (18rem, `w-72`) beside the text column.
   The transcript's scroll box then reserves `SUMMARY_CARD_RESERVE_REM` on the right, through the

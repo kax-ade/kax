@@ -1641,26 +1641,18 @@ export function TranscriptThread({
         */
         /*
           **A fixed text column (#1063).** The column is `--chat-measure` wide (a design token,
-          `styles.css`) and the reader's text never runs past it. Both paddings are derived from the
-          same expression - centring the column, one measure wide, in the pane - and the right one
-          *adds* `--summary-card-reserve`, so the column is the scroll box's whole content box and the
-          card's gutter sits entirely outside it. `1rem` is the floor, which is what a narrow pane
-          gets; `[&>*]:max-w-chat` caps the column when the floor applies and the box is wider than
-          the measure.
+          `styles.css`) and the reader's text never runs past it. The geometry - both paddings, the
+          reserve and the `> *` cap - is `chat-column` in `styles.css` now, because the composer's
+          dock takes the same class and the two must not be able to disagree about where the column
+          is (#1085). What was here was the same expression written out as two arbitrary values.
 
           **`--summary-card-reserve` is set by the *mode*, not by whether the card is open**
           (`summaryReserveStyle`). That is the owner's complaint answered: opening and closing the
           card changes neither margin, so no line of text moves - in a wide pane the gutter is
           reserved either way, and in a narrow or multi-panel one the card is a popover over the
           transcript and the reserve is unset entirely.
-
-          **Why the paddings differ.** Making them equal - centring the column in the *pane* rather
-          than beside the card - puts the card over the right of the column below about 1350px, which
-          the e2e specs caught as overlapping boxes. A rule between two days is centred on this
-          element's content box (see `Meta`), so it is centred on the *column*; `log-row-alignment`
-          asserts that, and says why the column rather than the pane is the right thing to centre on.
         */
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit pl-[max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))] pr-[calc(max(1rem,calc((100%_-_var(--chat-measure)_-_var(--summary-card-reserve,0px))/2))_+_var(--summary-card-reserve,0px))] [&>*]:max-w-chat py-2 text-sm [overflow-anchor:none]"
+        className="chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.
@@ -1977,7 +1969,7 @@ export function TranscriptComposer({
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative p-2">
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2">
       {overlay}
       {/*
         The dropzone *is* the card. Making the bordered block and the drop target one element is what
