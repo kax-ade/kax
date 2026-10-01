@@ -115,6 +115,14 @@ export const PLUGIN_SECTION_ORDER = 1000;
 /** The built-in order numbers, named so a new section can pick a number between two of them. */
 export const SUMMARY_SECTION_ORDER = {
   plan: 10,
+  /**
+   * The loop, directly under the plan and above the subagents, which is the order the composer's
+   * strips used to run in and for the reason recorded there: a loop is a *standing instruction to
+   * the session*, the plan is the *agent's* checklist, and a reader who cannot tell them apart reads
+   * a revised todo list as the goal changing. Two sections that must not be confused are adjacent
+   * rather than separated.
+   */
+  loop: 11,
   subagents: 12,
   shells: 14,
   outputs: 20,

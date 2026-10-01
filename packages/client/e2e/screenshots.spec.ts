@@ -81,13 +81,18 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
 
 /*
   The Summary card (#1031) in both themes, each at the width that poses its rule: wide pinned at
-  1440, narrow as a popover (the scenario's own 760px pane), and multi-panel at 2400 so that each pane
-  is *above* the breakpoint and it is the second pane alone that keeps both cards hidden.
+  1440, narrow as a popover (the scenario's own 760px pane), and multi-panel at 2800 so that each
+  pane is *above* the 1384 breakpoint and it is the second pane alone that keeps both cards hidden.
+
+  The multi-panel width is 2800 rather than the 2400 it was: at 2400 the panes are 1200px each, which
+  is below the breakpoint, so the capture would have shown two cards hidden for being too narrow —
+  the single-panel rule — instead of hidden for having a neighbour, which is the rule this shot is
+  here to show.
 */
 for (const mode of ["light", "dark"]) for (const [id, width] of [
   ["session-summary-card-wide", 1440],
   ["session-summary-card-narrow", 1280],
-  ["session-summary-card-multi", 2400],
+  ["session-summary-card-multi", 2800],
 ] as const) {
   test(`captures ${id}-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

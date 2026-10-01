@@ -25,18 +25,29 @@ export const summary = {
   plan: {
     /** The agent's todo list. "Goals" is the owner's word for it (#1063). */
     title: "Goals",
-    /** The section in a chat whose agent has not written a plan. */
-    empty: "No plan yet",
     /** `3/7` beside the title: completed over total. */
     progress: "{{done}}/{{total}}",
     /** Said to a screen reader after the task the agent is working on now. */
     current: "(current)",
   },
+  /**
+   * The session's loop, in the card rather than in a strip above the composer (#1063).
+   *
+   * The facts and the controls are `session.automation.*`'s — this area carries only the **section
+   * title**, because the card's chrome supplies the row the strip used to supply.
+   *
+   * There is no `empty` here, and none on `plan` or `subagents` either: all three sections are
+   * **hidden when they have nothing** (owner, 2026-10-01: "if goal / loop / subagent are empty, hide
+   * this section in the panel"), so there is no empty line for a string to say. `outputs.empty`
+   * survives because Outputs is the one section that still states its emptiness.
+   */
+  loop: {
+    title: "Loop",
+  },
   subagents: {
     title: "Subagents",
     /** The section's accessible name, for the scroll region that holds an unfolded list. */
     aria: "Subagents in this session",
-    empty: "No subagents",
     open: "Open {{name}} in the right panel",
     tokens: "{{count}} tokens",
     statusDone: "done",

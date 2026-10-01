@@ -11,14 +11,12 @@ export const summary = {
   },
   plan: {
     title: "目标",
-    empty: "暂无计划",
     progress: "{{done}}/{{total}}",
     current: "（当前）",
   },
   subagents: {
     title: "子代理",
     aria: "本次会话中的子代理",
-    empty: "暂无子代理",
     open: "在右侧面板中打开 {{name}}",
     tokens: "{{count}} 个令牌",
     statusDone: "已完成",
@@ -29,6 +27,9 @@ export const summary = {
   },
   shells: {
     title: "后台命令",
+  },
+  loop: {
+    title: "循环",
   },
   outputs: {
     title: "产出",

@@ -92,15 +92,21 @@ The rules:
   takes it too (with `chat-dock`, which leaves room for the round rail when the transcript shows
   one), so the input box has the same left and right edges as the text above it (#1085);
   `e2e/composer-column.spec.ts` measures both.
-- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1100px) wide,
-  with no other chat panel on screen, pins the Summary card (18rem, `w-72`) beside the text column.
-  The transcript's scroll box then reserves `SUMMARY_CARD_RESERVE_REM` on the right, through the
-  `--summary-card-reserve` property. **The reserve is set for as long as the panel is wide, open or
-  closed** (#1063): the column centres in what is left of the gutter, so toggling the card moves no
-  line of text. Setting it only while the card was open made closing it widen every line, which is
-  the defect the owner reported. Any narrower panel shows the card as a popover instead. The width
-  is measured on the panel with a `ResizeObserver`, never on the window. The constants are in
-  `components/summary/summaryModel.ts`, and `e2e/chat-measure.spec.ts` holds both halves.
+- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1384px) wide,
+  with no other chat panel on screen, pins the Summary card (18rem, `w-72`) in the panel's top-right
+  corner, **floating over the margin beside the centred text column** (owner, 2026-10-01: "the chat
+  should be in the middle and do not consider the width of the panel. the panel should be like a
+  floating panel"). The text column is `--chat-measure` wide and centred on the pane; it holds no
+  gutter for the card, so **nothing about the column depends on the card** — not its width, not
+  whether it is open, not which mode the panel is in. Closing the card therefore cannot move a line
+  of text, by construction rather than by a rule that has to keep being right.
+  The breakpoint is derived from the margin that centring leaves: the column needs 736px, and each
+  side needs the card (288px) plus its 12px inset and 24px of air, so the card pins from
+  `736 + 2 × 324 = 1384`. Below that there is no room beside the text and the card is a popover
+  instead — which is what the old 1100 broke, since the margin at 1100px is only 182px.
+  The width is measured on the panel with a `ResizeObserver`, never on the window. The constants are
+  in `components/summary/summaryModel.ts`; `e2e/chat-measure.spec.ts` holds the column's geometry and
+  `e2e/composer-column.spec.ts` that the composer's card shares its edges.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.
