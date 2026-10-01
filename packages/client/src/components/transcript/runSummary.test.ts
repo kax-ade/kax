@@ -103,6 +103,11 @@ describe("what a group counts", () => {
     );
   });
 
+  it("counts every file a Codex app-server file change touches", () => {
+    const change = call("fileChange", { changes: [{ path: "a.ts" }, { path: "b.ts" }, { path: "c.ts" }] });
+    expect(formatRunSummary(t, summary(change, bash()))).toBe("Edited 3 files, ran 1 command");
+  });
+
   it("still counts a file call whose path it cannot read, once per call", () => {
     expect(formatRunSummary(t, summary(call("Edit", {}), call("Edit", {})))).toBe("Edited 2 files");
   });

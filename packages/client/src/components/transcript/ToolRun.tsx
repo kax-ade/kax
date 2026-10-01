@@ -125,10 +125,13 @@ export function ToolRun({
           </span>
           {/* Shrinkable now that it can be a whole sentence ("Ran 3 commands, edited 2 files, and 1
               more", #1094): `shrink-0` pushed the chevron out of a pane too narrow for it. The weight
-              is near zero on purpose — flex shrink is proportional to it, so the thought still takes
-              all the cutting and this only gives way once the thought is gone, as it always has. */}
+              is near zero on purpose — flex shrink is proportional to it, so the thought takes all the
+              cutting and this gives way only once the thought is gone, as it always has. Measured: at
+              0.01 the summary already lost 2px to an ellipsis beside a 23px thought; at 0.0001 it
+              loses 0.02px. Once the thought reaches zero, the trailing `flex-1` spacer keeps the
+              unfrozen shrink factors summing to at least one, so the whole deficit lands here. */}
           {label === undefined ? null : (
-            <span className="min-w-0 shrink-[0.01] truncate text-2xs opacity-70">{`· ${fallback}`}</span>
+            <span className="min-w-0 shrink-[0.0001] truncate text-2xs opacity-70">{`· ${fallback}`}</span>
           )}
           {failed ? (
             <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>

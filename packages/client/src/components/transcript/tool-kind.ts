@@ -157,6 +157,19 @@ function patchTarget(input: unknown): { target?: string; filePath?: string; file
   };
 }
 
+/**
+ * Every path a Codex app-server `fileChange` touches — `{ changes: [{ path, … }] }`, one entry per file
+ * (see `codex_app_server/normalize.rs`). Only `files`, so a group's header counts them (#1094); the row
+ * itself draws what it always has.
+ */
+function changedFiles(toolName: string, input: unknown): { files?: readonly string[] } {
+  if (toolName !== "fileChange") return {};
+  const changes = record(input)?.["changes"];
+  if (!Array.isArray(changes)) return {};
+  const files = changes.map((change) => text(record(change)?.["path"])).filter((path): path is string => path !== undefined);
+  return files.length > 0 ? { files } : {};
+}
+
 /** `mcp__server__tool` → `server.tool`. The double underscore is the separator both vendors use. */
 function mcpTarget(name: string): string | undefined {
   const rest = name.slice("mcp__".length);
@@ -187,7 +200,7 @@ export function describeTool(toolName: string, input: unknown): ToolDescription 
   const base = { ...(target ? { target } : {}), ...(filePath ? { filePath } : {}) };
   if (READ.has(toolName)) return { kind: "read", verb: "read", keep: "tail", ...base };
   if (WRITE.has(toolName)) return { kind: "edit", verb: "wrote", keep: "tail", ...base };
-  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base };
+  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base, ...changedFiles(toolName, input) };
   if (SEARCH.has(toolName)) return { kind: "search", verb: "searched", keep: "head", ...base };
   if (WEB_SEARCH.has(toolName)) {
     const query = target ?? text(fields?.["query"]);
@@ -427,8 +440,8 @@ export const VERB_ORDER: readonly ToolVerb[] = [
 /**
  * How many groups a header names before it summarises the rest.
  *
- * Two, because the header is one line and its job is to say what the burst *was*: "Edited 2 files, ran
- * 3 commands" is a sentence, and a comma-separated list of five is a table. The remainder is counted
+ * Two, because the header is one line and its job is to say what the burst *was*: "Ran 3 commands,
+ * edited 2 files" is a sentence, and a comma-separated list of five is a table. The remainder is counted
  * rather than dropped — see {@link runGroups}.
  */
 export const RUN_SUMMARY_CAP = 2;

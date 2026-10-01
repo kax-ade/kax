@@ -1599,7 +1599,7 @@ export const session = {
     summarySeparator: ", ",
     /**
      * The tail when a run mixes more kinds than the header names, referring to the groups it left out
-     * rather than to calls: "Edited 2 files, ran 3 commands**, and 1 more**". Leading comma included,
+     * rather than to calls: "Ran 3 commands, edited 2 files**, and 1 more**". Leading comma included,
      * because whether one belongs there is the locale's business.
      */
     summaryMore: ", and {{count}} more",

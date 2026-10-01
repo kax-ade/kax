@@ -359,4 +359,30 @@ test.describe("the tool row's left edge", () => {
     expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.columnRight + 1);
     expect(geometry.scrolls).toBe(false);
   });
+
+  /**
+   * **…and the thought gives way first, which containment alone does not show** (raised by an
+   * independent review). At 320px the thought has to be cut but the summary still fits, so the
+   * summary must be drawn whole — measured in fractional pixels against its own natural width,
+   * because `scrollWidth` and `clientWidth` are rounded integers and would call a 0.02px shrink a cut.
+   */
+  test("cuts a labelled group's thought before its summary", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await gotoScenario(page, "tool-rows-summary");
+    const widths = await page.evaluate(() => {
+      const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"))!;
+      const summary = label.nextElementSibling as HTMLElement;
+      const probe = summary.cloneNode(true) as HTMLElement;
+      probe.style.cssText = "position: absolute; visibility: hidden; white-space: nowrap; flex: none;";
+      document.body.append(probe);
+      const natural = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        labelCut: label.scrollWidth > label.clientWidth,
+        summaryLost: natural - summary.getBoundingClientRect().width,
+      };
+    });
+    expect(widths.labelCut, "the thought is truncated at this width").toBe(true);
+    expect(widths.summaryLost, "the summary is drawn whole").toBeLessThan(0.5);
+  });
 });
