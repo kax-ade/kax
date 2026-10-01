@@ -55,11 +55,6 @@ These are either absent or switched off in this release:
 - **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
   the composer asks for one and nothing is sent.
 - **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
-- **Installing third-party plugins.** Only the plugins bundled with the app are available. A new
-  install starts with the **Zero theme** and the **Desktop Pet**. The others (the Gear Zero, Godot
-  Play, UI Studio, Asset Studio and 3D previewer plugins) are bundled but start off: they were
-  built for the maintainers' own studio work and are not part of the supported alpha. An install
-  that already had any of them keeps them.
 - **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
   sends a message into a chat, the turn is stamped with the plugin's id and marked machine-authored:
   the transcript, and so every viewer and every restart, shows that a plugin composed it rather than
@@ -85,6 +80,53 @@ These are either absent or switched off in this release:
 **Turn-lock is an experiment.** By default everyone in a session can send at any time, and the
 engine orders the messages. The one-person-at-a-time mode is under **Settings › Experiments ›
 Turn lock**, off until you switch it on, and it applies to that device only.
+
+## Plugins
+
+**You can install a plugin that CADRE did not ship.** A package can come from a file, a directory, a
+URL, or the registry's catalog, and none of that is behind an experiment switch. A new install
+starts with the **Zero theme** and the **Desktop Pet**; the studio plugins (Gear Zero, Godot Play,
+UI Studio, Asset Studio and the 3D previewer) are bundled but start off, because they were built for
+the maintainers' own studio work and are not part of the supported alpha. An install that already
+had any of them keeps them.
+
+Installing third-party code is the largest thing on this page, so the limits that remain are worth
+reading in full rather than skimming:
+
+- **Permissions are declared and shown at install, and not enforced.** A manifest lists what it
+  wants; the Store shows you the list; and CADRE does not yet check that list when the plugin calls
+  something. **A plugin that declares no `data:*` permission can still read session and git data.**
+  The one exception is `downloads`, which changes the frame's sandbox and is the only value this
+  build acts on mechanically. Treat the permission list as a disclosure, not as a fence — which is
+  what the install screen's own sentence says.
+- **A plugin runs with your permissions, and that is the whole of its authority.** It acts over
+  your signed-in connection, as you. There is no separate plugin identity, no per-plugin account, and
+  nothing that would let a plugin do less than you can.
+- **A third-party plugin can read session and git data through the data API.** That is the family of
+  reads the API was built for, and the panel kinds exist to display it. The API cannot *send* data
+  anywhere — there is no webhook method, no upload, no GitHub write — but that is a statement about
+  the API rather than a sandbox. A frame's own network reach is **unresolved**, and a plugin that
+  runs a background service has the machine itself.
+- **The gesture rule covers what a plugin asks the host to do, and not a background service.** When
+  a plugin types into a chat or writes to your machine, CADRE asks you first and shows you what it
+  is about to do. **A plugin that runs a `node` service is not covered by that**: the service is a
+  child process of the engine, running as the engine's user with no sandbox and no way to check who
+  called it, and it can write and transmit without ever raising the confirmation. The install screen
+  says so. You can turn the confirmations off entirely under **Settings › Experiments › Let plugins
+  act without asking**; that skips the question, not the record — a turn a plugin sends is still
+  attributed.
+- **The registry checks a package's integrity, not who published it.** A download is verified
+  against a SHA-256 the registry serves, so a corrupted or substituted *transfer* is caught. The
+  registry computes that digest itself from the bytes it stores, and **no package carries a
+  signature**, so a registry that served a matching digest pair for malicious bytes would not be
+  caught by anything. Publishing *to* the registry is authenticated (an account, or a mapped GitHub
+  Actions workflow); what you get *from* it is not attested.
+- **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
+  its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
+  on that machine are unaffected. A package built for a newer CADRE is the usual cause.
+- **The git panel is a plugin too.** The session Summary card's git section is `cadre.git-panel`,
+  reading through the same API a third party would use. It is the first consumer of that API, which
+  is why the limits above are known rather than assumed.
 
 ## Limits a relay sets
 

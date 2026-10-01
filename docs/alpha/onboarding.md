@@ -90,8 +90,10 @@ If you have time, please also try these:
   the detail.
 - **Hidden or experimental in this build:** terminal (PTY) mode, switching a live session to
   another vendor, and dynamic loops are hidden. **Gemini** is experimental. Turn-lock is an
-  experiment. Most studio plugins are off by default. Third-party plugins cannot be
-  installed.
+  experiment. Most studio plugins are off by default. **Third-party plugins can be installed** —
+  from a file, a directory, a URL or the registry's catalog — and their declared permissions are
+  shown at install but **not enforced**, so read [known limitations](../known-limitations.md#plugins)
+  before adding one.
 - **This is an alpha.** Expect rough edges and the occasional restart. Accounts and data on the
   hosted relay are backed up. The [known-issues page](./known-issues.md) lists what we
   already know about.

@@ -23,7 +23,7 @@ not, for example Delete is still shown greyed out, you are on a pre-alpha build:
 | **A lost daemon is a lost session.** The alpha runs `distributed` only: no server-side archives. | Session history exists only on the machine that ran it. | #169, #752 |
 | **Hidden:** terminal (PTY) mode, vendor-switch rebind of a live session, dynamic loops, session **Delete** | You will not find them in this build. | #752 |
 | **Experimental:** Gemini, and turn-lock (Settings). Shared-queue is the default. | They may change or go away. We want your opinion of turn-lock. | #752 |
-| **Studio plugins off by default**; no third-party plugin install | Only the bundled plugins run. | #752, #651, #667 |
+| **Studio plugins off by default**; third-party plugins can be installed, and their permissions are declared but not enforced | The bundled studio plugins do not run unless you turn them on. A package can be added from a file, a directory, a URL or the registry, with no experiment switch. What a plugin declares is a disclosure, not a fence: see [known limitations](../known-limitations.md#plugins). | #752 (the park, reversed 2026-09-27), #651, #667, #120 |
 | **No `cadre users` / `cadre share`** | Sharing and user management are done in the desktop app. | #752 |
 | **Builds are not code-signed** | Gatekeeper and SmartScreen warn on install. Follow the override steps in `docs/install.md`, and check the SHA-256 checksum. | #743 (deferred) |
 
