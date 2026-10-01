@@ -384,6 +384,51 @@ const TOKEN: DownloadTokenMsg = {
 describe("plugin image delivery", () => {
   afterEach(() => { resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
 
+  /**
+   * **The turn an image rides is attributed, and attributed the same way the text path's is.**
+   *
+   * The owner's decision on §11.3 was that a plugin's turn is attributable everywhere; #1090/#1091
+   * bought that for `host.sendInput` by building a `pluginOrigin` from the bridge's own identity and
+   * passing it to the controller. `host.sendImage` sets the identical turn in motion — it stages the
+   * bytes and then types the prompt plus the staged path — and it called `sendInput` with **two
+   * arguments**, so the image path's turn went into the transcript as if the person had typed it.
+   *
+   * The assertion is written as a comparison against the text path rather than as a literal, because
+   * the property is *the same attribution*, not *a* attribution: two independent literals here would
+   * let the two paths drift to different origins while both stayed green, and the drift is the
+   * defect. The literal is asserted too, so a comparison of two `undefined`s cannot pass.
+   */
+  it("attributes the image turn exactly as the text path attributes its own", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const state = writeState({});
+    const sendInput = vi.fn();
+    const host = installPluginHost({
+      engine: createFakeEngine().engine,
+      store: { getState: () => state },
+      sendInput,
+      fileSystemFor: () => undefined,
+      makeDir: async () => {},
+      writeFile: async () => {},
+    });
+    try {
+      const typed = host.runtime.sendInput(IDENTITY, "run the tests");
+      await allowSend();
+      expect(await typed).toBe(true);
+
+      const staged = host.runtime.sendImage!(IDENTITY, "Improve this sprite", { fileName: "hero.png", bytes: new Uint8Array([1]) });
+      await allowSend();
+      expect(await staged).toBe(true);
+
+      expect(sendInput).toHaveBeenCalledTimes(2);
+      const [textCall, imageCall] = sendInput.mock.calls as unknown as [string, string, unknown][];
+      // The image path's utterance is the prompt plus the staged path, as it always was.
+      expect(imageCall![1]).toMatch(/^Improve this sprite\n\n\/workspace\/game\/\.cadre\/attachments\/.+-hero\.png$/);
+      const expected = { pluginId: ASSET_STUDIO_PLUGIN_ID, contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION };
+      expect(textCall![2]).toEqual(expected);
+      expect(imageCall![2]).toEqual(expected);
+    } finally { host.dispose(); }
+  });
+
   it("uploads the exact image to the session workspace before sending its path", async () => {
     vi.stubGlobal("File", NodeFile);
     const writes: { machineId: string; path: string; bytes: Uint8Array; overwrite?: boolean }[] = [];
