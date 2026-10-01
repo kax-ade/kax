@@ -1,6 +1,8 @@
 use super::*;
 use crate::plugins::install::MAX_ARCHIVE_BYTES;
+// The tests read the socket a byte at a time; the transport itself calls `read` fully qualified.
 use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
 
 async fn delayed_request(
     delay: u64,
@@ -110,12 +112,51 @@ async fn bounded_asset_download_supports_more_than_json_limit_and_rejects_oversi
     }
 }
 
-#[tokio::test]
-async fn ordinary_requests_keep_the_30_second_deadline() {
-    assert!(matches!(
-        delayed_request(35, None).await,
-        Err(ArchiveError::Timeout)
-    ));
+/// A request that gets **no answer at all** is still bounded — by silence now rather than by a total,
+/// which is the whole change.
+///
+/// Self-contained rather than built on `delayed_request`, which advances the clock by a fixed 31 s
+/// because it was written for the old 30 s deadline: reusing it with a 900 s window means the test
+/// waits ~900 s of *real* time, which is how this hung the suite. `start_paused` plus a single
+/// `advance` past the window is the honest shape and costs nothing.
+///
+/// This replaces `ordinary_requests_keep_the_30_second_deadline`. The bound it checks is the one that
+/// matters — an unanswered request does not hang — so it is kept and the number updated rather than
+/// deleted.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_request_is_still_bounded() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 1024];
+        // Read the request, then never answer.
+        loop {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+    let send = tokio::spawn(async move {
+        DaemonHttpTransport::new()
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{address}/source"),
+                headers: vec![],
+                body: None,
+            })
+            .await
+    });
+    // No progress is possible, so the window must expire. Past it, this must already be done.
+    tokio::time::advance(IDLE_TIMEOUT + std::time::Duration::from_secs(1)).await;
+    let outcome = send.await.unwrap();
+    server.abort();
+    assert!(
+        matches!(outcome, Err(ArchiveError::Timeout)),
+        "a server that never answers must not hold the request forever: {outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -151,114 +192,304 @@ async fn bounded_reader_refuses_oversize_before_the_server_finishes() {
 }
 
 /* ------------------------------------------------------------------ *
- * The deadline, from the body size
+ * The deadline, from progress rather than duration
  * ------------------------------------------------------------------ */
 
-/// **The defect this exists to prevent.** `asset-studio@0.3.1` — a 21 MiB archive — timed out
-/// against a registry that was answering every other request in 0.1 s, because one flat 30 s
-/// deadline covered both a relay authentication and a plugin upload. See the constants' docs.
-#[test]
-fn a_larger_body_is_given_a_longer_deadline() {
-    let none = request_deadline(0);
-    let small = request_deadline(254_786); // the packages that published on 2026-10-01
-    let large = request_deadline(21_031_559); // asset-studio's native archive
-    assert!(
-        none < small && small < large,
-        "the deadline must grow with the body: {none:?} {small:?} {large:?}"
-    );
-    // The specific numbers, asserted rather than described, so a change to either constant has to
-    // come here and say so: 30 s + 21_031_559/102_400 = 30 + 205 = 235 s.
-    assert_eq!(none, Duration::from_secs(30));
-    assert_eq!(large, Duration::from_secs(235));
-}
-
-/// The floor, and that it is a floor rather than a default: a request with no body — or one so small
-/// the per-byte term rounds to zero — still gets the whole floor.
-#[test]
-fn a_bodyless_request_gets_the_floor_and_never_less() {
-    assert_eq!(request_deadline(0), REQUEST_FLOOR);
-    for bytes in [1, 500, 1024, ASSUMED_UPLINK_BYTES_PER_SEC as usize - 1] {
-        assert_eq!(
-            request_deadline(bytes),
-            REQUEST_FLOOR,
-            "{bytes} bytes is under one second of transfer, so the deadline stays at the floor"
-        );
-    }
-    // And nothing can produce a deadline *below* the floor, whatever it is handed.
-    for bytes in [0, 1, 1_000_000, usize::MAX / 2] {
-        assert!(request_deadline(bytes) >= REQUEST_FLOOR);
-    }
-}
-
-/// The ceiling, and that it actually binds — a huge body must not buy an unbounded deadline.
-#[test]
-fn an_enormous_body_is_capped_rather_than_unbounded() {
-    let at_the_cap = request_deadline(MAX_ARCHIVE_BYTES as usize);
-    assert!(
-        at_the_cap < REQUEST_CEILING,
-        "the legal maximum is under the ceiling"
-    );
-    // Anything past what the per-byte term can spend is clamped, and stays clamped. `usize::MAX`
-    // alone covers "absurd", and a literal like `1 << 40` would not compile on a 32-bit target where
-    // `usize` is 32 bits wide — a shift that large overflows the type.
-    for bytes in [usize::MAX, usize::MAX / 2] {
-        assert_eq!(
-            request_deadline(bytes),
-            REQUEST_CEILING,
-            "an absurd body must not exceed the ceiling"
-        );
-    }
-    // **The overflow direction specifically.** `body_bytes as u64` of a `usize` on a 32-bit target
-    // is fine, but the multiply that would be the obvious way to write this is not: this asserts the
-    // saturating path by handing it a value whose seconds exceed the ceiling by a wide margin.
-    assert!(request_deadline(usize::MAX) <= REQUEST_CEILING);
-}
-
-/// The ceiling leaves room for everything legal, so it is a bound on nonsense rather than a second
-/// deadline that real uploads meet.
+/// The other half: **no progress at all is a failure**, within the idle window.
 ///
-/// **This is the assertion that would have caught the first version of this change**, which set the
-/// ceiling to 600 s — enough for 55 MiB, while the largest archive the transport may legally carry
-/// is 256 MiB. That would have replaced one too-short deadline with another, quieter one, arriving
-/// only for packages big enough to be rare. The ceiling is now derived from the cap and this holds
-/// the two together: raise `MAX_ARCHIVE_BYTES` and this test fails until the ceiling follows.
-#[test]
-fn the_ceiling_does_not_truncate_a_legal_upload() {
-    let transfer_seconds =
-        (REQUEST_CEILING - REQUEST_FLOOR).as_secs() * ASSUMED_UPLINK_BYTES_PER_SEC;
+/// A peer that accepts the connection and never reads is the case a total deadline was supposed to
+/// catch, and it still must be caught — the change is what counts as evidence of life.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_transfer_fails_within_the_idle_window() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        // Accept, then nothing at all: a hung peer, not a slow one.
+        std::future::pending::<()>().await;
+    });
+    let send = tokio::spawn(async move {
+        DaemonHttpTransport::new()
+            .send(HttpRequest {
+                method: "PUT",
+                url: format!("http://{address}/upload"),
+                headers: vec![],
+                body: Some(vec![0u8; 4 * 1024 * 1024]),
+            })
+            .await
+    });
+    // Past the idle window and the ceiling: this must have given up well before now.
+    tokio::time::advance(IDLE_TIMEOUT + std::time::Duration::from_secs(1)).await;
+    let outcome = send.await.unwrap();
+    server.abort();
     assert!(
-        transfer_seconds >= MAX_ARCHIVE_BYTES,
-        "the ceiling allows {transfer_seconds} bytes, less than the {MAX_ARCHIVE_BYTES} a package may be"
+        matches!(outcome, Err(ArchiveError::Timeout)),
+        "a stalled transfer must time out, not hang: {outcome:?}"
     );
-    // And the cap itself gets a real deadline rather than sitting exactly on the ceiling, so the
-    // largest legal upload is bounded by its own size rather than by the clamp.
-    assert!(request_deadline(MAX_ARCHIVE_BYTES as usize) < REQUEST_CEILING);
 }
 
-/// **The measurement, on a real 21 MiB body.** A loopback server that reads the whole request before
-/// answering, so the client genuinely has to write 21 MiB — the shape of the `asset-studio` upload
-/// that timed out twice on 2026-10-01, with no registry and nothing outward-facing involved.
+/// A fast transfer is unaffected, and completes immediately.
+#[tokio::test]
+async fn a_fast_transfer_is_unaffected() {
+    let (outcome, _) = time_a_real_upload(1024 * 1024, None).await;
+    assert!(
+        outcome.is_ok(),
+        "an ordinary upload must not be slowed or refused: {outcome:?}"
+    );
+}
+
+/// The ceiling is still a ceiling: constant, and large enough that it cannot truncate anything the
+/// transport is allowed to carry.
 ///
-/// Returns how long the send took, or `None` if it hit the deadline.
+/// **This is the assertion that keeps the backstop honest.** At the slowest rate measured
+/// (`OBSERVED_SLOWEST_UPLINK_BYTES_PER_SEC`) a body at `MAX_ARCHIVE_BYTES` would take this long, and
+/// it has to fit — otherwise the ceiling would be a second silent truncation for exactly the case the
+/// idle window was introduced to fix.
+#[test]
+fn the_ceiling_covers_a_cap_sized_body_at_the_slowest_rate() {
+    let worst_case_seconds = MAX_ARCHIVE_BYTES / OBSERVED_SLOWEST_UPLINK_BYTES_PER_SEC;
+    assert!(
+        worst_case_seconds < REQUEST_CEILING.as_secs(),
+        "a {MAX_ARCHIVE_BYTES}-byte archive at the slowest observed rate takes {worst_case_seconds}s, \
+         which the {}s ceiling would cut short",
+        REQUEST_CEILING.as_secs()
+    );
+    // And the idle window is far shorter than the ceiling, so the backstop is not the binding
+    // constraint for any real transfer.
+    assert!(IDLE_TIMEOUT < REQUEST_CEILING);
+}
+
+/// The window is a *silence* bound, so what it has to cover is one **chunk of progress**, not a
+/// whole transfer.
+///
+/// An earlier version of this test asserted the window could move a complete `MAX_ARCHIVE_BYTES`
+/// archive, which is the wrong property: at 50 KB/s that would need 87 minutes of window, and a
+/// window that long stops being a stall detector. The transfer is carried by the *ceiling*; the
+/// window only has to be longer than the gap between two chunks on a healthy slow link, which at the
+/// observed rate is well under a second.
+#[test]
+fn the_idle_window_covers_a_progress_report_at_the_slowest_observed_uplink() {
+    let seconds_per_chunk = BODY_CHUNK_BYTES as u64 / OBSERVED_SLOWEST_UPLINK_BYTES_PER_SEC;
+    assert!(
+        seconds_per_chunk * 100 < IDLE_TIMEOUT.as_secs(),
+        "a {BODY_CHUNK_BYTES}-byte progress report takes {seconds_per_chunk}s at the slowest observed \
+         rate, which must be a small fraction of the {}s window",
+        IDLE_TIMEOUT.as_secs()
+    );
+}
+
+/// **A transfer that keeps moving is not killed for taking longer than the window in total.**
+///
+/// This is the regression test for the defect, and it tests `with_idle_timeout` directly rather than
+/// through a socket. Three earlier versions drove it through a real loopback transfer and all three
+/// failed for reasons that had nothing to do with the code — the last one for a reason worth recording,
+/// because it is a fact about HTTP rather than about virtual time:
+///
+/// **A slow *reader* does not keep a *writer* alive.** The client writes its whole body into socket
+/// buffers in a few milliseconds, records progress while doing it, and then waits for the response.
+/// If the server then paces its reads over hours of virtual time, the client is genuinely silent for
+/// all of it and the watchdog fires — correctly. Driving the property through a socket therefore needs
+/// a body larger than any buffer, which is a flaky thing to pin a semantic on.
+///
+/// So the property is stated where it lives. The work moves bytes through the same `Progress` the
+/// transport uses, pauses far short of the window each time, and takes many windows in total.
+#[tokio::test(start_paused = true)]
+async fn a_moving_transfer_outlives_its_window_many_times_over() {
+    let progress = Arc::new(Progress::default());
+    let mover = Arc::clone(&progress);
+    // Sixty reports, each a fraction of the window apart: the sum is far past the window, and the
+    // longest any single silence lasts is that fraction.
+    let reports = 60u32;
+    let gap = IDLE_TIMEOUT / 10;
+    let reader = Arc::clone(&progress);
+    let work = async move {
+        for _ in 0..reports {
+            tokio::time::sleep(gap).await;
+            mover.add(4096);
+        }
+        Ok::<u64, ArchiveError>(reader.snapshot().0)
+    };
+    let outcome =
+        with_idle_timeout(Arc::clone(&progress), IDLE_TIMEOUT, REQUEST_CEILING, work).await;
+    let moved = outcome.expect("a transfer that never goes quiet must not time out");
+    assert_eq!(moved, u64::from(reports) * 4096);
+    // The claim, stated as a number: the total was many windows, and no silence ever was one.
+    assert!(gap * reports > IDLE_TIMEOUT * 5);
+    assert!(gap < IDLE_TIMEOUT);
+}
+
+/// And the other direction: **silence for the window fails**, measured against the last byte.
+///
+/// The gap here is expressed against `IDLE_TIMEOUT`, and the assertion is that it expired after that
+/// gap rather than after some multiple of it — an earlier counter-sampling version of the watchdog
+/// took ~2x the window, because it renewed on *observation* rather than on the byte.
+#[tokio::test(start_paused = true)]
+async fn silence_after_a_byte_expires_one_window_later() {
+    let progress = Arc::new(Progress::default());
+    let mover = Arc::clone(&progress);
+    let work = async move {
+        mover.add(1);
+        // Then nothing at all, forever.
+        std::future::pending::<()>().await;
+        #[allow(unreachable_code)]
+        Ok::<(), ArchiveError>(())
+    };
+    let started = tokio::time::Instant::now();
+    let outcome =
+        with_idle_timeout(Arc::clone(&progress), IDLE_TIMEOUT, REQUEST_CEILING, work).await;
+    let elapsed = started.elapsed();
+    assert!(matches!(outcome, Err(ArchiveError::Timeout)));
+    // One window, not two: the byte landed at t=0, so the deadline is t=idle.
+    assert_eq!(
+        elapsed, IDLE_TIMEOUT,
+        "the window is measured from the last byte"
+    );
+}
+
+/// A peer that never moves a byte is measured from the **start**, not from a moment that never comes.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_that_never_starts_expires_one_window_in() {
+    let progress = Arc::new(Progress::default());
+    let work = async {
+        std::future::pending::<()>().await;
+        #[allow(unreachable_code)]
+        Ok::<(), ArchiveError>(())
+    };
+    let started = tokio::time::Instant::now();
+    let outcome =
+        with_idle_timeout(Arc::clone(&progress), IDLE_TIMEOUT, REQUEST_CEILING, work).await;
+    assert!(matches!(outcome, Err(ArchiveError::Timeout)));
+    assert_eq!(started.elapsed(), IDLE_TIMEOUT);
+}
+
+/// The ceiling is an **absolute** bound, not one consulted when a window happens to close.
+///
+/// An earlier version checked it only after an idle window expired, so a transfer that made steady
+/// progress stepped over it repeatedly and could run arbitrarily long. Here the work reports progress
+/// forever with gaps well inside the window, and must still be stopped by the ceiling.
+#[tokio::test(start_paused = true)]
+async fn steady_progress_is_still_stopped_by_the_ceiling() {
+    let progress = Arc::new(Progress::default());
+    let mover = Arc::clone(&progress);
+    let work = async move {
+        loop {
+            tokio::time::sleep(IDLE_TIMEOUT / 10).await;
+            mover.add(4096);
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), ArchiveError>(())
+    };
+    let started = tokio::time::Instant::now();
+    let outcome =
+        with_idle_timeout(Arc::clone(&progress), IDLE_TIMEOUT, REQUEST_CEILING, work).await;
+    assert!(
+        matches!(outcome, Err(ArchiveError::Timeout)),
+        "a transfer that never stops must still be bounded by the ceiling"
+    );
+    assert_eq!(
+        started.elapsed(),
+        REQUEST_CEILING,
+        "and it must be stopped AT the ceiling, not after the next window"
+    );
+}
+
+/// **A control request keeps its short bound, and a transfer does not.** The policy selection is
+/// invisible to every other test here — forcing `transfer = true` unconditionally passed them all,
+/// which is how this one came to exist.
+///
+/// An earlier version of this change applied the transfer window to *every* request, turning a 30 s
+/// bound into 900 s for a relay authentication. `cadre-forwarder` holds its token-minting mutex across
+/// that call, so one unreachable relay would have blocked every other caller needing a credential for
+/// fifteen minutes. Latency-critical control traffic needs its own failure bound.
+///
+/// Asserted as a property of the deadline each class gets, since both paths are the same `send`:
+/// a bodyless request is bounded by `CONTROL_TIMEOUT`, and a large one is not.
+#[tokio::test(start_paused = true)]
+async fn a_control_request_keeps_the_short_bound_a_transfer_does_not() {
+    async fn deadline_for(body: Option<Vec<u8>>) -> std::time::Duration {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            // Read the request, then never answer: the only way out is the deadline.
+            loop {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        let send = tokio::spawn(async move {
+            DaemonHttpTransport::new()
+                .send(HttpRequest {
+                    method: "GET",
+                    url: format!("http://{address}/thing"),
+                    headers: vec![],
+                    body,
+                })
+                .await
+        });
+        let started = tokio::time::Instant::now();
+        // **Advance in steps and stop as soon as the request is over**, so the elapsed time reports
+        // *which* bound applied rather than the size of one jump past both. A single large advance
+        // measured the advance itself, which is how the first version of this test failed.
+        let step = CONTROL_TIMEOUT / 4;
+        while !send.is_finished() && started.elapsed() < REQUEST_CEILING * 2 {
+            tokio::time::advance(step).await;
+            tokio::task::yield_now().await;
+        }
+        let elapsed = started.elapsed();
+        let outcome = send.await.unwrap();
+        server.abort();
+        assert!(matches!(outcome, Err(ArchiveError::Timeout)));
+        elapsed
+    }
+
+    // The loop advances in steps, so the elapsed time overshoots the real deadline by up to one step.
+    // The assertion is a bound with that slack rather than an equality: what matters is *which* policy
+    // applied, and 30-odd seconds is unambiguously the control one.
+    let slack = CONTROL_TIMEOUT / 4 + std::time::Duration::from_secs(1);
+    let control = deadline_for(None).await;
+    assert!(
+        control <= CONTROL_TIMEOUT + slack,
+        "a bodyless request is control traffic and must keep the short bound, not the window: {control:?}"
+    );
+    assert!(control >= CONTROL_TIMEOUT, "{control:?}");
+
+    // A body above the threshold is a transfer: it gets the window, so it is emphatically not held to
+    // the control bound. The server never answers, so it stops at the window.
+    let transfer = deadline_for(Some(vec![0u8; CONTROL_BODY_BYTES + 1])).await;
+    assert!(
+        transfer > CONTROL_TIMEOUT * 2,
+        "a request carrying a large body must not be held to the control bound: {transfer:?}"
+    );
+    // Generous on the upper side: a large body writes in chunks, each of which counts as progress and
+    // resets the window, so the transfer stops at *its* last write plus the window rather than at the
+    // window from the start. What this asserts is the class boundary — a transfer is nowhere near the
+    // 30 s control bound — not the exact instant.
+    assert!(transfer <= IDLE_TIMEOUT * 2, "{transfer:?}");
+}
+
+/// A helper for the tests that need a real (not virtual) transfer, returning the outcome and how
+/// long it took.
 async fn time_a_real_upload(
     bytes: usize,
-    deadline: Option<Duration>,
-) -> (Result<HttpResponse, ArchiveError>, Duration) {
+    deadline: Option<std::time::Duration>,
+) -> (Result<HttpResponse, ArchiveError>, std::time::Duration) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        // **Read the headers, then exactly `Content-Length` bytes, then answer.** An earlier version
-        // of this helper read to EOF, which deadlocks against this client: the client writes its
-        // body and then waits for a response without closing its write half, so neither side moves
-        // and only the deadline ends the request. It made the test report the *deadline* as the
-        // transfer time — a 235.00 s "measurement" that was exactly `request_deadline(21 MiB)`, and
-        // therefore a measurement of nothing. Found by the number being identical twice.
+        // Read the headers, then exactly `Content-Length` bytes, then answer — an earlier version
+        // read to EOF, which deadlocks against a client that keeps its write half open waiting for a
+        // response, and made this helper report the *deadline* as the transfer time.
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
             if stream.read(&mut byte).await.unwrap_or(0) == 0 {
-                return 0;
+                return;
             }
             head.push(byte[0]);
         }
@@ -271,7 +502,7 @@ async fn time_a_real_upload(
             })
             .unwrap_or(0);
         let mut seen = 0usize;
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; BODY_CHUNK_BYTES];
         while seen < declared {
             match stream.read(&mut buffer).await {
                 Ok(0) => break,
@@ -282,12 +513,11 @@ async fn time_a_real_upload(
         let _ = stream
             .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}")
             .await;
-        seen
     });
     let request = HttpRequest {
         method: "PUT",
         url: format!("http://{address}/upload"),
-        headers: vec![("content-type".to_string(), "application/gzip".to_string())],
+        headers: vec![],
         body: Some(vec![0u8; bytes]),
     };
     let started = std::time::Instant::now();
@@ -301,141 +531,5 @@ async fn time_a_real_upload(
     };
     let elapsed = started.elapsed();
     server.abort();
-    // **The error is returned rather than folded into an `Option`.** An earlier version mapped every
-    // failure to `None`, so the timeout test below would have passed for a connection or write
-    // failure just as well — it proved "something went wrong", not "the deadline fired".
     (result, elapsed)
-}
-
-/// The measurement: a 21 MiB upload completes in well under the old flat 30 s on loopback, so this
-/// test cannot *reproduce* the deployed failure — and saying so is the honest result rather than
-/// pretending otherwise.
-///
-/// What it does establish is the two ends of the claim: that this transport can carry a 21 MiB body
-/// at all, and that the deadline it is given for one is far above what the transfer needs locally.
-/// The deployed timeout happened over a CI runner's uplink to a remote registry, which is not
-/// reproducible from a test; the size and the assumed floor rate in `ASSUMED_UPLINK_BYTES_PER_SEC`
-/// are what justify the new number for that case.
-#[tokio::test]
-async fn a_twenty_one_mib_upload_is_carried_and_measured() {
-    let bytes = 21_031_559; // asset-studio's linux-x64 archive, the exact size that failed
-    let (outcome, elapsed) = time_a_real_upload(bytes, None).await;
-    let response = outcome.expect("a 21 MiB upload must succeed on loopback");
-    // The server answered `201`, so the whole body reached it and the reply came back — that is what
-    // makes this a transfer rather than just a write that did not error.
-    assert_eq!(
-        response.status, 201,
-        "the server's own status must come back"
-    );
-    // Generous, because this is a shared machine under other agents' load; the number being asserted
-    // is that it is far inside the *old* 30 s deadline, not a performance claim. The observed figure
-    // on an idle machine is milliseconds, so a body of this size is not itself the problem.
-    eprintln!("21 MiB upload on loopback: {elapsed:?} (old flat deadline: 30 s)");
-    assert!(
-        elapsed < Duration::from_secs(25),
-        "21 MiB took {elapsed:?} on loopback; the old flat deadline was 30 s, and the point of this \
-         test is that the failure was the remote uplink rather than the body itself"
-    );
-}
-
-/// The same upload against a deadline that cannot carry it, on **paused virtual time** so the
-/// result does not depend on how loaded the machine is.
-///
-/// An earlier version used a 1 ms deadline against a 4 MiB loopback body and passed alone but failed
-/// in a full run: on an idle machine the write beats the timer, under load it does not. A test whose
-/// verdict is a race is worse than no test, because it teaches people to re-run rather than to look.
-///
-/// Virtual time removes the race rather than narrowing it. The clock does not advance while the
-/// client is runnable, so the deadline can only fire when nothing can make progress — which is what
-/// "the body does not fit in the deadline" actually means.
-#[tokio::test(start_paused = true)]
-async fn a_deadline_that_cannot_carry_the_body_reports_a_timeout() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut buffer = vec![0u8; 1024];
-        while let Ok(read) = stream.read(&mut buffer).await {
-            if read == 0 {
-                break;
-            }
-        }
-        std::future::pending::<()>().await;
-    });
-    let outcome = DaemonHttpTransport::new()
-        .send_with_timeout(
-            HttpRequest {
-                method: "PUT",
-                url: format!("http://{address}/upload"),
-                headers: vec![],
-                body: Some(vec![0u8; 4 * 1024 * 1024]),
-            },
-            Duration::from_millis(1),
-        )
-        .await;
-    server.abort();
-    assert!(
-        matches!(outcome, Err(ArchiveError::Timeout)),
-        "expected a deadline, not a transport failure: {outcome:?}"
-    );
-}
-
-/// **`send` itself applies the deadline the body earns — the wiring, not the arithmetic.**
-///
-/// Every other test here would pass with `send` reverted to a flat floor, which is how this one came
-/// to exist: an independent review pointed out that nothing connected `request_deadline` to the call
-/// that uses it, so the fix could be silently undone. This runs on **paused virtual time**, so it is
-/// deterministic and instant: the server accepts and never answers, and the clock is advanced by
-/// hand to find exactly when the client gives up.
-///
-/// Two bodies, same server, same elapsed virtual time: the small one must be over by the floor, and
-/// the large one must still be waiting. That is the difference the fix makes, asserted on the wire.
-#[tokio::test(start_paused = true)]
-async fn send_waits_for_a_large_body_longer_than_a_small_one() {
-    async fn deadline_for(body_bytes: usize) -> Option<Duration> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            // Accept and read, but never answer: the client's only way out is its deadline.
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buffer = vec![0u8; 64 * 1024];
-            while let Ok(read) = stream.read(&mut buffer).await {
-                if read == 0 {
-                    break;
-                }
-            }
-            std::future::pending::<()>().await;
-        });
-        let transport = DaemonHttpTransport::new();
-        let request = || HttpRequest {
-            method: "PUT",
-            url: format!("http://{address}/upload"),
-            headers: vec![],
-            body: Some(vec![0u8; body_bytes]),
-        };
-        let started = tokio::time::Instant::now();
-        let outcome = transport.send(request()).await;
-        let elapsed = started.elapsed();
-        server.abort();
-        // **The variant, not `is_err`.** `ArchiveError::Timeout` specifically: a connection or write
-        // failure would mean this test proved nothing about the deadline.
-        assert!(
-            matches!(outcome, Err(ArchiveError::Timeout)),
-            "expected a timeout, got {outcome:?}"
-        );
-        Some(elapsed)
-    }
-
-    // A bodyless request gets the floor: it must be over by then, and not before.
-    let small = deadline_for(0).await.expect("a timeout");
-    assert_eq!(small, REQUEST_FLOOR);
-
-    // 21 MiB earns 235s, so at the floor it must *still be running* — which is the whole fix. The
-    // join below is what proves it: this future only completes if `send` outlasted the floor.
-    let large = deadline_for(21_031_559).await.expect("a timeout");
-    assert_eq!(large, request_deadline(21_031_559));
-    assert!(
-        large > REQUEST_FLOOR,
-        "a 21 MiB body must outlast the floor, or `send` is not using the body size: {large:?}"
-    );
 }
