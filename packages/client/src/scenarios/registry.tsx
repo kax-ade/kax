@@ -162,6 +162,7 @@ import {
   roundOutcomesTranscriptSample,
   roundsTranscriptSample,
   tallRoundsTranscriptSample,
+  windowedRoundsTranscriptSample,
   machineryTranscript,
   transcriptSample,
   agentActivityTranscript,
@@ -183,6 +184,16 @@ declare global {
   interface Window {
     /** Retry-button proof for the DaemonUnavailable scenarios; see `local-daemon-unreachable`. */
     __cadreConnectCalls?: number;
+    /**
+     * Append one transcript event to the open session, the way the wire would.
+     *
+     * For the specs that need the transcript to **grow while they watch it** — a live round, and the
+     * question of whether the pane stays at the end of one. Appending a node to the scroll box cannot
+     * pose that: the growth has to come through the store, through the converter and through the
+     * window, or the test measures the scroll box rather than the product. Set by the
+     * `session-rounds-windowed*` scenarios through `installStreamHook`.
+     */
+    __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
     /** Proof that a start which reported `running` reconnected through the controller. */
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
@@ -2142,6 +2153,27 @@ function seedEnhancementMachine(store: StoreApi<SessionState>): void {
     ],
   }]);
   store.getState().setMachinePromptEnhancement(MACHINES[0].machineId, ENHANCEMENT_ON);
+}
+
+/**
+ * Let a spec append a transcript event to this scenario's session, the way the wire would.
+ *
+ * The store's `applyEvent` is what the transport calls, so a spec driving this exercises the whole
+ * product path — converter, window, runtime commit, scroll box — rather than a DOM mutation that
+ * would only ever test the scroll box.
+ */
+function installStreamHook(store: StoreApi<SessionState>, sessionId: string): void {
+  let seq = 100_000;
+  window.__cadreStreamEvent = (event) => {
+    seq += 1;
+    store.getState().applyEvent({
+      type: "session.event",
+      sessionId,
+      seq,
+      ts: new Date().toISOString(),
+      event: event as never,
+    });
+  };
 }
 
 /**
@@ -8403,6 +8435,50 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", tallRoundsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **A conversation the transcript's window has to hold back**, so the rail indexes rounds that
+     * are not mounted. See `windowedRoundsTranscriptSample`.
+     *
+     * The rail exists to reach a round that is not on screen, and `WINDOW_STEP` is 120 messages, so
+     * every other scenario in this file is one where pressing a dot never has to mount anything.
+     * This is the fixture `round-jump.spec.ts` uses.
+     */
+    id: "session-rounds-windowed",
+    title: "Session - more rounds than the window holds",
+    description:
+      "Ninety finished rounds, so the pane mounts only the newest stretch of them. The rail indexes "
+      + "the whole conversation - pressing an early dot mounts that round back before scrolling to it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", windowedRoundsTranscriptSample());
+      installStreamHook(store, sessionId);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same long conversation with its newest round **live**: a prompt, a call, a result and a
+     * streamed paragraph with no lifecycle edge after it, which is what a mirrored session looks
+     * like mid-turn.
+     *
+     * The shape the "clicking the last dot leaves the bottom blank" report came in on. The anchor is
+     * hardest here - there is nothing below the newest round and the round is still growing - so
+     * this is the fixture for both the jump and the follow-the-tail assertions.
+     */
+    id: "session-rounds-windowed-live",
+    title: "Session - the newest round of a long conversation, still running",
+    description:
+      "Ninety finished rounds and a live one at the end, in a conversation long enough that the "
+      + "pane is holding the rest back. Pressing the last dot has to land at the live end of the "
+      + "conversation rather than in the empty space below it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", windowedRoundsTranscriptSample(true));
+      installStreamHook(store, sessionId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

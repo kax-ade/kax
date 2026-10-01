@@ -1550,7 +1550,7 @@ export function TranscriptThread({
   const rounds = useMemo(() => splitRounds(messages as readonly RoundMessageLike[]), [messages]);
   // The index of the *whole* conversation, for the rail. Computed above the runtime, because that is
   // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
-  const { rounds: allRounds, reveal } = useContext(WindowContext);
+  const { rounds: allRounds, reveal, sessionId } = useContext(WindowContext);
   /*
     **At most the last round**, and only while the session says it is working.
 
@@ -1592,6 +1592,7 @@ export function TranscriptThread({
       <RoundNav
         rounds={allRounds}
         runningKey={runningKey}
+        sessionId={sessionId}
         frameRef={frame}
         onReveal={reveal}
       />
@@ -1628,6 +1629,34 @@ export function TranscriptThread({
          * With anchoring off, the same run holds at 120 mounted, 3,841 nodes, and 0px from the end.
          */
         /*
+          **`relative` is load-bearing, and its absence is the blank band at the bottom of a chat.**
+
+          This box scrolls its content, so it pays for nothing outside itself — except absolutely
+          positioned descendants, whose containing block is the nearest *positioned* ancestor. There
+          was none between here and `AppShell`, so every `sr-only` span inside the transcript
+          (Tailwind's helper is `position: absolute` — a turn's speaker name, a tool call's status, a
+          round's fold label) laid itself out at its static position in the *shell's* coordinate
+          space, hundreds or thousands of pixels below the pane that supposedly clipped it.
+
+          The shell is `h-screen overflow-hidden`, and `overflow: hidden` does not mean "cannot
+          scroll": it means "no scrollbar, and no user scrolling" — a scripted scroll still works,
+          and `scrollHeight` still reports the escapee. So those spans made the whole app shell
+          scrollable by their own offset, and then the nav rail's
+          `scrollIntoView({ block: "start" })` — which walks up and scrolls **every** scrollable
+          ancestor — had somewhere to go. Clicking the last dot aligned a round that has nothing
+          below it, could not satisfy that request inside this box, and handed the remainder to the
+          shell, which slid the entire pane up by the last span's offset and left that much empty
+          space at the bottom. Measured on a seven-round transcript: shell `scrollHeight` 2739
+          against an 800px client, `scrollTop` 0 -> 384 after one last-dot click, and the pane's own
+          box moved from y=36 to y=-348. `position: relative` here collapses the shell's overflow to
+          0 and the click no longer moves it at all.
+
+          Not `overflow: clip`, which would also contain them: that makes this box a scroll
+          container in its own right and defeats `scroll-anchor.ts`'s content anchor, which measures
+          against the viewport. One property, on one element, and the containing block is the element
+          that actually clips.
+        */
+        /*
           **`px-[max(1rem,5%)]` is the margin of requirement 1, and it is padding on the scroll box
           rather than a wrapper for a reason `scroll-anchor.ts` records**: the marker has to stay a
           direct child of this element, so a column `<div>` here would disable both scroll restore and
@@ -1652,7 +1681,7 @@ export function TranscriptThread({
           reserved either way, and in a narrow or multi-panel one the card is a popover over the
           transcript and the reserve is unset entirely.
         */
-        className="chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
+        className="relative chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.

@@ -808,6 +808,45 @@ export function roundOutcomesTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * A conversation long enough that the transcript's **window** holds rounds back, so the rail
+ * indexes more rounds than are mounted.
+ *
+ * The nav rail is the one control on screen whose whole job is to reach a round that is not there
+ * yet, and until this fixture existed no shipping scenario could pose it: the longest transcript in
+ * the catalogue was a few hundred pixels, `WINDOW_STEP` is 120 messages, and a conversation that
+ * fits is one where every dot can be resolved in the document without mounting anything. A defect
+ * in the reveal — the wrong index, an anchor that cannot be satisfied, a jump that never lands —
+ * is invisible at that length and only shows at this one.
+ *
+ * `withLiveLastRound` appends a round that is still **running**: a prompt, a call, a result and a
+ * streamed paragraph, with no lifecycle edge after it. That is the state the owner's screenshot
+ * shows — a mirrored session mid-turn with the pane's newest round live — and it is the state where
+ * the anchor question is hardest, because the round below the click keeps growing while the scroll
+ * is being decided.
+ */
+export function windowedRoundsTranscriptSample(withLiveLastRound = false): SeedTranscriptEvent[] {
+  const at = (minutes: number, seconds: number): string =>
+    new Date(Date.UTC(2026, 7, 31, 9, minutes % 60, seconds)).toISOString();
+  const events: SeedTranscriptEvent[] = [{ kind: "status", data: { phase: "session started" }, ts: at(0, 0) }];
+  for (let i = 0; i < 90; i += 1) {
+    events.push(
+      { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: `Question ${i}.` }, ts: at(i, 0) },
+      { kind: "assistant_text", data: { text: `Answer ${i}. `.repeat(40) }, ts: at(i, 30) },
+      { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: at(i, 40) },
+    );
+  }
+  if (!withLiveLastRound) return events;
+  events.push(
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Now run the suite and fix whatever it finds." }, ts: at(190, 0) },
+    { kind: "tool_call", data: { toolCallId: "live-a", name: "Bash", input: { command: "pnpm test" } }, ts: at(190, 5) },
+    { kind: "tool_result", data: { toolCallId: "live-a", output: "3 failed, 3355 passed" }, ts: at(191, 0) },
+    { kind: "assistant_text", data: { text: "Reading the failures now. ".repeat(30) }, ts: at(191, 10) },
+    { kind: "tool_call", data: { toolCallId: "live-b", name: "Read", input: { file_path: "packages/client/src/board.ts" } }, ts: at(192, 0) },
+  );
+  return events;
+}
+
+/**
  * One round tall enough to scroll, which is the only way to test a sticky header.
  *
  * `position: sticky` on an element that never leaves the viewport is indistinguishable from
