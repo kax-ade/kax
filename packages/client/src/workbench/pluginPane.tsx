@@ -674,7 +674,11 @@ export class PluginFrameController {
     // for a plugin with no client code, and the confirm surface draws the gesture a gated method
     // needs. Neither is reachable from the frame except by asking.
     (request, signal) => confirmPluginCall(request, signal),
-    (request) => pluginHostRuntime()?.dataRegistration?.(request));
+    (request) => pluginHostRuntime()?.dataRegistration?.(request),
+    // The host's own open family, at its own arm: `cadre-plugin-bridge.open` must be answered here
+    // for every plugin, because the alternative is the service forward — a plugin's own `service`
+    // answering a name the host owns. See `plugins/pluginBridgeOpen.ts`.
+    (request) => pluginHostRuntime()?.openRegistration?.(request));
     /*
       Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
       the point: the frame's ability to close its own tab lasts exactly as long as the port it would

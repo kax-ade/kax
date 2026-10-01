@@ -99,6 +99,18 @@ export interface PluginHostRuntime {
    * every member of the family by name, which is the right direction for a host that cannot serve it.
    */
   dataRegistration?(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined;
+  /**
+   * The host's own `open` family: what a frame asks the host to open on its behalf.
+   *
+   * A separate member from {@link dataRegistration} rather than folded into it, because the two
+   * answer different questions and sit at different arms of the dispatch — this one must be
+   * consulted **before** the service forward, which is what stops a plugin's own `service` from
+   * answering a name the host owns. See `plugins/pluginBridgeOpen.ts`.
+   *
+   * Absent refuses every member of the family by name, which is the right direction for a host that
+   * cannot serve it.
+   */
+  openRegistration?(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined;
   /** Fires when anything that could change an `anchorState` answer changed; listeners re-read. */
   onAnchorStateChanged?(listener: () => void): () => void;
 }
