@@ -377,7 +377,10 @@ async fn a_waiting_plugin_message_is_attributed_on_the_wire_to_every_viewer() {
         serde_json::to_value(&seen.entries).expect("entries serialise")
     };
 
-    for (who, seen) in [("the broadcast", carried(&h.out)), ("a late viewer", carried(&latecomer))] {
+    for (who, seen) in [
+        ("the broadcast", carried(&h.out)),
+        ("a late viewer", carried(&latecomer)),
+    ] {
         let entry = seen
             .as_array()
             .and_then(|entries| entries.first())
@@ -494,4 +497,3 @@ async fn a_held_mention_turn_keeps_its_attribution() {
     );
     h.manager.stop_all().await;
 }
-
