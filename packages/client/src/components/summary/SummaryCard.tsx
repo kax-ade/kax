@@ -399,8 +399,9 @@ function SummaryBody({
     builtinSections.push({ kind: "builtin", id: "plan", order: SUMMARY_SECTION_ORDER.plan, node: <PlanSection plan={board.plan!} /> });
   }
   /*
-    The loop (#1063), between the plan and the subagents. Its controls are the composer's strip's
-    own - the strip and this draw one `LoopContent` - and it is absent rather than empty, like the
+    The loop (#1063), between the plan and the subagents. `AutomationSection` supplies both halves -
+    `LoopFacts` for this body, `LoopControls` for the title row - so the facts and the three controls
+    are stated once for the card and cannot drift from each other. Absent rather than empty, like the
     two sections beside it.
   */
   if (content.loop !== undefined) {

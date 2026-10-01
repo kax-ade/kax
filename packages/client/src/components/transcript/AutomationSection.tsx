@@ -96,7 +96,17 @@ export function LoopFacts({ row }: { row: LoopRow }) {
   return (
     <>
       <Icon aria-hidden className={`size-3.5 shrink-0 ${paused ? "text-muted-foreground" : ""}`} />
-      <span className="shrink-0 text-muted-foreground">{line}</span>
+      {/*
+        **Not `shrink-0`, and that is the difference between wrapping and overflowing.** The cadence,
+        the count and the attribution are one string, and a long setter name - or any of the
+        translations, which run longer than the English - can exceed the card's 288px on its own.
+        `shrink-0` forbids the flex item from going below its content width, so the parent's
+        `flex-wrap` would move it to its own line and it would *still* run off the right edge,
+        because wrapping moves a box rather than narrowing it. `min-w-0` lets flex shrink the item and
+        `overflow-wrap` lets the text break inside it, which is how the strip handled the setter.
+        Raised by an independent review.
+      */}
+      <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{line}</span>
       {/* Model or user text. Rendered as text, and truncated by the derivation, never as markup. */}
       <span className="min-w-0 flex-1 truncate">— {row.prompt}</span>
     </>

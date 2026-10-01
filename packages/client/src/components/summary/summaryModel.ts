@@ -32,8 +32,15 @@ import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
  * occupy is whatever margin the centring leaves: `(pane - --chat-measure) / 2` on each side, less the
  * floor margin `chat-column` keeps. The card needs {@link SUMMARY_CARD_WIDTH_REM} plus its own
  * {@link SUMMARY_CARD_INSET_REM} inset out of that margin, and {@link SUMMARY_CARD_GAP_REM} of air
- * between the two. Writing it as a sum of the pieces is what keeps the breakpoint and the CSS from
- * drifting apart: change the measure or the card's width and this follows.
+ * between the two.
+ *
+ * **The number below is a literal, and the pieces do not compute it.** An earlier draft of this
+ * comment claimed writing the breakpoint "as a sum of the pieces" kept it from drifting; it does
+ * not, and cannot without reading `--chat-measure` out of CSS at runtime. What the constants beside
+ * it *are* used for is narrower: `SUMMARY_CARD_WIDTH_REM` is the card's width and the others are
+ * stated for a reader. **Changing `--chat-measure`, the card's width or the root font size means
+ * changing this literal by hand**, and `e2e/composer-column.spec.ts` and `summary-card.spec.ts`
+ * assert the modes at widths that would notice. (An independent review caught the false claim.)
  *
  * `--chat-measure` is 46rem (736px) and the root font size is 16px, so the margin reaches the card
  * at 736 + 2 × (288 + 12 + 24) = 1384px. This 1384px replaces the old 1100, which was measured

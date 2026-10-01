@@ -196,14 +196,19 @@ describe("the Summary card's modes", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(toggle().getAttribute("aria-controls")).toBe("card");
     /*
-      **The transcript is told nothing** (owner, 2026-10-01: "the chat should be in the middle and do
-      not consider the width of the panel. the panel should be like a floating panel"). It used to
-      publish `--summary-card-reserve` so the scroll box could hold a gutter open, which is what put
-      the text off-centre. The card floats over the margin now, so the property is absent and the
-      column's geometry cannot depend on the card at all — which is a stronger guarantee than the
-      old "the gutter is the same whether it is open or closed", and it is the one this asserts.
+      **Nothing is asserted here about the transcript's geometry, and saying so is the point.**
+
+      The card used to publish `--summary-card-reserve` and this case checked the value. It publishes
+      nothing now, so an assertion on the property would be tautological: the fixture supplies no
+      style, so of course the style is empty - it would pass whatever `SessionPanel` did, which is
+      worse than no assertion at all. An independent review caught that this had been left as a check
+      of the fixture rather than of the product.
+
+      The disappearance is asserted where it can actually be measured, against real layout rather
+      than jsdom (which lays out nothing): `e2e/transcript-rounds.spec.ts` holds that the live scroll
+      box's two margins are equal and that the reserve computes to 0. That is the check with teeth;
+      repeating it in a fixture that owns both sides of the comparison would only pretend to.
     */
-    expect(screen.getByTestId("transcript-area").style.getPropertyValue("--summary-card-reserve")).toBe("");
   });
 
   it("is hidden by default below the breakpoint, and the toggle opens it as a popover", () => {
