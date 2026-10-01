@@ -632,7 +632,9 @@ async fn refuses_a_plugins_turn_rather_than_accepting_it_unattributed() {
     h.manager.handle(command, &alice).await;
 
     assert!(
-        h.errors("a").join("").contains("plugin cannot send into a terminal"),
+        h.errors("a")
+            .join("")
+            .contains("plugin cannot send into a terminal"),
         "the refusal names itself: {:?}",
         h.errors("a")
     );
@@ -675,7 +677,9 @@ async fn a_refused_plugin_turn_leaves_a_held_exchange_for_the_next_send() {
     let alice = h.ctx_for("a", "alice");
 
     // Bob has to exist before he can be mentioned; an attach is what registers him.
-    h.manager.handle(session_attach(), &h.ctx_for("b", "bob")).await;
+    h.manager
+        .handle(session_attach(), &h.ctx_for("b", "bob"))
+        .await;
 
     // A held @-mention: logged, withheld from the agent, and waiting for somebody to address it.
     let mut held = session_input("alice", "@bob did you see the schema change?");
@@ -702,7 +706,9 @@ async fn a_refused_plugin_turn_leaves_a_held_exchange_for_the_next_send() {
     }
     h.manager.handle(plugin, &alice).await;
     assert!(
-        h.errors("a").join("").contains("plugin cannot send into a terminal"),
+        h.errors("a")
+            .join("")
+            .contains("plugin cannot send into a terminal"),
         "{:?}",
         h.errors("a")
     );
