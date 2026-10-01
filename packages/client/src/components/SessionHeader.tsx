@@ -14,6 +14,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { useBranchAction } from "./branch/BranchContext.js";
@@ -64,6 +65,40 @@ const CLOSE_BUTTON = cn(
   buttonVariants({ variant: "ghost", size: "icon" }),
   "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
 );
+
+/**
+ * Below this row width the worktree actions fold into the "…" menu (#998).
+ *
+ * The row cannot wrap: in buddy mode it is portaled into a 40px title strip that clips anything
+ * taller, so at a narrow pane Merge / Discard / Open review were pushing the title down to nothing
+ * and Close off the end. 760px is measured, not guessed: the three of them take about 250px, and at
+ * 640 they left the title "session-"; at 760 a title still has some 170px to be read in. Done stays
+ * inline at any width - its refusal reason and its undo strip are both things a menu item cannot
+ * show.
+ */
+const FOLD_BELOW_PX = 760;
+
+/**
+ * The row's own width, kept current by a `ResizeObserver`. `0` until measured, and in jsdom, which
+ * lays nothing out - so an unmeasured row keeps every action inline rather than hiding them.
+ *
+ * Not `usePanelWidth`: that one also registers the element as a visible chat panel, and this row is
+ * not one. Always read off `getBoundingClientRect` so the first reading and the observed ones agree
+ * about the padding.
+ */
+function useRowWidth(element: HTMLElement | null): number {
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (element === null) return undefined;
+    const measure = (): void => setWidth(element.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return width;
+}
 
 export function SessionHeader({ session, onClose, summaryToggle }: {
   session: SessionSummary;
@@ -186,6 +221,34 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
   const branch = useBranchAction();
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
+  const rowWidth = useRowWidth(row);
+  const folded = rowWidth > 0 && rowWidth < FOLD_BELOW_PX;
+
+  /** Merge / Discard / Open review: inline buttons on a wide row, "…" menu items on a narrow one. */
+  const worktreeActions: Array<{ id: string; label: string; run: () => void }> = [];
+  if (isVcs && worktree) {
+    if (project.vcs.capabilities.merge) {
+      worktreeActions.push({
+        id: "merge",
+        label: t("session.sessionHeader.merge"),
+        run: () => controller.mergeWorktree(worktree.worktreeId),
+      });
+    }
+    if (!worktree.isPrimary) {
+      worktreeActions.push({
+        id: "discard",
+        label: t("session.sessionHeader.discard"),
+        run: () => controller.removeWorktree(worktree.worktreeId),
+      });
+    }
+    worktreeActions.push({
+      id: "open-review",
+      label: t("session.sessionHeader.openReview"),
+      run: () => controller.openReview(worktree.worktreeId),
+    });
+  }
+  const menuActions = folded ? worktreeActions : [];
 
   return (
     /*
@@ -203,7 +266,7 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
       bare `position: relative` with nothing positioned against it would only invite the next reader
       to delete it. See {@link MODE_BADGE_ANCHOR_ATTR} and `placePanel`.
     */
-    <div {...{ [MODE_BADGE_ANCHOR_ATTR]: "" }} className="flex items-center gap-2 px-3 py-1">
+    <div ref={setRow} {...{ [MODE_BADGE_ANCHOR_ATTR]: "" }} className="flex items-center gap-2 px-3 py-1">
       {/*
         A text field that has to *look* like one, because of where it is now.
 
@@ -244,30 +307,13 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
           {project.vcs.refKind} {worktree.ref}
         </span>
       ) : null}
-      {isVcs && worktree && project.vcs.capabilities.merge ? (
-        <button
-          className={HEADER_ACTION}
-          onClick={() => controller.mergeWorktree(worktree.worktreeId)}
-        >
-          {t("session.sessionHeader.merge")}
-        </button>
-      ) : null}
-      {isVcs && worktree && !worktree.isPrimary ? (
-        <button
-          className={HEADER_ACTION}
-          onClick={() => controller.removeWorktree(worktree.worktreeId)}
-        >
-          {t("session.sessionHeader.discard")}
-        </button>
-      ) : null}
-      {isVcs && worktree ? (
-        <button
-          className={HEADER_ACTION}
-          onClick={() => controller.openReview(worktree.worktreeId)}
-        >
-          {t("session.sessionHeader.openReview")}
-        </button>
-      ) : null}
+      {folded
+        ? null
+        : worktreeActions.map((action) => (
+            <button key={action.id} type="button" className={HEADER_ACTION} onClick={action.run}>
+              {action.label}
+            </button>
+          ))}
       {/*
         The Done gesture, on the header rather than on the row.
 
@@ -350,8 +396,11 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         More actions (#1027). One item today, "Branch from here" — the latest message, which is the
         header's own reading of "here" — and a menu rather than a button so the next verb that belongs
         to the whole conversation has a place to go that is not another label in this row.
+
+        On a narrow row (#998) it also takes the worktree actions, which is the other reason it is
+        a menu: it is the one control here that costs the same 24px however many verbs it holds.
       */}
-      {branch === undefined ? null : (
+      {branch === undefined && menuActions.length === 0 ? null : (
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={t("session.branch.headerMenuAria")}
@@ -362,10 +411,18 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
             <MoreHorizontal aria-hidden />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem data-testid="session-header-branch" onSelect={() => branch({})}>
-              <Split className="h-3.5 w-3.5" aria-hidden />
-              {t("session.branch.headerFromHere")}
-            </DropdownMenuItem>
+            {menuActions.map((action) => (
+              <DropdownMenuItem key={action.id} data-testid={`session-header-${action.id}`} onSelect={action.run}>
+                {action.label}
+              </DropdownMenuItem>
+            ))}
+            {menuActions.length > 0 && branch !== undefined ? <DropdownMenuSeparator /> : null}
+            {branch === undefined ? null : (
+              <DropdownMenuItem data-testid="session-header-branch" onSelect={() => branch({})}>
+                <Split className="h-3.5 w-3.5" aria-hidden />
+                {t("session.branch.headerFromHere")}
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

@@ -314,6 +314,55 @@ describe("SessionHeader", () => {
     expect(controller.openReview).toHaveBeenCalledWith("w-x");
   });
 
+  /*
+   * #998: the row cannot wrap - buddy mode portals it into a 40px strip - so on a narrow one the
+   * worktree actions move into the "…" menu instead of crushing the title. jsdom lays nothing out,
+   * so the width is stubbed; the case above is the unmeasured (inline) half.
+   */
+  it("folds Merge / Discard / Open Review into the menu on a narrow row", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      { width: 400, height: 32, top: 0, left: 0, right: 400, bottom: 32, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+    );
+    try {
+      const store = createSessionStore();
+      seedGit(store);
+      const controller = makeController();
+      const session: SessionSummary = {
+        sessionId: "s-1",
+        machineId: "local",
+        vendor: "claude",
+        cwd: "/wt/feat-x",
+        name: "feat/x",
+        status: "running",
+        startedAt: "2026-06-09T10:00:00Z",
+        lastSeq: 0,
+        state: "alive" as const,
+        projectId: "p-1",
+        worktreeId: "w-x",
+      };
+      render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
+
+      expect(screen.queryByRole("button", { name: /^merge$/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^discard$/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^open review$/i })).toBeNull();
+      // Done is not folded: its refusal reason and undo strip have nowhere to go in a menu.
+      expect(screen.getByRole("button", { name: /^done$/i })).toBeDefined();
+
+      const user = userEvent.setup();
+      for (const [id, spy] of [
+        ["session-header-merge", controller.mergeWorktree],
+        ["session-header-discard", controller.removeWorktree],
+        ["session-header-open-review", controller.openReview],
+      ] as const) {
+        await user.click(screen.getByTestId("session-header-more"));
+        await user.click(await screen.findByTestId(id));
+        expect(spy).toHaveBeenCalledWith("w-x");
+      }
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("Discard hidden on a primary worktree", () => {
     const store = createSessionStore();
     seedGit(store);

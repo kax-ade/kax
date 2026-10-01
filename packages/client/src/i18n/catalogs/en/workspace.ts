@@ -7,11 +7,10 @@
  *
  * # What is in here, and what deliberately is not
  *
- * The nav, the page chrome, and the two things the Members page says that no other surface does:
- * what a role may do, and which machines a person can reach. The *bodies* of the settings sections
- * (`components/workspace/GeneralSection.tsx` and its siblings) are hardcoded English and stay that
- * way for now -- they were never translated, and translating them is a job of its own rather than
- * a thing to bury inside a layout change.
+ * The nav, the page chrome, the Members page, and the Machines section's body (#998). The other
+ * settings sections' *bodies* (`components/workspace/GeneralSection.tsx` and its siblings) are
+ * hardcoded English and stay that way for now -- they were never translated, and translating them
+ * is a job of its own rather than a thing to bury inside a layout change.
  *
  * # The capability phrases are clauses, not a sentence
  *
@@ -531,14 +530,30 @@ export const workspace = {
    * Here rather than left as the literals they were, because the page's *title* is translated and
    * the headings under it were not: a zh-CN reader got "工作区设置" over "General"/"Invite"/
    * "Connection"/"Machines", which reads as a half-finished page rather than as a deliberate line.
-   * The section *bodies* are still hardcoded English (see this file's header) - a heading is one
-   * word and a job of its own; translating the controls under it is not.
+   * The section *bodies* are still hardcoded English, Machines' aside (see this file's header) - a
+   * heading is one word and a job of its own; translating the controls under it is not.
    */
   section: {
     general: "General",
     invite: "Invite",
     connection: "Connection",
     machines: "Machines",
+  },
+  /** The body of the settings page's Machines section - see `components/workspace/MachinesSection.tsx`. */
+  machines: {
+    /** On a server, but this workspace is not one of its workspaces. */
+    noServerHere: "No server for this workspace",
+    noServerHereLead: "Machines and sharing belong to a server workspace. Pick or add one in the sidebar.",
+    noServer: "Not on a server",
+    noServerLead: "Join a server from the corner of the rail to connect this desktop to one.",
+    addThis: "Add this machine",
+    adding: "Adding…",
+    connect: "Connect",
+    permissions: "permissions",
+    permissionsTitle: "permissions for {{machine}}",
+    /** Empty, with this machine offered: the empty state is the offer, not a dead end (#51). */
+    emptyAddable: "No machines here yet. Add this one to start working on it.",
+    empty: "no machines paired",
   },
   members: {
     /** The heading over the roster. */
@@ -559,6 +574,44 @@ export const workspace = {
       "{{count}} machines couldn't be read just now, so access on them isn't shown.",
     /** A person the relay says reaches none of the machines whose permissions we could read. */
     machinesNone: "none of the machines you own",
+    localNone: "The local workspace has no members.",
+    readOnlyNote: "Only the workspace owner and admins can change roles or remove people.",
+    machinesNotShownAria: "machines not shown",
+    errorAria: "members error",
+    loading: "Loading members…",
+    empty: "Nobody else is in this workspace yet.",
+    listAria: "workspace members",
+    aboutAria: "about {{name}}",
+    you: "you",
+    /** `{{date}}` is the day only (YYYY-MM-DD); the full instant is in the tooltip. */
+    joined: "joined {{date}}",
+    roleAria: "role for {{name}}",
+    roleRefused: "Only the workspace owner and admins can change roles.",
+    removeRefused: "Only the workspace owner and admins can remove people.",
+    removeAria: "remove {{name}}",
+    remove: "Remove",
+    addHeading: "Add someone already on this server",
+    addNobody: "There is nobody on this server to add. Use Invite to bring someone new in.",
+    addWhoAria: "member to add",
+    addWhoPlaceholder: "Choose someone…",
+    addRoleAria: "role to add with",
+    addAria: "add member",
+    add: "Add",
+    /**
+     * A role's name as this page shows it. Lowercase in English because the tests and the e2e pick
+     * options by these exact words; the wire value is `role` itself and never goes through here.
+     */
+    role: {
+      owner: "owner",
+      admin: "admin",
+      member: "member",
+      viewer: "viewer",
+    },
+    /** How a person reaches a machine, in the `machines:` line. `none` is never drawn. */
+    permission: {
+      read: "read",
+      write: "write",
+    },
   },
   roles: {
     everything: "everything in this workspace",

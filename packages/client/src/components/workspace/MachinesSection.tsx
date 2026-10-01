@@ -1,3 +1,4 @@
+import { useT } from "../../i18n/index.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
 import { openMachineSettings } from "../workspacePages/route.js";
@@ -31,21 +32,26 @@ import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
  * to schedule and no banner to carry it.
  */
 export function MachinesSection() {
+  const t = useT();
   const server = useSessionState(selectActiveServer);
   const machines = useSessionState((s) => s.machines);
   const hasAnyServer = useSessionState((s) => s.servers.length > 0);
   const controller = useController();
+  // Not translated: this is the name the machine is registered under on the relay, which every
+  // member reads whatever their locale - data, not chrome.
   const enrolment = useEnrolThisMachine({ label: "This machine" });
   const thisMachineId = useThisMachineId();
 
   if (!server) {
     return (
       <div className="flex flex-col gap-1 text-sm">
-        <p className="font-medium">{hasAnyServer ? "No server for this workspace" : "Not on a server"}</p>
+        <p className="font-medium">
+          {hasAnyServer ? t("workspace.machines.noServerHere") : t("workspace.machines.noServer")}
+        </p>
         <p className="text-xs text-muted-foreground">
           {hasAnyServer
-            ? "Machines and sharing belong to a server workspace. Pick or add one in the sidebar."
-            : "Join a server from the corner of the rail to connect this desktop to one."}
+            ? t("workspace.machines.noServerHereLead")
+            : t("workspace.machines.noServerLead")}
         </p>
       </div>
     );
@@ -55,7 +61,7 @@ export function MachinesSection() {
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2">
         {/* The page's own section heading already says "Machines"; kept for the outline, not drawn twice. */}
-        <h3 className="sr-only">Machines</h3>
+        <h3 className="sr-only">{t("workspace.section.machines")}</h3>
         <div className="flex items-center gap-2">
           {/* Only when there is something to add: a box already bound to this relay must not be
               offered a second enrolment, which would give one machine two rows. The hook decides -
@@ -68,11 +74,11 @@ export function MachinesSection() {
               disabled={enrolment.busy}
               onClick={() => void enrolment.enrol()}
             >
-              {enrolment.busy ? "Adding…" : "Add this machine"}
+              {enrolment.busy ? t("workspace.machines.adding") : t("workspace.machines.addThis")}
             </Button>
           ) : null}
           <Button type="button" variant="outline" size="sm" onClick={() => void controller.connectRelayFanout()}>
-            Connect
+            {t("workspace.machines.connect")}
           </Button>
         </div>
       </div>
@@ -109,7 +115,7 @@ export function MachinesSection() {
                 type="button"
                 size="xs"
                 variant="ghost"
-                title={`permissions for ${machine.name}`}
+                title={t("workspace.machines.permissionsTitle", { machine: machine.name })}
                 className="shrink-0 text-muted-foreground"
                 onClick={() =>
                   openMachineSettings({
@@ -120,7 +126,7 @@ export function MachinesSection() {
                   })
                 }
               >
-                permissions
+                {t("workspace.machines.permissions")}
               </Button>
             </div>
             {/* Under the name, above the capability chips: what the reader may do here qualifies the
@@ -147,9 +153,7 @@ export function MachinesSection() {
         ))}
         {machines.size === 0 ? (
           <li className="px-2 py-1 text-xs text-muted-foreground">
-            {enrolment.pending
-              ? "No machines here yet. Add this one to start working on it."
-              : "no machines paired"}
+            {enrolment.pending ? t("workspace.machines.emptyAddable") : t("workspace.machines.empty")}
           </li>
         ) : null}
       </ul>
