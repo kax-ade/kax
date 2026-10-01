@@ -3659,11 +3659,11 @@ export function createSessionStore(options: {
       });
     },
     setMachinePlugins: (machineId, plugins, capability, contextId) => {
-      const { supportsProjectContext, supportedLevels, broken, installing } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined, installing: undefined };
+      const { supportsProjectContext, supportedLevels, broken, unreadable, installing } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined, unreadable: undefined, installing: undefined };
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const row = ctx.machines.get(machineId);
         if (row === undefined) return UNCHANGED;
-        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsInstalling: installing, pluginsError: undefined });
+        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsUnreadable: unreadable, pluginsInstalling: installing, pluginsError: undefined });
       });
     },
     clearMachinePlugins: (machineId) => {
@@ -3671,8 +3671,8 @@ export function createSessionStore(options: {
         if (!context.machines.has(machineId)) continue;
         get().patchContext(contextId, (ctx) => {
           const row = ctx.machines.get(machineId);
-          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined)) return UNCHANGED;
-          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
+          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsUnreadable === undefined && row.pluginsInstalling === undefined)) return UNCHANGED;
+          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsUnreadable: _unreadable, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
           ctx.machines = new Map(ctx.machines).set(machineId, withoutPlugins);
         });
       }
@@ -3680,12 +3680,12 @@ export function createSessionStore(options: {
     clearAllMachinePlugins: () => {
       // The Node resolution goes with the roster: both were learned from the connection that is gone.
       for (const [contextId, context] of get().contexts) {
-        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined || machine.pluginsInstalling !== undefined)) continue;
+        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined || machine.pluginsUnreadable !== undefined || machine.pluginsInstalling !== undefined)) continue;
         get().patchContext(contextId, (ctx) => {
           const machines = new Map(ctx.machines);
           for (const [machineId, row] of machines) {
-            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined) continue;
-            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
+            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsUnreadable === undefined && row.pluginsInstalling === undefined) continue;
+            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsUnreadable: _unreadable, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
             machines.set(machineId, withoutPlugins);
           }
           ctx.machines = machines;

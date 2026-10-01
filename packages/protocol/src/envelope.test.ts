@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decodeClientCommand, decodeDaemonEvent } from "./envelope.js";
+import { decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
 
 describe("decodeClientCommand", () => {
   it("returns success for a valid command", () => {
@@ -29,5 +29,265 @@ describe("decodeDaemonEvent", () => {
       event: { kind: "status", data: {} },
     });
     expect(r.success).toBe(true);
+  });
+});
+
+const manifest = (over: Record<string, unknown> = {}) => ({
+  id: "cadre.asset-studio",
+  name: "Asset Studio",
+  version: "1.0.0",
+  engines: { cadre: "*" },
+  permissions: [],
+  contributions: [{ kind: "editor", id: "a.editor", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }],
+  ...over,
+});
+
+/** One roster, encoded as it comes off the wire: the repair runs on parsed JSON, not on an object. */
+const roster = (plugins: unknown[], rest: Record<string, unknown> = {}) =>
+  JSON.parse(JSON.stringify({ type: "machine.plugins.result", machineId: "m-1", plugins, ...rest }));
+
+const unreadableOf = (event: unknown) =>
+  (event as { unreadable?: { pluginId?: string; name?: string; reason: string }[] }).unreadable ?? [];
+
+const idsOf = (event: unknown) =>
+  (event as { plugins: { manifest: { id: string } }[] }).plugins.map((plugin) => plugin.manifest.id);
+
+/**
+ * The roster is read **per entry**, and this is the whole point of `decodeDaemonEventTolerant`.
+ *
+ * A roster is a list of independently-authored packages, some installed by hand off the internet. A
+ * closed union had made one unreadable arm cost every plugin on the machine -- the frame failed to
+ * parse, the codec returned `null`, and the transport dropped it without a word. These cases are the
+ * failure classes that can reach a client that way, and each one asserts the *same* shape: the
+ * entries around it survive, and what was dropped is named.
+ */
+describe("decodeDaemonEventTolerant", () => {
+  it("keeps every readable entry and names an entry whose contribution kind is unknown", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest(), enabled: true },
+      {
+        manifest: manifest({
+          id: "cadre.git",
+          name: "Git",
+          contributions: [{ kind: "editor", id: "g.editor", title: "G", entry: "frame/g.html", scope: { min: "app", max: "app" } }],
+        }),
+        enabled: true,
+      },
+      {
+        manifest: manifest({
+          id: "cadre.from-the-future",
+          name: "From The Future",
+          // The arm a newer build adds: this one is not in the union, so the package cannot be read.
+          contributions: [{ kind: "timeline", id: "f.timeline", title: "F" }],
+        }),
+        enabled: true,
+      },
+    ]));
+
+    expect(event).not.toBeNull();
+    // Not a shorter list with nothing said: the two readable packages are there...
+    expect(idsOf(event)).toEqual(["cadre.asset-studio", "cadre.git"]);
+    // ...and the third is named, with the category that says a newer CADRE would read it.
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.from-the-future", name: "From The Future", reason: "unknown-contribution" }]);
+  });
+
+  /**
+   * A package that is otherwise fine keeps the contributions this build *does* know.
+   *
+   * The alternative -- drop the whole package -- would lose an editor pane because a plugin added a
+   * section kind in a release the person has not taken yet, and that is the same over-reaction this
+   * change exists to undo, one level down.
+   */
+  it("drops only the unreadable contribution, keeping the rest of that package", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      {
+        manifest: manifest({
+          contributions: [
+            { kind: "editor", id: "a.editor", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } },
+            { kind: "timeline", id: "a.timeline", title: "T" },
+          ],
+        }),
+        enabled: true,
+      },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    const kept = (event as { plugins: { manifest: { contributions: { kind: string }[] } }[] }).plugins[0].manifest.contributions;
+    expect(kept.map((c) => c.kind)).toEqual(["editor"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "unknown-contribution" }]);
+  });
+
+  it("names an entry whose manifest is malformed, and keeps the entries beside it", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest(), enabled: true },
+      // Readable as JSON and refused as a manifest: `engines` is required, and the version is not semver.
+      { manifest: manifest({ engines: undefined }), enabled: true },
+      { manifest: manifest({ id: "cadre.bad-version", version: "not-a-version" }), enabled: true },
+      { manifest: "not an object", enabled: true },
+      { manifest: manifest({ id: "cadre.good-again" }), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio", "cadre.good-again"]);
+    // The three bad ones are all reported, none of them silently vanished. The first two carry the
+    // identity their manifest got far enough to give; the third is not an object and cannot.
+    expect(unreadableOf(event)).toEqual([
+      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+      { pluginId: "cadre.bad-version", name: "Asset Studio", reason: "malformed-manifest" },
+      { reason: "malformed-manifest" },
+    ]);
+  });
+
+  /**
+   * The label has to name the document that actually failed, or it sends a person the wrong way.
+   *
+   * `malformed-manifest` renders as "this package's manifest could not be read", which is a claim
+   * about a *document* -- and a card that says it about a manifest this reader just read fine is the
+   * label lying about what happened. A missing `contributions` array is the manifest's defect; a
+   * manifest that parses with every contribution in it readable leaves the **entry** around it as
+   * the only thing that could have failed, and that is `other`.
+   */
+  it("names the document that failed: the manifest, or the entry around it", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      // Parses as a manifest; the entry wrapper around it does not.
+      { manifest: manifest(), enabled: "yes please" },
+      // The manifest itself is not a manifest: no contributions array at all.
+      { manifest: manifest({ contributions: undefined }), enabled: true },
+      { manifest: manifest(), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([
+      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "other" },
+      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+    ]);
+  });
+
+  /**
+   * `unknown-contribution` is for a kind, and only for a kind.
+   *
+   * A contribution with no `kind` at all is a manifest that forgot a required field, not one from a
+   * newer build, and labelling it "your CADRE is too old" would send a person looking for an update
+   * that is not the answer. A known kind that fails for some *other* reason is the same: the arm is
+   * one this build has, so the package is broken.
+   */
+  it("reports a missing kind and a broken known arm as malformed, not as coming from the future", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      {
+        manifest: manifest({
+          contributions: [
+            { id: "a.nokind", title: "No kind" },
+            { kind: "editor", id: "a.noentry", title: "No entry" },
+          ],
+        }),
+        enabled: true,
+      },
+    ]));
+
+    // Every contribution was dropped, so there is nothing left of the package to list -- and it is
+    // named **once** per category, not once per arm: two broken arms are one fact about one package.
+    expect(idsOf(event)).toEqual([]);
+    expect(unreadableOf(event)).toEqual([
+      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+    ]);
+  });
+
+  /**
+   * The daemon's `broken` list is read per entry as well, and this is a daemon-producible case.
+   *
+   * Its reason quotes the manifest's own words, so an over-long id can push one `broken` entry past
+   * `reason`'s bound. Copied through unread, that one entry failed the re-parse and cost the whole
+   * roster. It is clamped to the bound instead -- a refusal nobody can see is the defect this whole
+   * change exists to fix -- and an entry that is no refusal at all is dropped.
+   */
+  it("clamps a daemon refusal that runs past its bound rather than losing the roster to it", () => {
+    const event = decodeDaemonEventTolerant(roster(
+      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
+      { broken: [
+        { directory: "huge/1.0.0", reason: `id ${"x".repeat(2_100)} is not a plugin id`, category: "malformed-manifest" },
+        { directory: "fine/1.0.0", reason: "manifest.json could not be read" },
+        { neither: "a directory nor a reason" },
+      ] },
+    ));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    const broken = (event as { broken: { directory: string; reason: string; category?: string }[] }).broken;
+    expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
+    expect(broken[0]!.reason).toHaveLength(2_000);
+    expect(broken[0]!.category).toBe("malformed-manifest");
+  });
+
+  /**
+   * Entries are repaired, shapes are not -- the rule `plugins` already follows, applied to the two
+   * diagnostic lists beside it. A `broken` or `unreadable` that is present and not an array is an
+   * envelope this reader does not recognise, and swapping it for `[]` would invent a clean roster.
+   */
+  it("refuses a roster whose diagnostic lists are the wrong shape, rather than replacing them", () => {
+    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    for (const field of ["unreadable", "broken"]) {
+      for (const value of ["bad", 7, { not: "a list" }, null]) {
+        expect(decodeDaemonEventTolerant(roster([future], { [field]: value })), `${field}: ${JSON.stringify(value)}`).toBeNull();
+      }
+    }
+  });
+
+  /**
+   * One document must not be able to make the reader throw. A spread into `push` passes every
+   * element as an argument, so enough unreadable arms in one manifest exceeded the engine's argument
+   * limit -- a `RangeError` inside the code meant to save the roster. And one category per entry
+   * keeps the diagnostic list bounded by the number of *packages*, not arms.
+   */
+  it("reads a manifest with a vast number of unreadable arms without throwing, naming it once", () => {
+    const flood = Array.from({ length: 200_000 }, () => null);
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ id: "cadre.flood", contributions: [...flood, { kind: "editor", id: "a.e", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }] }), enabled: true },
+      { manifest: manifest(), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.flood", "cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+  });
+
+  /**
+   * The repair does not turn the frame boundary into a guess.
+   *
+   * A reader that accepted "something usable in whatever arrived" would be inventing an event, and
+   * `client.ts` depends on a frame that does not decode being *dropped*. Only a roster the schema
+   * already recognizes as a roster is repaired; everything else still answers `null`.
+   */
+  it("still refuses a malformed envelope whole", () => {
+    // A known event with a field the schema refuses: not a roster, so nothing to repair.
+    expect(decodeDaemonEventTolerant({ type: "session.event", sessionId: "s-1", seq: 0 })).toBeNull();
+    // The roster's own envelope, broken: `plugins` is required and is not an array.
+    expect(decodeDaemonEventTolerant({ type: "machine.plugins.result", machineId: "m-1" })).toBeNull();
+    expect(decodeDaemonEventTolerant({ type: "machine.plugins.result", machineId: "m-1", plugins: "not an array" })).toBeNull();
+    // An unknown event type is still refused, and junk that is not an object is still refused.
+    expect(decodeDaemonEventTolerant({ type: "from.the.future" })).toBeNull();
+    expect(decodeDaemonEventTolerant("nonsense")).toBeNull();
+    expect(decodeDaemonEventTolerant(null)).toBeNull();
+  });
+
+  it("answers exactly what the strict decoder answers when the roster is readable", () => {
+    const raw = roster([{ manifest: manifest(), enabled: true }]);
+    const strict = decodeDaemonEvent(raw);
+    expect(decodeDaemonEventTolerant(raw)).toEqual(strict.success ? strict.data : null);
+  });
+
+  /**
+   * A reader upstream that already dropped something is not forgotten by one downstream.
+   *
+   * The field is carried by whichever side repaired the roster, and a second repair runs on the
+   * result of the first whenever the frame crosses another hop. Rebuilding `unreadable` from only
+   * the entries this pass dropped would quietly erase what the earlier one said.
+   */
+  it("carries forward an `unreadable` list a reader upstream already wrote", () => {
+    const event = decodeDaemonEventTolerant(roster(
+      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
+      { unreadable: [{ pluginId: "cadre.earlier", reason: "missing-file" }] },
+    ));
+
+    expect(unreadableOf(event)).toEqual([
+      { pluginId: "cadre.earlier", reason: "missing-file" },
+      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+    ]);
   });
 });

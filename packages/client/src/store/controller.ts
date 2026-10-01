@@ -12,6 +12,7 @@ import type {
   LoopSchedule,
   MachinePluginBrokenMsg,
   MachinePluginStateMsg,
+  MachinePluginUnreadableMsg,
   PluginInstallOutcomeMsg,
   PluginInstallRequestMsg,
   PluginScopeLevelMsg,
@@ -254,6 +255,14 @@ export interface MachinePluginsSnapshot {
   supportedLevels?: PluginScopeLevelMsg[];
   plugins: readonly MachinePluginStateMsg[];
   broken: readonly MachinePluginBrokenMsg[];
+  /**
+   * Entries the reader of this roster could not read, beside `broken` for the same reason and always
+   * an array for the same reason: "none reported" and "none unreadable" read the same to the Store.
+   * Filled by the tolerant reader a client runs on a roster its schema refuses -- see
+   * `decodeDaemonEventTolerant` -- so it is empty on every daemon-originated result and on every
+   * roster this build could read whole.
+   */
+  unreadable: readonly MachinePluginUnreadableMsg[];
   /**
    * Plugin ids with an install still running on the machine, as the daemon reports them.
    *
@@ -3362,7 +3371,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, installing: snapshot.installing }, store.getState().active.contextId);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, unreadable: snapshot.unreadable, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
     // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
@@ -4140,6 +4149,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         supportsProjectContext: event.supportsProjectContext,
         supportedLevels: event.supportedLevels,
         broken: event.broken ?? [],
+        unreadable: event.unreadable ?? [],
         installing: event.installing ?? [],
         installed: event.installed,
       });

@@ -145,7 +145,7 @@ describe("controller machine.plugins", () => {
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
-    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
+    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], unreadable: [], installing: [] });
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
@@ -164,7 +164,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
     // No `broken` on the wire -- a daemon that predates the package loader -- reads as none broken.
-    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
+    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], unreadable: [], installing: [] });
   });
 
   it("carries the directories the daemon could not load onto the machine row, and none when the result omits them", async () => {
@@ -181,7 +181,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
       broken,
     });
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken, installing: [] });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken, unreadable: [], installing: [] });
     expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual(broken);
 
     // The next result names nothing broken: the row says so rather than keeping the old list.
@@ -194,6 +194,39 @@ describe("controller machine.plugins", () => {
     });
     await again;
     expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual([]);
+  });
+
+  /**
+   * The reader's half, riding the same result as the daemon's: what the tolerant decoder could not
+   * read reaches the machine row beside `pluginsBroken`, and -- the case that proves it is state and
+   * not a leak -- is cleared by a later roster that could be read whole, rather than lingering as a
+   * card for a package that has since been fixed.
+   */
+  it("carries the entries the reader could not read onto the machine row, and clears them when a later read is clean", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const unreadable = [{ pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const }];
+
+    const read = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+      unreadable,
+    });
+    await expect(read).resolves.toMatchObject({ unreadable });
+    expect(store.getState().machines.get("m-1")!.pluginsUnreadable).toEqual(unreadable);
+
+    const again = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await again;
+    expect(store.getState().machines.get("m-1")!.pluginsUnreadable).toEqual([]);
   });
 
   /**
@@ -219,7 +252,7 @@ describe("controller machine.plugins", () => {
         requestId: cmd.requestId,
         plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
       });
-      await expect(install).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
+      await expect(install).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], unreadable: [], installing: [] });
     });
 
     it("sends a URL install with the URL as typed, userinfo and query included", async () => {
@@ -282,7 +315,7 @@ describe("controller machine.plugins", () => {
       // would serialise as `null` and fail the daemon's parse.
       expect("directory" in cmd).toBe(false);
       engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins: [] });
-      await expect(gone).resolves.toEqual({ plugins: [], broken: [], installing: [] });
+      await expect(gone).resolves.toEqual({ plugins: [], broken: [], unreadable: [], installing: [] });
     });
 
     /** How a *Not loaded* row is removed: it has no id to name it by, only its root-relative directory. */
@@ -572,7 +605,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
     ]);
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], unreadable: [], installing: [] });
   });
 
   it("leaves the roster alone when a result answers nothing this client asked", async () => {
@@ -735,7 +768,7 @@ describe("controller automatic plugin roster", () => {
       requestId: pluginReads(engine)[0].requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
+    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], unreadable: [], installing: [] });
 
     // A roster already known is still re-read on demand: Settings asking again is a refresh.
     void controller.readMachinePlugins("m-1").catch(() => {});

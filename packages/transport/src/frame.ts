@@ -1,4 +1,4 @@
-import { decodeClientCommand, decodeDaemonEvent } from "@cadre/protocol";
+import { decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "@cadre/protocol";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 
 export function encodeFrame(message: ClientCommandMsg | DaemonEventMsg): string {
@@ -12,11 +12,20 @@ export function decodeClientFrame(raw: string): ClientCommandMsg | null {
   return result.success ? result.data : null;
 }
 
+/**
+ * Decode a daemon event, repairing a plugin roster per entry rather than dropping it whole.
+ *
+ * The tolerant path only ever runs for a frame the strict parse refused, so every other event is
+ * decoded exactly as before and pays for this with one failed `safeParse` it was going to make
+ * anyway. See `decodeDaemonEventTolerant` for what the repair does and why a roster is the one
+ * event that gets it.
+ */
 export function decodeDaemonFrame(raw: string): DaemonEventMsg | null {
   const parsed = tryParse(raw);
   if (parsed === FAILED) return null;
   const result = decodeDaemonEvent(parsed);
-  return result.success ? result.data : null;
+  if (result.success) return result.data;
+  return decodeDaemonEventTolerant(parsed);
 }
 
 const FAILED = Symbol("parse-failed");

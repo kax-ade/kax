@@ -535,6 +535,9 @@ fn result(
         revision: None,
         plugins: view.plugins,
         broken: Some(view.broken),
+        // Never filled by a daemon: `unreadable` is what a *reader* reports about entries it could
+        // not read. The daemon refuses a package up front and says so in `broken`, with a category.
+        unreadable: None,
         // Empty here and filled in by whoever knows: a `PluginsStore` is one read of two directories
         // and holds no installs, while `PluginsShared` owns them (`PluginsShared::installing`) and
         // stamps this on every answer it makes. `Some(empty)` rather than `None` so a client reading

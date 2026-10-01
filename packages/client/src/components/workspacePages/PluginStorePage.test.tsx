@@ -1,4 +1,4 @@
-import type { MachinePluginBrokenMsg, MachinePluginStateMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
+import type { MachinePluginBrokenMsg, MachinePluginStateMsg, MachinePluginUnreadableMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -193,6 +193,8 @@ function seed(options: {
   plugins?: readonly MachinePluginStateMsg[];
   /** Package directories the daemon could not load, as `machine.plugins.result` reports them. */
   broken?: readonly MachinePluginBrokenMsg[];
+  /** Entries the reader of the roster could not read, as the tolerant reader reports them. */
+  unreadable?: readonly MachinePluginUnreadableMsg[];
   /** Plugin ids the daemon says it is still installing, as the same result reports them. */
   installing?: readonly string[];
   online?: boolean;
@@ -222,6 +224,7 @@ function seed(options: {
     lastSeenAt: "2026-09-03T00:00:00.000Z",
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.broken === undefined ? {} : { pluginsBroken: options.broken }),
+    ...(options.unreadable === undefined ? {} : { pluginsUnreadable: options.unreadable }),
     ...(options.installing === undefined ? {} : { pluginsInstalling: options.installing }),
   }], options.remote ? SERVER.serverId : undefined);
   if (options.remote) {
@@ -252,13 +255,13 @@ const SYSTEM_NODE: NodeRuntimeResolutionMsg = {
 
 function controller(overrides: Partial<Controller> = {}) {
   return {
-    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
+    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] })),
     // The real controller writes the answer into the store as it settles; a fake that only resolves
     // leaves the row's `nodeRuntime` absent, which is the "not asked yet" the page must stay quiet on.
     readMachineNode: vi.fn(async () => ({ resolution: SYSTEM_NODE, version: "v1", installing: false })),
-    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
-    installMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
-    uninstallMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
+    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] })),
+    installMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] })),
+    uninstallMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] })),
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     switchContext: vi.fn(async () => {}),
@@ -337,7 +340,7 @@ describe("PluginStorePage", () => {
    * Node.js page, for this box as for any other (design 2026-09-07 §D5).
    */
   it("flags a service plugin when the daemon reports no Node, with a route to its Node.js page, and asks the daemon once", async () => {
-    const store = seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], installing: [] });
+    const store = seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], unreadable: [], installing: [] });
     const active = mount(store, controller());
     await screen.findByRole("button", { name: "View details for Asset Studio" });
     expect(active.readMachineNode).toHaveBeenCalledWith("m-1");
@@ -361,7 +364,7 @@ describe("PluginStorePage", () => {
   });
 
   it("loads the local roster and lists every plugin the daemon reports -- the roster is the catalog", async () => {
-    const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], installing: [] }));
+    const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], unreadable: [], installing: [] }));
 
     expect(await screen.findByText("Asset Studio")).toBeDefined();
     expect(screen.getByText(PLUGIN.manifest.description!)).toBeDefined();
@@ -377,7 +380,7 @@ describe("PluginStorePage", () => {
   });
 
   it("filters installed plugins and opens their details", async () => {
-    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN], broken: [], installing: [] }));
+    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN], broken: [], unreadable: [], installing: [] }));
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "Installed · 1" }));
@@ -395,7 +398,7 @@ describe("PluginStorePage", () => {
   });
 
   it("narrows the catalog by search text and by contribution type, and clears both at once", async () => {
-    mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], installing: [] }));
+    mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN], broken: [], unreadable: [], installing: [] }));
     const user = userEvent.setup();
     await screen.findByText("Asset Studio");
 
@@ -429,7 +432,7 @@ describe("PluginStorePage", () => {
       await pending;
       const plugins = [enabled(value)];
       store.getState().setMachinePlugins("m-1", plugins);
-      return { plugins, broken: [], installing: [] };
+      return { plugins, broken: [], unreadable: [], installing: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
     const user = userEvent.setup();
@@ -452,8 +455,8 @@ describe("PluginStorePage", () => {
   });
 
   it("rechecks the active context before a stale install control can send", async () => {
-    const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [], installing: [] }));
+    const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [], unreadable: [], installing: [] }));
     mount(store, controller({ setMachinePluginEnabled: write }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
 
@@ -480,7 +483,7 @@ describe("PluginStorePage", () => {
 
   it("keeps the daemon's state and restores the action after a refused install", async () => {
     mount(
-      seed({ plugins: [PLUGIN], broken: [], installing: [] }),
+      seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }),
       controller({
         setMachinePluginEnabled: vi.fn(async () => {
           throw new Error("only the machine owner can change plugins");
@@ -501,7 +504,7 @@ describe("PluginStorePage", () => {
       .mockRejectedValueOnce(new Error("daemon timeout"))
       .mockImplementationOnce(async () => {
         store.getState().setMachinePlugins("m-1", [PLUGIN]);
-        return { plugins: [PLUGIN], broken: [], installing: [] } satisfies MachinePluginsSnapshot;
+        return { plugins: [PLUGIN], broken: [], unreadable: [], installing: [] } satisfies MachinePluginsSnapshot;
       });
     mount(store, controller({ readMachinePlugins: read }));
 
@@ -546,7 +549,7 @@ describe("PluginStorePage", () => {
   });
 
   it("opens details with permissions and contributions, then restores focus on Escape", async () => {
-    mount(seed({ plugins: [PLUGIN], broken: [], installing: [] }));
+    mount(seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
     const user = userEvent.setup();
     const details = await screen.findByRole("button", { name: "View details for Asset Studio" });
     details.focus();
@@ -571,8 +574,8 @@ describe("PluginStorePage", () => {
   it("keeps an option value that spells the internal not-set row distinct from it", async () => {
     const readPluginConfig = vi.fn(async () => ({ values: { mode: "none" }, secretsSet: [] }));
     const writePluginConfig = vi.fn(async () => ({ values: { mode: "id:none" }, secretsSet: [] }));
-    mount(seed({ plugins: [COLLIDING], broken: [], installing: [] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING], broken: [], installing: [] })),
+    mount(seed({ plugins: [COLLIDING], broken: [], unreadable: [], installing: [] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING], broken: [], unreadable: [], installing: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -604,8 +607,8 @@ describe("PluginStorePage", () => {
   it("names a stored value the manifest has stopped offering", async () => {
     const writePluginConfig = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
     const readPluginConfigMock = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
-    mount(seed({ plugins: [CONFIGURABLE], broken: [], installing: [] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], installing: [] })),
+    mount(seed({ plugins: [CONFIGURABLE], broken: [], unreadable: [], installing: [] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], unreadable: [], installing: [] })),
       readPluginConfig: readPluginConfigMock,
       writePluginConfig,
     }));
@@ -635,8 +638,8 @@ describe("PluginStorePage", () => {
       values: { provider: "openai-compatible", model: "gpt-image-1" },
       secretsSet: ["apiKey"],
     }));
-    mount(seed({ plugins: [CONFIGURABLE], broken: [], installing: [] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], installing: [] })),
+    mount(seed({ plugins: [CONFIGURABLE], broken: [], unreadable: [], installing: [] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], unreadable: [], installing: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -687,8 +690,8 @@ describe("PluginStorePage", () => {
   });
 
   it("offers Apply for an enabled theme contribution, which sets the theme and takes its fonts", async () => {
-    const store = seed({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [], installing: [] });
-    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [], installing: [] })) }));
+    const store = seed({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [], unreadable: [], installing: [] });
+    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [], unreadable: [], installing: [] })) }));
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
@@ -718,7 +721,7 @@ describe("PluginStorePage", () => {
         contributions: [{ ...THEME_PLUGIN.manifest.contributions[0]!, id: "quiet.editorial" }],
       },
     };
-    mount(seed({ plugins: [colliding], broken: [], installing: [] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding], broken: [], installing: [] })) }));
+    mount(seed({ plugins: [colliding], broken: [], unreadable: [], installing: [] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding], broken: [], unreadable: [], installing: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -726,7 +729,7 @@ describe("PluginStorePage", () => {
   });
 
   it("offers no Apply for a theme whose plugin is not installed", async () => {
-    mount(seed({ plugins: [THEME_PLUGIN], broken: [], installing: [] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN], broken: [], installing: [] })) }));
+    mount(seed({ plugins: [THEME_PLUGIN], broken: [], unreadable: [], installing: [] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN], broken: [], unreadable: [], installing: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -734,7 +737,7 @@ describe("PluginStorePage", () => {
   });
 
   it("closes only the details drawer on Escape when hosted as a workspace page", async () => {
-    const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+    const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
     openPluginStore();
     render(
       <AppProvider value={{ store, controller: controller() }}>
@@ -767,7 +770,7 @@ describe("PluginStorePage", () => {
 
   it("offers a machine lobby alongside the project editor without an active session", async () => {
     const plugin: MachinePluginStateMsg = { manifest: gearZeroHelpManifest as MachinePluginStateMsg["manifest"], enabled: true };
-    const store = seed({ plugins: [plugin], broken: [], installing: [] });
+    const store = seed({ plugins: [plugin], broken: [], unreadable: [], installing: [] });
     store.getState().setMachinePlugins("m-1", [plugin], { supportedLevels: ["machine", "project", "session"] });
     openPluginStore("m-1"); mount(store);
     const openButton = await screen.findByRole("button", { name: "Open Gear Zero Assistant" });
@@ -840,7 +843,7 @@ describe("PluginStorePage", () => {
     pluginEditor.register.mockImplementationOnce(
       () => new Promise((resolve) => { finish = resolve; }),
     );
-    const write = vi.fn(async () => ({ plugins: [enabled(false)], broken: [], installing: [] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(false)], broken: [], unreadable: [], installing: [] }));
     openPluginStore("m-1");
     mount(store, controller({ setMachinePluginEnabled: write }));
 
@@ -875,7 +878,7 @@ describe("PluginStorePage", () => {
   });
 
   it("does not offer Open without a matching current session", async () => {
-    mount(seed({ plugins: [enabled(true)], broken: [], installing: [] }));
+    mount(seed({ plugins: [enabled(true)], broken: [], unreadable: [], installing: [] }));
     await screen.findByRole("button", { name: "View details for Asset Studio" });
 
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
@@ -896,7 +899,7 @@ describe("PluginStorePage", () => {
    * reads as `"checking"` and fails open.
    */
   it("manages local plugins without leaving the shared workspace, and says which machine it is about", async () => {
-    const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+    const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);
     store.getState().setActiveScope({ contextId: SERVER.serverId });
@@ -1042,7 +1045,7 @@ describe("PluginStorePage", () => {
     const bundled: MachinePluginStateMsg = { ...enabled(true), installed: installed("bundled") };
     const sideloaded: MachinePluginStateMsg = { ...FUTURE_PLUGIN, enabled: true, installed: installed("path") };
     const fromRegistry: MachinePluginStateMsg = { ...THEME_PLUGIN, enabled: true, installed: installed("registry") };
-    mount(seed({ plugins: [bundled, sideloaded, fromRegistry], broken: [], installing: [] }));
+    mount(seed({ plugins: [bundled, sideloaded, fromRegistry], broken: [], unreadable: [], installing: [] }));
 
     await screen.findByRole("button", { name: "View details for Asset Studio" });
     const cardOf = (name: string) => screen.getByRole("button", { name: `View details for ${name}` }).closest("li")!;
@@ -1054,7 +1057,7 @@ describe("PluginStorePage", () => {
   });
 
   it("wears no provenance badge for a roster whose daemon reports no install source", async () => {
-    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN], broken: [], installing: [] }));
+    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN], broken: [], unreadable: [], installing: [] }));
     await screen.findByRole("button", { name: "View details for Asset Studio" });
     expect(screen.queryByTestId("plugin-source-badge")).toBeNull();
   });
@@ -1074,7 +1077,7 @@ describe("PluginStorePage", () => {
     mount(seed({ plugins: [enabled(true)], broken }));
 
     const section = await screen.findByRole("region", { name: "Not loaded" });
-    expect(within(section).getByText("Package directories on Studio that could not be loaded.")).toBeDefined();
+    expect(within(section).getByText("Packages on Studio that could not be loaded or read.")).toBeDefined();
     const rows = within(section).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("sprite-tools/0.4.0").tagName).toBe("CODE");
@@ -1089,6 +1092,96 @@ describe("PluginStorePage", () => {
 
   it("shows no Not loaded section when the daemon reports every directory loaded", async () => {
     mount(seed({ broken: [], plugins: [enabled(true)] }));
+    await screen.findByRole("region", { name: "Official plugins" });
+    expect(screen.queryByRole("region", { name: "Not loaded" })).toBeNull();
+  });
+
+  /**
+   * An entry this **client** could not read, in the same list and for the same reason.
+   *
+   * The daemon's `broken` and the reader's `unreadable` are two producers of one fact -- a plugin
+   * that is not there -- so they share the section rather than each getting one. What differs is
+   * what the card can say: a reader that refused a contribution kind has no directory (it is not the
+   * party that opened the file) and sometimes no id either, so it is named by whatever the manifest
+   * got far enough to give, and it offers **no Delete**, because a control that can only refuse is
+   * worse than no control.
+   */
+  it("lists entries the reader could not read beside the daemon's, naming what it could and offering no Delete", async () => {
+    const unreadable: MachinePluginUnreadableMsg[] = [
+      { pluginId: "cadre.git", name: "Git", reason: "unknown-contribution" },
+      { pluginId: "cadre.broken-one", reason: "malformed-manifest" },
+      { reason: "missing-file" },
+      { pluginId: "cadre.old", name: "Old", reason: "incompatible-engines" },
+    ];
+    mount(seed({ plugins: [enabled(true)], broken: [{ directory: "sprite-tools/0.4.0", reason: "manifest.json is not a plugin manifest" }], unreadable }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    const rows = within(section).getAllByRole("listitem");
+    // One list, two producers: the daemon's directory row and four reader-side rows.
+    expect(rows).toHaveLength(5);
+    // In the reader's own language -- English here -- rather than a raw enum or a key.
+    expect(within(rows[0]!).getByText("Made for a newer version of CADRE — update to read this package.")).toBeDefined();
+    expect(within(rows[1]!).getByText("This package's manifest could not be read.")).toBeDefined();
+    expect(within(rows[2]!).getByText("This package is missing a file its manifest names.")).toBeDefined();
+    expect(within(rows[3]!).getByText("This package needs a different version of CADRE.")).toBeDefined();
+    // Named by what the document gave up: name first, then the id only where there is also a name;
+    // and the last resort for an entry that could not say which plugin it was.
+    expect(within(rows[0]!).getByText("Git")).toBeDefined();
+    expect(within(rows[0]!).getByText("cadre.git")).toBeDefined();
+    expect(within(rows[1]!).getByText("cadre.broken-one")).toBeDefined();
+    expect(within(rows[2]!).getByText("A plugin")).toBeDefined();
+    // No Delete on any reader-side row: this page has no directory to send, and the daemon is the
+    // only party that knows which one it was. The daemon's own row still has its own.
+    expect(within(rows[0]!).queryByRole("button")).toBeNull();
+    expect(within(rows[3]!).queryByRole("button")).toBeNull();
+    expect(within(rows[4]!).getByRole("button", { name: /Delete .*sprite-tools/ })).toBeDefined();
+  });
+
+  /**
+   * A category is a string a peer chose, and the set is open -- so the lookup that turns it into a
+   * sentence must not read the object's prototype. `toString` once resolved to
+   * `Object.prototype.toString` and the translator threw mid-render, taking the whole Store down over
+   * one word; `__proto__` rendered as `[object Object]`. Both now read as `other`, like any category
+   * this build has never heard of.
+   */
+  it("reads a category it does not know -- including a prototype name -- as `other`, without crashing", async () => {
+    const unreadable: MachinePluginUnreadableMsg[] = [
+      { pluginId: "cadre.a", name: "A", reason: "toString" },
+      { pluginId: "cadre.b", name: "B", reason: "__proto__" },
+      { pluginId: "cadre.c", name: "C", reason: "signature-mismatch" },
+    ];
+    mount(seed({ plugins: [enabled(true)], unreadable }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).getAllByText("This package could not be read.")).toHaveLength(3);
+    expect(within(section).queryByText(/object Object|function/)).toBeNull();
+  });
+
+  /**
+   * The daemon's own refusals carry a category too, and under a Chinese UI the row is otherwise
+   * English prose. So the category is shown first, in the reader's language, and the daemon's
+   * sentence after it, verbatim -- it carries the file name a person needs. A daemon too old to send
+   * a category renders as it always did.
+   */
+  it("shows the daemon's category above its own sentence, and nothing extra when it sent none", async () => {
+    mount(seed({
+      plugins: [enabled(true)],
+      broken: [
+        { directory: "legacy/1.0.0", reason: "needs CADRE >=9.0.0 and this daemon is 0.2.19", category: "incompatible-engines" },
+        { directory: "older/1.0.0", reason: "manifest.json could not be read" },
+      ],
+    }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    const [legacy, older] = within(section).getAllByRole("listitem");
+    expect(within(legacy!).getByText("This package needs a different version of CADRE.")).toBeDefined();
+    expect(within(legacy!).getByText("needs CADRE >=9.0.0 and this daemon is 0.2.19")).toBeDefined();
+    // No category, no category line: exactly the directory, the sentence and the Delete.
+    expect(within(older!).queryByText(/This package/)).toBeNull();
+  });
+
+  it("shows no Not loaded section when the reader could read everything", async () => {
+    mount(seed({ broken: [], unreadable: [], plugins: [enabled(true)] }));
     await screen.findByRole("region", { name: "Official plugins" });
     expect(screen.queryByRole("region", { name: "Not loaded" })).toBeNull();
   });
@@ -1113,12 +1206,13 @@ describe("PluginStorePage", () => {
     const afterInstall = {
       plugins: [PLUGIN, SIDELOADED],
       broken: [],
+      unreadable: [],
       installing: [],
       installed: { pluginId: "hello-frame", version: "1.0.0" },
     };
 
     it("offers no Add from file… in a plain browser tab, where there is no dialog to open", async () => {
-      mount(seed({ plugins: [PLUGIN], broken: [], installing: [] }));
+      mount(seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
       await screen.findByRole("button", { name: "View details for Asset Studio" });
       expect(screen.queryByRole("button", { name: "Add a plugin package from a file on this machine" })).toBeNull();
       // A URL costs the daemon nothing but a fetch, so that one is offered either way.
@@ -1143,7 +1237,7 @@ describe("PluginStorePage", () => {
     it("adds a picked archive after the confirmation, and records the app layer as well", async () => {
       withTauriBridge();
       archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\hello-frame-1.0.0.tgz");
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const install = vi.fn(async () => {
         store.getState().setMachinePlugins("m-1", afterInstall.plugins);
         return afterInstall;
@@ -1188,7 +1282,7 @@ describe("PluginStorePage", () => {
       withTauriBridge();
       archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\asset-studio-0.3.0.tgz");
       // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
-      const store = seed({ plugins: [{ ...PLUGIN, enabled: true }], broken: [], installing: [] });
+      const store = seed({ plugins: [{ ...PLUGIN, enabled: true }], broken: [], unreadable: [], installing: [] });
       expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
       // ...and then the person took it off app-wide, which is the state the bug needed.
       store.getState().setPluginInstalled("cadre.asset-studio", false);
@@ -1208,6 +1302,7 @@ describe("PluginStorePage", () => {
         return {
           plugins: [upgraded],
           broken: [],
+          unreadable: [],
           installing: [],
           installed: { pluginId: "cadre.asset-studio", version: "0.3.0", replaced: "0.2.0" },
         };
@@ -1235,7 +1330,7 @@ describe("PluginStorePage", () => {
     it("reports a file dialog the host could not open, rather than doing nothing", async () => {
       withTauriBridge();
       archive.pick.mockRejectedValue(new Error("the file dialog could not be opened"));
-      const active = mount(seed({ plugins: [PLUGIN], broken: [], installing: [] }));
+      const active = mount(seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
 
       await userEvent.setup().click(
         await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }),
@@ -1256,9 +1351,9 @@ describe("PluginStorePage", () => {
      */
     it("still offers Revert to bundled for a shadowed package the plugin is not installed app-wide for", async () => {
       const shadowing: MachinePluginStateMsg = { ...SIDELOADED, enabled: false, shadowed: { version: "0.9.0" } };
-      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
       // `enabled: false`, so `seed` records nothing app-wide: this is the app-uninstalled case.
-      const store = seed({ plugins: [shadowing], broken: [], installing: [] });
+      const store = seed({ plugins: [shadowing], broken: [], unreadable: [], installing: [] });
       expect(store.getState().installedPlugins).toEqual([]);
       mount(store, controller({ uninstallMachinePlugin: uninstall }));
       const user = userEvent.setup();
@@ -1306,7 +1401,7 @@ describe("PluginStorePage", () => {
     }
 
     it("closes a pending confirmation when the machine changes, rather than confirming onto the new one", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const active = mount(store);
       const user = userEvent.setup();
 
@@ -1331,7 +1426,7 @@ describe("PluginStorePage", () => {
      * whose end nobody can report.
      */
     it("frees the Add controls when the machine changes under an install in flight", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       // Never resolves: the install is on the wire for the whole test, which is the state under test.
       const install = vi.fn(() => new Promise<MachinePluginsSnapshot>(() => {}));
       mount(store, controller({ installMachinePlugin: install }));
@@ -1356,7 +1451,7 @@ describe("PluginStorePage", () => {
       withTauriBridge();
       archive.pick.mockResolvedValue(null);
       const install = vi.fn(async () => afterInstall);
-      mount(seed({ plugins: [PLUGIN], broken: [], installing: [] }), controller({ installMachinePlugin: install }));
+      mount(seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }), controller({ installMachinePlugin: install }));
 
       await userEvent.setup().click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
 
@@ -1368,7 +1463,7 @@ describe("PluginStorePage", () => {
     /** Validated on this side, and refused inline: a URL the schema would reject never reaches the wire. */
     it("refuses a URL it cannot send, beside the box, without asking the daemon", async () => {
       const install = vi.fn(async () => afterInstall);
-      mount(seed({ plugins: [PLUGIN], broken: [], installing: [] }), controller({ installMachinePlugin: install }));
+      mount(seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }), controller({ installMachinePlugin: install }));
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Add a plugin package from a URL" }));
@@ -1388,7 +1483,7 @@ describe("PluginStorePage", () => {
     });
 
     it("adds a valid URL through the same confirmation, trimmed and otherwise as typed", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const install = vi.fn(async () => {
         store.getState().setMachinePlugins("m-1", afterInstall.plugins);
         return afterInstall;
@@ -1414,7 +1509,7 @@ describe("PluginStorePage", () => {
     /** The daemon's refusal goes to the page's own error line, not to a second surface of its own. */
     it("shows a refused add on the page's error line", async () => {
       mount(
-        seed({ plugins: [PLUGIN], broken: [], installing: [] }),
+        seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }),
         controller({ installMachinePlugin: vi.fn(async () => { throw new Error("only the machine's owner can install a plugin"); }) }),
       );
       const user = userEvent.setup();
@@ -1428,8 +1523,8 @@ describe("PluginStorePage", () => {
     });
 
     it("deletes an installed package by its plugin id, after a confirmation that says where from", async () => {
-      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
-      mount(seed({ plugins: [PLUGIN, SIDELOADED], broken: [], installing: [] }), controller({ uninstallMachinePlugin: uninstall }));
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
+      mount(seed({ plugins: [PLUGIN, SIDELOADED], broken: [], unreadable: [], installing: [] }), controller({ uninstallMachinePlugin: uninstall }));
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Delete Hello Frame's package from this machine" }));
@@ -1449,7 +1544,7 @@ describe("PluginStorePage", () => {
         ...enabled(true),
         installed: { version: "0.2.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
       };
-      mount(seed({ plugins: [bundled, { ...FUTURE_PLUGIN, enabled: true }], broken: [], installing: [] }));
+      mount(seed({ plugins: [bundled, { ...FUTURE_PLUGIN, enabled: true }], broken: [], unreadable: [], installing: [] }));
       await screen.findByRole("button", { name: "View details for Asset Studio" });
       expect(screen.queryByRole("button", { name: /Delete .*package from this machine/ })).toBeNull();
       expect(screen.queryByRole("button", { name: /Revert/ })).toBeNull();
@@ -1462,8 +1557,8 @@ describe("PluginStorePage", () => {
      */
     it("offers Revert to bundled only for a package that shadows one, and deletes by id", async () => {
       const shadowing: MachinePluginStateMsg = { ...SIDELOADED, shadowed: { version: "0.9.0" } };
-      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
-      mount(seed({ plugins: [shadowing], broken: [], installing: [] }), controller({ uninstallMachinePlugin: uninstall }));
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
+      mount(seed({ plugins: [shadowing], broken: [], unreadable: [], installing: [] }), controller({ uninstallMachinePlugin: uninstall }));
       const user = userEvent.setup();
 
       const revert = await screen.findByRole("button", { name: "Revert Hello Frame to the bundled version on this machine" });
@@ -1522,7 +1617,7 @@ describe("PluginStorePage", () => {
       const setEnabled = vi.fn(async (_machineId: string, _pluginId: string, value: boolean) => {
         const plugins = [enabled(value)];
         store.getState().setMachinePlugins("m-1", plugins);
-        return { plugins, broken: [], installing: [] };
+        return { plugins, broken: [], unreadable: [], installing: [] };
       });
       const active = mount(store, controller({ setMachinePluginEnabled: setEnabled }));
       const user = userEvent.setup();
@@ -1613,7 +1708,7 @@ describe("PluginStorePage", () => {
     }
 
     it("lists the registry's packages under the machine's own list", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       mountWithRegistry(store, clientOver(registryFetch()));
       expect(await screen.findByText("Sprite Tools")).toBeDefined();
       expect(screen.getByText("by acme")).toBeDefined();
@@ -1648,11 +1743,12 @@ describe("PluginStorePage", () => {
      * on the machine and is offered by no surface in the product.
      */
     it("gets a catalog package, confirming it by name, and records the app layer", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = registryFetch();
       const install = vi.fn(async () => ({
         plugins: [PLUGIN],
         broken: [],
+        unreadable: [],
         installing: [],
         installed: { pluginId: "acme.sprite-tools", version: "1.2.0" },
       }));
@@ -1688,7 +1784,7 @@ describe("PluginStorePage", () => {
      * review, which found `generation` covering unmount and machine changes but not this one.
      */
     it("drops a version read whose registry was replaced while it was in flight", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       let release: (() => void) | undefined;
       const held = new Promise<void>((resolve) => { release = resolve; });
       const fetchImpl = vi.fn(async (input: unknown) => {
@@ -1712,7 +1808,7 @@ describe("PluginStorePage", () => {
 
     /** A version document about another package never becomes a confirmation. */
     it("refuses a version document that names a different package", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = vi.fn(async (input: unknown) => {
         const body = String(input).includes("/versions/")
           ? { ...VERSION_DOC, id: "acme.something-else" }
@@ -1752,7 +1848,7 @@ describe("PluginStorePage", () => {
       }],
       ["a release with no archive", { ...VERSION_DOC, assets: [] }],
     ])("refuses %s before it can be confirmed", async (_name, document) => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = vi.fn(async (input: unknown) => {
         const body = String(input).includes("/versions/") ? document : { entries: [CATALOG_ENTRY] };
         return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
@@ -1778,10 +1874,11 @@ describe("PluginStorePage", () => {
         enabled: true,
         installed: { version: "1.0.0", source: "registry", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
       };
-      const store = seed({ plugins: [outdated], broken: [], installing: [] });
+      const store = seed({ plugins: [outdated], broken: [], unreadable: [], installing: [] });
       const install = vi.fn(async () => ({
         plugins: [outdated],
         broken: [],
+        unreadable: [],
         installing: [],
         installed: { pluginId: "acme.sprite-tools", version: "1.2.0" },
       }));
@@ -1809,7 +1906,7 @@ describe("PluginStorePage", () => {
      * re-asked on every open would be a request per navigation for as long as the app was running.
      */
     it("does not read the catalog again when the Store is reopened inside the day", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = registryFetch();
       const client = clientOver(fetchImpl);
       const { view } = mountWithRegistry(store, client);
@@ -1829,7 +1926,7 @@ describe("PluginStorePage", () => {
 
     /** A day later it asks again, from the timestamp alone -- no timer survived the close. */
     it("reads the catalog again once the day is up", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = registryFetch();
       const client = clientOver(fetchImpl);
       const { view } = mountWithRegistry(store, client);
@@ -1860,7 +1957,7 @@ describe("PluginStorePage", () => {
      * the nav badge counted versions B does not publish. Raised by an independent review pass.
      */
     it("drops a catalog snapshot for a registry that is no longer configured", () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       act(() => void store.getState().setRegistryUrl("https://elsewhere.example"));
 
       act(() => {
@@ -1874,7 +1971,7 @@ describe("PluginStorePage", () => {
 
     /** A refusal is not retried on remount either: reopening a page is not evidence of recovery. */
     it("does not re-ask a registry that refused, within the run", async () => {
-      const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+      const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
       const fetchImpl = registryFetch({ refuse: 503 });
       const client = clientOver(fetchImpl);
       const { view } = mountWithRegistry(store, client);
@@ -1901,7 +1998,7 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
   const write = vi.fn(async (_machine: string, _id: string, enabled: boolean) => {
     const plugins = [{ ...plugin, enabled }];
     store.getState().setMachinePlugins("m-1", plugins);
-    return { plugins, broken: [], installing: [] };
+    return { plugins, broken: [], unreadable: [], installing: [] };
   });
   mount(store, controller({ setMachinePluginEnabled: write }));
   const user = userEvent.setup();
@@ -1927,7 +2024,7 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
  * preference. One machine still needs no picker -- the lead sentence already names it.
  */
 it("falls back to a machine it knows when the route names one it does not", async () => {
-  const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+  const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
   const activeController = controller();
   render(<AppProvider value={{ store, controller: activeController }}><PluginStorePage preferredMachineId="remote" /></AppProvider>);
   expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
@@ -1937,7 +2034,7 @@ it("falls back to a machine it knows when the route names one it does not", asyn
 
 /** Two machines the active context lists, so the page has a choice to make and a control to make it. */
 function seedTwoMachines() {
-  const store = seed({ plugins: [PLUGIN], broken: [], installing: [] });
+  const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
   store.getState().setMachines([
     { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
     { machineId: "m-2", name: "Render Box", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
