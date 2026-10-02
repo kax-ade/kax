@@ -48,6 +48,21 @@ for (const id of SCENARIO_IDS) {
       await page.locator("[data-image-pane-img]").waitFor();
       await page.screenshot({ path: `screenshots/${id}-panel.png`, fullPage: false });
     }
+    /*
+      The git panel plugin's section: **the frame paints after the page is ready.**
+      `data-scenario-ready` waits on the workbench, the parts and the loading markers, and a plugin
+      section is none of those -- it is an iframe inside the Summary card, and it is created once the
+      pane's roster settles. So without an explicit wait the capture fires on a section that has not
+      drawn anything, which is exactly the blank the panel's own history is full of. Waiting on the
+      frame's own root is what makes this a photograph of the thing rather than of the space it
+      will occupy.
+    */
+    if (id.startsWith("plugin-git-panel")) {
+      await page.setViewportSize({ width: 1500, height: 1000 });
+      const frame = page.locator("[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary'] iframe");
+      await frame.contentFrame().locator("[data-testid='git-panel']").waitFor();
+      await page.locator("[data-testid='summary-card']").screenshot({ path: `screenshots/${id}-card.png`, fullPage: false });
+    }
     if (id === "plugin-sidebar-standalone") {
       await openPluginEditor(page, "2D Asset Studio");
       await page.locator('iframe[title="2D Asset Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();
