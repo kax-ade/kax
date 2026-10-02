@@ -88,23 +88,30 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
     // Pages were read newest first; the pairing below needs a call before its result.
     pages.reverse();
     let events: Vec<SessionHistoryEvent> = pages.into_iter().flatten().collect();
-    let shas = committed_shas(&events);
-    Some(SessionEvidence { shas, complete })
+    let (shas, exhaustive) = committed_shas(&events);
+    Some(SessionEvidence { shas, complete: complete && exhaustive })
 }
 
-/// The object names this session's tool calls printed as new commits, oldest first, distinct,
-/// capped at [`MAX_SHAS`].
+/// The object names this session's tool calls printed as new commits, oldest first, distinct —
+/// and whether the list is **exhaustive**.
+///
+/// Capped at [`MAX_SHAS`], and the cap keeps the **newest**, because the branch list a client draws
+/// is newest first: a deque drops the front as it fills, which is the oldest. The second value is
+/// false when anything was dropped — by that cap, or by [`MAX_LINES_PER_RESULT`] cutting a result
+/// short — so the caller can say "there may be more" instead of "there are none".
 ///
 /// **Bounded during extraction, not after it.** One tool result can hold arbitrarily many
-/// summary-shaped lines, so the cap is applied as shas are met and a `HashSet` does the
-/// de-duplication: collecting first and trimming afterwards makes a hostile transcript a quadratic
-/// amount of work on a blocking thread. The oldest beyond the cap are dropped, which is the half a
-/// reader is least likely to want — the branch list is newest first.
+/// summary-shaped lines, so the cap applies as shas are met and a `HashSet` de-duplicates:
+/// collecting first and trimming afterwards makes a hostile transcript a quadratic amount of work
+/// on a blocking thread.
 #[must_use]
-pub fn committed_shas(events: &[SessionHistoryEvent]) -> Vec<String> {
-    let mut pending = std::collections::HashSet::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut shas: Vec<String> = Vec::new();
+pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
+    use std::collections::{HashSet, VecDeque};
+
+    let mut pending = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut shas: VecDeque<String> = VecDeque::new();
+    let mut exhaustive = true;
     for event in events {
         let Some(data) = event.event.data.as_ref() else {
             continue;
@@ -129,19 +136,22 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> Vec<String> {
                     .get("output")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("");
-                for sha in summary_shas(output) {
-                    if shas.len() == MAX_SHAS {
-                        break;
-                    }
+                let (found, whole_result) = summary_shas(output);
+                exhaustive &= whole_result;
+                for sha in found {
                     if seen.insert(sha.clone()) {
-                        shas.push(sha);
+                        shas.push_back(sha);
+                        if shas.len() > MAX_SHAS {
+                            shas.pop_front();
+                            exhaustive = false;
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
-    shas
+    (shas.into_iter().collect(), exhaustive)
 }
 
 /// A tool call's command line, when its input carries one.
@@ -198,10 +208,16 @@ pub fn writes_a_commit(command: &str) -> bool {
 /// The shas in git's success lines: `[main 4f2a1c9] subject`, `[main (root-commit) 4f2a1c9] …`,
 /// `[detached HEAD 4f2a1c9] …`. The sha is the last word inside the brackets, and there must be a
 /// word before it — a bare `[deadbeef]` is not git's line.
+///
+/// The second value is false when [`MAX_LINES_PER_RESULT`] cut the output short, so a summary line
+/// below the cut is not silently lost: a commit whose success line follows five hundred lines of
+/// hook output would otherwise read as "this session committed nothing".
 #[must_use]
-pub fn summary_shas(output: &str) -> Vec<String> {
+pub fn summary_shas(output: &str) -> (Vec<String>, bool) {
     let mut out = Vec::new();
-    for line in output.lines().take(MAX_LINES_PER_RESULT) {
+    let lines: Vec<&str> = output.lines().collect();
+    let whole = lines.len() <= MAX_LINES_PER_RESULT;
+    for line in lines.into_iter().take(MAX_LINES_PER_RESULT) {
         let Some(rest) = line.trim_start().strip_prefix('[') else {
             continue;
         };
@@ -224,7 +240,7 @@ pub fn summary_shas(output: &str) -> Vec<String> {
             out.push(last.to_owned());
         }
     }
-    out
+    (out, whole)
 }
 
 #[cfg(test)]
@@ -274,14 +290,17 @@ mod tests {
     #[test]
     fn only_gits_summary_line_yields_a_sha() {
         let output = "[main becb50f] fix the parser (#12)\n 1 file changed, 1 insertion(+)\n";
-        assert_eq!(summary_shas(output), vec!["becb50f"]);
+        assert_eq!(summary_shas(output), (vec!["becb50f".to_owned()], true));
         assert_eq!(
             summary_shas("[main (root-commit) 4f2a1c9] first\n[detached HEAD 023799a] Revert \"side\""),
-            vec!["4f2a1c9", "023799a"]
+            (vec!["4f2a1c9".to_owned(), "023799a".to_owned()], true)
         );
         // Not git's line: no branch word, not hex, too short, upper case, or no bracket at all.
-        assert!(summary_shas("[deadbeef] x\n[main notasha] x\n[main abc] x\n[main ABCDEF1] x").is_empty());
-        assert!(summary_shas("commit becb50f\nMerge made by the 'ort' strategy.").is_empty());
+        assert!(summary_shas("[deadbeef] x\n[main notasha] x\n[main abc] x\n[main ABCDEF1] x").0.is_empty());
+        assert!(summary_shas("commit becb50f\nMerge made by the 'ort' strategy.").0.is_empty());
+        // A result longer than the bound is read only to the bound, and says so.
+        let long = "[x] noise\n".repeat(MAX_LINES_PER_RESULT + 1);
+        assert_eq!(summary_shas(&long).1, false, "the cut is reported");
     }
 
     /// **Both halves of the evidence.** A commit command with git's line is attributed; a `git log`
@@ -300,7 +319,7 @@ mod tests {
             call("t5", json!(["bash", "-lc", "git commit --amend --no-edit"])),
             result("t5", "[main eeeeeee] one\n[main aaaaaaa] one\n", false),
         ];
-        assert_eq!(committed_shas(&events), vec!["aaaaaaa", "eeeeeee"]);
+        assert_eq!(committed_shas(&events), (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], true));
     }
 
     /// **The cap is a bound on the work, not just on the answer.** A single hostile result with
@@ -308,20 +327,35 @@ mod tests {
     /// than collecting them all first.
     #[test]
     fn a_hostile_result_cannot_make_the_extraction_unbounded() {
+        let long = "[x] noise\n".repeat(MAX_LINES_PER_RESULT + 1);
+        assert!(
+            !summary_shas(&long).1,
+            "a result cut at the bound reports it"
+        );
+        assert!(MAX_LINES_PER_RESULT > MAX_SHAS, "the sha cap is the one that applies");
+
+        // Exactly `MAX_SHAS` distinct commits: no eviction, so the list is exhaustive.
         let mut output = String::new();
-        for n in 0..5_000u32 {
+        for n in 0..MAX_SHAS {
             output.push_str(&format!("[main {:07x}] commit {n}\n", n + 0x1000000));
         }
-        // Lines past the per-result bound are not read at all...
-        assert_eq!(summary_shas(&output).len(), MAX_LINES_PER_RESULT);
-        // ...and the per-result bound is itself above what the extraction keeps, so the cap that
-        // finally applies is MAX_SHAS.
-        assert!(MAX_LINES_PER_RESULT > MAX_SHAS);
-        let events = vec![
-            call("t1", json!("git commit -m one")),
-            result("t1", &output, false),
-        ];
-        assert_eq!(committed_shas(&events).len(), MAX_SHAS);
+        let events = vec![call("t1", json!("git commit -m one")), result("t1", &output, false)];
+        let (shas, exhaustive) = committed_shas(&events);
+        assert_eq!(shas.len(), MAX_SHAS);
+        assert!(exhaustive, "nothing was dropped");
+
+        // One more than the cap, and the **newest** survive while the oldest is what goes.
+        output.push_str(&format!("[main {:07x}] the newest\n", 0xFFFFFFF));
+        let events = vec![call("t1", json!("git commit -m one")), result("t1", &output, false)];
+        let (shas, exhaustive) = committed_shas(&events);
+        assert_eq!(shas.len(), MAX_SHAS);
+        assert!(!exhaustive, "the cap dropped one, so it is not exhaustive");
+        assert_eq!(shas.last().map(String::as_str), Some("fffffff"), "the newest is kept");
+        assert_eq!(
+            shas.first().map(String::as_str),
+            Some("1000001"),
+            "the oldest is the one dropped"
+        );
     }
 
     /// A real Claude transcript on disk: the shas come out, and a short file is read to its start.
@@ -341,5 +375,27 @@ mod tests {
         assert_eq!(evidence.shas, vec!["1234abc"]);
         assert!(evidence.complete);
         assert_eq!(read_evidence(&dir.join("missing.jsonl"), Vendor::Claude), None);
+    }
+
+    /// **A result cut at the line bound is not an exhaustive read.** A commit whose success line
+    /// follows more than [`MAX_LINES_PER_RESULT`] lines (a hook, a `post-commit` script) is not
+    /// seen, and the evidence must say so rather than reporting a confident empty list.
+    #[test]
+    fn a_result_cut_at_the_line_bound_reports_the_search_as_partial() {
+        let dir = std::env::temp_dir().join(format!("cadred-session-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cut.jsonl");
+        let mut output = "[hook] noise\n".repeat(MAX_LINES_PER_RESULT + 1);
+        output.push_str("[main 1234abc] the real commit\n");
+        let lines = [
+            json!({"type":"assistant","uuid":"a1","timestamp":"2026-10-02T00:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git commit -m one"}}]}}),
+            json!({"type":"user","uuid":"u1","parentUuid":"a1","timestamp":"2026-10-02T00:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":output}]}}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let evidence = read_evidence(&path, Vendor::Claude).expect("readable");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(evidence.shas.is_empty(), "the cut hid the commit: {evidence:?}");
+        assert!(!evidence.complete, "and the cut is reported: {evidence:?}");
     }
 }

@@ -617,12 +617,15 @@ impl GitView {
         }
         let records = parse_log_records(&result.stdout);
         let reached_end = log_reached_the_end(records.len());
-        let mine = records
+        let mine: Vec<VcsCommit> = records
             .into_iter()
             .filter(|commit| shas.iter().any(|sha| commit.sha.starts_with(sha)))
-            .take(VCS_SESSION_COMMIT_LIMIT)
             .collect();
-        Ok((mine, reached_end))
+        // **The reply's own cap has to clear completeness too.** Fifty-one matches answered with
+        // fifty rows and `complete: true` would say the list is exhaustive while one is missing.
+        let matched_before_the_cap = mine.len();
+        let mine = mine.into_iter().take(VCS_SESSION_COMMIT_LIMIT).collect();
+        Ok((mine, reached_end && !reply_cap_dropped(matched_before_the_cap)))
     }
 
     /// Uncommitted changes: `git status` for the list, numstat for the counts.
@@ -1501,6 +1504,16 @@ fn parse_log(stdout: &str) -> (Vec<VcsCommit>, bool) {
 #[must_use]
 fn log_reached_the_end(records: usize) -> bool {
     records < VCS_SESSION_HISTORY_DEPTH
+}
+
+/// Whether [`VCS_SESSION_COMMIT_LIMIT`] dropped a match.
+///
+/// Asked of the count **before** the cap, so it answers "did the cap drop one" rather than "is the
+/// list at the cap": fifty matches answered with fifty rows is complete, fifty-one answered with
+/// fifty is not.
+#[must_use]
+fn reply_cap_dropped(matches: usize) -> bool {
+    matches > VCS_SESSION_COMMIT_LIMIT
 }
 
 /// Every record of a `git log -z --format=…` stream, uncapped. See [`parse_log`].
@@ -3894,6 +3907,14 @@ mod tests {
         assert!(log_reached_the_end(VCS_SESSION_HISTORY_DEPTH - 1));
         assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH), "the window filled: there may be more");
         assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH + 1));
+    }
+
+    /// Fifty matches answered with fifty rows is complete; fifty-one with fifty rows is not.
+    #[test]
+    fn the_reply_cap_takes_its_share_of_the_completeness_claim() {
+        assert!(!reply_cap_dropped(0));
+        assert!(!reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT), "exactly full is complete");
+        assert!(reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT + 1), "one match is missing");
     }
 
     /// **A failed pull-request listing must not cost the issues their answer (#1134 review).** The

@@ -102,6 +102,17 @@ describe("the Commits section", () => {
     expect(screen.getByTestId("summary-git-session-commits-partial")).toBeTruthy();
   });
 
+  /** **A flag the wire did not carry is not an affirmative answer.** `sessionCommits` without
+   *  `sessionCommitsComplete` (the field is optional) must not read as "the search was exhaustive". */
+  it("does not read an absent completeness flag as proof the chat never committed", async () => {
+    renderGit({ sessionCommits: [] });
+    await waitFor(() => expect(screen.getByTestId("summary-git-no-session-commits")).toBeTruthy());
+    expect(screen.getByTestId("summary-git-no-session-commits").textContent).toBe(
+      "No commits by this chat were found",
+    );
+    expect(screen.getByTestId("summary-git-session-commits-partial")).toBeTruthy();
+  });
+
   /** An older daemon cannot say whose they are: the branch's list, under a title that is not "this chat". */
   it("falls back to the branch's history, titled as the branch's, when the daemon could not say", async () => {
     renderGit({});

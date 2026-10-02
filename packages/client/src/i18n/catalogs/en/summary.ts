@@ -84,8 +84,8 @@ export const summary = {
     noSessionCommits: "This chat has not committed on this branch",
     /** The search was partial, so nothing being listed is not the same as the chat making none. */
     noSessionCommitsFound: "No commits by this chat were found",
-    /** Why the search was partial: a `git merge` makes no commit this can see. */
-    sessionCommitsPartial: "Only this chat's recent history was searched, so an earlier commit may be missing. A merge it ran is not counted either.",
+    /** Why the list may be short: a partial search, or a cap. Never claims which. */
+    sessionCommitsPartial: "The search was not exhaustive, so a commit by this chat may be missing. A merge it ran is not counted either.",
     /** The disclosure for everything on the branch, whoever made it. */
     branchHistory_one: "Branch history ({{count}} commit)",
     branchHistory_other: "Branch history ({{count}} commits)",

@@ -53,7 +53,7 @@ export const summary = {
     sessionCommitsTitle: "本对话的提交",
     noSessionCommits: "本对话尚未在此分支上提交",
     noSessionCommitsFound: "未找到本对话的提交",
-    sessionCommitsPartial: "只检索了本对话最近的记录，较早的提交可能未列出；它执行的合并也不计入。",
+    sessionCommitsPartial: "检索并不完整，本对话的提交可能未列出；它执行的合并也不计入。",
     branchHistory_one: "分支历史（{{count}} 个提交）",
     branchHistory_other: "分支历史（{{count}} 个提交）",
     branchHistoryTruncated: "分支历史（最近 {{count}} 个）",

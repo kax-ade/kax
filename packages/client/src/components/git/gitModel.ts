@@ -68,7 +68,10 @@ export function repoSummary(result: VcsSummaryResultMsg): RepoView | undefined {
     commits: repo.commits,
     commitsTruncated: repo.commitsTruncated === true,
     ...(repo.sessionCommits === undefined ? {} : { sessionCommits: repo.sessionCommits }),
-    sessionCommitsComplete: repo.sessionCommitsComplete !== false,
+    // **`=== true`, not `!== false`.** The field is optional on the wire, so an old or minimal
+    // daemon that sends `sessionCommits` without it would otherwise read as "the search was
+    // exhaustive" - and an empty list would then claim the chat has never committed.
+    sessionCommitsComplete: repo.sessionCommitsComplete === true,
     changes: repo.changes,
     changesTruncated: repo.changesTruncated === true,
   };
