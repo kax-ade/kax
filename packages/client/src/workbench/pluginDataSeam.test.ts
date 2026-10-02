@@ -91,7 +91,7 @@ function summary(): SessionSummary {
  * `sessions.summary` is the member driven here: its reader is a pure projection of the store, so
  * the seam can be crossed end to end with no controller, no daemon and no fake transport.
  */
-function store(): SessionState {
+function store(over: Partial<SessionState> = {}): SessionState {
   return {
     active: { contextId: "local" },
     sessions: new Map([[SESSION, summary()]]),
@@ -103,6 +103,7 @@ function store(): SessionState {
     presence: new Map(),
     turns: new Map(),
     transcripts: new Map<string, readonly SessionEventMsg[]>(),
+    ...over,
   } as unknown as SessionState;
 }
 
@@ -114,9 +115,9 @@ const HISTORY_EVENT = {
 };
 
 /** The real family's registration, over the stub store above. */
-function deps(): PluginDataDeps {
+function deps(over: Partial<PluginDataDeps> = {}, overState: Partial<SessionState> = {}): PluginDataDeps {
   return {
-    getState: () => store() as unknown as ReturnType<PluginDataDeps["getState"]>,
+    getState: () => store(overState) as unknown as ReturnType<PluginDataDeps["getState"]>,
     readVcsSummary: async () => ({ from: "summary" }),
     readVcsDiff: async () => ({ from: "diff" }),
     readVcsRemote: async () => ({ from: "remote" }),
@@ -131,6 +132,7 @@ function deps(): PluginDataDeps {
       events: [HISTORY_EVENT],
       hasMore: false,
     }),
+    ...over,
   };
 }
 
@@ -158,7 +160,7 @@ const GIT_PANEL_READS = [
  * top level under jsdom, which is what `connect()` checks, so the dispatch the identity tests use
  * applies here too.
  */
-async function seam(): Promise<{ bridge: CadreBridge; session: PluginBridgeSession }> {
+async function seam(dependencies: PluginDataDeps = deps()): Promise<{ bridge: CadreBridge; session: PluginBridgeSession }> {
   /*
     The data-permission gate (#1113) is answered the way the live host answers it: from the plugin's
     **real** manifest, the one this build bundles. So this seam is crossed with `cadre.git-panel`'s
@@ -168,7 +170,7 @@ async function seam(): Promise<{ bridge: CadreBridge; session: PluginBridgeSessi
   const manifest = bundledPluginManifest(PLUGIN);
   const session = new PluginBridgeSession(
     IDENTITY, () => true, Date.now, undefined,
-    (request) => pluginDataRegistration(request, deps()),
+    (request) => pluginDataRegistration(request, dependencies),
     undefined,
     () => declaresDataPermission(manifest?.permissions),
   );
@@ -296,6 +298,212 @@ describe("plugin.data.* across the host-frame seam", () => {
         expect(answer, method).not.toHaveProperty("ok");
         expect(answer, method).not.toHaveProperty("value");
       }
+    } finally {
+      bridge.dispose();
+      session.dispose();
+    }
+  });
+});
+
+/**
+ * The three surfaces the `cadre.core` pane renders — subagents, the plan and loop status — read the
+ * way that pane's frame will read them: through `CadreBridge.call`, over the real channel.
+ *
+ * The contract cases above establish the *shape* of the boundary with `cadre.git-panel`'s reads. The
+ * cases here are about what the data actually says for a session with an agent running and a plan on
+ * the board, because that is the answer the pane's designer needs and the one that decides whether
+ * the plugin can be built at all. What each is *for* is stated with it; where the answer is "there is
+ * no route", the case pins that as the finding rather than leaving it to prose.
+ */
+describe("the three surfaces a session pane renders", () => {
+  const CHILD = "s-child";
+
+  /** A parent with one child, the parent's transcript holding a live `subagent` snapshot. */
+  function withChild(): PluginDataDeps {
+    return deps({}, {
+      sessions: new Map([
+        [SESSION, summary()],
+        [CHILD, {
+          sessionId: CHILD,
+          machineId: MACHINE,
+          vendor: "claude",
+          cwd: "/repo/alpha",
+          name: CHILD,
+          status: "running",
+          startedAt: "2026-09-02T10:00:01Z",
+          lastSeq: 1,
+          state: "alive",
+          parentSessionId: SESSION,
+          parentToolCallId: "toolu_1",
+        }],
+      ]),
+      transcripts: new Map([[SESSION, [{
+        type: "session.event",
+        sessionId: SESSION,
+        seq: 4,
+        ts: "2026-09-02T10:02:00Z",
+        event: {
+          kind: "subagent",
+          data: {
+            subagentId: "a-1",
+            toolCallId: "toolu_1",
+            status: "running",
+            agentType: "Explore",
+            description: "find the router",
+            totalTokens: 4200,
+            toolUses: 7,
+            durationMs: 12_000,
+            lastToolName: "Grep",
+            canStop: true,
+            canBackground: false,
+          },
+        },
+      } as unknown as SessionEventMsg]]]),
+    });
+  }
+
+  it("delivers a subagent's live progress and the flags a display draws controls from", async () => {
+    /*
+      **What this settles for the pane.** `sessions.subagents` is a *live* read — the child's roster
+      row joined to the newest `subagent` snapshot on the parent's transcript — so status, activity,
+      token count and elapsed time are all present and current, and a pane polling it shows progress
+      rather than a list of names.
+
+      The two flags are the part a display cannot do without: `status: "running"` does not tell you
+      whether stopping the agent would be accepted, and the host's own header reads `canStop` /
+      `canBackground` off the same fold to decide whether to draw the buttons
+      (`components/SubagentHeader.tsx`). They are asserted here rather than in the layer's test
+      because a field the layer carries and the *bridge* drops is a field the pane never sees.
+    */
+    const { bridge, session } = await seam(withChild());
+    try {
+      const answer = await read(bridge, PLUGIN_DATA_METHODS.sessionsSubagents, { sessionId: SESSION }) as Record<string, unknown>[];
+      expect(answer).toHaveLength(1);
+      expect(answer[0]).toMatchObject({
+        sessionId: CHILD,
+        status: "running",
+        agentType: "Explore",
+        description: "find the router",
+        activity: "Grep",
+        toolCalls: 7,
+        totalTokens: 4200,
+        durationMs: 12_000,
+        canStop: true,
+      });
+      // `false` arrives as `false`, not as an absent key: the vendor said "not in the background",
+      // and a pane deciding whether to offer that control needs the difference.
+      expect(answer[0]).toHaveProperty("canBackground", false);
+    } finally {
+      bridge.dispose();
+      session.dispose();
+    }
+  });
+
+  it("delivers a plan through `sessions.events` with the entry shape a checklist renders", async () => {
+    const plan = { entries: [{ content: "wire the router", priority: "high", status: "in_progress" }] };
+    const { bridge, session } = await seam(deps({
+      readSessionHistory: async (sessionId: string) => ({
+        type: "session.history.result",
+        requestId: "r-1",
+        machineId: MACHINE,
+        sessionId,
+        events: [
+          { seq: 1, ts: "2026-09-02T10:00:00Z", event: { kind: "user_message", data: { text: "go" } } },
+          { seq: 2, ts: "2026-09-02T10:01:00Z", event: { kind: "plan", data: plan } },
+        ],
+        hasMore: false,
+      }),
+    }));
+    try {
+      const answer = await read(bridge, PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION }) as {
+        events: { event: { kind: string; data: unknown } }[];
+      };
+      const entry = answer.events.find((item) => item.event.kind === "plan");
+      expect(entry).toBeDefined();
+      // The ACP entry shape, unchanged: `content` / `priority` / `status`.
+      expect(entry?.event.data).toEqual(plan);
+    } finally {
+      bridge.dispose();
+      session.dispose();
+    }
+  });
+
+  it("keeps a stale plan and drops the current one when a page is over budget", async () => {
+    /*
+      **The hazard a plan-reading pane has to design around, demonstrated at the boundary.**
+
+      A `plan` is a *replacement*: the newest event is the whole state and every earlier one is
+      superseded. But `clampHistoryPage` fits a page by keeping events from the head of the array,
+      and the daemon returns history **oldest first** — so an over-budget page keeps the older plan
+      and drops the newer one, reporting the count in `skipped` but not which events went. A pane
+      that folds "the last plan in the page" therefore shows a checklist the agent abandoned, and
+      says nothing about having done so.
+
+      **Paging does not recover it.** The daemon's cursor is the window's *oldest* line
+      (`cadre-adapter/src/history.rs`: `start = lines.first().offset`), so the next page is older
+      still — the dropped events are never delivered to any caller. The host's own card is not
+      limited this way: `SessionPanel` folds `joinHistory(older, live)`, its paged history joined to
+      the live ring, and the history half of that is the daemon's default 1 MiB window rather than a
+      bridge-clamped page. No member of this family exposes either half, so until one does a plugin
+      cannot render the *current* plan reliably, and this case is where that is written down.
+    */
+    const stale = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `STALE ${i}`, priority: "high", status: "pending" })) };
+    const current = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `CURRENT ${i}`, priority: "high", status: "in_progress" })) };
+    const { bridge, session } = await seam(deps({
+      readSessionHistory: async (sessionId: string) => ({
+        type: "session.history.result",
+        requestId: "r-1",
+        machineId: MACHINE,
+        sessionId,
+        hasMore: true,
+        events: [
+          { seq: 1, ts: "2026-09-02T10:00:00Z", event: { kind: "user_message", data: { text: "go" } } },
+          { seq: 2, ts: "2026-09-02T10:01:00Z", event: { kind: "plan", data: stale } },
+          ...Array.from({ length: 5 }, (_, i) => ({
+            seq: 3 + i,
+            ts: "2026-09-02T10:02:00Z",
+            event: { kind: "tool_call", data: { name: "Bash", input: { command: "y".repeat(3000) } } },
+          })),
+          { seq: 9, ts: "2026-09-02T10:03:00Z", event: { kind: "plan", data: current } },
+        ],
+      }),
+    }));
+    try {
+      const answer = await read(bridge, PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION, maxBytes: 16 * 1024 }) as {
+        events: { event: { kind: string; data: { entries: { content: string }[] } } }[];
+        skipped?: number;
+      };
+      expect(answer.skipped).toBeGreaterThan(0);
+      const plans = answer.events.filter((item) => item.event.kind === "plan");
+      // The superseded plan survived and the current one did not — a fold over this page would
+      // present the wrong checklist as the state.
+      expect(plans.map((item) => item.event.data.entries[0]?.content)).toEqual(["STALE 0"]);
+    } finally {
+      bridge.dispose();
+      session.dispose();
+    }
+  });
+
+  it("has no loop member at all, which is the whole of the loop-status answer", async () => {
+    /*
+      **The finding, as an assertion.** `cadre.core` is to render loop status, and there is nothing
+      to call: the family is a closed table (`PLUGIN_DATA_SOURCES`) of eleven members and none of
+      them is a loop. The app's own Summary card does show one — `components/transcript/automation.ts`
+      folds the newest `loop` event off the session's events — but that event is emitted on the
+      daemon's numbered live stream (`cadre-daemon/src/state.rs`'s `publish_loop` →
+      `emit_in_stream`) and is not written into the vendor transcript file that `session.history`
+      pages, so `sessions.events` is not a route to it either.
+
+      **What this case pins is the name, not the capability.** It fails if a member named exactly
+      `plugin.data.sessions.loop` is added, and stays green for any other spelling or shape a future
+      loop read might take — the upstream absence above is source inspection, and
+      `pluginDataFrame`-style mock injections cannot establish it. Written down so a later reader
+      does not mistake a green run here for a guarantee that no loop read exists.
+    */
+    const { bridge, session } = await seam();
+    try {
+      await expect(read(bridge, "plugin.data.sessions.loop", { sessionId: SESSION }))
+        .rejects.toThrow(/no handler registered/);
     } finally {
       bridge.dispose();
       session.dispose();
