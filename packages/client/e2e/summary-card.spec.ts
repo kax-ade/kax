@@ -59,7 +59,8 @@ test.describe("the Summary card", () => {
       await page.locator(`${card} [data-summary-section]`).evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-summary-section")),
       ),
-    ).toEqual(["plan", "subagents", "shells", "outputs", "git-branch", "git-commits", "git-changes", "git-prs", "sources"]);
+    // `git-issues` (#1134): the fixture's commits reference #1063, which the fake forge resolves.
+    ).toEqual(["plan", "subagents", "shells", "outputs", "git-branch", "git-commits", "git-changes", "git-prs", "git-issues", "sources"]);
     await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
   });
 
