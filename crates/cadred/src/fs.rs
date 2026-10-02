@@ -557,6 +557,7 @@ mod tests {
                 worktree_root: Some(state_dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
             },
         ))
     }
@@ -843,7 +844,7 @@ mod tests {
                 &cadre_daemon_support::projects::Reply {
                     projects: Box::new(|_| {}),
                     worktrees: Box::new(|_, _| {}),
-                    error: Box::new(|_| {}),
+                    error: Box::new(|_, _| {}),
                 },
             )
             .await;

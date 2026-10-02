@@ -633,6 +633,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             project_id: cmd.project_id.clone(),
             git_ref: cmd.r#ref.clone(),
             base: cmd.base.clone(),
+            request_id: cmd.request_id.clone(),
         },
         ClientCommand::WorktreeRemoveCmd(cmd) => ProjectCommand::WorktreeRemove {
             worktree_id: cmd.worktree_id.clone(),
@@ -640,6 +641,9 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             // non-destructive answer, and `unwrap_or(true)` would delete a branch nobody asked to
             // delete.
             delete_ref: cmd.delete_ref.unwrap_or(false),
+            // The same rule for the same reason: absent lets git refuse a dirty checkout.
+            force: cmd.force.unwrap_or(false),
+            request_id: cmd.request_id.clone(),
         },
         ClientCommand::WorktreeMergeCmd(cmd) => ProjectCommand::WorktreeMerge {
             worktree_id: cmd.worktree_id.clone(),
@@ -672,7 +676,7 @@ fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + 
                 worktrees,
             }));
         }),
-        error: Box::new(move |message| {
+        error: Box::new(move |message, request_id| {
             for_error.reply(&DaemonEvent::SessionEvent(SessionEvent {
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: VCS_SESSION_ID.to_string(),
@@ -680,7 +684,7 @@ fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + 
                 // consume a seq any client is using to detect gaps.
                 seq: cadre_daemon::manager::OUT_OF_BAND_SEQ,
                 ts: now(),
-                request_id: None,
+                request_id,
                 event: SessionEventEvent {
                     kind: EventKind::Error,
                     data: Some(serde_json::json!({ "message": message })),
@@ -1971,17 +1975,23 @@ mod tests {
 
     #[test]
     fn an_absent_delete_ref_keeps_the_branch() {
-        // The one defaulting decision in the command mapping that destroys data if it is inverted.
+        // The two defaulting decisions in the command mapping that destroy data if inverted: an
+        // absent `deleteRef` keeps the branch and an absent `force` lets git refuse a dirty
+        // checkout (#1138).
         let command = ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
             r#type: WorktreeRemoveCmd::TYPE.to_string(),
             worktree_id: "w1".into(),
             delete_ref: None,
+            force: None,
+            request_id: None,
         });
         assert_eq!(
             project_command(&command),
             Some(ProjectCommand::WorktreeRemove {
                 worktree_id: "w1".into(),
-                delete_ref: false
+                delete_ref: false,
+                force: false,
+                request_id: None,
             })
         );
     }

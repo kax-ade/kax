@@ -50,6 +50,7 @@ import type {
   VcsSummaryResultMsg,
   Vendor,
   WorkspaceInviteResponse,
+  WorktreeInfo,
   WorkspaceMemberInfo,
   WorkspaceRole,
 } from "@cadre/protocol";
@@ -680,8 +681,21 @@ export interface Controller {
   reconnectProject(projectId: string): void;
   listProjects(): void;
   listWorktrees(projectId: string): void;
-  createWorktree(projectId: string, ref: string, base?: string): void;
-  removeWorktree(worktreeId: string, deleteRef?: boolean): void;
+  /**
+   * Cut a linked worktree, and answer with it — or **reject with the daemon's own sentence**.
+   *
+   * Awaited rather than fire-and-forget so a form can show "a branch named `x` already exists" in the
+   * dialog that asked (#1138). The daemon echoes the id this mints on the `worktree.lifecycle` that
+   * answers it and on the `session.event{vcs}` refusal that declines it, so a failure here is *this*
+   * request's failure and not an unrelated one's.
+   */
+  createWorktree(projectId: string, ref: string, base?: string): Promise<WorktreeInfo>;
+  /**
+   * Remove a linked worktree. `deleteRef` also deletes its branch; `force` removes a checkout with
+   * uncommitted changes, which are then gone. Rejects with the daemon's reason — a live session in
+   * it, or a dirty checkout without `force`.
+   */
+  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean): Promise<WorktreeInfo>;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
@@ -3003,6 +3017,84 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * The `worktree.create` / `worktree.remove` calls in flight, by `requestId`.
+   *
+   * Its own map rather than a second use of {@link pendingAdd}, for the reason {@link pendingModels}
+   * records: {@link failAdds} gives up on every entry it holds when an uncorrelated refusal arrives,
+   * so a worktree removal parked there would be cancelled by an unrelated `project.add` failing at
+   * the same instant. Both halves of this map are correlated by the daemon, so that fallback would
+   * have nothing to add anyway.
+   */
+  const pendingWorktree = new Map<string, Pending<WorktreeInfo>>();
+
+  /**
+   * Which machine a worktree write is bound for — the **same** machine the transport routes it to.
+   *
+   * `Pending.machineId` is what {@link failPendingForMachine} sweeps a request with when a machine
+   * leaves the pool, so it has to be the real one and it has to come from the same place the routing
+   * does: the project's own record. `""` is returned when the store does not hold the project — a
+   * row from a list this client has since dropped — and an empty tag matches no machine id, so such a
+   * request is simply not swept early and falls to its own deadline instead of being rejected on
+   * another machine's departure.
+   */
+  function worktreeMachine(projectId: string | undefined, worktreeId: string | undefined): string {
+    const state = store.getState();
+    if (projectId !== undefined) return state.projects.get(projectId)?.machineId ?? "";
+    if (worktreeId === undefined) return "";
+    for (const [holder, list] of state.worktrees) {
+      if (list.some((worktree) => worktree.worktreeId === worktreeId)) {
+        return state.projects.get(holder)?.machineId ?? "";
+      }
+    }
+    return "";
+  }
+
+  /**
+   * How long a worktree write may take before the caller is told it did not answer.
+   *
+   * Longer than {@link fsTimeoutMs}, and deliberately: `git worktree add` writes a whole checkout —
+   * a large repository on a slow disk is tens of seconds — while every `fs.*` call this client makes
+   * is a stat or a page of bytes. The cost of the longer window is a slow *failure*; the cost of the
+   * shorter one is a successful creation reported as a failure, which is worse.
+   */
+  const worktreeTimeoutMs = 30_000;
+
+  function settleWorktree(requestId: string, worktree: WorktreeInfo) {
+    const entry = pendingWorktree.get(requestId);
+    if (!entry) return;
+    pendingWorktree.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(worktree);
+  }
+
+  /**
+   * The pending worktree write a refusal names, if it names one — and **nothing when it does not.**
+   *
+   * Deliberately narrower than {@link failAdds}, which falls back to every waiter it holds. That
+   * fallback is safe there because `pendingAdd` holds only adds and a bare `project.add` refusal is
+   * necessarily about one of them; here it is not, and the asymmetry is the point: a
+   * `session.event{vcs}` error is how *every* project and worktree failure is reported, and only
+   * `worktree.create` and `worktree.remove` carry a `requestId` at all. A failed **merge**, a failed
+   * **list**, a failed `project.add` — none of them name a request, and all of them arrive here. So an
+   * uncorrelated error that rejected the whole map would report an ongoing creation as failed because
+   * an unrelated merge a moment earlier did. The promise would then be gone while the command went on
+   * to succeed, which is the one outcome a caller cannot recover from.
+   *
+   * What an uncorrelated error therefore means for these two is ***nothing known***, and the request
+   * keeps its own deadline. The daemon correlates both commands (they are the only two it does), so
+   * this is the old-daemon path, where a 30-second timeout is the honest answer. (Raised by an
+   * independent review.)
+   */
+  function failWorktrees(reason: string, requestId: string | undefined) {
+    if (requestId === undefined) return;
+    const entry = pendingWorktree.get(requestId);
+    if (entry === undefined) return;
+    pendingWorktree.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+  }
+
+  /**
    * The `machine.models` reads and writes in flight, by `requestId`.
    *
    * Its own map rather than a second use of {@link pendingAdd}, because {@link failAdds} exists: a
@@ -4077,6 +4169,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsSummary,
         pendingVcsDiff,
         pendingVcsRemote,
+        pendingWorktree,
       ];
     for (const [requestId, entry] of [...pendingBranches]) {
       if (entry.machineId !== machineId) continue;
@@ -4243,6 +4336,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
+    }
+    /**
+     * A worktree write this client asked for, answered.
+     *
+     * `created` and `removed` both arrive here — the event is the same one the daemon broadcasts, and
+     * the `requestId` is what tells *our* request apart from a colleague's over the relay (#1138).
+     * `merged` carries none, because nothing awaits a merge.
+     */
+    if (event.type === "worktree.lifecycle" && event.requestId) {
+      settleWorktree(event.requestId, event.worktree);
     }
     if (event.type === "machine.models.result") {
       settleModels(event.requestId, {
@@ -4458,11 +4561,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           "A version-control action failed",
           message === "" ? "the daemon gave no reason" : message,
         );
-        // And whoever is *awaiting* a project write hears it now rather than at their deadline.
+        // And whoever is *awaiting* a project or worktree write hears it now rather than at their
+        // deadline. Correlated first: an id settles exactly the request it names, and only a refusal
+        // without one falls back to every waiter of its kind. The two maps are settled separately
+        // because a bare refusal is *known* to be about an add (`project.add` is the only project
+        // write with no correlation the client uses) and merely *possible* for a worktree write.
+        const refusedId = typeof event.requestId === "string" ? event.requestId : undefined;
         failAdds(
           message === "" ? "the daemon refused the project" : message,
-          typeof event.requestId === "string" ? event.requestId : undefined,
+          refusedId,
         );
+        failWorktrees(message === "" ? "the daemon refused the worktree" : message, refusedId);
       } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {
           sessionId: event.sessionId,
@@ -5834,16 +5943,48 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "worktree.list", projectId });
     },
     createWorktree(projectId, ref, base) {
-      sendProjectCommand(
-        base ? { type: "worktree.create", projectId, ref, base } : { type: "worktree.create", projectId, ref },
-        "The worktree was not created",
-      );
+      return new Promise((resolve, reject) => {
+        const requestId = nextRequestId();
+        // No machine argument, and none is needed: `MultiMachineTransport` routes `worktree.create`
+        // by `projectId` and `worktree.remove` by `worktreeId`, so the command reaches the daemon
+        // that owns the project and cannot be addressed to the wrong one from here.
+        const timer = setTimeout(() => {
+          pendingWorktree.delete(requestId);
+          reject(new Error(`worktree.create timeout: ${ref}`));
+        }, worktreeTimeoutMs);
+        pendingWorktree.set(requestId, { resolve, reject, timer, machineId: worktreeMachine(projectId, undefined) });
+        // Spread, never an explicit `undefined`: it would serialise as `null`, which the daemon's
+        // `.optional()` refuses.
+        if (!engine.send({ type: "worktree.create", projectId, ref, requestId, ...(base === undefined ? {} : { base }) })) {
+          pendingWorktree.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`worktree.create was not sent: no connection to this machine (${ref})`));
+        }
+      });
     },
-    removeWorktree(worktreeId, deleteRef) {
-      sendProjectCommand(
-        deleteRef !== undefined ? { type: "worktree.remove", worktreeId, deleteRef } : { type: "worktree.remove", worktreeId },
-        "The worktree was not discarded",
-      );
+    removeWorktree(worktreeId, deleteRef, force) {
+      return new Promise((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingWorktree.delete(requestId);
+          reject(new Error(`worktree.remove timeout: ${worktreeId}`));
+        }, worktreeTimeoutMs);
+        pendingWorktree.set(requestId, { resolve, reject, timer, machineId: worktreeMachine(undefined, worktreeId) });
+        if (!engine.send({
+          type: "worktree.remove",
+          worktreeId,
+          requestId,
+          ...(deleteRef === undefined ? {} : { deleteRef }),
+          ...(force === undefined ? {} : { force }),
+        })) {
+          pendingWorktree.delete(requestId);
+          clearTimeout(timer);
+          // The common case on a machine whose worktrees have not been listed: `worktree.remove`
+          // routes by the id the daemon gave in a listing, so a row from a stale list cannot be
+          // addressed. Said plainly rather than left to time out.
+          reject(new Error(`worktree.remove was not sent: no connection to this machine (${worktreeId})`));
+        }
+      });
     },
     mergeWorktree(worktreeId, into) {
       sendProjectCommand(

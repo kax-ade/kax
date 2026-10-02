@@ -1194,6 +1194,33 @@ describe("project command ownership", () => {
     await transport.close();
   });
 
+  /*
+    **The correlation and the force flag survive routing** (#1138).
+
+    A worktree lives on the project's machine, and the client addresses it through the *pool*: it knows
+    a project id and a worktree id, never a machine. So the two fields this feature added to the wire
+    are only useful if they pass through the router untouched — and they are the two that decide
+    whether a form can settle and whether uncommitted files are destroyed, so a router that dropped
+    either would fail silently.
+  */
+  it("carries requestId, base and force to the owning machine unchanged", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("local"); await transport.addMachine("other");
+    const local = clients.get("local")!; const other = clients.get("other")!;
+    local.emit({ type: "project.list.result", projects: [projectFixture("p")] });
+    local.emit({ type: "worktree.list.result", projectId: "p", worktrees: [worktreeFixture("w")] });
+    local.sent.length = 0; other.sent.length = 0;
+
+    expect(transport.send({ type: "worktree.create", projectId: "p", ref: "feat/x", base: "main", requestId: "r-1" })).toBe(true);
+    expect(transport.send({ type: "worktree.remove", worktreeId: "w", deleteRef: true, force: true, requestId: "r-2" })).toBe(true);
+    expect(local.sent).toEqual([
+      { type: "worktree.create", projectId: "p", ref: "feat/x", base: "main", requestId: "r-1" },
+      { type: "worktree.remove", worktreeId: "w", deleteRef: true, force: true, requestId: "r-2" },
+    ]);
+    expect(other.sent).toEqual([]);
+    await transport.close();
+  });
+
   it("drops stale routes when a machine disconnects or a project is removed", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("local"); await transport.addMachine("other");

@@ -77,6 +77,7 @@ impl VcsProvider for FakeGit {
             git_ref: "x".to_string(),
             path: PathBuf::from("/x"),
             is_primary: false,
+            missing: false,
         })
     }
     async fn remove_worktree(&self, _params: &RemoveWorktreeParams) -> cadre_vcs::Result<()> {

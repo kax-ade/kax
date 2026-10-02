@@ -354,6 +354,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         worktree_root: Some(state_dir.join("worktrees")),
         new_id: cadre_daemon_support::projects::uuid_ids(),
         create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+        // Wired below, not here: the shell manager is built *from* this project manager, so the
+        // probe cannot be a constructor argument. An empty closure is the state until then, and
+        // `on_shell_cwds` replaces it before any command can be answered.
+        shell_cwds: Arc::new(Vec::new),
     }));
     // **Immediately, and before anything asks which folders are registered.**
     //
@@ -653,6 +657,28 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let shells = Arc::new(crate::shell::create_shell_manager(
         &projects, &manager, &state_dir, timers,
     ));
+
+    /*
+      **The removal guard's second input** (#1138): where the live terminal panels are running.
+
+      Wired here because this is the only place that holds both — the shell manager is built from the
+      project manager, so it cannot be a constructor argument — and wired at all because an *unwired*
+      probe answers "nothing is using any directory", which is the permissive answer. A checkout that
+      is a running build's cwd must not be deletable, and only this probe can see it.
+
+      A `Weak` rather than an `Arc`: the closure is installed into the manager and would otherwise
+      keep the shell manager alive past `stop_all`, which is how a daemon that is shutting down keeps
+      reporting terminals it has already killed.
+    */
+    {
+        let shells = Arc::downgrade(&shells);
+        projects.on_shell_cwds(Arc::new(move || {
+            shells
+                .upgrade()
+                .map(|shells| shells.live_cwds())
+                .unwrap_or_default()
+        }));
+    }
 
     // The relay uplinks, as an object rather than as a loop. Constructed here -- before
     // `daemon.info` and before the host -- because both read it: `info` must report what this daemon
@@ -1652,6 +1678,7 @@ mod tests {
                 worktree_root: Some(dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
             },
         ))
     }

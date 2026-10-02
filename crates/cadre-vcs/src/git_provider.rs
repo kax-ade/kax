@@ -287,17 +287,21 @@ impl VcsProvider for GitProvider {
             git_ref: params.git_ref.clone(),
             path: params.dest.clone(),
             is_primary: false,
+            missing: false,
         })
     }
 
     async fn remove_worktree(&self, params: &RemoveWorktreeParams) -> Result<()> {
         let worktree_path = params.worktree_path.to_string_lossy().into_owned();
-        let result = self
-            .git(
-                &params.project_path,
-                &["worktree", "remove", "--", &worktree_path],
-            )
-            .await?;
+        // `--force` only when the caller said so: without it git refuses a checkout holding
+        // modified or untracked files, and that refusal is the guard against losing them (#1138).
+        // A checkout whose directory is already gone needs no force — git just drops the record.
+        let mut args = vec!["worktree", "remove"];
+        if params.force {
+            args.push("--force");
+        }
+        args.extend(["--", &worktree_path]);
+        let result = self.git(&params.project_path, &args).await?;
         result.assert_ok("git worktree remove")?;
 
         if params.delete_ref {
@@ -558,8 +562,13 @@ fn parse_status_z(stdout: &str) -> Vec<StatusEntry> {
 /// Parse `git worktree list --porcelain -z`.
 ///
 /// Records are separated by an empty field (NUL NUL); within a record each field is
-/// `key value` or a bare flag (`bare`, `detached`, `locked`). Only `worktree` and `branch`
-/// carry information this layer wants.
+/// `key value` or a bare flag (`bare`, `detached`, `locked`). `worktree`, `branch` and
+/// `prunable` carry information this layer wants.
+///
+/// **`prunable` is git saying the directory is gone** (`prunable gitdir file points to non-existent
+/// location`, measured on git 2.54). Such a record is still listed until somebody runs
+/// `git worktree prune`, and every per-worktree command run *in* it fails — so it has to be told
+/// apart here, before a caller runs `git status` in a directory that does not exist (#1138).
 fn parse_worktree_list(stdout: &str) -> Vec<ProviderWorktree> {
     let mut worktrees: Vec<ProviderWorktree> = Vec::new();
     let mut current: Option<ProviderWorktree> = None;
@@ -585,7 +594,14 @@ fn parse_worktree_list(stdout: &str) -> Vec<ProviderWorktree> {
                 // git lists the main worktree first; the TypeScript uses position for exactly
                 // this, and `git worktree list`'s output order is documented.
                 is_primary: worktrees.is_empty(),
+                missing: false,
             });
+            continue;
+        }
+        if field == "prunable" || field.starts_with("prunable ") {
+            if let Some(worktree) = current.as_mut() {
+                worktree.missing = true;
+            }
             continue;
         }
         if let (Some(worktree), Some(branch)) = (current.as_mut(), field.strip_prefix("branch ")) {

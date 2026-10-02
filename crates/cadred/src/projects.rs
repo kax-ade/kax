@@ -32,9 +32,24 @@
 //! reach. A collaborator able to call them could grant themselves any path on the box and then read
 //! it back through `fs.readFile` — a wider share than the owner ever agreed to.
 //!
-//! So the two reads (`project.list`, `worktree.list`) need any role at all, and the seven writes
-//! need `owner`. A refusal is **answered**, never dropped: silence here would be the very bug this
-//! module exists to remove.
+//! So the two reads (`project.list`, `worktree.list`) need any role at all, and the **registry**
+//! writes (`project.add`, `project.remove`, `project.reconnect`) need `owner`. A refusal is
+//! **answered**, never dropped: silence here would be the very bug this module exists to remove.
+//!
+//! ## The worktree writes need `collaborator`, and that is not the widening above (#1138)
+//!
+//! `worktree.create`, `worktree.remove`, `worktree.merge` and `worktree.openReview` act on a project
+//! the owner already registered. The checkout `worktree.create` makes is not a path the caller
+//! chooses: `WorktreeManager::create` puts it at `<worktree_root>/<project>/<slug(ref)>`, under the
+//! daemon's own state directory, and `slug` cannot name an ancestor. So the root it adds is one the
+//! caller could not have pointed anywhere — which is the property the owner-only rule protects.
+//!
+//! And a collaborator could already make one: #867 lets a collaborator `session.spawn`, and a spawn
+//! whose target is `worktree.new` runs exactly `WorktreeManager::create`. Refusing the same act as a
+//! bare command only made the two doors disagree. The #867 table is therefore the rule here too: an
+//! observer reads, a collaborator or owner writes. `remove` is destructive, and its guards live
+//! where every caller meets them — the daemon refuses the main checkout, a checkout with a live
+//! session in it, and a dirty checkout unless `force` was sent.
 
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +62,7 @@ use cadre_forwarder::Caller;
 use cadre_fs::is_relay_connection;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, EventKind, ProjectListResult, Role, SessionEvent,
-    SessionEventEvent, WorktreeListResult,
+    SessionEventEvent, SessionState, WorktreeListResult,
 };
 use cadre_transport::{EventHandler, Subscription};
 
@@ -102,21 +117,38 @@ pub fn session_activity_probe(manager: &SessionManager) -> SessionActivityProbe 
                 worktree_id: summary.worktree_id,
                 cwd: summary.cwd,
                 at: summary.modified_at.unwrap_or(summary.started_at),
+                live: matches!(summary.state, SessionState::Alive | SessionState::Occupied),
             })
             .collect()
     })
 }
 
-/// Whether this command changes the project registry, and so the filesystem roots derived from it.
+/// The least role that may run this command, per the #867 table.
 ///
-/// The two reads are named and everything else falls through to `true`: a tenth command added to the
-/// protocol is then a **write** until somebody says otherwise, which is the direction this default
-/// should fail in.
-fn is_registry_write(command: &ClientCommand) -> bool {
-    !matches!(
-        command,
-        ClientCommand::ProjectListCmd(_) | ClientCommand::WorktreeListCmd(_)
-    )
+/// The two reads are named as `Observer`, the four worktree writes as `Collaborator`, and everything
+/// else falls through to `Owner`: a tenth command added to the protocol is then owner-only until
+/// somebody says otherwise, which is the direction this default should fail in.
+fn required_role(command: &ClientCommand) -> Role {
+    match command {
+        ClientCommand::ProjectListCmd(_) | ClientCommand::WorktreeListCmd(_) => Role::Observer,
+        ClientCommand::WorktreeCreateCmd(_)
+        | ClientCommand::WorktreeRemoveCmd(_)
+        | ClientCommand::WorktreeMergeCmd(_)
+        | ClientCommand::WorktreeOpenReviewCmd(_) => Role::Collaborator,
+        _ => Role::Owner,
+    }
+}
+
+/// Whether `held` reaches `required`. `Owner > Collaborator > Observer`.
+fn role_allows(held: Role, required: Role) -> bool {
+    fn rank(role: Role) -> u8 {
+        match role {
+            Role::Owner => 2,
+            Role::Collaborator => 1,
+            Role::Observer => 0,
+        }
+    }
+    rank(held) >= rank(required)
 }
 
 /// Answers the nine project/worktree commands for one relay binding, and passes the rest down.
@@ -229,10 +261,10 @@ impl RelayProjectHost {
                     worktrees,
                 }));
             }),
-            error: Box::new(move |message| {
-                // `None`: `ProjectManager`'s error channel is a bare message with no correlation to
-                // carry. See [`vcs_error`].
-                for_error.reply(vcs_error(message, None, &now));
+            error: Box::new(move |message, request_id| {
+                // The failed command's own correlation when it carried one (`worktree.create` and
+                // `worktree.remove` do, #1138), and `None` otherwise. See [`vcs_error`].
+                for_error.reply(vcs_error(message, request_id, &now));
             }),
         }
     }
@@ -266,11 +298,13 @@ fn vcs_error(message: &str, request_id: Option<String>, now: &Clock) -> DaemonEv
 
 /// The correlation a refused command was carrying, if any.
 ///
-/// One of the nine has one: `project.add`. That is not an oversight in this function — it is the
-/// only one of them the desktop client *awaits*, and the id exists because that promise needs it.
+/// Three of the nine have one: `project.add`, `worktree.create` and `worktree.remove` — the ones the
+/// desktop client *awaits*, and the id exists because those promises need it.
 fn command_request_id(command: &ClientCommand) -> Option<String> {
     match command {
         ClientCommand::ProjectAddCmd(cmd) => cmd.request_id.clone(),
+        ClientCommand::WorktreeCreateCmd(cmd) => cmd.request_id.clone(),
+        ClientCommand::WorktreeRemoveCmd(cmd) => cmd.request_id.clone(),
         _ => None,
     }
 }
@@ -319,15 +353,18 @@ impl ForwarderHost for RelayProjectHost {
                 self.inner.handle(command, caller).await;
                 return;
             };
-            let role = (self.role_for)(caller);
-            if role.is_none() || (is_registry_write(&command) && role != Some(Role::Owner)) {
+            let required = required_role(&command);
+            let allowed = (self.role_for)(caller).is_some_and(|held| role_allows(held, required));
+            if !allowed {
                 // Answered rather than dropped. A refusal the caller cannot see is
                 // indistinguishable from the silence this module exists to remove.
-                caller.reply(vcs_error(
-                    "only the machine's owner can change its projects and worktrees",
-                    command_request_id(&command),
-                    &self.now,
-                ));
+                let message = if required == Role::Owner {
+                    "only the machine's owner can change its projects"
+                } else {
+                    "observer role is read-only: changing worktrees on this machine needs the \
+                     collaborator or owner role"
+                };
+                caller.reply(vcs_error(message, command_request_id(&command), &self.now));
                 return;
             }
             self.projects
@@ -437,6 +474,7 @@ mod tests {
                 worktree_root: Some(state_dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
             },
         ))
     }
@@ -681,7 +719,7 @@ mod tests {
         // Refused *out loud*: a silent refusal is the same ten-second hang this module removes.
         assert_eq!(
             wire.errors(),
-            vec!["only the machine's owner can change its projects and worktrees".to_string()],
+            vec!["only the machine's owner can change its projects".to_string()],
             "the refusal was dropped instead of answered"
         );
         // And correlated, so the client rejects *this* add rather than every add it has out.
@@ -689,6 +727,161 @@ mod tests {
             wire.error_request_ids(),
             vec![Some("req-2".to_string())],
             "the refusal named no request, so a client can only give up on all of them"
+        );
+    }
+
+    /// A real repository with one commit, registered as a project by the machine's own user.
+    async fn repo_project(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        SessionManager,
+        Arc<ProjectManager>,
+        RelayProjectHost,
+        String,
+    ) {
+        let state = tempdir(&format!("{name}-state"));
+        let repo = tempdir(&format!("{name}-repo"));
+        // Through the daemon's own runner rather than a fresh `Command::new`: it keeps a spawn site
+        // out of a shipped source file (`tests/no_console_flash.rs` scans for them), and it is the
+        // same invocation the worktree commands under test make.
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ][..],
+        ] {
+            let result = cadre_vcs::GitRunner::run(&cadre_vcs::RealGitRunner, &repo, args)
+                .await
+                .expect("git");
+            result
+                .assert_ok(&format!("git {args:?}"))
+                .expect("the fixture repository");
+        }
+        let manager = manager();
+        let projects = project_manager(&state);
+        let host = host(&manager, &projects);
+        let wire = Arc::new(Wire::default());
+        host.handle(add(&repo, "req-repo"), &wire.local_caller())
+            .await;
+        let project_id = projects.list_projects()[0].project_id.clone();
+        (repo, manager, projects, host, project_id)
+    }
+
+    fn create(project_id: &str, git_ref: &str, request_id: &str) -> ClientCommand {
+        ClientCommand::WorktreeCreateCmd(cadre_protocol::generated::WorktreeCreateCmd {
+            r#type: cadre_protocol::generated::WorktreeCreateCmd::TYPE.to_string(),
+            project_id: project_id.to_string(),
+            r#ref: git_ref.to_string(),
+            base: None,
+            request_id: Some(request_id.to_string()),
+        })
+    }
+
+    fn worktree_lifecycles(
+        heard: &Arc<Mutex<Vec<DaemonEvent>>>,
+    ) -> Vec<cadre_protocol::generated::WorktreeLifecycle> {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::WorktreeLifecycle(e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **The #867 table, applied to worktrees (#1138).** A collaborator may cut a worktree — the
+    /// `worktree.new` spawn target already let them — and the answer carries their `requestId`. An
+    /// observer may not, and is told so with the same correlation.
+    #[tokio::test]
+    async fn a_collaborator_creates_a_worktree_and_an_observer_is_refused() {
+        let (_repo, manager, _projects, host, project_id) = repo_project("wt-collab").await;
+        manager.set_default_role("u-collab", Role::Collaborator);
+        manager.set_default_role("u-observer", Role::Observer);
+        let (handler, heard) = recorder();
+        let _subscription = host.subscribe_events(handler);
+
+        let observer = Arc::new(Wire::default());
+        host.handle(
+            create(&project_id, "feat/o", "req-o"),
+            &observer.caller("u-observer"),
+        )
+        .await;
+        assert!(
+            worktree_lifecycles(&heard).is_empty(),
+            "an observer cut a worktree"
+        );
+        assert_eq!(
+            observer.error_request_ids(),
+            vec![Some("req-o".to_string())]
+        );
+        assert!(
+            observer.errors()[0].contains("observer role is read-only"),
+            "{:?}",
+            observer.errors()
+        );
+
+        let collab = Arc::new(Wire::default());
+        host.handle(
+            create(&project_id, "feat/c", "req-c"),
+            &collab.caller("u-collab"),
+        )
+        .await;
+        assert!(collab.errors().is_empty(), "{:?}", collab.errors());
+        let created = worktree_lifecycles(&heard);
+        assert_eq!(
+            created.len(),
+            1,
+            "the collaborator's worktree was not created"
+        );
+        assert_eq!(created[0].worktree.r#ref, "feat/c");
+        assert_eq!(created[0].request_id.as_deref(), Some("req-c"));
+    }
+
+    /// An observer cannot remove one either — the destructive half of the same gate.
+    #[tokio::test]
+    async fn an_observer_cannot_remove_a_worktree() {
+        let (_repo, manager, _projects, host, project_id) = repo_project("wt-observer-rm").await;
+        manager.set_default_role("u-observer", Role::Observer);
+        let (handler, heard) = recorder();
+        let _subscription = host.subscribe_events(handler);
+        let owner = Arc::new(Wire::default());
+        host.handle(
+            create(&project_id, "feat/keep", "req-k"),
+            &owner.local_caller(),
+        )
+        .await;
+        let worktree = worktree_lifecycles(&heard)[0].worktree.clone();
+
+        let observer = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::WorktreeRemoveCmd(cadre_protocol::generated::WorktreeRemoveCmd {
+                r#type: cadre_protocol::generated::WorktreeRemoveCmd::TYPE.to_string(),
+                worktree_id: worktree.worktree_id.clone(),
+                delete_ref: Some(true),
+                force: Some(true),
+                request_id: Some("req-rm".to_string()),
+            }),
+            &observer.caller("u-observer"),
+        )
+        .await;
+        assert_eq!(
+            observer.error_request_ids(),
+            vec![Some("req-rm".to_string())]
+        );
+        assert!(
+            std::path::Path::new(&worktree.path).exists(),
+            "an observer's remove deleted the checkout"
         );
     }
 
@@ -869,5 +1062,193 @@ mod tests {
         // Nothing resolved a spawn target for a discovered session, so the association can only be
         // by path. See `WorktreeManager`'s `last_activity_of`.
         assert_eq!(rows[0].worktree_id, None);
+    }
+
+    // ---------------------------------------------------------------- #
+    // The composition root's shell wiring (#1138)
+    // ---------------------------------------------------------------- #
+
+    /// A reply channel that keeps what the daemon said, so a test can report *why* an open was
+    /// refused rather than only that it was.
+    struct Recorder {
+        heard: Arc<Mutex<Vec<cadre_protocol::generated::DaemonEvent>>>,
+    }
+
+    impl cadre_transport::ReplyChannel for Recorder {
+        fn reply(&self, event: &cadre_protocol::generated::DaemonEvent) {
+            self.heard.lock().unwrap().push(event.clone());
+        }
+    }
+
+    /// A shell manager over fakes: no process is spawned and no PTY is opened, but `open` goes
+    /// through the manager's real path, which is what records the terminal's `cwd`.
+    fn fake_shells(cwds: Arc<Mutex<Vec<String>>>) -> Arc<cadre_shell::ShellManager> {
+        #[derive(Debug)]
+        struct NullChannel;
+        impl cadre_adapter::types::PtyChannel for NullChannel {
+            fn cols(&self) -> u16 {
+                80
+            }
+            fn rows(&self) -> u16 {
+                24
+            }
+            fn pid(&self) -> u32 {
+                -1i32 as u32
+            }
+            fn on_data(
+                &self,
+                _listener: cadre_adapter::types::DataListener,
+            ) -> cadre_adapter::types::Subscription {
+                cadre_adapter::types::Subscription::new(|| {})
+            }
+            fn write(&self, _data: &[u8]) -> bool {
+                true
+            }
+        }
+
+        #[derive(Debug)]
+        struct NullProcess;
+        impl cadre_shell::ShellProcess for NullProcess {
+            fn pid(&self) -> u32 {
+                -2i32 as u32
+            }
+            fn shell(&self) -> &str {
+                "sh"
+            }
+            fn channel(&self) -> Arc<dyn cadre_adapter::types::PtyChannel> {
+                Arc::new(NullChannel)
+            }
+            fn close(&self, _force: bool) {}
+            fn on_exit(&self, _listener: Box<dyn FnOnce(i32) + Send>) {}
+        }
+
+        #[derive(Debug)]
+        struct NullBytes {
+            cwd: String,
+        }
+        impl cadre_shell::ShellBytes for NullBytes {
+            fn attach(&self, _connection_id: &str, _sink: Arc<dyn cadre_shell::ShellSink>) {}
+            fn detach(&self, _connection_id: &str) {}
+            fn write(&self, _data: &[u8]) {}
+            fn resize(&self, _cols: u16, _rows: u16) {}
+            fn snapshot(&self) -> cadre_protocol::generated::DaemonEvent {
+                unreachable!("no snapshot is read in this test")
+            }
+            fn cols(&self) -> u16 {
+                80
+            }
+            fn rows(&self) -> u16 {
+                24
+            }
+            fn dispose(&self) {}
+            fn clear_ring(&self) {}
+            fn retained_bytes(&self) -> u64 {
+                0
+            }
+        }
+
+        let seen = Arc::clone(&cwds);
+        let bytes: cadre_shell::ShellBytesFactory = Arc::new(move |request| {
+            // The cwd the manager resolved for this terminal is the thing under test, and this is
+            // where a real byte path would be handed it — so a factory that is never called is a
+            // failure of the *manager*, which is what the assertion in the test is for.
+            seen.lock().unwrap().push(request.terminal_id.clone());
+            Arc::new(NullBytes {
+                cwd: request.terminal_id,
+            })
+        });
+        Arc::new(
+            cadre_shell::ShellManager::builder(
+                Arc::new(|_| Some(cadre_protocol::generated::Role::Owner)),
+                bytes,
+            )
+            .is_elevated(Arc::new(|| false))
+            .spawn(Arc::new(|_| {
+                Ok(Arc::new(NullProcess) as Arc<dyn cadre_shell::ShellProcess>)
+            }))
+            .new_id(Arc::new(|| "t1".to_string()))
+            .now(Arc::new(|| "2026-10-01T00:00:00.000Z".to_string()))
+            .now_ms(Arc::new(|| 0))
+            .default_cwd(Arc::new(|| "/tmp".to_string()))
+            .flavor(cadre_fs::paths::Flavor::Posix)
+            .build(),
+        )
+    }
+
+    /// **The composition root's shell probe is what the removal guard reads** (#1138).
+    ///
+    /// The guard lives in `cadre-daemon-support` and is tested there against a probe built by hand —
+    /// so those tests stay green if `cadred` never installs one, and an unwired probe answers *"nothing
+    /// is using any directory"*, which lets a checkout be deleted under a running terminal panel. This
+    /// test is the missing half: a terminal opens, and the project manager's probe reports the
+    /// directory it opened in.
+    ///
+    /// The wiring it asserts is `start_daemon`'s — `projects.on_shell_cwds(...)` over a `Weak` of the
+    /// shell manager it just built — reproduced here, because that function cannot be called with
+    /// fakes. A change that dropped the probe, or handed it a different manager, would leave the
+    /// assertion below reporting an empty list.
+    #[tokio::test]
+    async fn the_project_manager_sees_the_directories_the_shells_are_running_in() {
+        let state = tempdir("shell-probe");
+        let projects = project_manager(&state);
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let shells = fake_shells(Arc::clone(&opened));
+        {
+            let shells = Arc::downgrade(&shells);
+            projects.on_shell_cwds(Arc::new(move || {
+                shells
+                    .upgrade()
+                    .map(|shells| shells.live_cwds())
+                    .unwrap_or_default()
+            }));
+        }
+
+        let dir = tempdir("shell-probe-cwd");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        // The **transport's** context, not the daemon's: they are two types with one name, and the
+        // shell manager answers on the transport one. A local connection, because the machine's own
+        // user is who may open a terminal — see `authorize_shell`.
+        let ctx = Arc::new(cadre_transport::ReplyContext::new(
+            "local-shell".to_string(),
+            true,
+            Arc::new(Recorder {
+                heard: Arc::clone(&heard),
+            }),
+        ));
+        // A terminal needs an identified caller — `client.hello` in production — and on a loopback
+        // socket that identity is the machine's own user, which is what `authorize_shell` reads.
+        ctx.set_identity(cadre_transport::CallerIdentity {
+            user_id: "local-user".to_string(),
+            name: "local-user".to_string(),
+        });
+        shells.handle(
+            &ClientCommand::ShellOpen(cadre_protocol::generated::ShellOpen {
+                r#type: cadre_protocol::generated::ShellOpen::TYPE.to_string(),
+                request_id: Some("r-shell".to_string()),
+                project_id: None,
+                cwd: Some(dir.display().to_string()),
+                cols: None,
+                rows: None,
+            }),
+            &ctx,
+        );
+        assert_eq!(
+            shells.count(),
+            1,
+            "the terminal was not opened, so this test says nothing about the probe: {:?}",
+            heard.lock().unwrap()
+        );
+
+        // **The property.** The guard asks the *manager*, and the answer is the directory the terminal
+        // is running in — reached through the one closure `start_daemon` installs.
+        assert_eq!(
+            projects.shell_cwds_for_test(),
+            vec![dir.display().to_string()]
+        );
+        assert_eq!(
+            opened.lock().unwrap().len(),
+            1,
+            "the byte path was never built"
+        );
     }
 }

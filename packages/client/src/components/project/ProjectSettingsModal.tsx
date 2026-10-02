@@ -5,17 +5,19 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import type { ProjectEntry } from "../session-list.js";
 import { ProjectGeneralSection } from "./GeneralSection.js";
+import { WorktreesSection } from "./WorktreesSection.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
 import { X } from "lucide-react";
 
 /**
  * Which page of project settings is open.
  *
- * A union of one, named rather than inlined -- `MachineSettingsModal`'s was written the same way and
- * recorded what the second member cost: a member here, an entry in {@link SECTIONS}, and one render
- * line below. Nothing else in this file knows how many sections there are.
+ * A union, named rather than inlined -- `MachineSettingsModal`'s was written the same way and recorded
+ * what the second member cost: a member here, an entry in {@link SECTIONS}, and one render line
+ * below. Nothing else in this file knows how many sections there are. `worktrees` is the second
+ * member, and it cost exactly that (#1138).
  */
-export type ProjectSection = "general";
+export type ProjectSection = "general" | "worktrees";
 
 /**
  * Keys, not labels, and for `SettingsModal`'s reason: the array is module scope, so resolving the
@@ -24,6 +26,7 @@ export type ProjectSection = "general";
  */
 const SECTIONS = [
   { id: "general", labelKey: "project.settings.general" },
+  { id: "worktrees", labelKey: "project.worktrees.section" },
 ] as const satisfies readonly {
   id: ProjectSection;
   labelKey: MessageKey;
@@ -106,6 +109,7 @@ export function ProjectSettingsModal({
           </div>
           <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
             {current.id === "general" ? <ProjectGeneralSection entry={entry} /> : null}
+            {current.id === "worktrees" ? <WorktreesSection entry={entry} /> : null}
           </div>
         </div>
       </div>

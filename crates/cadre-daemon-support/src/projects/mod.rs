@@ -67,10 +67,27 @@ pub struct SessionActivity {
     pub cwd: String,
     /// When it was last worked on — the daemon's `modifiedAt`, or `startedAt` when it has none.
     pub at: String,
+    /// A process is running this conversation right now — CADRE's own (`alive`) or one started
+    /// outside it (`occupied`). What `worktree.remove` refuses on: deleting a checkout under a live
+    /// agent is not something any flag should mean (#1138).
+    pub live: bool,
 }
 
 /// The session roster, asked at the moment a `WorktreeInfo` is built.
 pub type SessionActivityProbe = Arc<dyn Fn() -> Vec<SessionActivity> + Send + Sync>;
+
+/// Where the **terminal panels** are running, asked at the moment a worktree is removed (#1138).
+///
+/// A second source rather than a field on [`SessionActivity`], because a terminal is not a session: it
+/// has its own process, its own table (`cadre-shell`), and no summary of any kind. Only the removal
+/// guard needs it — a checkout can be a running build's cwd just as easily as an agent's — and only a
+/// composition root can build it, for the reason [`SessionActivityProbe`] needs one.
+///
+/// Empty by default, which is the *permissive* direction, so the wiring has to be real: see
+/// `cadred/src/daemon.rs`, where the shell manager is built first and passed in. That is the opposite
+/// of [`SessionActivitySource`]'s default, and deliberately — an unwired activity probe loses a
+/// timestamp, while an unwired guard would let a directory be deleted under a process.
+pub type ShellCwdProbe = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// The slot a composition root drops the session roster into.
 ///
@@ -84,6 +101,29 @@ pub type SessionActivityProbe = Arc<dyn Fn() -> Vec<SessionActivity> + Send + Sy
 /// does not gain a wrong one.
 #[derive(Clone, Default)]
 pub struct SessionActivitySource(Arc<Mutex<Option<SessionActivityProbe>>>);
+
+/// The slot a composition root drops the **shell** cwd probe into. See [`ShellCwdProbe`].
+///
+/// The same late-set shape as [`SessionActivitySource`] and for the same circular-wiring reason, with
+/// one difference that is the point of the type: an empty source here answers *"nothing is using any
+/// directory"*, which is the permissive answer. That is why the composition root must wire it — see
+/// `cadred/src/daemon.rs`, where the shell manager is built before the project manager and handed in.
+#[derive(Clone, Default)]
+pub struct ShellCwdSource(Arc<Mutex<Option<ShellCwdProbe>>>);
+
+impl ShellCwdSource {
+    pub fn set(&self, probe: ShellCwdProbe) {
+        *self.0.lock().expect("shell cwds") = Some(probe);
+    }
+
+    /// Ask the shell manager. The lock is released before the probe runs, as [`SessionActivitySource`]
+    /// does and for the same reason.
+    #[must_use]
+    pub fn query(&self) -> Vec<String> {
+        let probe = self.0.lock().expect("shell cwds").clone();
+        probe.map(|probe| probe()).unwrap_or_default()
+    }
+}
 
 impl SessionActivitySource {
     /// Install (or replace) the probe.
@@ -154,10 +194,16 @@ pub enum ProjectCommand {
         project_id: String,
         git_ref: String,
         base: Option<String>,
+        /// Echoed on the `created` lifecycle and on a refusal (#1138).
+        request_id: Option<String>,
     },
     WorktreeRemove {
         worktree_id: String,
         delete_ref: bool,
+        /// Remove a checkout holding uncommitted changes. `false` lets git refuse one.
+        force: bool,
+        /// Echoed on the `removed` lifecycle and on a refusal (#1138).
+        request_id: Option<String>,
     },
     WorktreeMerge {
         worktree_id: String,
@@ -188,7 +234,10 @@ pub struct Reply {
     pub worktrees: Box<dyn Fn(String, Vec<WorktreeInfo>) + Send + Sync>,
     /// A command that failed. The TypeScript sends `session.event{ sessionId: "vcs", kind:
     /// "error" }` — a *reply*, not a broadcast, because only the caller can act on it.
-    pub error: Box<dyn Fn(&str) + Send + Sync>,
+    ///
+    /// The second argument is the failed command's `requestId`, when it carried one, so the caller
+    /// can settle the one request it refused rather than raise a notice nobody asked for (#1138).
+    pub error: Box<dyn Fn(&str, Option<String>) + Send + Sync>,
 }
 
 impl Reply {
@@ -199,7 +248,7 @@ impl Reply {
         Self {
             projects: Box::new(|_| {}),
             worktrees: Box::new(|_, _| {}),
-            error: Box::new(|_| {}),
+            error: Box::new(|_, _| {}),
         }
     }
 
@@ -211,8 +260,8 @@ impl Reply {
         (self.worktrees)(project_id, worktrees);
     }
 
-    fn error(&self, message: &str) {
-        (self.error)(message);
+    fn error(&self, message: &str, request_id: Option<String>) {
+        (self.error)(message, request_id);
     }
 }
 
