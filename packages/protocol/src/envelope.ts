@@ -6,8 +6,19 @@ import {
   MachinePluginState,
   MachinePluginUnreadable,
   PluginContribution,
+  PluginFrameKind,
+  PluginIconGlyph,
+  PluginIconTone,
   PluginId,
   PluginManifest,
+  PluginPanelId,
+  PluginPermission,
+  PluginScopeLevel,
+  PluginSectionSizeHint,
+  PluginServiceAccess,
+  PluginServiceRuntime,
+  PluginSettingField,
+  PluginThemeDensity,
   type MachinePluginBrokenMsg,
   type MachinePluginStateMsg,
   type MachinePluginUnreadableMsg,
@@ -187,7 +198,7 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
         continue;
       }
       unreadableArms += 1;
-      const reason = contributionKindOf(contribution) ?? "malformed-manifest";
+      const reason = contributionReason(contribution);
       if (seen.has(reason)) continue;
       seen.add(reason);
       dropped.push(unreadableFor(identity, reason));
@@ -205,7 +216,9 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
     }
     // Every arm dropped: the package is gone, but each arm that could not be read is still named, so
     // a person sees *which* contributions went missing rather than only that the package did.
-    if (unreadableArms > 0 && kept.length === 0) return { unreadable: dropped };
+    if (unreadableArms > 0 && kept.length === 0) {
+      return manifestShellReads(manifest) ? { unreadable: dropped } : { unreadable: [unreadableFor(identity, "malformed-manifest")] };
+    }
   }
   /*
     Nothing was repaired, so the entry is refused whole and the label has to say *which* document
@@ -216,8 +229,23 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
     over a manifest that is simply missing a field, and reporting the second as `malformed-manifest`
     would have the card claim this reader could not read a document it just did.
   */
-  const manifestReadable = PluginManifest.safeParse(entry.manifest).success;
-  return { unreadable: [unreadableFor(identity, manifestReadable ? "other" : "malformed-manifest")] };
+  /*
+    **Asked in three steps, and the middle one is `#1119`.** A manifest that does not parse may have
+    failed because it is *newer* rather than because it is broken, and the two are told apart by
+    whether it reads once every unknown closed-enum member is swapped for a known one. `permissions`
+    is the case that matters in practice: it is the manifest's own field, so the contribution walk
+    above never sees it, and a package declaring a permission from a newer build was reported as a
+    malformed manifest.
+  */
+  const manifestValue = entry.manifest;
+  if (PluginManifest.safeParse(manifestValue).success) {
+    return { unreadable: [unreadableFor(identity, "other")] };
+  }
+  return {
+    unreadable: [
+      unreadableFor(identity, manifestIsFromANewerBuild(manifestValue) ? "unknown-contribution" : "malformed-manifest"),
+    ],
+  };
 }
 
 /**
@@ -229,6 +257,179 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
 function contributionKindOf(raw: unknown): "unknown-contribution" | undefined {
   const kind = asRecord(raw)?.kind;
   return typeof kind === "string" && !CONTRIBUTION_KINDS.has(kind) ? "unknown-contribution" : undefined;
+}
+
+/**
+ * One place a closed enum sits: a path of object keys, where `"*"` means "each entry of this list",
+ * and the schema whose members this build knows.
+ */
+type EnumSite = readonly [path: readonly string[], schema: z.ZodEnum<[string, ...string[]]>, standIn?: string];
+
+/**
+ * Every closed enum a contribution arm declares, **by kind**.
+ *
+ * Keyed by kind because a field means something only on an arm that declares it: `density` beside
+ * an `editor` is an unknown key zod strips, not a newer member, and consulting it there would let
+ * an unrelated extra relabel a genuinely broken editor. The paths were read from the emitted
+ * artifact's six arm `$defs` and `envelope.test.ts` holds this table to them, so a field added to
+ * an arm and not here is a failing test rather than a quiet `malformed-manifest`.
+ *
+ * The schemas are the fields' own, so the *members* cannot drift; only the paths are written down.
+ * An `openEnum` field does not belong here: its unknown value parses, so it never reaches this.
+ */
+const ARM_ENUM_SITES: Readonly<Record<string, readonly EnumSite[]>> = {
+  editor: [[["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"], [["frame"], PluginFrameKind]],
+  widget: [[["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"]],
+  theme: [[["density"], PluginThemeDensity]],
+  service: [
+    [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"],
+    [["runtime"], PluginServiceRuntime], [["methods", "*", "access"], PluginServiceAccess],
+  ],
+  panelSection: [
+    [["panel"], PluginPanelId], [["icon", "glyph"], PluginIconGlyph], [["icon", "tone"], PluginIconTone],
+    [["sizeHint"], PluginSectionSizeHint], [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"],
+  ],
+  panelView: [
+    [["icon", "glyph"], PluginIconGlyph], [["icon", "tone"], PluginIconTone],
+    [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"], [["frame"], PluginFrameKind],
+  ],
+};
+
+/**
+ * The manifest's own closed enums. `permissions` is the review's first example and is the
+ * **manifest's** field, so the contribution walk never sees it; `settings[].kind` is an inline enum
+ * with no schema of its own, read off the field it belongs to.
+ */
+const MANIFEST_ENUM_SITES: readonly EnumSite[] = [
+  [["permissions", "*"], PluginPermission],
+  [["settings", "*", "kind"], PluginSettingField.shape.kind],
+  [["icon", "glyph"], PluginIconGlyph],
+  [["icon", "tone"], PluginIconTone],
+];
+
+/**
+ * The sites for an arm's `kind`, or `undefined` for a kind this build has none for.
+ *
+ * **An own-property lookup, and it is not tidiness.** `kind` is the manifest's string, so a plain
+ * `ARM_ENUM_SITES[kind]` answers `"constructor"` or `"toString"` with a function off the prototype,
+ * and iterating that throws -- inside the decoder whose whole job is to keep one hostile manifest
+ * from taking the roster with it. Found by an independent review of this change.
+ */
+function armSites(raw: unknown): readonly EnumSite[] | undefined {
+  const kind = asRecord(raw)?.kind;
+  return typeof kind === "string" && Object.prototype.hasOwnProperty.call(ARM_ENUM_SITES, kind) ? ARM_ENUM_SITES[kind] : undefined;
+}
+
+/** Exported for the fence in `envelope.test.ts`, which holds both tables to the emitted artifact. */
+export const CLOSED_ENUM_SITES_FOR_TEST = { arms: ARM_ENUM_SITES, manifest: MANIFEST_ENUM_SITES };
+
+/**
+ * Why an arm this build could not parse is unreadable: `unknown-contribution` for one a newer build
+ * would read, `malformed-manifest` for one this build reads and this document breaks (`#1119`).
+ *
+ * It used to be `contributionKindOf(...) ?? "malformed-manifest"`, so a manifest whose `kind` is
+ * readable but whose `frame`, `icon.glyph`, `density` or `panel` names a member from a newer build
+ * was labelled "this package is broken" where "update CADRE to read this package" is the honest
+ * label, and its author went looking for a typo that is not there.
+ *
+ * # The test is a counterfactual, not a search
+ *
+ * "Does the arm contain a string this build does not know" is the wrong question, and the first
+ * version of this fix asked it: an editor missing its `title` *and* carrying `frame: "webview2"`
+ * was relabelled as coming from the future, when it is broken whichever build reads it. So the
+ * question is asked the only way that isolates the cause: **replace each unknown member with one
+ * this build knows, and parse again.** If the arm then reads, the newer members were the whole of
+ * what was wrong and a newer build would read it as written. If it still does not, something else
+ * is broken and `malformed-manifest` stands. Nothing is ever *accepted* on the strength of the
+ * substituted document; it decides a label for a package that is dropped either way.
+ */
+function contributionReason(raw: unknown): PluginUnreadableReasonMsg {
+  // The `kind` first, and on its own: a contribution with no kind at all is a manifest that forgot a
+  // required field, not one from the future.
+  const fromKind = contributionKindOf(raw);
+  if (fromKind !== undefined) return fromKind;
+  const sites = armSites(raw);
+  if (sites === undefined) return "malformed-manifest";
+  const repaired = withKnownMembers(raw, sites);
+  return repaired !== undefined && PluginContribution.safeParse(repaired).success ? "unknown-contribution" : "malformed-manifest";
+}
+
+/**
+ * The same question for a whole manifest: would it read if everything from a newer build were set
+ * aside -- an arm whose `kind` this build lacks, and every unknown member at a closed-enum site?
+ *
+ * Both kinds of newness count together, because they are one fact about the package: a newer
+ * permission beside an arm of a newer kind is still one newer package, and treating either as a
+ * defect relabels it "broken". What none of this rescues is a defect no build would accept -- a
+ * missing `engines`, a `permissions` that is not a list -- so that still reads as malformed.
+ */
+function manifestIsFromANewerBuild(raw: unknown): boolean {
+  const manifest = asRecord(raw);
+  if (manifest === undefined) return false;
+  let changed = false;
+  let next: Record<string, unknown> = manifest;
+  if (Array.isArray(manifest.contributions)) {
+    const contributions: unknown[] = [];
+    for (const contribution of manifest.contributions) {
+      if (contributionKindOf(contribution) !== undefined) {
+        changed = true;
+        continue;
+      }
+      const sites = armSites(contribution);
+      const repaired = sites === undefined ? undefined : withKnownMembers(contribution, sites);
+      if (repaired !== undefined) changed = true;
+      contributions.push(repaired ?? contribution);
+    }
+    next = { ...manifest, contributions };
+  }
+  const repaired = withKnownMembers(next, MANIFEST_ENUM_SITES);
+  if (repaired !== undefined) changed = true;
+  return changed && PluginManifest.safeParse(repaired ?? next).success;
+}
+
+/**
+ * Whether the manifest reads **apart from its contributions**, with its own newer members set aside.
+ *
+ * The question the every-arm-dropped branch has to ask before it reports per-arm reasons: an arm
+ * that is only from the future does not excuse a manifest missing its `engines`, and without this
+ * the early return labelled such a package "update CADRE" on the strength of its arms alone.
+ */
+function manifestShellReads(manifest: Record<string, unknown>): boolean {
+  const shell = { ...manifest, contributions: [] };
+  return PluginManifest.safeParse(withKnownMembers(shell, MANIFEST_ENUM_SITES) ?? shell).success;
+}
+
+/**
+ * `raw` with every unknown member at `sites` replaced by a known one, or `undefined` when there was
+ * none to replace (so the caller does not re-parse a document it already knows fails).
+ *
+ * Only a **string** is ever replaced. A wrong type at an enum site (`frame: ["webview2"]`,
+ * `permissions: "teleport"`, a `42` in the permission list) is left exactly as it is, so the
+ * re-parse fails on it and the document stays malformed.
+ */
+function withKnownMembers(raw: unknown, sites: readonly EnumSite[]): unknown | undefined {
+  let changed = false;
+  let out = raw;
+  for (const [path, schema, standIn] of sites) {
+    out = replaceAt(out, path, (value) => {
+      if (typeof value !== "string" || schema.safeParse(value).success) return value;
+      changed = true;
+      // The first member, except where a cross-field rule needs another: `scope.max` stands in as
+      // the deepest level so `min <= max` cannot fail on the substitute rather than on the document.
+      return standIn ?? schema.options[0];
+    });
+  }
+  return changed ? out : undefined;
+}
+
+/** A copy of `node` with `replace` applied at `path`; a path that does not resolve changes nothing. */
+function replaceAt(node: unknown, path: readonly string[], replace: (value: unknown) => unknown): unknown {
+  const [head, ...rest] = path;
+  if (head === undefined) return replace(node);
+  if (head === "*") return Array.isArray(node) ? node.map((item) => replaceAt(item, rest, replace)) : node;
+  const record = asRecord(node);
+  if (record === undefined || !(head in record)) return node;
+  return { ...record, [head]: replaceAt(record[head], rest, replace) };
 }
 
 /** A dropped entry's id and name, when the manifest got far enough to have them. */

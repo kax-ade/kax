@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
+import { CLOSED_ENUM_SITES_FOR_TEST, decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
 
 describe("decodeClientCommand", () => {
   it("returns success for a valid command", () => {
@@ -289,5 +289,237 @@ describe("decodeDaemonEventTolerant", () => {
       { pluginId: "cadre.earlier", reason: "missing-file" },
       { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
     ]);
+  });
+});
+
+/**
+ * `#1119`: a **known** arm whose *member* comes from a newer build is `unknown-contribution`, not a
+ * malformed manifest.
+ *
+ * The label is what the Store renders — "Made for a newer version of CADRE — update to read this
+ * package" against "this package is broken" — so the wrong one sends an author looking for a typo in
+ * a document that has none. Each closed enum a contribution arm or a manifest can carry is driven at
+ * least once, on an arm that **actually declares the field**: `icon` is on `panelSection`/`panelView`
+ * and not on `editor`, and an unknown *key* is stripped rather than refused, so an `icon` on an
+ * editor would be accepted and prove nothing.
+ */
+/** The bundled Zero theme's own contribution: a theme every build reads, used as a base. */
+const ZERO_THEME: Record<string, unknown> = {"kind": "theme", "id": "cadre.zero-theme.zero", "name": "Gear Zero", "radius": "12px", "density": "comfortable", "light": {"bg": "#f0eee9", "surface": "#ffffff", "fg": "#1a1a1a", "muted": "#6a6a6a", "border": "#1a1a1a", "accent": "#2368c4", "accentFg": "#ffffff", "ok": "#1e7b48", "warn": "#8a6400", "err": "#b8323d"}, "dark": {"bg": "#1a1a1a", "surface": "#262626", "fg": "#f0eee9", "muted": "#a3a3a3", "border": "#e5e2da", "accent": "#5b9cf0", "accentFg": "#1a1a1a", "ok": "#4fc07f", "warn": "#e6b422", "err": "#ff7b86"}, "fonts": {"display": "Space Grotesk", "body": "Space Grotesk", "mono": "Space Mono"}, "surface": {"borderWidth": "2px", "popShadow": "4px"}};
+
+describe("a newer member of a closed enum is reported as coming from the future", () => {
+  const newerMembers: [string, Record<string, unknown>][] = [
+    // On an editor, the arm `frame` was built for.
+    ["an unknown frame", { kind: "editor", id: "n.frame", title: "N", scope: { min: "app", max: "app" }, entry: "frame/n.html", frame: "webview2" }],
+    ["an unknown glyph", { kind: "panelView", id: "n.glyph", title: "N", icon: { glyph: "hologram", tone: "slate" }, scope: { min: "app", max: "app" }, entry: "frame/n.html" }],
+    ["an unknown tone", { kind: "panelView", id: "n.tone", title: "N", icon: { glyph: "canvas", tone: "chartreuse" }, scope: { min: "app", max: "app" }, entry: "frame/n.html" }],
+    ["an unknown panel", { kind: "panelSection", id: "n.panel", title: "N", panel: "overview", scope: { min: "session", max: "session" }, entry: "frame/n.html" }],
+    ["an unknown sizeHint", { kind: "panelSection", id: "n.size", title: "N", panel: "summary", sizeHint: "cosy", scope: { min: "session", max: "session" }, entry: "frame/n.html" }],
+    ["an unknown scope level", { kind: "editor", id: "n.scope", title: "N", scope: { min: "machine", max: "universe" }, entry: "frame/n.html" }],
+    ["an unknown runtime", { kind: "service", id: "n.service", name: "N", runtime: "deno", scope: { min: "app", max: "app" } }],
+    // A **complete** theme -- the bundled Zero palette -- with only its density from the future. An
+    // earlier version used `light: {}`, which is broken on any build, and so encoded the very defect
+    // this case exists to rule out.
+    ["an unknown density", { ...ZERO_THEME, id: "n.theme", density: "airy" }],
+    // The two an array carries, and the reason `CLOSED_ENUM_LIST_FIELDS` exists: `methods` is a list
+    // of objects, so a path-based walk cannot reach the `access` inside one.
+    ["an unknown service method access", { kind: "service", id: "n.svc", name: "N", scope: { min: "app", max: "app" }, runtime: "node", methods: [{ name: "m", access: "admin" }] }],
+  ];
+
+  for (const [what, contribution] of newerMembers) {
+    it(`reports ${what} as unknown-contribution`, () => {
+      const event = decodeDaemonEventTolerant(roster([
+        { manifest: manifest({ contributions: [contribution] }), enabled: true },
+      ]));
+      expect(unreadableOf(event).map((entry) => entry.reason)).toEqual(["unknown-contribution"]);
+    });
+  }
+
+  it("reports an unknown setting kind as unknown-contribution, through the whole-entry path", () => {
+    // `settings` is the **manifest's** list, and `kind` is a closed *inline* enum with no schema of
+    // its own -- so this is the case `MANIFEST_CLOSED_ENUM_LIST_FIELDS` exists for, and it goes
+    // through the whole-entry path for the same reason `permissions` does.
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ settings: [{ key: "k", kind: "radio", label: "L" }] }), enabled: true },
+    ]));
+    expect(unreadableOf(event).map((entry) => entry.reason)).toEqual(["unknown-contribution"]);
+  });
+
+  it("reports an unknown permission as unknown-contribution, through the whole-entry path", () => {
+    /*
+      `permissions` is the **manifest's** field, so this one never reaches the contribution walk: the
+      entry fails to parse, and the question is why. This is the review's own first example.
+    */
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ permissions: ["network", "teleport"] }), enabled: true },
+    ]));
+    expect(unreadableOf(event).map((entry) => entry.reason)).toEqual(["unknown-contribution"]);
+  });
+});
+
+/**
+ * The other half of `#1119`, and the half a careless fix would break: a document this build *does*
+ * read, and this one breaks, stays `malformed-manifest`.
+ *
+ * Each case is one way the distinction could be lost. A person reading the "update CADRE" label goes
+ * looking for an update; if the document simply has a typo, that label is a wild goose chase, which
+ * is the defect in the other direction.
+ */
+describe("a genuinely broken document stays malformed", () => {
+  const broken: [string, Record<string, unknown>][] = [
+    ["a required field absent", { kind: "editor", id: "b.noentry", title: "N", scope: { min: "app", max: "app" } }],
+    ["a field of the wrong type", { kind: "editor", id: "b.title", title: 42, scope: { min: "app", max: "app" }, entry: "frame/b.html" }],
+    ["a closed-enum field of the wrong type", { kind: "editor", id: "b.frame", title: "N", frame: 7, scope: { min: "app", max: "app" }, entry: "frame/b.html" }],
+    ["a scope that is not an object", { kind: "editor", id: "b.scope", title: "N", scope: "session", entry: "frame/b.html" }],
+    // The list tables must not turn a wrong *shape* into "from the future" either: a `methods` that
+    // is not an array is this build's document to reject.
+    ["a list field that is not a list", { kind: "service", id: "b.methods", name: "N", scope: { min: "app", max: "app" }, runtime: "node", methods: "nope" }],
+  ];
+
+  for (const [what, contribution] of broken) {
+    it(`reports ${what} as malformed-manifest`, () => {
+      const event = decodeDaemonEventTolerant(roster([
+        { manifest: manifest({ contributions: [contribution] }), enabled: true },
+      ]));
+      expect(unreadableOf(event).map((entry) => entry.reason)).toEqual(["malformed-manifest"]);
+    });
+  }
+
+  it("reports an unknown kind as unknown-contribution, decided before anything else", () => {
+    // The case the original rule was written for, kept beside the new ones so a fix that widened the
+    // classification cannot lose it.
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ contributions: [{ kind: "timeline", id: "f.t", title: "T" }] }), enabled: true },
+    ]));
+    expect(unreadableOf(event).map((entry) => entry.reason)).toEqual(["unknown-contribution"]);
+  });
+
+  it("reports an entry that is not an object as other, and a manifest that is not one as malformed", () => {
+    /*
+      Two shapes that are neither: an **entry** that is not an object has no manifest to have failed,
+      so the label is the reader's `other`; an entry whose `manifest` is not an object is a manifest
+      that could not be read, which stays `malformed-manifest`. Different sentences about different
+      documents, and the second is the one a fix for `#1119` could most easily swallow.
+    */
+    const notAnEntry = decodeDaemonEventTolerant(roster(["not an object"]));
+    expect(unreadableOf(notAnEntry).map((entry) => entry.reason)).toEqual(["other"]);
+
+    const notAManifest = decodeDaemonEventTolerant(roster([{ manifest: "not an object", enabled: true }]));
+    expect(unreadableOf(notAManifest).map((entry) => entry.reason)).toEqual(["malformed-manifest"]);
+  });
+});
+
+/**
+ * The cases an independent review of this fix found, each a way the first version relabelled a
+ * genuinely broken document as one from the future. The classification is now a counterfactual —
+ * substitute a known member for each unknown one and parse again — and these are what hold it there.
+ */
+describe("a newer member never excuses a broken document", () => {
+  const editor = (over: Record<string, unknown>) => ({ kind: "editor", id: "x", title: "T", scope: { min: "app", max: "app" }, entry: "frame/x.html", ...over });
+  const reasons = (manifestValue: unknown) =>
+    unreadableOf(decodeDaemonEventTolerant(roster([{ manifest: manifestValue, enabled: true }]))).map((entry) => entry.reason);
+
+  it("does not relabel a wrong container type at an enum site", () => {
+    // Only a *string* is ever substituted, so a list where a name belongs, or a name where a list
+    // belongs, survives the substitution and the document stays this build's to reject.
+    expect(reasons(manifest({ contributions: [editor({ frame: ["webview2"] })] }))).toEqual(["malformed-manifest"]);
+    expect(reasons(manifest({ permissions: "teleport" }))).toEqual(["malformed-manifest"]);
+    expect(reasons(manifest({ permissions: [42, "teleport"] }))).toEqual(["malformed-manifest"]);
+  });
+
+  it("does not let a newer member mask an independent defect", () => {
+    // A missing `title` is broken on every build, `frame: "webview2"` or not.
+    const { title: _title, ...noTitle } = editor({ frame: "webview2" });
+    expect(reasons(manifest({ contributions: [noTitle] }))).toEqual(["malformed-manifest"]);
+    // A manifest missing `engines` is not rescued by a newer permission beside it.
+    const { engines: _engines, ...noEngines } = manifest({ permissions: ["teleport"] });
+    expect(reasons(noEngines)).toEqual(["malformed-manifest"]);
+  });
+
+  it("only consults the fields an arm declares", () => {
+    // `density` is a theme's field. On an editor it is an unknown key zod strips, so it cannot
+    // excuse the `title: 42` that is actually wrong.
+    expect(reasons(manifest({ contributions: [editor({ title: 42, density: "airy" })] }))).toEqual(["malformed-manifest"]);
+  });
+});
+
+/**
+ * The fence on the site table: every closed enum a contribution arm or the manifest declares, as the
+ * **emitted artifact** sees it, is in `CLOSED_ENUM_SITES_FOR_TEST` — and nothing else is. A field
+ * added to an arm without a site here would otherwise be a quiet `malformed-manifest` again.
+ */
+describe("the closed-enum site table matches the artifact", () => {
+  it("names exactly the closed enums each arm and the manifest declare", async () => {
+    const { readFileSync } = await import("node:fs");
+    const artifact = JSON.parse(readFileSync(new URL("../schema/generated/protocol.schema.json", import.meta.url), "utf8")) as {
+      $defs: Record<string, { enum?: unknown[]; "x-open-enum"?: unknown; type?: string; items?: unknown; properties?: Record<string, unknown>; $ref?: string; const?: unknown }>;
+    };
+    const defs = artifact.$defs;
+    const sitesOf = (node: unknown, path: string[], out: string[], seen: Set<string>): void => {
+      const ref = (node as { $ref?: string } | undefined)?.$ref;
+      if (typeof ref === "string") {
+        const name = ref.split("/").pop()!;
+        const def = defs[name];
+        if (def?.enum !== undefined) { if (def["x-open-enum"] === undefined) out.push(path.join(".")); return; }
+        if (def === undefined || seen.has(name)) return;
+        sitesOf(def, path, out, new Set([...seen, name]));
+        return;
+      }
+      const shape = node as { enum?: unknown[]; type?: string; items?: unknown; properties?: Record<string, unknown> } | undefined;
+      if (shape === undefined) return;
+      if (shape.enum !== undefined) { out.push(path.join(".")); return; }
+      if (shape.type === "array") { sitesOf(shape.items, [...path, "*"], out, seen); return; }
+      for (const [key, child] of Object.entries(shape.properties ?? {})) sitesOf(child, [...path, key], out, seen);
+    };
+    const expected = (def: string, skip: (path: string) => boolean = () => false) => {
+      const out: string[] = [];
+      sitesOf(defs[def], [], out, new Set());
+      return out.filter((path) => !skip(path)).sort();
+    };
+    const listed = (sites: readonly (readonly [readonly string[], unknown, string?])[]) => sites.map(([path]) => path.join(".")).sort();
+
+    const arms = CLOSED_ENUM_SITES_FOR_TEST.arms;
+    const kinds: Record<string, string> = {
+      editor: "PluginContributionEditor", widget: "PluginContributionWidget", theme: "PluginContributionTheme",
+      service: "PluginContributionService", panelSection: "PluginContributionPanelSection", panelView: "PluginContributionPanelView",
+    };
+    expect(Object.keys(arms).sort()).toEqual(Object.keys(kinds).sort());
+    for (const [kind, def] of Object.entries(kinds)) {
+      // `kind` is a single-member literal, not an enum a newer build extends.
+      expect(listed(arms[kind]!), kind).toEqual(expected(def, (path) => path === "kind"));
+    }
+    // The manifest's own sites only: contributions are covered per arm above.
+    expect(listed(CLOSED_ENUM_SITES_FOR_TEST.manifest)).toEqual(expected("PluginManifest", (path) => path.startsWith("contributions")));
+  });
+});
+
+/** The second review round's cases: the manifest level, and a kind that names a prototype member. */
+describe("the whole-manifest label", () => {
+  const editor = { kind: "editor", id: "e", title: "E", scope: { min: "app", max: "app" }, entry: "frame/e.html" };
+  const reasons = (manifestValue: unknown) =>
+    unreadableOf(decodeDaemonEventTolerant(roster([{ manifest: manifestValue, enabled: true }]))).map((entry) => entry.reason);
+
+  it("survives a kind that names an Object.prototype member, rather than throwing", () => {
+    // `kind` is the manifest's string. A plain table lookup answered `constructor` with a function
+    // and threw -- inside the decoder that exists to keep one manifest from taking the roster.
+    for (const kind of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(() => reasons(manifest({ permissions: ["teleport"], contributions: [editor, { kind }] })), kind).not.toThrow();
+      expect(reasons(manifest({ contributions: [editor, { kind }] })), kind).toEqual(["unknown-contribution"]);
+    }
+  });
+
+  it("does not let arms that are only newer excuse a manifest that is broken on its own", () => {
+    // Every arm dropped, each only from the future -- but the manifest around them is missing
+    // `engines`, which no build accepts.
+    const { engines: _engines, ...noEngines } = manifest({ contributions: [{ ...editor, frame: "webview2" }] });
+    expect(reasons(noEngines)).toEqual(["malformed-manifest"]);
+    expect(reasons(manifest({ permissions: 42, contributions: [{ ...editor, frame: "webview2" }] }))).toEqual(["malformed-manifest"]);
+    // The same arm in a sound manifest is still one from the future.
+    expect(reasons(manifest({ contributions: [{ ...editor, frame: "webview2" }] }))).toEqual(["unknown-contribution"]);
+  });
+
+  it("counts a newer kind and a newer member together as one newer package", () => {
+    // A newer permission beside an arm of a newer kind: both are newness, neither is a defect.
+    expect(reasons(manifest({ permissions: ["teleport"], contributions: [editor, { kind: "timeline", id: "t", title: "T" }] })))
+      .toEqual(["unknown-contribution"]);
   });
 });

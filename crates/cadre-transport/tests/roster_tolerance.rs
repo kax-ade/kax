@@ -556,3 +556,438 @@ fn leaves_out_a_scraped_name_the_next_reader_would_refuse() {
         )]
     );
 }
+
+/// `#1119`: a **known** arm whose *member* comes from a newer build is `unknown-contribution`, not a
+/// malformed manifest.
+///
+/// The five cases the review measured, each a manifest a newer CADRE would read: an unknown
+/// permission, an unknown `frame`, an unknown `icon.glyph`, an unknown `density`, and a
+/// `panelSection` naming an unknown `panel`. The label matters because it is what the Store renders
+/// — "Made for a newer version of CADRE — update to read this package" against "this package is
+/// broken" — and the old code sent an author looking for a typo in a document that has none.
+///
+/// Each is asserted **individually** rather than as one list, so a regression that fixes four and
+/// breaks the fifth names which one went.
+#[test]
+fn reports_a_newer_member_of_a_closed_enum_inside_a_known_arm_as_from_the_future() {
+    /*
+      One case per closed enum a contribution arm or a manifest can carry, and each on an arm that
+      **actually declares the field** -- `icon` is on `panelSection`/`panelView` and not on `editor`,
+      and Rust drops an unknown key rather than rejecting it, so an `icon` on an editor would be
+      accepted and prove nothing. The field map is
+      `services/api/internal/registry/manifest.schema.json`'s six arm `$defs`, read rather than
+      assumed.
+    */
+    let newer_members: Vec<(&str, Value)> = vec![
+        (
+            "an unknown permission",
+            // `permissions` is the *manifest's* field, so this one exercises the whole-entry path
+            // rather than the contribution walk: the entry fails to decode, and the reason is a
+            // value from a newer build rather than a broken document.
+            json!({ "id": "n.permission", "name": "N", "version": "1.0.0",
+                    "engines": { "cadre": "*" },
+                    "permissions": ["network", "teleport"],
+                    "contributions": [editor("n.editor", "frame/n.html")] }),
+        ),
+        (
+            "an unknown setting kind",
+            // The manifest's other list-shaped enum, and its `kind` is a closed *inline* enum with
+            // no `$def` of its own -- `MANIFEST_CLOSED_ENUM_LIST_FIELDS`.
+            json!({ "id": "n.setting", "name": "N", "version": "1.0.0",
+                    "engines": { "cadre": "*" }, "permissions": [],
+                    "contributions": [editor("n.editor", "frame/n.html")],
+                    "settings": [{ "key": "k", "kind": "radio", "label": "L" }] }),
+        ),
+        (
+            "an unknown frame",
+            json!({ "kind": "editor", "id": "n.frame", "title": "N",
+                    "scope": { "min": "app", "max": "app" },
+                    "entry": "frame/n.html", "frame": "webview2" }),
+        ),
+        (
+            "an unknown glyph",
+            json!({ "kind": "panelView", "id": "n.glyph", "title": "N",
+                    "icon": { "glyph": "hologram", "tone": "slate" },
+                    "scope": { "min": "app", "max": "app" }, "entry": "frame/n.html" }),
+        ),
+        (
+            "an unknown tone",
+            json!({ "kind": "panelView", "id": "n.tone", "title": "N",
+                    "icon": { "glyph": "canvas", "tone": "chartreuse" },
+                    "scope": { "min": "app", "max": "app" }, "entry": "frame/n.html" }),
+        ),
+        (
+            "an unknown panel",
+            json!({ "kind": "panelSection", "id": "n.panel", "title": "N", "panel": "overview",
+                    "scope": { "min": "session", "max": "session" }, "entry": "frame/n.html" }),
+        ),
+        (
+            "an unknown sizeHint",
+            json!({ "kind": "panelSection", "id": "n.size", "title": "N", "panel": "summary",
+                    "sizeHint": "cosy", "scope": { "min": "session", "max": "session" },
+                    "entry": "frame/n.html" }),
+        ),
+        (
+            "an unknown scope level",
+            json!({ "kind": "editor", "id": "n.scope", "title": "N",
+                    "scope": { "min": "machine", "max": "universe" }, "entry": "frame/n.html" }),
+        ),
+        (
+            "an unknown runtime",
+            json!({ "kind": "service", "id": "n.service", "name": "N",
+                    "runtime": "deno", "scope": { "min": "app", "max": "app" } }),
+        ),
+        (
+            "an unknown density",
+            // A **complete** theme -- the bundled Zero palette -- with only its density from the
+            // future. An earlier fixture omitted the palette, which is broken on any build, and so
+            // encoded the very defect this case exists to rule out.
+            serde_json::from_str(r##"{"kind": "theme", "id": "n.theme", "name": "Gear Zero", "radius": "12px", "density": "airy", "light": {"bg": "#f0eee9", "surface": "#ffffff", "fg": "#1a1a1a", "muted": "#6a6a6a", "border": "#1a1a1a", "accent": "#2368c4", "accentFg": "#ffffff", "ok": "#1e7b48", "warn": "#8a6400", "err": "#b8323d"}, "dark": {"bg": "#1a1a1a", "surface": "#262626", "fg": "#f0eee9", "muted": "#a3a3a3", "border": "#e5e2da", "accent": "#5b9cf0", "accentFg": "#1a1a1a", "ok": "#4fc07f", "warn": "#e6b422", "err": "#ff7b86"}, "fonts": {"display": "Space Grotesk", "body": "Space Grotesk", "mono": "Space Mono"}, "surface": {"borderWidth": "2px", "popShadow": "4px"}}"##).expect("the Zero theme"),
+        ),
+        // The two an array carries, and the reason `CLOSED_ENUM_LIST_FIELDS` exists: `methods` is a
+        // list of objects, so a path-based walk cannot reach the `access` inside one.
+        (
+            "an unknown service method access",
+            json!({ "kind": "service", "id": "n.svc", "name": "N",
+                    "scope": { "min": "app", "max": "app" }, "runtime": "node",
+                    "methods": [{ "name": "m", "access": "admin" }] }),
+        ),
+    ];
+
+    for (what, contribution) in newer_members {
+        // The permission case is a whole manifest; every other is one arm inside a valid manifest.
+        let entry = if contribution.get("contributions").is_some() {
+            state(contribution)
+        } else {
+            state(manifest("cadre.newer", "Newer", json!([contribution])))
+        };
+        let event = decoded(&roster(vec![entry], json!({})));
+        let reasons: Vec<PluginUnreadableReason> = unreadable_of(&event)
+            .into_iter()
+            .map(|(_, _, reason)| reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            [PluginUnreadableReason::UnknownContribution],
+            "{what} should read as a newer build's package"
+        );
+    }
+}
+
+/// The other half of `#1119`, and the half a careless fix would break: a document this build *does*
+/// read, and this one breaks, stays `malformed-manifest`.
+///
+/// Four cases, one per way the distinction could be lost: a required field absent, a field of the
+/// wrong type, a value outside a **closed** enum where the field's absence is already the failure,
+/// and a manifest that is not an object at all. Each must NOT be relabelled "from the future",
+/// because the person reading that label would go looking for an update that is not the answer.
+#[test]
+fn keeps_reporting_a_genuinely_broken_document_as_malformed() {
+    let broken: Vec<(&str, Value)> = vec![
+        (
+            "a required field absent",
+            json!([{ "kind": "editor", "id": "b.noentry", "title": "N",
+                    "scope": { "min": "app", "max": "app" } }]),
+        ),
+        (
+            "a field of the wrong type",
+            json!([{ "kind": "editor", "id": "b.title", "title": 42,
+                    "scope": { "min": "app", "max": "app" }, "entry": "frame/b.html" }]),
+        ),
+        (
+            "a closed-enum field of the wrong type",
+            json!([{ "kind": "editor", "id": "b.frame", "title": "N", "frame": 7,
+                    "scope": { "min": "app", "max": "app" }, "entry": "frame/b.html" }]),
+        ),
+        (
+            "a scope that is not an object",
+            json!([{ "kind": "editor", "id": "b.scope", "title": "N",
+                    "scope": "session", "entry": "frame/b.html" }]),
+        ),
+        // The list tables must not turn a wrong *shape* into "from the future" either: a `methods`
+        // that is not an array is this build's document to reject.
+        (
+            "a list field that is not a list",
+            json!([{ "kind": "service", "id": "b.methods", "name": "N",
+                     "scope": { "min": "app", "max": "app" }, "runtime": "node",
+                     "methods": "nope" }]),
+        ),
+    ];
+
+    for (what, contributions) in broken {
+        let event = decoded(&roster(
+            vec![state(manifest("cadre.broken", "Broken", contributions))],
+            json!({}),
+        ));
+        let reasons: Vec<PluginUnreadableReason> = unreadable_of(&event)
+            .into_iter()
+            .map(|(_, _, reason)| reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            [PluginUnreadableReason::MalformedManifest],
+            "{what} is this build's document to reject, not a newer build's"
+        );
+    }
+
+    /*
+      And the two shapes that are neither: an **entry** that is not an object at all has no manifest
+      to have failed, so the label is the reader's `other`; an entry whose `manifest` is not an
+      object is a manifest that could not be read, which stays `malformed-manifest`. They are
+      different sentences about different documents, and the second is the one a fix for `#1119`
+      could most easily swallow.
+    */
+    let event = decoded(&roster(vec![json!("not an object")], json!({})));
+    let reasons: Vec<PluginUnreadableReason> = unreadable_of(&event)
+        .into_iter()
+        .map(|(_, _, reason)| reason)
+        .collect();
+    assert_eq!(reasons, [PluginUnreadableReason::Other]);
+
+    let event = decoded(&roster(
+        vec![json!({ "manifest": "not an object", "enabled": true })],
+        json!({}),
+    ));
+    let reasons: Vec<PluginUnreadableReason> = unreadable_of(&event)
+        .into_iter()
+        .map(|(_, _, reason)| reason)
+        .collect();
+    assert_eq!(reasons, [PluginUnreadableReason::MalformedManifest]);
+}
+
+/// The cases an independent review of this fix found, each a way the first version relabelled a
+/// genuinely broken document as one from the future. Mirrors `envelope.test.ts` case for case.
+#[test]
+fn never_lets_a_newer_member_excuse_a_broken_document() {
+    let reasons = |manifest_value: Value| -> Vec<PluginUnreadableReason> {
+        let event = decoded(&roster(
+            vec![json!({ "manifest": manifest_value, "enabled": true })],
+            json!({}),
+        ));
+        unreadable_of(&event)
+            .into_iter()
+            .map(|(_, _, reason)| reason)
+            .collect()
+    };
+    let editor_with = |extra: Value| -> Value {
+        let mut arm = editor("x", "frame/x.html");
+        for (key, value) in extra.as_object().expect("an object") {
+            arm[key] = value.clone();
+        }
+        arm
+    };
+    let malformed = [PluginUnreadableReason::MalformedManifest];
+
+    // A wrong container type at an enum site: only a *string* is ever substituted.
+    assert_eq!(
+        reasons(manifest(
+            "cadre.t",
+            "T",
+            json!([editor_with(json!({ "frame": ["webview2"] }))])
+        )),
+        malformed
+    );
+    let mut as_string = manifest("cadre.t", "T", json!([editor("x", "frame/x.html")]));
+    as_string["permissions"] = json!("teleport");
+    assert_eq!(reasons(as_string), malformed);
+    let mut mixed = manifest("cadre.t", "T", json!([editor("x", "frame/x.html")]));
+    mixed["permissions"] = json!([42, "teleport"]);
+    assert_eq!(reasons(mixed), malformed);
+
+    // A newer member does not mask an independent defect.
+    let mut no_title = editor_with(json!({ "frame": "webview2" }));
+    no_title.as_object_mut().expect("an object").remove("title");
+    assert_eq!(
+        reasons(manifest("cadre.t", "T", json!([no_title]))),
+        malformed
+    );
+    let mut no_engines = manifest("cadre.t", "T", json!([editor("x", "frame/x.html")]));
+    no_engines["permissions"] = json!(["teleport"]);
+    no_engines
+        .as_object_mut()
+        .expect("an object")
+        .remove("engines");
+    assert_eq!(reasons(no_engines), malformed);
+
+    // Only the fields an arm declares are consulted: `density` is a theme's.
+    assert_eq!(
+        reasons(manifest(
+            "cadre.t",
+            "T",
+            json!([editor_with(json!({ "title": 42, "density": "airy" }))])
+        )),
+        malformed
+    );
+}
+
+/// The fence on the Rust site table, which transcribes member lists the TypeScript reads off the
+/// schemas: every closed enum the **emitted artifact** puts on each arm and on the manifest is in the
+/// table, at the same path, with the **same members** -- and nothing else is.
+#[test]
+fn the_closed_enum_site_table_matches_the_artifact() {
+    use std::collections::BTreeMap;
+    let artifact: Value = serde_json::from_str(
+        &std::fs::read_to_string(cadre_protocol::artifact_path(
+            cadre_protocol::PERMISSIVE_ARTIFACT,
+        ))
+        .expect("the artifact"),
+    )
+    .expect("JSON");
+    let defs = &artifact["$defs"];
+
+    fn sites(
+        defs: &Value,
+        node: &Value,
+        path: Vec<String>,
+        out: &mut BTreeMap<String, Vec<String>>,
+    ) {
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            let def = &defs[reference.rsplit('/').next().expect("a name")];
+            if let Some(members) = def.get("enum").and_then(Value::as_array) {
+                if def.get("x-open-enum").is_none() {
+                    out.insert(
+                        path.join("."),
+                        members
+                            .iter()
+                            .filter_map(|m| m.as_str().map(str::to_owned))
+                            .collect(),
+                    );
+                }
+                return;
+            }
+            sites(defs, def, path, out);
+            return;
+        }
+        if let Some(members) = node.get("enum").and_then(Value::as_array) {
+            out.insert(
+                path.join("."),
+                members
+                    .iter()
+                    .filter_map(|m| m.as_str().map(str::to_owned))
+                    .collect(),
+            );
+            return;
+        }
+        if node.get("type").and_then(Value::as_str) == Some("array") {
+            let mut next = path;
+            next.push("*".to_owned());
+            sites(defs, &node["items"], next, out);
+            return;
+        }
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            for (key, child) in properties {
+                let mut next = path.clone();
+                next.push(key.clone());
+                sites(defs, child, next, out);
+            }
+        }
+    }
+    let listed = |table: &[(&[&str], &[&str], &str)]| -> BTreeMap<String, Vec<String>> {
+        table
+            .iter()
+            .map(|(path, members, _)| {
+                (
+                    path.join("."),
+                    members.iter().map(|m| (*m).to_owned()).collect(),
+                )
+            })
+            .collect()
+    };
+
+    let (arms, manifest_sites) = cadre_transport::frame::closed_enum_sites_for_test();
+    let kinds = [
+        ("editor", "PluginContributionEditor"),
+        ("widget", "PluginContributionWidget"),
+        ("theme", "PluginContributionTheme"),
+        ("service", "PluginContributionService"),
+        ("panelSection", "PluginContributionPanelSection"),
+        ("panelView", "PluginContributionPanelView"),
+    ];
+    assert_eq!(arms.len(), kinds.len());
+    for (kind, def) in kinds {
+        let mut expected = BTreeMap::new();
+        sites(defs, &defs[def], Vec::new(), &mut expected);
+        expected.remove("kind");
+        let table = arms
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .expect("the kind")
+            .1;
+        assert_eq!(listed(table), expected, "{kind}");
+    }
+    let mut expected = BTreeMap::new();
+    sites(defs, &defs["PluginManifest"], Vec::new(), &mut expected);
+    expected.retain(|path, _| !path.starts_with("contributions"));
+    assert_eq!(listed(manifest_sites), expected, "PluginManifest");
+}
+
+/// The second review round's cases, mirroring `envelope.test.ts`: the manifest level, and a kind
+/// that names a prototype member (harmless in Rust's `match`, asserted so the two stay in step).
+#[test]
+fn labels_the_whole_manifest_by_what_actually_stopped_it() {
+    let reasons = |manifest_value: Value| -> Vec<PluginUnreadableReason> {
+        let event = decoded(&roster(
+            vec![json!({ "manifest": manifest_value, "enabled": true })],
+            json!({}),
+        ));
+        unreadable_of(&event)
+            .into_iter()
+            .map(|(_, _, reason)| reason)
+            .collect()
+    };
+    let newer_arm = || {
+        let mut arm = editor("e", "frame/e.html");
+        arm["frame"] = json!("webview2");
+        arm
+    };
+
+    for kind in ["constructor", "toString", "__proto__", "hasOwnProperty"] {
+        let mut with_permission = manifest(
+            "cadre.t",
+            "T",
+            json!([editor("e", "frame/e.html"), { "kind": kind }]),
+        );
+        with_permission["permissions"] = json!(["teleport"]);
+        let _ = reasons(with_permission);
+        assert_eq!(
+            reasons(manifest(
+                "cadre.t",
+                "T",
+                json!([editor("e", "frame/e.html"), { "kind": kind }])
+            )),
+            [PluginUnreadableReason::UnknownContribution],
+            "{kind}"
+        );
+    }
+
+    let mut no_engines = manifest("cadre.t", "T", json!([newer_arm()]));
+    no_engines
+        .as_object_mut()
+        .expect("an object")
+        .remove("engines");
+    assert_eq!(
+        reasons(no_engines),
+        [PluginUnreadableReason::MalformedManifest]
+    );
+    let mut bad_permissions = manifest("cadre.t", "T", json!([newer_arm()]));
+    bad_permissions["permissions"] = json!(42);
+    assert_eq!(
+        reasons(bad_permissions),
+        [PluginUnreadableReason::MalformedManifest]
+    );
+    assert_eq!(
+        reasons(manifest("cadre.t", "T", json!([newer_arm()]))),
+        [PluginUnreadableReason::UnknownContribution]
+    );
+
+    let mut both_newer = manifest(
+        "cadre.t",
+        "T",
+        json!([editor("e", "frame/e.html"), { "kind": "timeline", "id": "t", "title": "T" }]),
+    );
+    both_newer["permissions"] = json!(["teleport"]);
+    assert_eq!(
+        reasons(both_newer),
+        [PluginUnreadableReason::UnknownContribution]
+    );
+}
