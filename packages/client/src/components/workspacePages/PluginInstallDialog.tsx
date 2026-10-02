@@ -28,9 +28,31 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.js";
-import { useT } from "../../i18n/index.js";
-import type { PluginInstallRequestMsg } from "@cadre/protocol";
+import { useT, type MessageKey } from "../../i18n/index.js";
+import type { PluginInstallRequestMsg, PluginPermission } from "@cadre/protocol";
 import { describeSource } from "./pluginInstallSources.js";
+
+/**
+ * The label a permission is drawn with, in one place for both surfaces that draw one.
+ *
+ * The Store's details drawer and this dialog's delta list are the two, and they must not disagree:
+ * a permission that reads "Session data" on a plugin's card and something else in the confirmation
+ * is a reader having to work out whether the two are the same thing, in the one dialog whose job is
+ * to say plainly what is being granted.
+ *
+ * `satisfies` rather than a bare `Record`, so a permission added to the enum stops this compiling
+ * until it has a label -- a chip with no key would render the key itself, and the removal of a value
+ * from the enum is caught the same way.
+ */
+export const PERMISSION_KEYS = {
+  network: "workspace.pluginStore.permissionNetwork",
+  storage: "workspace.pluginStore.permissionStorage",
+  downloads: "workspace.pluginStore.permissionDownloads",
+  panel: "workspace.pluginStore.permissionPanel",
+  "data:sessions": "workspace.pluginStore.permissionDataSessions",
+  "data:git": "workspace.pluginStore.permissionDataGit",
+  "data:files": "workspace.pluginStore.permissionDataFiles",
+} as const satisfies Record<PluginPermission, MessageKey>;
 
 /**
  * What a **registry** source adds, and what a file or a URL cannot.
@@ -56,44 +78,119 @@ export interface PluginInstallDetails {
   sha256?: string;
 }
 
+/**
+ * The widening confirmation's payload — what the install screen has to say when the incoming
+ * declaration is not the one the person agreed to (spec 2026-09-30 §5.3).
+ *
+ * # Why this is a second mode and not a variant of `details`
+ *
+ * `details` is the *registry's* account of a package, and it is absent for a file and a URL because
+ * nobody in this window has opened the archive. This is the opposite kind of fact: it comes from the
+ * daemon, after the archive was unpacked and the two declarations were compared. A dialog cannot
+ * show it *before* an install, because before an install there is nothing to compare — which is
+ * exactly why the rule raises a **second** screen rather than a richer first one.
+ */
+export interface PluginPermissionChange {
+  /** The incoming version, so the sentence can name what is being installed. */
+  version: string;
+  /**
+   * What this declaration has and the installed one did not.
+   *
+   * **Three states, and they are not the same fact.** A non-empty list names the additions. An
+   * **empty** list is the daemon saying the set changed with nothing added — a withdrawal, and the
+   * screen says so. `undefined` is a daemon that raised the question without supplying a delta,
+   * which says nothing about the direction; the screen then uses neutral wording rather than
+   * asserting a removal nobody reported. Collapsing the last two into one is the defect an
+   * independent review caught in the first version of this.
+   */
+  added: readonly PluginPermission[] | undefined;
+}
+
 export function PluginInstallDialog({
   source,
   machineName,
   details,
+  change,
   onConfirm,
   onCancel,
 }: {
-  source: PluginInstallRequestMsg;
+  /**
+   * Where the package is coming from, or **absent on a re-raised screen** — that screen is about a
+   * package already on the machine, and naming a source for it would be inventing one.
+   */
+  source?: PluginInstallRequestMsg;
   /** The machine the package is going onto; named because "this machine" is ambiguous over a relay. */
   machineName: string;
   details?: PluginInstallDetails;
-  onConfirm: (source: PluginInstallRequestMsg) => void;
+  /**
+   * Present when this install **changes what the package declares**, which is the case the screen is
+   * raised for a second time and the plugin is left disabled until this dialog is answered.
+   */
+  change?: PluginPermissionChange;
+  onConfirm: (source: PluginInstallRequestMsg | undefined) => void;
   onCancel: () => void;
 }) {
   const t = useT();
-  const { label, detail } = describeSource(source);
+  const described = source === undefined ? undefined : describeSource(source);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("workspace.pluginStore.packageConfirmTitle")}</DialogTitle>
+          <DialogTitle>
+            {t(
+              change === undefined
+                ? "workspace.pluginStore.packageConfirmTitle"
+                : "workspace.pluginStore.packageConfirmChangedTitle",
+            )}
+          </DialogTitle>
           <DialogDescription>
             {/*
               Per source, because only one of the two is true: a `path` names a file already on that
               machine's disk and nothing is fetched, while a URL is downloaded over the daemon's own
               link. Saying "download" for a local file would be inaccurate in the one dialog whose
               whole job is to state accurately what is about to happen.
+
+              A re-raised screen says **what changed** instead, and says it first: the source line
+              below is unchanged from the first time and is not what the person is being asked about.
+              "This version is already installed and turned off until you answer" is the fact that
+              makes the re-raise a confirmation rather than a re-prompt.
             */}
-            {t(
-              source.kind === "path"
-                ? "workspace.pluginStore.packageConfirmLeadFile"
-                : "workspace.pluginStore.packageConfirmLead",
-              { machine: machineName },
-            )}
+            {change === undefined
+              ? t(
+                  source?.kind === "path"
+                    ? "workspace.pluginStore.packageConfirmLeadFile"
+                    : "workspace.pluginStore.packageConfirmLead",
+                  { machine: machineName },
+                )
+              : t(
+                  change.added === undefined
+                    ? "workspace.pluginStore.packageConfirmChanged"
+                    : change.added.length === 0
+                      ? "workspace.pluginStore.packageConfirmChangedRemoved"
+                      : "workspace.pluginStore.packageConfirmChangedAdded",
+                  { machine: machineName, version: change.version },
+                )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 text-sm">
+          {change !== undefined && change.added !== undefined && change.added.length > 0 ? (
+            /*
+              **The delta, and only the delta.** Not the incoming set: a list that showed every
+              permission the new version declares would make the person diff two lists by eye to find
+              the one line that is new, in the one dialog where the new line is the whole question.
+              Each row is the same label the Store's own card uses, so a permission reads the same in
+              both places.
+            */
+            <ul data-testid="plugin-install-added" className="grid gap-1">
+              {change.added.map((permission) => (
+                <li key={permission} className="rounded-md bg-accent px-3 py-2 text-xs font-medium">
+                  {t(PERMISSION_KEYS[permission])}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {details ? (
+
             <dl data-testid="plugin-install-details" className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmPlugin")}</dt>
               <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">{details.name}</dd>
@@ -109,28 +206,38 @@ export function PluginInstallDialog({
               )}
             </dl>
           ) : null}
+          {described === undefined ? null : (
           <div className="grid gap-1">
             <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.packageConfirmSource")}</span>
-            <span className="font-medium [overflow-wrap:anywhere]">{label}</span>
+            <span className="font-medium [overflow-wrap:anywhere]">{described.label}</span>
             {/*
               The whole path or URL, verbatim and in monospace. Not truncated and not elided: this
               line is the only chance the reader has to notice that the host is not the one they
               meant, and a middle ellipsis is precisely where a lookalike hostname hides.
             */}
-            {detail === label ? null : (
-              <code className="break-all font-mono text-xs text-muted-foreground">{detail}</code>
+            {described.detail === described.label ? null : (
+              <code className="break-all font-mono text-xs text-muted-foreground">{described.detail}</code>
             )}
           </div>
+          )}
           <p role="note" className="rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground">
             {t("workspace.pluginStore.packageConfirmPermissions")}
           </p>
         </div>
         <DialogFooter>
           <Button size="sm" variant="outline" onClick={onCancel}>
-            {t("workspace.pluginStore.packageConfirmCancel")}
+            {t(
+              change === undefined
+                ? "workspace.pluginStore.packageConfirmCancel"
+                : "workspace.pluginStore.packageConfirmChangedDecline",
+            )}
           </Button>
           <Button size="sm" onClick={() => onConfirm(source)}>
-            {t("workspace.pluginStore.packageConfirmAdd")}
+            {t(
+              change === undefined
+                ? "workspace.pluginStore.packageConfirmAdd"
+                : "workspace.pluginStore.packageConfirmChangedAccept",
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

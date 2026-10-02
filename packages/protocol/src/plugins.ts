@@ -58,6 +58,12 @@ export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
  * — so a list that means "this one does not read" while the plugin reads anyway is worse than no
  * list. Which `data:*` was declared is still not checked; only whether one was.
  *
+ * **The one exception is the empty declaration, and it is the case where the disclosure would
+ * otherwise be false** (#1113, spec §5.3.1). A manifest declaring **no** `data:*` value is refused
+ * every `plugin.data.*` method, because the install screen shows such a plugin no data chip at all
+ * — so a list that means "this one does not read" while the plugin reads anyway is worse than no
+ * list. Which `data:*` was declared is still not checked; only whether one was.
+ *
  * `downloads` remains the value with a `sandbox` attribute to change, and it is the only one that
  * changes what a frame *is* rather than what it may ask for.
  */
@@ -474,6 +480,7 @@ export const PluginShadowed = z.object({ version: PluginVersion });
 /** One plugin as a machine reports it: its manifest, whether it is enabled, and where it came from. */
 export const MachinePluginState = z.object({
   manifest: PluginManifest,
+
   enabled: z.boolean(),
   /**
    * Which icon file the daemon actually saw at the package root -- `icon.svg` if it is there, else
@@ -488,6 +495,20 @@ export const MachinePluginState = z.object({
    * it is talking to a daemon that predates packages.
    */
   installed: PluginInstalled.optional(),
+  /**
+   * The id of a permissions question this plugin is waiting on (spec 2026-09-30 §5.3), present
+   * exactly while an install has changed the declaration and nobody has answered.
+   *
+   * **On the roster because the roster is where a person finds out.** A plugin held here is
+   * **disabled on this machine** and stays that way until an answer arrives, and the answer has to
+   * name the question — so a client that could not read the id here would offer an Enable button
+   * the daemon refuses, leaving the plugin off with nothing on screen to explain it. With it, the
+   * screen is shown again for whichever window opens the Store next, and an Enable carries the id.
+   *
+   * Absent means no question is open — including on a daemon that predates the rule, where no
+   * question can be open either.
+   */
+  question: z.string().min(1).max(64).optional(),
   shadowed: PluginShadowed.optional(),
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
@@ -688,6 +709,21 @@ export const MachinePluginsSetEnabledCmd = z.object({
   type: z.literal("machine.plugins.setEnabled"),
   machineId: MachineId,
   pluginId: PluginId,
+  /**
+   * The question this toggle answers, when it answers §5.3's re-raised permission screen — the
+   * opaque id the install reported as `installed.question`. Absent for an ordinary Enable/Disable.
+   *
+   * # Why an id, and not the version or the declaration
+   *
+   * An install can land while the screen is up, so the declaration can be replaced between the
+   * question and the answer. Binding the answer to the version is not enough — a manifest's version
+   * is a string the package chooses, and v2 can be replaced by v3 and then by a *different* v2 — and
+   * binding it to the declaration is not enough either, because the record it would be compared
+   * against is overwritten by each install. Independent reviews found both. An id minted per raised
+   * question cannot be reproduced by a later install, so an answer either names the question on
+   * file or is refused as stale.
+   */
+  answering: z.string().min(1).max(64).optional(),
   enabled: z.boolean(),
   requestId: RequestId.optional(),
 });
@@ -754,6 +790,71 @@ export const PluginInstallOutcome = z.object({
   version: PluginVersion,
   /** The version this replaced, when it replaced one. */
   replaced: PluginVersion.optional(),
+  /**
+   * Whether this install **changed what the package declares** — the fact that re-raises the
+   * install screen (spec 2026-09-30 §5.3).
+   *
+   * # The rule, in one place
+   *
+   * The screen is shown again, as a confirmation and not a prompt, and the plugin is left **disabled
+   * on the machine until the person answers**, whenever the incoming version's `permissions` set is
+   * not a subset of the installed version's.
+   *
+   * **The comparison is the daemon's, and this field is that comparison's answer rather than a
+   * hint.** A reader in the window cannot make it: the previous version's manifest is a file the
+   * install has already deleted by the time anyone in the window hears about it, and the one
+   * surface that has to decide — the confirmation — would otherwise reconstruct a security decision
+   * from two manifests it does not both hold.
+   *
+   * # What "not a subset" means here, and the one reading this implements
+   *
+   * §5.3 states the rule twice and the two sentences part company on exactly one case. The rule
+   * proper is `A ⊄ B` — a subset does not re-raise — under which a *removal* (A ⊂ B, and strictly
+   * narrower) does not re-raise either. The section's own paragraph on withdrawal says the
+   * opposite in as many words: removing `data:sessions` "changes the declaration and re-raises the
+   * install screen", so that what the person agreed to is refreshed rather than left standing.
+   *
+   * **This implementation takes the second reading: the screen is re-raised whenever the set
+   * changed (`A ≠ B`), which is `A ⊄ B` plus removal.** That is the reading under which both of the
+   * section's sentences are true, and the case they disagree about is the only one it decides. Both
+   * readings agree on everything else: an identical set does not re-raise, and neither does a
+   * reinstall of the same version. An *addition* is the case the rule was written for and the two
+   * readings agree there too.
+   *
+   * The conservative branch is taken on purpose. The rule's whole justification is that the
+   * disclosure must stay true, and §5.3 gives the removal its own sentence *because the declaration
+   * is the disclosure* — a screen the person re-reads is cheap; a declaration that changed under
+   * them is the defect.
+   *
+   * **A removal never takes a capability away.** §5.3 is explicit that nothing enforces a declared
+   * permission, so no code path here revokes anything. The plugin is disabled pending an answer,
+   * which is the control a person has anyway (disabling it on the machine), and answering restores
+   * it — no capability is removed, because there was never a gate to remove.
+   *
+   * # When it is absent or false
+   *
+   * Absent on any result that is not an install's own reply, for {@link PluginInstallOutcome}'s
+   * reason. False — or absent, from a daemon that predates the rule — means **do not re-raise**,
+   * which is the truthful reading of both. A first install has no installed set to compare against,
+   * so the ordinary install screen is the whole answer and this rule adds no second one. And an
+   * unreadable or unrecorded previous manifest leaves nothing to compare: that is stated rather than
+   * guessed, because treating it as an empty set would report every permission as added on nothing
+   * but an upgrade from an older daemon.
+   */
+  permissionsChanged: z.boolean().optional(),
+  /**
+   * The permissions this package declares and the version it replaced did **not** — the delta, for
+   * the screen to list. Empty on a first install, and empty when the set changed by *removal* alone
+   * (nothing was added, and the screen says so rather than showing an empty list of additions).
+   *
+   * Present exactly when {@link PluginInstallOutcome.permissionsChanged} is true.
+   */
+  addedPermissions: z.array(PluginPermission).optional(),
+  /**
+   * The id of the question this install raised, present exactly when `permissionsChanged` is true.
+   * The answer echoes it as `machine.plugins.setEnabled`'s `answering`; see there for why an id.
+   */
+  question: z.string().min(1).max(64).optional(),
 });
 export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
 

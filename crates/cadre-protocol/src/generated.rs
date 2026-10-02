@@ -4039,6 +4039,8 @@ pub struct MachinePluginState {
     pub installed: Option<PluginInstalled>,
     pub manifest: PluginManifest,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub shadowed: Option<PluginShadowed>,
 }
 
@@ -4209,6 +4211,8 @@ impl MachinePluginsResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginsSetEnabledCmd {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub answering: Option<String>,
     pub enabled: bool,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -6202,8 +6206,14 @@ pub type PluginId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginInstallOutcome {
+    #[serde(rename = "addedPermissions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub added_permissions: Option<Vec<PluginPermission>>,
+    #[serde(rename = "permissionsChanged", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub permissions_changed: Option<bool>,
     #[serde(rename = "pluginId")]
     pub plugin_id: PluginId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub question: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub replaced: Option<PluginVersion>,
     pub version: PluginVersion,

@@ -119,6 +119,7 @@ import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { startI18nBootstrap } from "../i18n/bootstrap.js";
+import { t, type MessageKey } from "../i18n/index.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Theme } from "../theme/schema.js";
 import { Button } from "../components/ui/button.js";
@@ -1437,6 +1438,119 @@ function scenarioOutdatedPackage(): MachinePluginStateMsg {
   };
 }
 
+function permissionChangeScenarios(): Scenario[] {
+  const capture = (options: { themeMode: "light" | "dark"; locale?: "zh-CN" }): Scenario["render"] =>
+    () => {
+      const { store, controller } = createScenarioContext({ themeMode: options.themeMode });
+      if (options.locale === "zh-CN") store.getState().setLocale("zh-CN");
+      seedMachineSettings(store);
+      // The plugin the update *replaces* is the bundled 2D Asset Studio, **enabled**: the state an
+      // update starts from, and the state that makes "leaves it disabled" a change rather than a
+      // no-op. Its two declared permissions are the baseline the delta is measured against.
+      // Reassigned by the enable answer below, so the card a person sees after **Turn it on** is the
+      // roster the daemon would have published -- the same shape `plugin-store-no-node` uses.
+      let plugins: MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      seedPluginRoster(store, "machine-studio", plugins);
+      window.__cadrePluginInstalls = [];
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
+          // **The answer to the re-raised screen.** Without this the scenario would draw a plugin that
+          // stays disabled after a person turned it on, which is the state the rule exists to leave
+          // behind *until* they answer -- so a stub that ignored the answer would photograph the
+          // screen's own failure rather than its success.
+          setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+            plugins = plugins.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+            store.getState().setMachinePlugins(machineId, plugins);
+            return { plugins, broken: [], unreadable: [], installing: [] };
+          },
+          // The daemon's answer to an install that changed the declaration. `installMachinePlugin`
+          // resolves *after* the comparison has been made and the enable bit cleared -- which is why
+          // the page can put the second screen up without a second round trip.
+          installMachinePlugin: async (_machineId, source) => {
+            (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
+            const widened = plugins.map((plugin) =>
+              plugin.manifest.id === "cadre.asset-studio"
+                ? {
+                    ...plugin,
+                    // **Off on the machine**, which is what the daemon did: this is the state between
+                    // the install and the answer, and the whole point is that the plugin is not
+                    // running while the screen is up.
+                    enabled: false,
+                    manifest: {
+                      ...plugin.manifest,
+                      version: "0.3.0",
+                      permissions: [...plugin.manifest.permissions, "data:sessions", "data:git"] as typeof plugin.manifest.permissions,
+                    },
+                    installed: {
+                      version: "0.3.0",
+                      source: "url" as const,
+                      url: "https://packages.example.com/asset-studio-0.3.0.tgz",
+                      installedAt: "2026-10-01T09:00:00Z",
+                      platform: "any" as const,
+                    },
+                  }
+                : plugin,
+            );
+            store.getState().setMachinePlugins("machine-studio", widened);
+            return {
+              plugins: widened,
+              broken: [],
+              unreadable: [],
+              installing: [],
+              installed: {
+                pluginId: "cadre.asset-studio",
+                version: "0.3.0",
+                replaced: "0.2.0",
+                permissionsChanged: true,
+                addedPermissions: ["data:sessions", "data:git"] as const,
+                question: "scenario-question",
+              },
+            };
+          },
+        },
+        <ScenarioPermissionChange locale={options.locale ?? "en"} />,
+      );
+    };
+
+  return [
+    {
+      id: "plugin-store-permission-change",
+      title: "Plugin Store — an update that changes what the plugin may do",
+      description:
+        "Spec 2026-09-30 §5.3's widening rule. The daemon compares the incoming declaration against the "
+        + "installed one and answers `permissionsChanged`; the plugin is **left disabled on this machine "
+        + "until the person answers**, and the screen that asks is a confirmation rather than a prompt — "
+        + "the package is already on disk, so the two buttons turn the enable bit on or leave it off. The "
+        + "list is the delta and nothing else.",
+      render: capture({ themeMode: "light" }),
+    },
+    {
+      id: "plugin-store-permission-change-dark",
+      title: "Plugin Store — an update that changes what the plugin may do (dark)",
+      description: "The same re-raised screen under the dark tokens.",
+      render: capture({ themeMode: "dark" }),
+    },
+    {
+      id: "plugin-store-permission-change-zh-CN",
+      title: "Plugin Store — an update that changes what the plugin may do (zh-CN)",
+      description:
+        "The same re-raised screen in Chinese. The permission chips are the half worth looking at: they "
+        + "are the delta, so a translation that dropped one would be a person consenting to a grant "
+        + "the screen did not name.",
+      render: capture({ themeMode: "light", locale: "zh-CN" }),
+    },
+    {
+      id: "plugin-store-permission-change-zh-CN-dark",
+      title: "Plugin Store — an update that changes what the plugin may do (zh-CN, dark)",
+      description: "The same screen, both at once — the combination a layout is likeliest to break in.",
+      render: capture({ themeMode: "dark", locale: "zh-CN" }),
+    },
+  ];
+}
+
 function registryCatalogScenarios(): Scenario[] {
   /**
    * One scenario's store, roster and stubbed registry.
@@ -1522,6 +1636,105 @@ function registryCatalogScenarios(): Scenario[] {
       }),
     },
   ];
+}
+
+function ScenarioPermissionChange({ locale = "en" }: { locale?: "en" | "zh-CN" }) {
+  const [raised, setRaised] = useState(false);
+  const step = useRef(0);
+
+  useEffect(() => {
+    if (raised) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled || raised) return;
+      /*
+        **Nothing is clicked until the catalog for this scenario's locale has landed.**
+
+        `setLocale` writes the store synchronously; the strings arrive a turn later, when
+        `loadLocale` has fetched the chunk and `applyLocale` has run (`i18n/bootstrap.ts`). A driver
+        that pressed on regardless would photograph the **English** screen -- and not obviously: the
+        dialog is up, the layout is right, and only the words are wrong, which is the failure mode the
+        scenario's own comment in `createScenarioContext` warns about for the zk-CN captures. Waiting
+        on `documentElement.lang` is waiting on the same fact `applyLocale` sets last, so this is the
+        real signal rather than a sleep.
+      */
+      if (locale !== "en" && document.documentElement.lang !== locale) {
+        requestAnimationFrame(poll);
+        return;
+      }
+      /*
+        Looked up by the **attribute's value from the catalog**, for `byText`'s reason one level up:
+        an `aria-label` is a translated string, so `button[aria-label="Add a plugin package from a
+        URL"]` is a selector that stops matching in any locale but English. That is exactly how this
+        driver first failed -- the light and dark captures passed while both Chinese ones waited out
+        their deadline on a button that was on the screen the whole time, spelled 从网址添加插件包.
+      */
+      const byLabel = (key: MessageKey) =>
+        document.querySelector<HTMLButtonElement>(`button[aria-label="${t(key)}"]`);
+      /*
+        Matched on the **catalog key**, not on English text.
+
+        This driver runs in both locales, and `button.textContent === "Add"` is a selector that
+        silently stops matching the moment the page is Chinese -- which would leave the scenario
+        waiting on a screen it never reaches, and the failure would read as a broken product rather
+        than as a driver that only spoke English. Asking `t()` for the string is the same lookup the
+        button itself did, so the two cannot disagree about the locale.
+      */
+      const byText = (key: MessageKey) =>
+        [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent?.trim() === t(key),
+        );
+      if (step.current === 0) {
+        const add = byLabel("workspace.pluginStore.packageAddFromUrlAria");
+        if (add) {
+          step.current = 1;
+          add.click();
+        }
+      } else if (step.current === 1) {
+        const box = document.querySelector<HTMLInputElement>("#plugin-store-package-url");
+        if (box) {
+          step.current = 2;
+          // `setUrlDraft` is React state, so the value has to arrive the way a keystroke does rather
+          // than by assigning `.value` -- which the controlled input would drop on the next render.
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+          setter?.call(box, "https://packages.example.com/asset-studio-0.3.0.tgz");
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } else if (step.current === 2) {
+        const submit = byText("workspace.pluginStore.packageUrlSubmit");
+        if (submit) {
+          step.current = 3;
+          submit.click();
+        }
+      } else if (step.current === 3) {
+        // The dialog's own Add, which is the one that sends. The prompt's Add is already gone.
+        const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
+          (button) => button.textContent?.trim() === t("workspace.pluginStore.packageConfirmAdd"),
+        ) as HTMLButtonElement | undefined;
+        if (confirm) {
+          step.current = 4;
+          confirm.click();
+        }
+      } else if (document.querySelector('[data-testid="plugin-install-added"], [role="dialog"]')) {
+        const dialog = document.querySelector('[role="dialog"]');
+        // The re-raised screen, distinguished from the first confirmation by its title.
+        if (dialog && !/^Add this plugin package\?$/.test(dialog.querySelector("h2")?.textContent ?? "")) {
+          setRaised(true);
+          return;
+        }
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [raised, locale]);
+
+  return (
+    <>
+      {raised ? null : <span data-scenario-loading="the re-raised permission screen" hidden />}
+      <PluginStorePage />
+    </>
+  );
 }
 
 /** Opens the real Plugin Store details drawer for one plugin and holds the screenshot until its portal is ready. */
@@ -11773,6 +11986,7 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  ...permissionChangeScenarios(),
   ...registryCatalogScenarios(),
   {
     id: "plugin-store-zero-theme-details",

@@ -873,6 +873,7 @@ mod tests {
         MachinePluginState {
             enabled,
             icon_file: None,
+            question: None,
             installed: Some(PluginInstalled {
                 installed_at: at.to_string(),
                 platform: "any".to_string(),

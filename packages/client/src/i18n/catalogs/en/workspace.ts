@@ -500,17 +500,95 @@ export const workspace = {
       **The release's whole security disclosure**, by the comment above — so every clause here is one
       a person needs in order to decide, and the list is what the owner's answers on 2026-10-01 added:
 
-      - the grant, and that it is a *disclosure* rather than a check (the owner's deferral);
+      - the grant, and that it is a *disclosure* rather than a check (the owner's deferral) — **with
+        the one exception #1113 landed**, which the clause names rather than leaving the reader to
+        find `PluginPermission`'s comment. A manifest declaring no `data:*` value is refused the whole
+        data family, so "a plugin that declares nothing can still read them" stopped being true the
+        day that merged, and a disclosure that overstates what is allowed is the failure §10.2 exists
+        to prevent. The clause says what *is* checked and what is not, because naming only the first
+        would read as enforcement arriving;
       - that a gesture rule exists for a plugin's actions on a session, and that it has a **limit** —
         a `node` service runs as the daemon's user and is not covered by it (§6.1), which is a
         sentence a reader cannot be expected to infer from "a service runs with the same access";
       - that the gestures can be **turned off** by the person, which is a capability the install
         screen owes them a way to know about before they install rather than after (§11 answer 2).
+
+      **And attribution, which §10.2 required and this sentence did not say at all** — the fourth
+      clause, added when the rest of the item was found to be one short. §10.2's requirement is that
+      the sentence state "the attribution rule's actual reach (§6.3) rather than implying a
+      plugin-injected turn is labelled everywhere", and the failure it names is a reader learning
+      *nothing* about attribution rather than learning something too broad. So it says what the
+      reach is, in one clause, and does not enumerate the gaps: an install screen is read by somebody
+      deciding whether to install, and a list of the three places a label is lost is a paragraph they
+      will not finish.
+
+      **The clause was held until the image path was fixed, and that is why it says "every turn"
+      now.** `host.sendImage` staged its bytes and typed the prompt through the text path's send
+      without the plugin's origin, so an image turn was unattributed whatever the confirm said — the
+      claim would have been false of a real method at the moment it was written. That is fixed
+      (#1111): both senders go through one `sendPluginTurn`, so *every* turn a plugin sends carries
+      its identity. A wider sentence than the one that was true last week is only worth writing once
+      the code makes it true.
+
+      **The archive gap is the one thing here that is permanent, and it is deliberately not in this
+      sentence.** §6.3 and §10 both say an archive is the vendor's own transcript bytes, so no field
+      CADRE adds can put an attribution in it; §10.2 closes by saying whatever this string claims has
+      to be true of the archive too. The clause below is therefore written about *this app's* turns
+      and the viewer's own history, not about a sealed archive — `docs/known-limitations.md` carries
+      the archive limit, which is where a person goes to read limits. This is a disclosure, not a
+      manual.
     */
     packageConfirmPermissions:
-      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon.",
+      "This release grants every permission a plugin declares — including session and git data — and mostly does not enforce them: it does not check which data permissions a plugin declared, so one declaring session data can still read git data. It does refuse every data method to a plugin declaring no data permission at all. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon. Every turn a plugin sends into a chat is labelled as coming from that plugin — including when the confirmations above are turned off; the label records who acted, so the bypass skips the question and not the record.",
     packageConfirmAdd: "Add",
     packageConfirmCancel: "Cancel",
+    /*
+      The **re-raised** screen (spec 2026-09-30 §5.3): the same dialog, shown a second time because
+      the version that just landed declares something the one it replaced did not, or has stopped
+      declaring something it did.
+
+      Four things this wording owes the reader, each of which a shorter sentence loses:
+
+      - it is a **confirmation and not a prompt**, so it has to say the thing already happened:
+        "the plugin is installed and switched off until you answer";
+      - what changed, named, so the answer is about one fact rather than the whole declaration;
+      - that answering **yes** turns it on, because the buttons are otherwise ambiguous about whether
+        they are being asked about an install that has not happened;
+      - that answering **no** leaves it off and does not undo anything — the files are on disk either
+        way, and a person who thinks "no" uninstalls it has been misled about the state of their
+        machine.
+    */
+    packageConfirmChangedTitle: "This update changes what the plugin may do",
+    packageConfirmChangedAdded:
+      "{{version}} is installed on {{machine}}, and it asks for permissions the version you had did not — listed below. It is switched off on that machine until you answer.",
+    /*
+      The removal case, and a different sentence rather than the same one with an empty list. §5.3's
+      withdrawal paragraph is why this raises at all: the declaration the person agreed to is not the
+      one now in force, and the screen exists so it is re-read. A version that declares *less* is the
+      one case where "it asks for more" would be a false statement about what happened — and a person
+      who is told a plugin widened when it narrowed learns not to read these screens.
+    */
+    /*
+      The neutral one, for a daemon that raised the question without naming a delta. It asserts only
+      what is known -- the declaration is not the one you agreed to -- and lists nothing, because
+      `permissionsChanged: true` with no `addedPermissions` says nothing about the direction. Both of
+      the other sentences claim a direction, which is exactly what makes them wrong here.
+    */
+    packageConfirmChanged:
+      "{{version}} is installed on {{machine}}, and CADRE cannot show you what it declares compared with what you had. It is switched off on that machine until you answer.",
+    packageConfirmChangedRemoved:
+      "{{version}} is installed on {{machine}}, and it no longer asks for everything the version you had did. It is switched off on that machine until you answer.",
+    /*
+      The buttons, which are **not** Add/Cancel.
+
+      "Add" would say the package had not been added yet, and "Cancel" would say pressing it undoes
+      something — both false by the time this screen is up. The two answers are what happens to the
+      enable bit and nothing else: **Turn it on** is the state change, and **Leave it off** is
+      explicitly *not* an undo, which is what a person needs to know before they press it and go
+      looking for an uninstall that is the *Delete package* button on the card.
+    */
+    packageConfirmChangedAccept: "Turn it on",
+    packageConfirmChangedDecline: "Leave it off",
     /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */
     packageDelete: "Delete package",
     packageDeleteAria: "Delete {{plugin}}'s package from this machine",
