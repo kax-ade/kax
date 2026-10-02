@@ -396,6 +396,45 @@ async function forwardData(
  * The answer is measured with `jsonByteLength` — the same function the bridge measures every result
  * with — rather than `String.length`, which counts UTF-16 code units and so under-counts every
  * non-ASCII byte, and a transcript is full of them.
+ *
+ * # The clamp favours the **oldest** events, and a replacement event makes that a trap
+ *
+ * The loop keeps each event that fits the remaining budget and steps over the ones that do not, so it
+ * is greedy toward the **head** of the array — and `session.history` returns events **oldest first**
+ * (`packages/protocol/src/history.ts`: "Oldest first, as the file has them"). It is not a strict
+ * prefix rule: a large event that does not fit is stepped over and a smaller one after it can still
+ * be kept, so the result is "the earliest events that fit", not "everything before the first drop".
+ * What it does **not** do is go back for a later event once the budget is spent, so a page over
+ * budget is biased toward the oldest events and can lose the newest.
+ *
+ * That is a trap for the four kinds whose newest event **is** the state. `plan`, `goal`, `loop` and
+ * `mcp_status` are **replacements**, not deltas (`event-kind.ts`: "a replacement … a reader replaces
+ * whatever it held"), so a page that kept an older one and lost the newer reports a superseded state
+ * as current — a checklist the agent abandoned, with nothing in the answer saying so. `skipped`
+ * counts the loss but does not name its kind.
+ *
+ * **This clamp provides bounded history, not current-state semantics**, and that is the honest way to
+ * read it: the page is one byte window with a truthful count, and which event matters is knowledge
+ * the transport does not have. It is *not* offered as a route to "the current plan", and a caller
+ * that treats it as one has the wrong expectation of it.
+ *
+ * **And paging does not recover it**, which is the part worth stating because the obvious advice is
+ * wrong. The daemon's cursor is the offset of the window's *oldest* line
+ * (`cadre-adapter/src/history.rs`: `start = lines.first().offset`), and `before` reads the stretch
+ * *below* it — so a further page is entirely older than the one that dropped events, and the newest
+ * events of an over-budget page are never handed to a caller at all. Nor does `hasMore: false` imply
+ * completeness: it reports that the window reached the start of the file, which a clamped page can do
+ * with events still dropped.
+ *
+ * **What a consumer can do about it.** A smaller `maxBytes` shrinks the daemon's window until the
+ * clamp stops biting, but the ratio between a window's source bytes and its events' JSON is not
+ * knowable to the caller, so that is a guess rather than a recovery. The **joined** stream is where
+ * the host's own card reads a plan from: `SessionPanel` folds `joinHistory(older, live)` over the
+ * session's paged history *and* its live ring, and the history half of that is the daemon's own
+ * default window (1 MiB) rather than a bridge-clamped page. That join is the shape a current-state
+ * read would need, and this family exposes none of it — a client-sourced member reading the store's
+ * transcript would be the small version of it. Recorded and driven by `pluginDataSeam.test.ts`: the
+ * stale plan kept, the current one dropped.
  */
 function clampHistoryPage(page: SessionHistoryResultMsg, maxBytes: number): unknown {
   const events = page.events ?? [];

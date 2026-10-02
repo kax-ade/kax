@@ -147,6 +147,28 @@ reading in full rather than skimming:
   the manifest is inside an archive nothing has opened yet. The list of what the plugin declares
   appears on the package's row in the Store once it is on the machine. So the order is: add, then
   read what you added, then disable it if you do not like the answer.
+- **The read API has no way to ask about a loop, and one way to be misled about a plan.** Two limits
+  a plugin author meets by writing against the family rather than by reading a changelog:
+  - **There is no loop member.** `plugin.data.*` answers `machine`, `sessions.list`, `sessions.summary`,
+    `sessions.rounds`, `sessions.subagents`, `sessions.events`, `presence` and the four `vcs.*`
+    methods, and nothing else. A **loop** — a prompt a session re-sends on a schedule — is visible to
+    the host's own Summary card (`components/transcript/automation.ts` folds the newest `loop` event),
+    but the family exposes no method for it, and the one method that reads events cannot reach it
+    either: `sessions.events` is `session.history`, which pages the vendor's transcript file, and the
+    engine emits a loop on its own live stream rather than writing one into that file. So a plugin
+    that wants to show loop status has nothing to call. A **goal** is a related gap and a different
+    one: the event kind exists, but nothing in the engine emits it yet.
+  - **`sessions.events` favours the oldest events, so a plan read from one page may be a superseded
+    one.** The page is byte-bounded and fills from the oldest end, and a plan (`goal`, `loop` and
+    `mcp_status` too) is a *replacement*: the newest event is the whole state, and every earlier one
+    is stale. So a page over budget can keep an old plan and lose the current one, reporting how many
+    events went in `skipped` but not which. Reading a plan from a single page therefore shows what the
+    agent was doing some turns ago — **and reading further does not fix it, because the cursor moves
+    backwards**: the next page is older still, so those events are never delivered, and `hasMore:
+    false` does not mean nothing was dropped. The method is a bounded window into the transcript, not
+    a read of the session's current state, and a plugin that needs the current plan has no route to it
+    through it. The app's own Summary card reads a plan from a different source — its paged history
+    and its live event stream, joined — and no method exposes that.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
   open, so a session-bound section cannot read another session. That is a real bound, and it is the

@@ -228,6 +228,43 @@ describe("pluginSubagents", () => {
     expect(pluginSubagents(source, atSession, "s-1")).toEqual([]);
   });
 
+  it("carries the vendor's stop and background flags, so a pane does not draw a control the vendor would refuse", () => {
+    /*
+      A display decides *controls* from these, and nothing else in the projection answers them:
+      `status: "running"` says an agent is working, not that stopping it would be accepted — a
+      running agent the vendor will not stop is the ordinary case. The host's own subagent header
+      reads the same two fields off the same fold (`SubagentHeader.tsx`'s `subagentControls`), so a
+      pane with `sessions.subagents` alone could not draw that row and would offer a dead button.
+    */
+    const source = state({
+      sessions: new Map([["s-1", session("s-1")], [child.sessionId, child]]),
+      transcripts: new Map([
+        ["s-1", [{
+          type: "session.event",
+          sessionId: "s-1",
+          seq: 4,
+          ts: "2026-09-02T10:02:00Z",
+          event: { kind: "subagent", data: { subagentId: "a-1", toolCallId: "toolu_1", status: "running", canStop: true, canBackground: false } },
+        } as SessionEventMsg]],
+      ]),
+    });
+    const live = pluginSubagents(source, atSession, "s-1")[0];
+    expect(live?.canStop).toBe(true);
+    // `false` is carried rather than folded into absence: the vendor said "not in the background",
+    // which is a different statement from "no snapshot said anything".
+    expect(live?.canBackground).toBe(false);
+  });
+
+  it("leaves both flags absent when no snapshot carried them, rather than reporting them as `false`", () => {
+    // A row with no live fold at all: absence is "not told", so a pane renders no control — the same
+    // reading the host takes for `undefined`. Reporting `false` here would be a claim no one made.
+    const source = state({ sessions: new Map([["s-1", session("s-1")], [child.sessionId, child]]) });
+    const bare = pluginSubagents(source, atSession, "s-1")[0];
+    expect(bare).toBeDefined();
+    expect(bare && "canStop" in bare).toBe(false);
+    expect(bare && "canBackground" in bare).toBe(false);
+  });
+
   it("answers with the row alone when the parent's transcript holds no live report", () => {
     const source = state({ sessions: new Map([["s-1", session("s-1")], [child.sessionId, child]]) });
     const list = pluginSubagents(source, atSession, "s-1");

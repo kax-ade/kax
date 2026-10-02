@@ -335,6 +335,23 @@ export interface PluginSubagent {
   durationMs?: number;
   depth?: number;
   error?: string;
+  /**
+   * Whether the vendor says this agent can be stopped right now — `SubagentData.canStop`.
+   *
+   * Carried because it is what a display decides *controls* from, and it cannot be derived from
+   * anything else here: `status` says an agent is running, and a running agent is still not always
+   * stoppable (a Codex child accepts a stop only while it is on a turn). The host's own subagent
+   * header reads the same field for the same decision
+   * (`components/SubagentHeader.tsx`'s `subagentControls`), so a pane that skipped it would draw a
+   * Stop button the vendor would refuse.
+   *
+   * **Absent means "not told", never "no".** The fold only has this when a `subagent` event carried
+   * it, and the honest reading of a missing field is that no snapshot said so — a pane renders no
+   * control, exactly as the host does for `undefined`.
+   */
+  canStop?: boolean;
+  /** Whether the vendor says this agent can be moved to the background now — `SubagentData.canBackground`. */
+  canBackground?: boolean;
 }
 
 const subagentCache = new WeakMap<readonly SessionEventMsg[], Map<string, { sessions: PluginDataSource["sessions"]; value: PluginSubagent[] }>>();
@@ -396,6 +413,10 @@ function childProjection(child: SessionSummary, folded: SubagentData | undefined
     ...(folded?.durationMs === undefined ? {} : { durationMs: folded.durationMs }),
     ...(folded?.depth === undefined ? {} : { depth: folded.depth }),
     ...(folded?.error === undefined ? {} : { error: folded.error }),
+    // The two control flags, forwarded from the fold unchanged — including their absence, which is
+    // "no snapshot said so" rather than "no". See {@link PluginSubagent.canStop}.
+    ...(folded?.canStop === undefined ? {} : { canStop: folded.canStop }),
+    ...(folded?.canBackground === undefined ? {} : { canBackground: folded.canBackground }),
   };
 }
 
