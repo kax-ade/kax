@@ -23,34 +23,13 @@
  * current.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+// @ts-expect-error plain ESM shared with the build scripts
+import { pluginPackageReuseProblems } from "../../scripts/build-plugin-packages.mjs";
 import { buildCadreBinary } from "./rust-daemon.js";
 
 export default function globalSetup(): void {
   buildCadreBinary();
   buildPluginPackages();
-}
-
-const CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PLUGINS_ROOT = resolve(CLIENT_DIR, "..", "..", "plugins");
-
-/**
- * Everything the build below is asked to produce, as the one file that proves each part: a
- * package's `manifest.json` (written last, so it means a whole package) and the loader. The package
- * walk is the same one `scripts/build-plugin-packages.mjs` builds from.
- */
-function expectedOutputs(): string[] {
-  const packages = readdirSync(PLUGINS_ROOT)
-    .map((name) => resolve(PLUGINS_ROOT, name))
-    .filter((dir) => existsSync(resolve(dir, "manifest.json")))
-    .map((dir) => resolve(dir, "dist", "manifest.json"));
-  const frames = JSON.parse(readFileSync(resolve(CLIENT_DIR, "plugin-frames.json"), "utf8")) as Record<string, { loader?: boolean }>;
-  const appFrames = Object.entries(frames)
-    .filter(([, spec]) => spec.loader === true)
-    .map(([name]) => resolve(CLIENT_DIR, "dist-plugin", `${name}.html`));
-  return [...packages, ...appFrames];
 }
 
 /**
@@ -62,15 +41,19 @@ function expectedOutputs(): string[] {
  * holding Asset Studio's `sharp.node` makes the build's `rmSync(dist)` fail with EBUSY.
  * Deliberately not a freshness check: `cpSync` preserves mtimes on Windows, so a timestamp
  * comparison would lie.
+ *
+ * What it *does* check, in `pluginPackageReuseProblems`, is that every package is **whole** -- a
+ * manifest plus the frames that manifest names. A `dist/` written in place by a concurrent build can
+ * hold the one without the other, and reusing it is a package the daemon refuses to serve.
  */
 function buildPluginPackages(): void {
   if (process.env.CADRE_PLUGIN_PACKAGES === "reuse") {
-    const missing = expectedOutputs().filter((file) => !existsSync(file));
-    if (missing.length === 0) {
+    const problems = pluginPackageReuseProblems();
+    if (problems.length === 0) {
       console.log("[cadre] CADRE_PLUGIN_PACKAGES=reuse: plugin packages reused as built; nothing checks they are current");
       return;
     }
-    console.log(`[cadre] CADRE_PLUGIN_PACKAGES=reuse ignored, not built: ${missing.join(", ")}`);
+    console.log(`[cadre] CADRE_PLUGIN_PACKAGES=reuse ignored, not built: ${problems.join(", ")}`);
   }
   const result = spawnSync("node", ["scripts/build-plugin-packages.mjs"], { stdio: "inherit" });
   if (result.status !== 0) throw new Error(`the plugin packages did not build (exit ${result.status})`);

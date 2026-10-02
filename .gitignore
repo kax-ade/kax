@@ -20,6 +20,12 @@ packages/client/dist-plugin/
 # named anyway: it is what the dev daemon reads and what `pack-sidecar.mjs` copies, so a reader
 # looking for where the packages go should find the answer here.
 plugins/*/dist/
+# The lock `build-plugin-packages.mjs` holds while it builds those packages in place
+# (`scripts/plugin-package-lock.mjs`). It sits beside `plugins/`, because a lock belongs where it is
+# deterministic -- not under `os.tmpdir()`, which is per-process. It lasts for one build and is
+# removed on the way out; ignored so that a build killed mid-run leaves a file `git status` does not
+# report as untracked work.
+.cadre-plugin-packages.lock
 
 # Asset Studio's per-workspace project store, written when a CADRE session runs with this checkout
 # as its workspace (`plugins/asset-studio/storage.mjs`). User data, never source.
