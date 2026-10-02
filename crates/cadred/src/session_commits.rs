@@ -41,13 +41,19 @@ pub const MAX_PAGES: usize = 16;
 /// The most shas one read reports. A session that made more commits than this keeps the newest.
 pub const MAX_SHAS: usize = 200;
 
+/// The most summary-shaped lines one tool result is read for. A real commit prints one; a command
+/// that prints hundreds is not evidence, and this is what keeps one result's output from being the
+/// whole of the extraction's cost.
+const MAX_LINES_PER_RESULT: usize = 500;
+
 /// What a session's transcript says about the commits it made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionEvidence {
     /// Abbreviated (or full) object names git printed for commits this session created, in
     /// transcript order, oldest first, distinct.
     pub shas: Vec<String>,
-    /// The transcript was read to its start.
+        /// The transcript was read to its start **and** [`MAX_SHAS`] did not cut the list, so nothing
+    /// this session made has been dropped. False is "there may be more", never "there are none".
     pub complete: bool,
 }
 
@@ -82,17 +88,22 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
     // Pages were read newest first; the pairing below needs a call before its result.
     pages.reverse();
     let events: Vec<SessionHistoryEvent> = pages.into_iter().flatten().collect();
-    let mut shas = committed_shas(&events);
-    if shas.len() > MAX_SHAS {
-        shas.drain(..shas.len() - MAX_SHAS);
-    }
+    let shas = committed_shas(&events);
     Some(SessionEvidence { shas, complete })
 }
 
-/// The object names this session's tool calls printed as new commits, oldest first, distinct.
+/// The object names this session's tool calls printed as new commits, oldest first, distinct,
+/// capped at [`MAX_SHAS`].
+///
+/// **Bounded during extraction, not after it.** One tool result can hold arbitrarily many
+/// summary-shaped lines, so the cap is applied as shas are met and a `HashSet` does the
+/// de-duplication: collecting first and trimming afterwards makes a hostile transcript a quadratic
+/// amount of work on a blocking thread. The oldest beyond the cap are dropped, which is the half a
+/// reader is least likely to want — the branch list is newest first.
 #[must_use]
 pub fn committed_shas(events: &[SessionHistoryEvent]) -> Vec<String> {
     let mut pending = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
     let mut shas: Vec<String> = Vec::new();
     for event in events {
         let Some(data) = event.event.data.as_ref() else {
@@ -119,7 +130,10 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> Vec<String> {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("");
                 for sha in summary_shas(output) {
-                    if !shas.contains(&sha) {
+                    if shas.len() == MAX_SHAS {
+                        break;
+                    }
+                    if seen.insert(sha.clone()) {
                         shas.push(sha);
                     }
                 }
@@ -187,7 +201,7 @@ pub fn writes_a_commit(command: &str) -> bool {
 #[must_use]
 pub fn summary_shas(output: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in output.lines() {
+    for line in output.lines().take(MAX_LINES_PER_RESULT) {
         let Some(rest) = line.trim_start().strip_prefix('[') else {
             continue;
         };
@@ -287,6 +301,27 @@ mod tests {
             result("t5", "[main eeeeeee] one\n[main aaaaaaa] one\n", false),
         ];
         assert_eq!(committed_shas(&events), vec!["aaaaaaa", "eeeeeee"]);
+    }
+
+    /// **The cap is a bound on the work, not just on the answer.** A single hostile result with
+    /// thousands of summary-shaped lines yields exactly `MAX_SHAS`, and the function returns rather
+    /// than collecting them all first.
+    #[test]
+    fn a_hostile_result_cannot_make_the_extraction_unbounded() {
+        let mut output = String::new();
+        for n in 0..5_000u32 {
+            output.push_str(&format!("[main {:07x}] commit {n}\n", n + 0x1000000));
+        }
+        // Lines past the per-result bound are not read at all...
+        assert_eq!(summary_shas(&output).len(), MAX_LINES_PER_RESULT);
+        // ...and the per-result bound is itself above what the extraction keeps, so the cap that
+        // finally applies is MAX_SHAS.
+        assert!(MAX_LINES_PER_RESULT > MAX_SHAS);
+        let events = vec![
+            call("t1", json!("git commit -m one")),
+            result("t1", &output, false),
+        ];
+        assert_eq!(committed_shas(&events).len(), MAX_SHAS);
     }
 
     /// A real Claude transcript on disk: the shas come out, and a short file is read to its start.

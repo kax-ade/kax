@@ -80,10 +80,12 @@ export const summary = {
     noCommits: "No commits yet",
     /** The session-scoped list (#1134): commits this chat's own tool calls created. */
     sessionCommitsTitle: "Commits by this chat",
-    /** The chat's record was read and it made no commit on this branch. */
+    /** The whole search ran and the chat made no commit on this branch - an earned claim. */
     noSessionCommits: "This chat has not committed on this branch",
-    /** The chat is too long to have been read to its start. */
-    sessionCommitsPartial: "Only this chat's recent history was read, so an earlier commit may be missing.",
+    /** The search was partial, so nothing being listed is not the same as the chat making none. */
+    noSessionCommitsFound: "No commits by this chat were found",
+    /** Why the search was partial: a `git merge` makes no commit this can see. */
+    sessionCommitsPartial: "Only this chat's recent history was searched, so an earlier commit may be missing. A merge it ran is not counted either.",
     /** The disclosure for everything on the branch, whoever made it. */
     branchHistory_one: "Branch history ({{count}} commit)",
     branchHistory_other: "Branch history ({{count}} commits)",

@@ -91,6 +91,17 @@ describe("the Commits section", () => {
     await waitFor(() => expect(screen.getByTestId("summary-git-session-commits-partial")).toBeTruthy());
   });
 
+  /** **An empty list is not proof unless the search was exhaustive.** With a partial search the
+   *  sentence is "none were found", never "this chat has not committed". */
+  it("does not claim the chat has not committed when the search was partial", async () => {
+    renderGit({ sessionCommits: [], sessionCommitsComplete: false });
+    await waitFor(() => expect(screen.getByTestId("summary-git-no-session-commits")).toBeTruthy());
+    expect(screen.getByTestId("summary-git-no-session-commits").textContent).toBe(
+      "No commits by this chat were found",
+    );
+    expect(screen.getByTestId("summary-git-session-commits-partial")).toBeTruthy();
+  });
+
   /** An older daemon cannot say whose they are: the branch's list, under a title that is not "this chat". */
   it("falls back to the branch's history, titled as the branch's, when the daemon could not say", async () => {
     renderGit({});

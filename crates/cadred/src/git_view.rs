@@ -517,14 +517,21 @@ impl GitView {
 
         let (commits, commits_truncated) = self.commits(at_root).await?;
         let (changes, changes_truncated) = self.changes(at_root).await?;
-        let session_commits = match evidence {
-            None => None,
-            Some(evidence) => Some(self.session_commits(at_root, &evidence.shas).await?),
+        // **The exhaustive answer, or "there may be more".** Both halves are needed: a transcript
+        // whose start was not read, and a branch whose history was not walked to its end, each
+        // leave a commit this session made unaccounted for - and an empty list is then not proof
+        // the session made none.
+        let (session_commits, searched_all) = match evidence {
+            None => (None, false),
+            Some(evidence) => {
+                let (commits, reached_end) = self.session_commits(at_root, &evidence.shas).await?;
+                (Some(commits), evidence.complete && reached_end)
+            }
         };
 
         Ok(SummaryRead::Repo(Box::new(VcsRepoSummary {
             session_commits,
-            session_commits_complete: evidence.map(|evidence| evidence.complete),
+            session_commits_complete: evidence.map(|_| searched_all),
             ahead,
             behind,
             branch,
@@ -572,21 +579,28 @@ impl GitView {
         Ok(parse_log(&result.stdout))
     }
 
-    /// The branch's commits whose object name one of `shas` abbreviates — the session's own.
+    /// The branch's commits whose object name one of `shas` abbreviates — the session's own —
+    /// and whether the branch's history was walked to its end.
     ///
     /// One `git log` over the newest [`VCS_SESSION_HISTORY_DEPTH`] commits, matched in memory by
     /// **prefix**: the transcript holds git's abbreviation and the log the full name, so the two
     /// are never the same length. Matching against the branch's own history is also what drops a
     /// commit the session made and then amended or rebased away, and what keeps the transcript's
     /// text from ever reaching a `git` argument — nothing from `shas` is passed to a process.
-    async fn session_commits(&self, root: &Path, shas: &[String]) -> Result<Vec<VcsCommit>, Failed> {
+    ///
+    /// **A prefix that matches more than one commit attributes all of them**, deliberately: an
+    /// abbreviation that was unique when git printed it can collide later, and the alternatives -
+    /// resolving each abbreviation against the object database, or dropping an ambiguous match -
+    /// either cost a process per commit or hide a commit the session really made. The overlap is
+    /// reported rather than guessed at: every extra sha is a commit this window really contains.
+    async fn session_commits(&self, root: &Path, shas: &[String]) -> Result<(Vec<VcsCommit>, bool), Failed> {
         let shas: Vec<&str> = shas
             .iter()
             .map(String::as_str)
             .filter(|sha| validate_sha(sha).is_ok())
             .collect();
         if shas.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         let limit = format!("--max-count={VCS_SESSION_HISTORY_DEPTH}");
         let result = self
@@ -597,15 +611,18 @@ impl GitView {
             .await?;
         if !result.succeeded() {
             if self.head_is_unborn(root).await? {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), true));
             }
             return Err(Failed(describe(&result)));
         }
-        Ok(parse_log_records(&result.stdout)
+        let records = parse_log_records(&result.stdout);
+        let reached_end = log_reached_the_end(records.len());
+        let mine = records
             .into_iter()
             .filter(|commit| shas.iter().any(|sha| commit.sha.starts_with(sha)))
             .take(VCS_SESSION_COMMIT_LIMIT)
-            .collect())
+            .collect();
+        Ok((mine, reached_end))
     }
 
     /// Uncommitted changes: `git status` for the list, numstat for the counts.
@@ -1094,10 +1111,11 @@ impl GitView {
             return;
         }
         remote.referenced_numbers = Some(numbers.clone());
-        if let Some(reason) = &remote.unavailable {
-            remote.issues_unavailable = Some(reason.clone());
-            return;
-        }
+        // **Its own question, so its own answer.** A failed pull-request listing does not mean the
+        // forge cannot be asked about issues: the two are different reads that can succeed
+        // independently, and gating this one on that one would lose confirmed issue rows to a
+        // transient failure on a question nobody asked. The one case that *is* shared is the
+        // forge being unreachable at all, which this read discovers for itself.
         match gh_issues(&self.gh, slug, &numbers).await {
             Ok(issues) => remote.issues = Some(issues),
             Err(reason) => remote.issues_unavailable = Some(reason),
@@ -1472,6 +1490,19 @@ fn parse_log(stdout: &str) -> (Vec<VcsCommit>, bool) {
     (commits, truncated)
 }
 
+/// Whether a `git log --max-count=<VCS_SESSION_HISTORY_DEPTH>` came back with the whole history.
+///
+/// One past the depth is not asked for, so a log that filled the window *might* have more below
+/// it, and a short one is the end. The caller turns a `false` here into "there may be commits this
+/// session made that are not listed" rather than into an empty-session claim — see
+/// [`VcsRepoSummary::session_commits_complete`].
+///
+/// Its own function so that decision is testable without a repository a thousand commits deep.
+#[must_use]
+fn log_reached_the_end(records: usize) -> bool {
+    records < VCS_SESSION_HISTORY_DEPTH
+}
+
 /// Every record of a `git log -z --format=…` stream, uncapped. See [`parse_log`].
 fn parse_log_records(stdout: &str) -> Vec<VcsCommit> {
     // **`-z` terminates every record**, including the last, so the stream is a flat NUL-separated
@@ -1795,9 +1826,14 @@ pub fn issue_refs(subject: &str) -> Vec<i64> {
             i += 1;
             continue;
         }
+        // `-`, `.` and `+` are excluded as well as the word characters: they are the punctuation a
+        // **repository name** may end in (`o/gear-cadre#12`, `o/repo.old#3`), and `#12` there is a
+        // reference in that repository, not in this one. A bare preceding `-` or `.` is treated the
+        // same way: a subject that writes `see -#12` is not naming this repository's issue 12.
         let preceded_ok = i == 0 || {
             let prev = bytes[i - 1];
-            !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'/' || prev == b'&')
+            !(prev.is_ascii_alphanumeric()
+                || matches!(prev, b'_' | b'/' | b'&' | b'-' | b'.' | b'+'))
         };
         let start = i + 1;
         let mut end = start;
@@ -1878,6 +1914,13 @@ pub fn issues_query(numbers: &[i64]) -> String {
 ///   rather than trusting the exit code (also measured: exit 1, `data` present, an `errors` array
 ///   of `NOT_FOUND`).
 ///
+/// **An alias that failed for any other reason is not an answer.** A `null` is "no such number"
+/// only when the reply's `errors` say so; one that is `FORBIDDEN`, `RATE_LIMITED` or absent from
+/// `errors` altogether (a partial failure) leaves the number *unresolved*, and reporting it as "not
+/// an issue" is the same confident wrong answer this whole read exists to avoid. When any alias is
+/// unresolved the reply is an `Err`, so the caller keeps the numbers as unchecked references and
+/// says the forge could not be asked — see [`gh_issues`].
+///
 /// A reply with no `data.repository` at all is a failure — the repository could not be read, and
 /// that is a sentence for `issuesUnavailable`, not an empty list.
 fn parse_gh_issues(stdout: &str, numbers: &[i64]) -> Result<Vec<VcsRemoteResultIssuesItem>, String> {
@@ -1890,13 +1933,43 @@ fn parse_gh_issues(stdout: &str, numbers: &[i64]) -> Result<Vec<VcsRemoteResultI
     else {
         return Err("gh could not read this repository's issues".to_owned());
     };
-    Ok(numbers
-        .iter()
-        .filter_map(|number| {
-            let node = repository.get(format!("n{number}"))?;
-            if node.get("__typename")?.as_str()? != "Issue" {
-                return None;
+    // The aliases the reply says could not be resolved because there is no such issue or pull
+    // request. **Anything else — another error code, or no error named at all — is not that
+    // answer**, and must not be read as "this number is not an issue".
+    let not_found: std::collections::HashSet<String> = value
+        .get("errors")
+        .and_then(serde_json::Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter(|error| error.get("type").and_then(serde_json::Value::as_str) == Some("NOT_FOUND"))
+                .filter_map(|error| {
+                    error
+                        .get("path")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|path| path.last())
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for number in numbers {
+        let alias = format!("n{number}");
+        let Some(node) = repository.get(&alias) else {
+            return Err(format!("gh left the lookup of #{number} unanswered"));
+        };
+        if node.is_null() {
+            if not_found.contains(&alias) {
+                continue;
             }
+            return Err(format!("gh could not answer for #{number}"));
+        }
+        if node.get("__typename").and_then(serde_json::Value::as_str) != Some("Issue") {
+            continue;
+        }
+        let Some(item) = (|| {
             Some(VcsRemoteResultIssuesItem {
                 number: node.get("number")?.as_i64()?,
                 title: node.get("title")?.as_str()?.to_owned(),
@@ -1906,8 +1979,12 @@ fn parse_gh_issues(stdout: &str, numbers: &[i64]) -> Result<Vec<VcsRemoteResultI
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
             })
-        })
-        .collect())
+        })() else {
+            return Err(format!("gh's answer for #{number} was not an issue"));
+        };
+        out.push(item);
+    }
+    Ok(out)
 }
 
 /// Resolve the referenced numbers against the forge. See [`issues_query`] for why this shape.
@@ -3726,6 +3803,9 @@ mod tests {
         // reach it: a URL path or a fragment link (`docs/#12`, `…/issues/#7`), which is a location,
         // not a reference. Measured: deleting the `/` rule left the line above green.
         assert!(issue_refs("see docs/#12 and https://example.com/a/#7").is_empty());
+        // A repository name may **end in punctuation**, and `#N` after one is that repository's.
+        assert!(issue_refs("fix o/gear-cadre#12 and o/repo.old#3 and a+#4").is_empty());
+        assert!(issue_refs("see -#12 and .#34").is_empty());
         // A word, an anchor and an HTML entity are not references.
         assert!(issue_refs("issue#12 and page.html#34 and it&#39;s").is_empty());
         // The digits must end the token, and GitHub issues no `#0` or zero-led numbers.
@@ -3788,9 +3868,69 @@ mod tests {
         assert_eq!(issues[0].number, 1134);
         assert_eq!(issues[0].state.as_deref(), Some("OPEN"));
 
+        // A `null` is "no such number" only when the reply says so. **Another error, or no error
+        // named at all, is not that answer** and must not read as "not an issue".
+        let forbidden = r#"{"data":{"repository":{"n7":null}},
+            "errors":[{"type":"FORBIDDEN","path":["repository","n7"]}]}"#;
+        assert!(parse_gh_issues(forbidden, &[7]).is_err(), "an unresolved number is not 'not an issue'");
+        let unexplained = r#"{"data":{"repository":{"n7":null}}}"#;
+        assert!(parse_gh_issues(unexplained, &[7]).is_err());
+        // An alias the reply does not carry at all is unresolved too.
+        assert!(parse_gh_issues(r#"{"data":{"repository":{}}}"#, &[7]).is_err());
+        // An Issue node missing a field is a malformed answer, not a silently dropped row.
+        let malformed = r#"{"data":{"repository":{"n7":{"__typename":"Issue","number":7}}}}"#;
+        assert!(parse_gh_issues(malformed, &[7]).is_err());
+
         // No repository at all is a failure with a reason, not an empty list.
         assert!(parse_gh_issues(r#"{"data":{"repository":null}}"#, &[1]).is_err());
         assert!(parse_gh_issues("not json", &[1]).is_err());
+    }
+
+    /// A history that filled the window is not known to have ended, and one that came back short
+    /// is — the difference between "this session made no commits" and "none were found".
+    #[test]
+    fn a_full_window_is_not_a_finished_search() {
+        assert!(log_reached_the_end(0), "an empty branch has no more history");
+        assert!(log_reached_the_end(VCS_SESSION_HISTORY_DEPTH - 1));
+        assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH), "the window filled: there may be more");
+        assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH + 1));
+    }
+
+    /// **A failed pull-request listing must not cost the issues their answer (#1134 review).** The
+    /// two are separate reads that succeed independently; `gh` here authenticates nothing for `pr
+    /// list` and answers the GraphQL query anyway, which is the case a real token can produce and
+    /// the one the first cut got wrong by gating one read on the other.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn issues_are_resolved_even_when_the_pull_request_listing_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        if !git_available() {
+            eprintln!("SKIPPED issues_are_resolved_even_when_the_pull_request_listing_fails: no git");
+            return;
+        }
+        let dir = repo("remote-issues-partial");
+        git(dir.path(), &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        std::fs::write(dir.path().join("tracked.txt"), "x\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "fix the parser (#12)"]);
+
+        let fake = dir.path().join("fake-gh.sh");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ncase \"$1\" in\n  auth) exit 1 ;;\n  api) echo '{\"data\":{\"repository\":{\"n12\":{\"__typename\":\"Issue\",\"number\":12,\"title\":\"a real issue\",\"url\":\"https://github.com/o/r/issues/12\",\"state\":\"OPEN\"}}}}' ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let view = GitView::new().with_gh(fake.as_os_str());
+        let remote = view
+            .remote(&remote_cmd(), Some(dir.path().display().to_string()))
+            .await;
+        assert!(remote.error.is_none(), "{remote:?}");
+        assert_eq!(remote.prs, None, "the listing failed: {remote:?}");
+        assert!(remote.unavailable.is_some(), "and says why: {remote:?}");
+        assert_eq!(remote.issues.as_ref().map(Vec::len), Some(1), "{remote:?}");
+        let issues = remote.issues.expect("the issue lookup is its own question");
+        assert_eq!(issues[0].number, 12);
     }
 
     /* -------------------------------------------------------------- *

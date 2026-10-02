@@ -229,8 +229,14 @@ function CommitsSection({
   return (
     <Section id="git-commits" title={t("summary.git.sessionCommitsTitle")}>
       {mine.length === 0 ? (
+        /*
+          **"Has not committed" is a claim the search has to have earned.** `sessionCommitsComplete`
+          is the daemon saying it read the whole transcript *and* walked the branch to its end; when
+          it is false an empty list means only that nothing was *found*, and saying otherwise is the
+          confident wrong answer this section exists to avoid.
+        */
         <p data-testid="summary-git-no-session-commits" className="px-1 pb-1 text-xs text-muted-foreground">
-          {t("summary.git.noSessionCommits")}
+          {repo.sessionCommitsComplete ? t("summary.git.noSessionCommits") : t("summary.git.noSessionCommitsFound")}
         </p>
       ) : (
         <Overflow items={[...mine]} render={(commit) => row(commit, "summary-git-session-commit")} />

@@ -289,8 +289,14 @@ export const VcsRepoSummary = z.object({
    */
   sessionCommits: z.array(VcsCommit).optional(),
   /**
-   * The transcript was read to its start. False when the daemon's read budget stopped first, so a
-   * commit made earlier in a very long session may be missing from {@link sessionCommits}.
+   * The search for {@link sessionCommits} was **exhaustive** — the transcript was read to its start
+   * *and* the branch's history was walked to its end.
+   *
+   * False means "there may be commits this session made that are not listed": a very long session
+   * whose early transcript was not read, or a candidate sha outside the daemon's
+   * `VCS_SESSION_HISTORY_DEPTH` window. **A client must not read an empty {@link sessionCommits}
+   * as proof this session made none unless this is true** — with it false the honest sentence is
+   * "none were found in what was read", not "this chat has not committed".
    */
   sessionCommitsComplete: z.boolean().optional(),
   /** Uncommitted changes, capped by the daemon's `VCS_CHANGE_LIMIT`. */
