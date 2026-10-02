@@ -57,8 +57,31 @@ describe("useGitSummary", () => {
     expect((controller as { readVcsSummary: ReturnType<typeof vi.fn> }).readVcsSummary).toHaveBeenCalledTimes(1);
   });
 
-  it("does not read at all when it is disabled", async () => {
+  /**
+   * **The owner's "still shows all commits" (#1157).** The maps are module state and outlive the
+   * page's daemon: a card first read against an engine that predates the session-scoped commits
+   * (#1141) held the branch's history under "Commits", and nothing re-read after the engine was
+   * replaced. A fresh mount revalidates now, so the answer follows the daemon.
+   *
+   * Falsified: without the forced revalidate the second mount leaves the stale answer on screen and
+   * this fails on `branch` staying `old`.
+   */
+  it("revalidates on mount rather than holding an answer for the life of the page", async () => {
     resetGitView();
+    const readVcsSummary = vi.fn(async () => ({ type: "vcs.summary.result", requestId: "r", sessionId: "s", repo: { ...REPO, branch: "old" } }));
+    const { controller, store } = fakeController({ readVcsSummary });
+    const first = renderHook(() => useGitSummary("s", true), { wrapper: wrapper(controller, store) });
+    await waitFor(() => expect(first.result.current.state.repo?.branch).toBe("old"));
+    // The engine changes underneath, as a dev restart does: the same session now answers differently.
+    readVcsSummary.mockImplementation(async () => ({ type: "vcs.summary.result", requestId: "r", sessionId: "s", repo: { ...REPO, branch: "new" } }));
+    first.unmount();
+    const second = renderHook(() => useGitSummary("s", true), { wrapper: wrapper(controller, store) });
+    // The held answer paints first, then the revalidation replaces it.
+    await waitFor(() => expect(second.result.current.state.repo?.branch).toBe("new"));
+    expect(readVcsSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not read at all when it is disabled", async () => {    resetGitView();
     const { controller, store } = fakeController();
     const { result } = renderHook(() => useGitSummary("s", false), { wrapper: wrapper(controller, store) });
     // A tick, so an effect that was going to run, would have.

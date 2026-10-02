@@ -9,12 +9,15 @@
  *
  * # When it reads
  *
- * On the first mount of a session's card (`ensure`), and again only when the reader asks (`refresh`).
- * Not on every transcript event: an agent editing files does not change the branch or the commit
- * list, and a `git log` per tool call would be the daemon reading the checkout hundreds of times a
- * turn for an answer that has not moved. The uncommitted-change counts are the one part that *does*
- * go stale while the agent works, which is what the refresh control is for; a stale count that the
- * reader can refresh beats a background poll nobody asked for.
+ * On the first mount of a session's card, and again on **every** mount (a reopen, a chat switch
+ * back): the held answer paints immediately and the read behind it replaces it, so a section cannot
+ * be frozen on an answer the engine no longer gives -- see the revalidation note on
+ * `useGitSummary`. Plus whenever the reader asks (`refresh`). Not on every transcript event: an
+ * agent editing files does not change the branch or the commit list, and a `git log` per tool call
+ * would be the daemon reading the checkout hundreds of times a turn for an answer that has not
+ * moved. The uncommitted-change counts are the one part that *does* go stale while the agent works,
+ * which is what the refresh control is for; a stale count that the reader can refresh beats a
+ * background poll nobody asked for.
  *
  * # Why the remote read is separate
  *
@@ -157,12 +160,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * The session's git state, read once per session, plus a way to re-read it.
- *
- * `enabled` is false for a read-only subagent pane and for an archived session with no daemon
- * behind it, where there is no checkout to read and no machine to read it on.
- */
+/** The session's git state, plus a way to re-read it. */
 export function useGitSummary(sessionId: string, enabled: boolean): { state: GitState; refresh: () => void } {
   const controller = useController();
   const reader = useMemo<GitReader>(
@@ -187,9 +185,26 @@ export function useGitSummary(sessionId: string, enabled: boolean): { state: Git
       live.current = false;
     };
   }, []);
+  /*
+    **Mount revalidates; the paint is the cache.** `loadSummary(…, false)` returns early for an
+    answer already held, so without a second call a section read *once* is frozen for the life of
+    the page -- and the maps are module state, so a daemon replaced underneath (a dev restart, a
+    remote upgrade, a machine going away and back) never shows up. The owner met exactly that: a card
+    first read against a daemon older than #1141 showed the branch's commits under "Commits", and
+    reconnecting to a daemon that sends `sessionCommits` changed nothing on screen until Refresh.
+
+    `loadSummary(…, true)` writes the same entry, so the held answer paints immediately and is
+    replaced when the read lands. It is forced rather than guarded on an age, because the *event* is
+    a fresh mount (opening the card, or opening the chat) and that is already the bounded frequency:
+    a reader who leaves the card open and idle reads no more than before. The **summary** is what is
+    revalidated, not the remote: `gh` is a network call and a hung-up `gh` should not be paid on
+    every open, while the branch, its commits and its changes -- everything the reported staleness
+    was about -- are this read. A branch that moved under a stale `gh` answer is what the Refresh
+    control already covers, and it re-reads both.
+  */
   useEffect(() => {
     if (!enabled) return;
-    void loadSummary(reader, sessionId, false);
+    void loadSummary(reader, sessionId, true);
   }, [enabled, reader, sessionId]);
   /*
     **A refresh re-reads the remote as well.** The branch can change under the card - a session that
