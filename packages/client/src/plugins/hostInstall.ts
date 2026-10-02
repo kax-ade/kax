@@ -106,7 +106,7 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
  * takeover is still `present` -- the tab may follow it into the resumed session; one whose vendor
  * refuses is as ended as an ended one.
  *
- * # Why this reads `state` and the vendor, and not `status` (#1155)
+ * # Why this reads `state` and the vendor, and not `status` (#1157)
  *
  * It read `status` until this, and that was the same defect `SessionPanel`'s `composerReason` was
  * fixed for -- see the note there. `status` is the liveness of a **binding**: for a *mirrored*

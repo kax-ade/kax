@@ -203,7 +203,7 @@ describe("pluginAnchorState", () => {
   });
 
   /**
-   * The bug this rule was fixed for (#1155). A **mirrored** conversation's `status` is its binding's
+   * The bug this rule was fixed for (#1157). A **mirrored** conversation's `status` is its binding's
    * liveness: the daemon flips it to `ended` after five idle minutes (`DEFAULT_IDLE`), which is the
    * resting state of any chat nobody is typing into. `state` is the axis that means "over".
    *

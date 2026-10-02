@@ -177,7 +177,7 @@ describe("the Issues section", () => {
 
 describe("the Branch section", () => {
   /**
-   * **The owner's "0 up 62 down" (#1155).** The number is right; what was missing is what it is a
+   * **The owner's "0 up 62 down" (#1157).** The number is right; what was missing is what it is a
    * number *about*. `↓62` against an unnamed comparand reads as a wrong figure on a checkout the
    * reader believes is current; against `origin/main` it reads as a fact they can act on.
    */
@@ -203,7 +203,7 @@ describe("the Branch section", () => {
 
 describe("the Git group", () => {
   /**
-   * **The owner's fourth item (#1155).** Branch, commits and changes are one collapsible section
+   * **The owner's fourth item (#1157).** Branch, commits and changes are one collapsible section
    * rather than three top-level ones, and the inner sections keep their own ids and folds.
    */
   it("groups the branch, the commits and the changes under one foldable title", async () => {

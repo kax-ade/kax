@@ -70,7 +70,7 @@ export const summary = {
     image: "image",
   },
   git: {
-    /** The one title the branch, commits and uncommitted changes are grouped under (#1155). */
+    /** The one title the branch, commits and uncommitted changes are grouped under (#1157). */
     groupTitle: "Git",
     /** The section title: the checkout the session is working in. */
     branchTitle: "Branch",
@@ -84,7 +84,7 @@ export const summary = {
     /** A linked worktree, and the checkout it belongs to. */
     worktreeOf: "worktree of {{repo}}",
     /**
-     * The divergence line, **naming what it is against** (#1155). A bare `↑0 ↓62` on a checkout the
+     * The divergence line, **naming what it is against** (#1157). A bare `↑0 ↓62` on a checkout the
      * reader believes is current reads as a wrong number rather than as a behind-the-remote branch.
      */
     aheadBehindAgainst: "↑{{ahead}} ↓{{behind}} to {{upstream}}",

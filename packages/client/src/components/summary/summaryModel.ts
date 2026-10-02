@@ -127,7 +127,7 @@ export const SUMMARY_SECTION_IDS = [
   "shells",
   "outputs",
   /**
-   * The git group (#1155): one title that folds Branch, Commits and Uncommitted changes together.
+   * The git group (#1157): one title that folds Branch, Commits and Uncommitted changes together.
    * It wraps the three `git-*` ids below rather than replacing them -- they keep their own folds --
    * so it is a section id here for the same reason they are: `useSectionFold` persists a fold by
    * id, and the loader drops any id this list does not name.
