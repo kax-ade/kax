@@ -31,7 +31,14 @@ import type { VcsDiffResultMsg, VcsRemoteResultMsg, VcsSummaryResultMsg } from "
 import { useController } from "../../react/context.js";
 import { repoSummary, type RepoView } from "./gitModel.js";
 
-/** Where a read has got to. `stale` is a `ready` answer that is being re-read. */
+/**
+ * Where a read has got to.
+ *
+ * A revalidation sets `loading` **while the previous `repo` is still held**, and the sections paint
+ * from `repo` rather than from `load` -- so the held answer stays on screen until the read replaces
+ * it, and "updating" is never a blank box. `loading` with no `repo` at all is the first read of a
+ * session, which is the one case that says "Reading git…".
+ */
 export type GitLoad = "idle" | "loading" | "ready" | "failed";
 
 export interface GitState {
@@ -103,6 +110,28 @@ export interface GitReader {
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
 }
 
+/**
+ * Re-read the remote when the branch underneath it moved.
+ *
+ * The remote read keys on the session id, but what it *describes* -- the open pull requests, the
+ * issues the branch's commits reference -- is the branch's. Revalidating the summary on mount can
+ * therefore leave a fresh Branch line beside the previous branch's PRs, two sections visibly
+ * disagreeing until someone presses Refresh. The branch is the cheapest thing to compare:
+ * `prs[].branch` is the branch `gh` answered for.
+ *
+ * **Only a branch that actually differs pays for `gh`.** This is not "force the remote on every
+ * mount" -- that would run a network call on every card open, where `gh` may be slow or hung. Here
+ * the call happens only when the summary names a branch the remote answer does not, which is
+ * exactly the case that was about to paint a contradiction. A summary with no repository, or a
+ * remote with no pull requests to contradict, is left alone.
+ * (Raised by an independent review.)
+ */
+function reloadRemoteIfBranchMoved(reader: GitReader, sessionId: string, repo: RepoView | undefined): void {
+  const answered = remotes.get(sessionId)?.state.prs?.[0]?.branch;
+  if (repo === undefined || answered === undefined || answered === repo.branch) return;
+  void loadRemote(reader, sessionId, true);
+}
+
 async function loadSummary(reader: GitReader, sessionId: string, force: boolean): Promise<void> {
   const entry = entryOf(summaries, sessionId, IDLE);
   if (entry.inflight) return;
@@ -119,6 +148,9 @@ async function loadSummary(reader: GitReader, sessionId: string, force: boolean)
   try {
     const result = await reader.readVcsSummary(sessionId);
     const repo = repoSummary(result);
+    // Before the summary lands, so the two sections never paint the old branch's PRs beside the new
+    // branch's line - not even for one frame.
+    reloadRemoteIfBranchMoved(reader, sessionId, repo);
     publish(entry, {
       load: "ready",
       ...(repo === undefined ? {} : { repo }),
