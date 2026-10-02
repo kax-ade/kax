@@ -42,13 +42,13 @@ import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
  * changing this literal by hand**, and `e2e/composer-column.spec.ts` and `summary-card.spec.ts`
  * assert the modes at widths that would notice. (An independent review caught the false claim.)
  *
- * `--chat-measure` is 46rem (736px) and the root font size is 16px, so the margin reaches the card
- * at 736 + 2 × (288 + 12 + 24) = 1384px. This 1384px replaces the old 1100, which was measured
- * against the reserve rather than the margin - and the old breakpoint is now genuinely too small: at
- * 1100 the margin is (1100 - 736) / 2 = 182px, less than the card's 300px, so a card pinned there
- * would sit on the text.
+ * `--chat-measure` is 50rem (800px) and the root font size is 16px, so the margin reaches the card
+ * at 800 + 2 × (288 + 12 + 24) = 1448px. This replaced the old 1384, which was computed against the
+ * 46rem column - and the old breakpoint is now genuinely too small: at 1384 the margin is
+ * (1384 - 800) / 2 = 292px, less than the card's 300px, so a card pinned there would sit on the
+ * text.
  */
-export const SUMMARY_CARD_BREAKPOINT_PX = 1384;
+export const SUMMARY_CARD_BREAKPOINT_PX = 1448;
 
 /** The card's width, in rem. `w-72` in Tailwind's scale — the popover primitive's own width. */
 export const SUMMARY_CARD_WIDTH_REM = 18;

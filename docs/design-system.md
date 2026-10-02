@@ -84,7 +84,7 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
-- **Chat measure:** `--chat-measure` (`46rem`) is the widest the chat's text column runs. The
+- **Chat measure:** `--chat-measure` (`50rem`) is the widest the chat's text column runs. The
   transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
   and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
   runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
@@ -92,7 +92,7 @@ The rules:
   takes it too (with `chat-dock`, which leaves room for the round rail when the transcript shows
   one), so the input box has the same left and right edges as the text above it (#1085);
   `e2e/composer-column.spec.ts` measures both.
-- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1384px) wide,
+- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1448px) wide,
   with no other chat panel on screen, pins the Summary card (18rem, `w-72`) in the panel's top-right
   corner, **floating over the margin beside the centred text column** (owner, 2026-10-01: "the chat
   should be in the middle and do not consider the width of the panel. the panel should be like a
@@ -100,10 +100,10 @@ The rules:
   gutter for the card, so **nothing about the column depends on the card** — not its width, not
   whether it is open, not which mode the panel is in. Closing the card therefore cannot move a line
   of text, by construction rather than by a rule that has to keep being right.
-  The breakpoint is derived from the margin that centring leaves: the column needs 736px, and each
+  The breakpoint is derived from the margin that centring leaves: the column needs 800px, and each
   side needs the card (288px) plus its 12px inset and 24px of air, so the card pins from
-  `736 + 2 × 324 = 1384`. Below that there is no room beside the text and the card is a popover
-  instead — which is what the old 1100 broke, since the margin at 1100px is only 182px.
+  `800 + 2 × 324 = 1448`. Below that there is no room beside the text and the card is a popover
+  instead — which is what the old 1100 broke, since the margin at 1100px is only 182px - and what 1384 would now break, at 292px.
   The width is measured on the panel with a `ResizeObserver`, never on the window. The constants are
   in `components/summary/summaryModel.ts`; `e2e/chat-measure.spec.ts` holds the column's geometry and
   `e2e/composer-column.spec.ts` that the composer's card shares its edges.

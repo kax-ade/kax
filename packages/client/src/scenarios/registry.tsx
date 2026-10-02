@@ -9139,7 +9139,7 @@ export const SCENARIOS: Scenario[] = [
     id: "session-summary-card-wide",
     title: "Session - the Summary card, pinned beside a wide chat",
     description:
-      "A chat panel wider than the card's breakpoint (1384px), on its own: the Summary card is open "
+      "A chat panel wider than the card's breakpoint (1448px), on its own: the Summary card is open "
       + "by default in the top right below the header, floating over the margin beside the centred "
       + "text column - the plan with its current task highlighted, the loop, the subagents (running, "
       + "done, failed), the background command, the files and image the turn wrote, and the MCP "

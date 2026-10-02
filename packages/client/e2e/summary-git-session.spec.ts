@@ -49,7 +49,7 @@ for (const locale of ["en", "zh-CN"] as const) {
       const shot = (id: string) => `screenshots/${id}-${mode}-${locale}.png`;
 
       test(`this chat's two commits, then the issues they reference (${mode})`, async ({ page }) => {
-        await page.setViewportSize({ width: 1400, height: 1000 });
+        await page.setViewportSize({ width: 1500, height: 1000 });
         await gotoScenario(page, "session-git-own-commits", { query: { mode } });
         const card = page.locator(CARD);
         await expect(card.getByText(commitsTitle)).toBeVisible();
@@ -69,7 +69,7 @@ for (const locale of ["en", "zh-CN"] as const) {
       });
 
       test(`a chat that made no commits says so (${mode})`, async ({ page }) => {
-        await page.setViewportSize({ width: 1400, height: 1000 });
+        await page.setViewportSize({ width: 1500, height: 1000 });
         await gotoScenario(page, "session-git-no-commits", { query: { mode } });
         const card = page.locator(CARD);
         await expect(card.getByTestId("summary-git-no-session-commits")).toBeVisible();
@@ -78,7 +78,7 @@ for (const locale of ["en", "zh-CN"] as const) {
       });
 
       test(`without gh, the commits' numbers are unchecked references (${mode})`, async ({ page }) => {
-        await page.setViewportSize({ width: 1400, height: 1000 });
+        await page.setViewportSize({ width: 1500, height: 1000 });
         await gotoScenario(page, "session-git-no-gh", { query: { mode } });
         const card = page.locator(CARD);
         await expect(card.getByText(commitsTitle)).toBeVisible();
@@ -90,7 +90,7 @@ for (const locale of ["en", "zh-CN"] as const) {
       });
 
       test(`a chat outside a repository draws no git at all (${mode})`, async ({ page }) => {
-        await page.setViewportSize({ width: 1400, height: 1000 });
+        await page.setViewportSize({ width: 1500, height: 1000 });
         await gotoScenario(page, "session-git-not-repo", { query: { mode } });
         const card = page.locator(CARD);
         await expect(card).toBeVisible();

@@ -125,12 +125,13 @@ const host: FileLinkHost = {
 };
 
 /*
-  A panel wide enough to pin the card. It has to be at least `SUMMARY_CARD_BREAKPOINT_PX` (1384),
+  A panel wide enough to pin the card. It has to be at least `SUMMARY_CARD_BREAKPOINT_PX` (1448),
   which is where the *margin* the centred column leaves beside it is wide enough to hold the card —
-  not the old 1200, which came from a breakpoint measured against the reserve the column used to
-  hold open. At 1440 the margin is (1440 - 736) / 2 = 352px, against the card's 300px plus air.
+  not a remembered literal, which is how this same helper went stale when the breakpoint moved from
+  1100. At 1500 the margin is (1500 - 800) / 2 = 350px, against the card's 300px plus air, so the
+  card pins with room to spare.
 */
-let width = 1440;
+let width = 1500;
 
 /** Radix arms its outside-press listener, and returns focus on close, a task after the change. */
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -160,7 +161,7 @@ function mount(
 }
 
 beforeEach(() => {
-  width = 1440;
+  width = 1500;
   resetChatPanelRegistry();
   // jsdom lays nothing out: every panel is as wide as the test says.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
@@ -293,8 +294,10 @@ describe("what the Summary card remembers", () => {
     expect(result.current.takeFocusRequest()).toBe(false);
 
     // While this pane is narrow, the wide default changes elsewhere; re-entering wide honours it.
+    // 1500, not the old 1440: this has to be *above* `SUMMARY_CARD_BREAKPOINT_PX` (1448), and a
+    // literal that only cleared the previous breakpoint is how this went stale before.
     act(() => store.getState().setSummaryCardDefault("wide", false));
-    width = 1440;
+    width = 1500;
     rerender({ el: document.createElement("div") });
     expect([result.current.mode, result.current.open]).toEqual(["wide", false]);
   });
