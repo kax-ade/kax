@@ -200,10 +200,26 @@ impl AgentAdapter for ClaudeHostAdapter {
         let client = JsonRpcClient::new(transport);
         let (sink, events) = queue::channel();
 
+        /*
+          **The MCP roster, merged the way `claude_options` merges it.** This was missing from the
+          first cut of this driver, and its absence is invisible: a session simply has fewer servers
+          than the caller asked for, which reads as "that server failed" rather than as a driver
+          that dropped them.
+
+          Two layers, and the session's entry wins a name whole — the measurement
+          `claude_options` records. The ambient half is the CLI's own servers for this directory,
+          read here rather than by the CLI because `settingSources: []` deliberately stops the CLI
+          reading the settings files that would carry them.
+        */
+        let session_mcp: Arc<std::collections::BTreeSet<String>> =
+            Arc::new(opts.mcp_servers.keys().cloned().collect());
+        let mcp_servers = merge_mcp(&opts);
+
         let (session, handlers) = ClaudeHostSession::new(
             Arc::clone(&client),
             sink.clone(),
             executable.clone(),
+            Arc::clone(&session_mcp),
         );
         client.start(handlers);
 
@@ -218,6 +234,13 @@ impl AgentAdapter for ClaudeHostAdapter {
             "env": opts.env,
             "model": opts.model,
             "permissionMode": opts.permission_mode,
+            // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
+            // a different instruction from "use the defaults".
+            "mcpServers": if mcp_servers.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Object(mcp_servers)
+            },
             /*
               The takeover trio, read from the untyped passthrough exactly as `claude_options` reads
               them: a resume wins over a pin, and a fork is a resume that says so.
@@ -260,6 +283,50 @@ impl AgentAdapter for ClaudeHostAdapter {
 /// compare it to. It names the *vendor* build rather than any SDK version, because the protocol the
 /// normalizer reads is the CLI's own — the SDK is a transport for it.
 const CLAUDE_RECORDED_AGAINST: &str = "claude 2.1.x";
+
+/// The `mcpServers` map the SDK should be given: the CLI's own for this directory, with the
+/// session's laid over them.
+///
+/// Extracted from `claude_options`' inline merge rather than restated, because the two rules it
+/// encodes were each measured: the session's entry wins a name **whole** (which is where
+/// `--mcp-config` was found to sit against the CLI's files), and the ambient half is read by CADRE
+/// rather than by the CLI, since `settingSources: []` stops the CLI reading the very settings files
+/// that would carry it.
+fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> {
+    use crate::claude::ambient_mcp;
+
+    let ambient = {
+        let mut child_env: std::collections::BTreeMap<String, String> =
+            std::env::vars().collect();
+        child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let home = ambient_mcp::ClaudeHome::from_env(&child_env);
+        // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no entry
+        // and read `.mcp.json` relative to the daemon rather than to the session.
+        let cwd = std::path::Path::new(&opts.cwd);
+        let cwd = if cwd.is_absolute() {
+            cwd.to_path_buf()
+        } else {
+            std::env::current_dir().map_or_else(|_| cwd.to_path_buf(), |dir| dir.join(cwd))
+        };
+        ambient_mcp::ambient_mcp_servers(
+            &ambient_mcp::RealFiles,
+            &home,
+            &cwd,
+            &child_env,
+            cfg!(windows),
+        )
+        // `.servers`, not the whole `AmbientMcp`: the `skipped` half is a diagnosis for a person
+        // and has nowhere to go on the wire. `claude_options` makes the same projection.
+        .servers
+    };
+
+    let session: serde_json::Map<String, serde_json::Value> = opts
+        .mcp_servers
+        .iter()
+        .map(|(name, config)| (name.clone(), json!(config)))
+        .collect();
+    ambient_mcp::merge_session_over(ambient, session)
+}
 
 /// The host child, as a [`Transport`].
 ///
@@ -383,6 +450,68 @@ impl Transport for HostTransport {
             // teardown path, and a child that has already exited makes this a no-op.
             let _ = child.start_kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_protocol::generated::McpServerConfigStdio;
+
+    fn opts_with_mcp(names: &[&str]) -> SpawnOptions {
+        let mut opts = SpawnOptions::new(".");
+        for name in names {
+            opts.mcp_servers.insert(
+                (*name).to_string(),
+                cadre_protocol::generated::McpServerConfig::Stdio(McpServerConfigStdio {
+                    args: None,
+                    command: "node".to_string(),
+                    env: None,
+                    r#type: None,
+                }),
+            );
+        }
+        opts
+    }
+
+    /// **The regression this test exists for.** The first cut of this driver passed no
+    /// `mcpServers` at all, so a session silently had fewer servers than the caller asked for —
+    /// which reads to a person as "that server failed" rather than as a driver that dropped it.
+    ///
+    /// Asserted as *containment* rather than equality because the ambient half reads this machine's
+    /// real Claude configuration, which a test must not depend on: whatever it finds, every server
+    /// the caller named must survive the merge.
+    #[test]
+    fn every_session_mcp_server_reaches_the_start_frame() {
+        let merged = merge_mcp(&opts_with_mcp(&["weather", "docs"]));
+        assert!(
+            merged.contains_key("weather") && merged.contains_key("docs"),
+            "the caller's servers must survive the ambient merge, got {:?}",
+            merged.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// The session's entry wins a name whole — `claude_options` records the measurement, and this
+    /// is the half a naive `extend` in the wrong direction would lose.
+    #[test]
+    fn a_session_server_overrides_an_ambient_one_of_the_same_name() {
+        use crate::claude::ambient_mcp::merge_session_over;
+        use serde_json::json;
+
+        let ambient =
+            serde_json::Map::from_iter([("weather".to_string(), json!({ "command": "old" }))]);
+        let session =
+            serde_json::Map::from_iter([("weather".to_string(), json!({ "command": "new" }))]);
+        assert_eq!(merge_session_over(ambient, session)["weather"]["command"], "new");
+    }
+
+    /// A caller with no servers still gets whatever the CLI has for this directory — those are not
+    /// CADRE's to discard, and `settingSources: []` is exactly why CADRE reads them itself.
+    #[test]
+    fn an_empty_session_still_merges_the_ambient_layer() {
+        // Whatever this machine has: the merge must not panic, and must not invent a name.
+        let merged = merge_mcp(&SpawnOptions::new("."));
+        assert!(merged.keys().all(|name| !name.is_empty()));
     }
 }
 

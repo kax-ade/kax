@@ -533,7 +533,7 @@ const VENDOR_COMMANDS_PHASE: &str = "vendor_commands";
 /// second `--mcp-config` — so the stamp is decided per row rather than assumed for the frame.
 ///
 /// Any event that is not a roster passes through untouched.
-fn stamp_mcp_origin(
+pub(crate) fn stamp_mcp_origin(
     mut event: crate::types::NormalizedEvent,
     session_mcp: &BTreeSet<String>,
 ) -> crate::types::NormalizedEvent {

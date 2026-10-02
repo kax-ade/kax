@@ -92,11 +92,18 @@ impl ClaudeHostSession {
     /// Returned together because the handlers close over the session's own maps: constructing them
     /// apart would mean handing that state out and back, which is how a handler ends up holding a
     /// different map from the session it answers for.
+    ///
+    /// `session_mcp` is the set of server names **CADRE** supplied, which is what lets an
+    /// `mcp_status` say which servers are the session's and which the CLI brought. That stamping
+    /// lived in the old adapter's pump and was dropped when this driver was written; a roster with
+    /// no `origin` reads to a client as "we do not know where these came from", which is a
+    /// different and false statement about servers we named ourselves.
     #[must_use]
     pub fn new(
         client: Arc<JsonRpcClient>,
         sink: EventSink,
         executable: String,
+        session_mcp: Arc<std::collections::BTreeSet<String>>,
     ) -> (Self, ClientHandlers) {
         let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
         let questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>> =
@@ -106,6 +113,7 @@ impl ClaudeHostSession {
         let permission_sink = sink.clone();
         let on_question = Arc::clone(&questions);
         let on_permission = Arc::clone(&pending);
+        let mcp_names = Arc::clone(&session_mcp);
 
         let handlers = ClientHandlers {
             /*
@@ -118,7 +126,9 @@ impl ClaudeHostSession {
                 EVENT => {
                     if let Some(message) = params.get("message") {
                         for event in normalize_claude(message) {
-                            event_sink.push(event);
+                            event_sink.push(crate::claude::adapter::stamp_mcp_origin(
+                                event, &mcp_names,
+                            ));
                         }
                     }
                 }
