@@ -3375,10 +3375,21 @@ function WorkbenchBoot({
             rosterWhileOffline = undefined;
           }
         },
+        /**
+         * End a chat **for good**, as the workbench can and a reader cannot undo.
+         *
+         * `state: "dead"` is not enough on its own. A dead Claude or Codex chat is *resumable* -- the
+         * daemon wakes it in place at the same id when someone types (`SessionPanel`'s
+         * `composerReason`), and `pluginAnchorState` therefore keeps it `present` (#1157). So "ended"
+         * in the anchor sense means dead **and** a vendor CADRE cannot adopt, which is what a session
+         * that has truly expired is. Without the vendor a scenario helper would only be saying the
+         * binding went quiet, and `plugin-restore.spec.ts`'s expiry cases would exercise an idle chat
+         * while claiming the chat had ended.
+         */
         endSession(sessionId: string) {
           const summary = store.getState().sessions.get(sessionId);
           if (!summary) throw new Error(`no session ${sessionId}`);
-          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
+          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead", vendor: "gemini" } });
         },
         setPluginFrameLoader: setPluginFrameLoaderForTest,
         setThemeMode(mode) {
