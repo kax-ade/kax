@@ -126,6 +126,13 @@ export const SUMMARY_SECTION_IDS = [
   "subagents",
   "shells",
   "outputs",
+  /**
+   * The git group (#1155): one title that folds Branch, Commits and Uncommitted changes together.
+   * It wraps the three `git-*` ids below rather than replacing them -- they keep their own folds --
+   * so it is a section id here for the same reason they are: `useSectionFold` persists a fold by
+   * id, and the loader drops any id this list does not name.
+   */
+  "git",
   "git-branch",
   "git-commits",
   "git-changes",
@@ -220,7 +227,7 @@ export function loadSummaryCardSections(raw: unknown): SummaryCardSections {
  *
  * The cap exists because a plugin section's id is minted per contribution, so a reader who installs
  * and uninstalls plugins accumulates them without limit. A built-in id is one of
- * {@link SUMMARY_SECTION_IDS} - nine of them, a fixed list - so built-ins cannot grow the map at
+ * {@link SUMMARY_SECTION_IDS} - a fixed list - so built-ins cannot grow the map at
  * all, and evicting one could only ever drop a fold the reader made on purpose. An earlier revision
  * trimmed every key by recency and an outside review pointed out the consequence: an early `plan`
  * fold, followed by enough plugin folds, was silently forgotten on the next launch.

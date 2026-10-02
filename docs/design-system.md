@@ -196,18 +196,21 @@ absent cannot be found. Background commands and Sources have no useful empty sta
 never start either - and keep appearing only when they have rows.
 
 It is a list of sections rather than one component per feature. A section draws through the card's
-own kit (`components/summary/SectionKit.tsx`: `Section`, `Row`, `Overflow`) and is added to
-`SummaryBody`, not to a registry: the sections are not pluggable, the **git** ones are (below).
+own kit (`components/summary/SectionKit.tsx`: `Section`, `SectionGroup`, `Row`, `Overflow`) and is
+added to `SummaryBody`, not to a registry: the sections are not pluggable, the **git** ones are
+(below).
 
 - **Goals** - the plan (`board.ts`'s newest checklist), with the current task highlighted.
 - **Subagents** - every agent the chat started, running first (`useSessionSubagents`).
 - **Background commands** - shells the agent left running.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
-- **Git** - the branch and worktree, the commits *this session* made (the branch's history behind a
-  disclosure), the uncommitted changes, open pull requests, and the issues the branch's commits
-  reference, of the session's checkout. "This session's" is read off its transcript by the daemon
-  (`crates/cadred/src/session_commits.rs`), never off a time window.
+- **Git** - a `SectionGroup` (`#1155`) that folds its three child sections away in one press: the
+  branch and worktree, the commits *this session* made (the branch's history behind a disclosure),
+  and the uncommitted changes, of the session's checkout. "This session's" is read off its
+  transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window. Open
+  pull requests and the issues the branch's commits reference sit **outside** the group: they are
+  the forge's, best-effort, and are absent rather than empty when it cannot be asked.
 
 ### The git sections are a plugin boundary
 

@@ -195,13 +195,31 @@ describe("pluginAnchorState", () => {
     expect(pluginAnchorState(state, { machineId: MACHINE }).session).toBe("none");
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: "gone" }).session).toBe("unknown");
-    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "ended" });
-    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("ended");
     // Dead but resumable is still a chat this tab may follow into a takeover.
     state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "running", state: "dead" });
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
     state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, vendor: "gemini" as never });
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("ended");
+  });
+
+  /**
+   * The bug this rule was fixed for (#1155). A **mirrored** conversation's `status` is its binding's
+   * liveness: the daemon flips it to `ended` after five idle minutes (`DEFAULT_IDLE`), which is the
+   * resting state of any chat nobody is typing into. `state` is the axis that means "over".
+   *
+   * This is the falsifying case -- with the old rule (`status === "ended"`) the first assertion reads
+   * `"ended"` and the git panel says "The chat this tab belonged to has ended." about a chat that is
+   * open on screen. `status: "ended"` is deliberately paired with `state: "alive"` here: it is what
+   * the store really holds for a live mirror between turns.
+   */
+  it("does not read an idle mirror's `status` as the chat being over", () => {
+    const state = writeState({});
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "ended", state: "alive" });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
+    // A dead `error` chat is dead: the axis that decides is `state`, not `status`.
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "error", state: "dead" });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
   });
 
   it("knows nothing about anchors of another connection", () => {

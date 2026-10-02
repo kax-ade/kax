@@ -392,8 +392,9 @@ describe("the folded-sections document", () => {
     expect(loadSummaryCardSections(undefined)).toEqual({});
     expect(loadSummaryCardSections("plan")).toEqual({});
     expect(loadSummaryCardSections({ plan: true, outputs: true })).toEqual({ plan: true, outputs: true });
-    // A section that was renamed or removed takes its entry with it rather than lingering for ever.
-    expect(loadSummaryCardSections({ "git": true, "old-section": true, plan: "yes" })).toEqual({});
+    // A section that was renamed or removed takes its entry with it rather than lingering for ever -
+    // and `git` (#1155), once an example of exactly such a removed id, is a section now and stays.
+    expect(loadSummaryCardSections({ "git": true, "old-section": true, plan: "yes" })).toEqual({ git: true });
   });
 });
 

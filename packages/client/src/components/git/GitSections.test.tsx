@@ -174,3 +174,65 @@ describe("the Issues section", () => {
     expect(screen.getByTestId("summary-git-issue").tagName).toBe("LI");
   });
 });
+
+describe("the Branch section", () => {
+  /**
+   * **The owner's "0 up 62 down" (#1155).** The number is right; what was missing is what it is a
+   * number *about*. `↓62` against an unnamed comparand reads as a wrong figure on a checkout the
+   * reader believes is current; against `origin/main` it reads as a fact they can act on.
+   */
+  it("names what ahead/behind is measured against", async () => {
+    renderGit({ upstream: "origin/main", ahead: 0, behind: 62 });
+    await waitFor(() => expect(screen.getByTestId("summary-git-divergence")).toBeTruthy());
+    const divergence = screen.getByTestId("summary-git-divergence");
+    expect(divergence.textContent).toContain("62");
+    expect(divergence.textContent).toContain("origin/main");
+    // The tooltip names it in full even when the row truncates.
+    expect(divergence.getAttribute("title")).toBe("origin/main");
+  });
+
+  /** No upstream is an answer, not a divergence against a default branch the checkout may not share. */
+  it("says `no upstream` and draws no divergence when the branch tracks nothing", async () => {
+    renderGit({ branch: "feature/x", upstream: undefined, ahead: undefined, behind: undefined });
+    await waitFor(() => expect(screen.getByTestId("summary-git-branch")).toBeTruthy());
+    expect(screen.queryByTestId("summary-git-divergence")).toBeNull();
+    // The sentence survives for a screen reader on the row itself rather than being dropped.
+    expect(screen.getByTestId("summary-git-branch").getAttribute("aria-label")).toContain("no upstream");
+  });
+});
+
+describe("the Git group", () => {
+  /**
+   * **The owner's fourth item (#1155).** Branch, commits and changes are one collapsible section
+   * rather than three top-level ones, and the inner sections keep their own ids and folds.
+   */
+  it("groups the branch, the commits and the changes under one foldable title", async () => {
+    renderGit({ upstream: "origin/main", ahead: 1, behind: 0 });
+    await waitFor(() => expect(screen.getByTestId("summary-git-divergence")).toBeTruthy());
+    const group = document.querySelector<HTMLElement>("[data-summary-group='git']")!;
+    expect(group).toBeTruthy();
+    // All three are inside the group, not siblings of it.
+    for (const id of ["git-branch", "git-commits", "git-changes"]) {
+      expect(group.querySelector(`[data-summary-section='${id}']`)).toBeTruthy();
+    }
+    // Folding the group hides all three at once, and the fold is remembered by the group's id.
+    fireEvent.click(group.querySelector("[data-testid='summary-group-toggle']")!);
+    expect(group.getAttribute("data-folded")).toBe("");
+    for (const id of ["git-branch", "git-commits", "git-changes"]) {
+      expect(group.querySelector(`[data-summary-section='${id}']`)).toBeNull();
+    }
+  });
+
+  /** The forge's sections are not git's: they stay outside and are never hidden by the group's fold. */
+  it("leaves the pull requests and issues outside the group", async () => {
+    renderGit({ upstream: "origin/main" }, {
+      referencedNumbers: [5],
+      issues: [{ number: 5, title: "an issue", url: "https://example.test/5", state: "OPEN" }],
+      prs: [{ number: 7, title: "a PR", url: "https://example.test/7" }],
+    });
+    await waitFor(() => expect(screen.getByTestId("summary-git-issue")).toBeTruthy());
+    const group = document.querySelector<HTMLElement>("[data-summary-group='git']")!;
+    expect(group.querySelector("[data-summary-section='git-issues']")).toBeNull();
+    expect(group.querySelector("[data-summary-section='git-prs']")).toBeNull();
+  });
+});

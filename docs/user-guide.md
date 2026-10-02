@@ -235,10 +235,12 @@ can make you a collaborator.
 Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
-took). Then, when the chat's folder is a git repository, it adds:
+took). Then, when the chat's folder is a git repository, it adds a **Git** section you can collapse
+as a whole, holding:
 
 - **Branch** - the branch the chat is working on, the repository and, for a linked worktree, the
-  checkout it belongs to, plus how far ahead of or behind its upstream it is.
+  checkout it belongs to, plus how far ahead of or behind its upstream it is, named against the
+  upstream it measured (`↑0 ↓62 to origin/main`).
 - **Commits by this chat** - the commits this chat made, newest first. Click one to open its diff
   in the right-hand panel. A chat that has not committed says so. **Branch history** underneath
   unfolds the branch's recent commits, whoever made them.

@@ -61,6 +61,16 @@ test.describe("the Summary card", () => {
       ),
     // `git-issues` (#1134): the fixture's commits reference #1063, which the fake forge resolves.
     ).toEqual(["plan", "subagents", "shells", "outputs", "git-branch", "git-commits", "git-changes", "git-prs", "git-issues", "sources"]);
+    /*
+      The three git sections are wrapped in one **group** (#1155, the owner: "branch + commits +
+      changes should all belong to the 'Git' section ... and can be collapsed together"). Asserted
+      here as well as in the unit test so a screenshot or a regression that unwrapped them in the
+      real card - where the group is what the reader actually folds - says so.
+    */
+    const group = page.locator(`${card} [data-summary-group='git']`);
+    await expect(group).toBeVisible();
+    await expect(group.locator("[data-summary-section='git-branch']")).toHaveCount(1);
+    await expect(group.locator("[data-summary-section='git-issues']")).toHaveCount(0);
     await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
   });
 

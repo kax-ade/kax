@@ -45,7 +45,7 @@ import { platform } from "../../platform/index.js";
 import { setReviewTarget } from "../../diff/reviewTarget.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
-import { Overflow, Row, Section } from "../summary/SectionKit.js";
+import { Overflow, Row, Section, SectionGroup } from "../summary/SectionKit.js";
 import { commitTarget, issueRows, safeHttpUrl, worktreeTarget, type RepoView } from "./gitModel.js";
 import type { VcsCommit } from "@cadre/protocol";
 import { useGitRemote, useGitSummary, type GitRemoteState } from "./useGitView.js";
@@ -96,9 +96,21 @@ export function GitSections({ sessionId, onOpenDiff = defaultOpenDiff, enabled =
   }
   return (
     <>
-      <BranchSection repo={state.repo} onRefresh={refresh} />
-      <CommitsSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
-      <ChangesSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+      {/*
+        **One "Git" section** (owner, 2026-10-02: "branch + commits + changes should all belong to
+        the 'Git' section ... and can be collapsed together"). The daemon answered with a repository,
+        so the three session-git sections are drawn under one title that folds them away in a single
+        press. Their own folds survive inside it.
+
+        Issues and PRs stay outside the group: they are the forge's, best-effort, and they are
+        already absent rather than empty when `gh` cannot answer -- under a "Git" title their absence
+        would read as git being broken rather than as the forge being unreachable.
+      */}
+      <SectionGroup id="git" title={t("summary.git.groupTitle")}>
+        <BranchSection repo={state.repo} onRefresh={refresh} />
+        <CommitsSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+        <ChangesSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+      </SectionGroup>
       <RemoteSections remote={remote} />
       <IssuesSection remote={remote} />
     </>
@@ -117,14 +129,34 @@ function defaultOpenDiff(sessionId: string, target: string): Promise<void> {
   return import("../../workbench/reviewPane.js").then(({ openReviewEditor }) => openReviewEditor(sessionId));
 }
 
-/** The branch line, ahead/behind, and the worktree's parent when the checkout is a linked one. */
+/**
+ * The branch line, ahead/behind, and the worktree's parent when the checkout is a linked one.
+ *
+ * # Ahead/behind is against the **upstream**, and now says so (#1155)
+ *
+ * `↑0 ↓62` on a checkout whose `main` is genuinely 62 commits behind `origin/main` is correct, and it
+ * read as a bug because the row showed two bare numbers and nothing else: on a checkout the owner
+ * believes is current, "62 down" invites the reading that the *number* is wrong (a stale ref, the
+ * wrong base) rather than the reading that the local branch is behind its remote. The comparand was
+ * only ever in the `aria-label`, so a sighted reader never saw "behind origin/main".
+ *
+ * Naming it on the line is the whole fix: the number becomes a fact about the checkout they can act
+ * on (fetch, or pull), instead of an unexplained figure. It is **not** a re-definition of the
+ * comparison -- see the daemon's `git_view.rs`, which compares against `@{upstream}` and nothing
+ * else, and a branch with no upstream is still "no upstream" rather than a divergence against a
+ * default branch the local checkout may not even share.
+ */
 function BranchSection({ repo, onRefresh }: { repo: RepoView; onRefresh: () => void }) {
   const t = useT();
   const branch = repo.branch === "" ? t("summary.git.detached", { sha: repo.detachedSha ?? "" }) : repo.branch;
   const divergence =
     repo.upstream === undefined
       ? t("summary.git.noUpstream")
-      : t("summary.git.aheadBehind", { ahead: repo.ahead ?? 0, behind: repo.behind ?? 0 });
+      : t("summary.git.aheadBehindAgainst", {
+          ahead: repo.ahead ?? 0,
+          behind: repo.behind ?? 0,
+          upstream: repo.upstream,
+        });
   const aria =
     repo.upstream === undefined
       ? `${branch}, ${t("summary.git.noUpstream")}`
@@ -165,7 +197,11 @@ function BranchSection({ repo, onRefresh }: { repo: RepoView; onRefresh: () => v
               {t("summary.git.worktreeOf", { repo: repo.mainRoot === undefined ? repo.repoName : baseName(repo.mainRoot) })}
             </span>
           ) : null}
-          {repo.upstream === undefined ? null : <span className="shrink-0 tabular-nums">{divergence}</span>}
+          {repo.upstream === undefined ? null : (
+            <span className="min-w-0 truncate" data-testid="summary-git-divergence" title={repo.upstream}>
+              {divergence}
+            </span>
+          )}
         </span>
       </div>
     </Section>
