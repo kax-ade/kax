@@ -1,7 +1,19 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { BUNDLED_PLUGIN_ROSTER } from "../src/scenarios/pluginRoster.js";
 
-const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync", "Gear Zero Assets", "Gear Zero Assistant", "Desktop Pet", "Gear Zero Theme"];
+/**
+ * The bundled packages the scenario seeds, read from the roster itself.
+ *
+ * **Not a literal list, and that is the fix rather than a tidy-up.** This file carried nine names
+ * written out by hand, and the click below asked the page for `Installed · 9` — a button the page
+ * had stopped drawing. `plugins/` gained `cadre.core` and `cadre.git-panel` in #1169, so the store
+ * drew eleven, and every case here then failed on every commit: three minutes of timeout apiece, at
+ * each width, for a page that was correct. `plugin-store-installed` seeds `BUNDLED_PLUGIN_ROSTER`
+ * (`registry.tsx`), so the roster is what is on the page by construction; a copy of its length can
+ * only ever describe the roster of the day it was typed.
+ */
+const names = BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.name);
 
 for (const width of [320, 720, 1280]) {
   test(`store names and actions remain readable at ${width}px`, async ({ page }) => {
@@ -32,7 +44,39 @@ for (const width of [320, 720, 1280]) {
     await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
     const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));
     expect(glyphs).toHaveLength(names.length);
-    expect(new Set(glyphs).size).toBe(names.length);
+    /*
+      **The art each *glyph name* draws, which is the invariant `icon.glyph` actually carries** — a
+      manifest names a glyph, it does not carry one, so "name -> art" is a lookup in `PluginIcon`'s
+      table and the property to hold is that the lookup is a **function** (one art per name) and
+      **injective** (two names never collide on one).
+
+      What stood here was `new Set(glyphs).size === names.length`, i.e. "every card draws different
+      art". That held only while the roster was nine packages naming nine different glyphs, and it is
+      false by design the moment two reuse one: `PluginIcon`'s table is keyed by name, so
+      `cadre.core` and `cadre.ui-studio` both draw `interface`, and `cadre.gear-zero-assets` and
+      `cadre.git-panel` both draw `library` (#1169) — eleven packages drawing nine pieces of art.
+
+      **Counting distinct drawings is not enough once sharing is allowed**, and that is the subtle
+      half. Eleven cards drawing nine pictures passes whether or not each card draws the *right* one,
+      so a card that silently fell back to the wrong glyph would keep the count at nine and go green,
+      for exactly the reason the old form was wrong. Grouping by the name the manifest declares is
+      what makes the assertion about the mapping rather than about its cardinality: a name drawn
+      as some *other* name's art fails the first check, and two names resolving to one picture fails
+      the second. Both were exercised: the old form fails at `Expected: 11 / Received: 9` on today's
+      roster, and rendering `cadre.core` as Godot Play's art — a swap that keeps nine distinct
+      drawings — fails this one and passes the count.
+    */
+    const drawingByGlyph = new Map<string, string>();
+    for (const plugin of BUNDLED_PLUGIN_ROSTER) {
+      const glyph = plugin.manifest.icon?.glyph;
+      if (glyph === undefined) continue;
+      const card = catalog.getByRole("listitem").filter({ has: page.getByText(plugin.manifest.name, { exact: true }) });
+      const drawing = await card.locator('button:first-of-type > span[aria-hidden] > svg').evaluate((el) => el.innerHTML);
+      const seen = drawingByGlyph.get(glyph);
+      if (seen === undefined) drawingByGlyph.set(glyph, drawing);
+      else expect(drawing, `${plugin.manifest.name} names the "${glyph}" glyph, so it must draw what every other "${glyph}" plugin draws`).toBe(seen);
+    }
+    expect(new Set(drawingByGlyph.values()).size, "two glyph names resolving to one drawing means the table collided").toBe(drawingByGlyph.size);
   });
 }
 

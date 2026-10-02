@@ -23,7 +23,8 @@ import {
   useExternalStoreRuntime,
   useThreadViewportStore,
 } from "@assistant-ui/react";
-import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
+import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@assistant-ui/react";
+import type { StoreApi } from "zustand";
 import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import type { SessionEventMsg, Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
@@ -1119,7 +1120,22 @@ function WindowedMessages({
     if (atBottom.current || viewportStore === null) return;
     const state = viewportStore.getState();
     if (!state.isAtBottom) return;
-    viewportStore.setState({ isAtBottom: false });
+    /*
+      **The cast is the library's own, and there is no public writer to use instead.** The context
+      hands out `ReadonlyStore<ThreadViewportState>`, which is `Omit<StoreApi<…>, "setState">`, so
+      `isAtBottom` is readable and not writable — and that is deliberate on the library's part: the
+      flag is meant to be owned by its scroll handler, and this file is reaching past that on purpose
+      because the handler's answer is stale in the one window above.
+
+      The library writes this same field the same way. `useThreadViewportAutoScroll` calls
+      `writableStore(store).setState({ isAtBottom })`, where `writableStore` is a one-line identity
+      function that exists only to cast the type back; it is not exported from the package root, and
+      neither is any other setter for this field (checked against `0.15.8`'s `.d.ts`). So the choice
+      is this cast, or exporting nothing and leaving the defect in. `StoreApi` is the type zustand
+      returns from `createStore`, and `zustand` is a direct dependency of this package, so the cast
+      names a type this build already depends on rather than a private path into the library.
+    */
+    (viewportStore as unknown as StoreApi<ThreadViewportState>).setState({ isAtBottom: false });
   });
 
   /**
