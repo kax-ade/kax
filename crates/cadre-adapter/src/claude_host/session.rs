@@ -225,6 +225,7 @@ impl ClaudeHostSession {
     pub fn executable(&self) -> &str {
         &self.executable
     }
+
 }
 
 #[async_trait]

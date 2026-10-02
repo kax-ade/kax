@@ -57,6 +57,9 @@ pub struct ClaudeHostAdapter {
     /// A caller's own `claude`, which outranks the search.
     executable: Option<String>,
     version_of: Option<Arc<VersionProbe>>,
+    /// Where a harvest files its list. `None` reads the process-wide catalog, which is what a
+    /// registry built without one wants — the same arrangement `ClaudeAdapter` uses.
+    models: Option<Arc<crate::models::ModelCatalog>>,
     /// The process-wide availability probe, so a roster read does not walk `PATH` per call.
     probe: std::sync::OnceLock<&'static AvailabilityProbe>,
 }
@@ -79,8 +82,27 @@ impl ClaudeHostAdapter {
             node,
             executable: None,
             version_of: None,
+            models: None,
             probe: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Where a harvest files its list: a caller's own catalog, else the process-wide one.
+    ///
+    /// `ClaudeAdapter::catalog`'s arrangement, and for its reason — a test that files into the
+    /// process-wide catalog cannot run beside another one, so the seam exists.
+    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+        match &self.models {
+            Some(catalog) => Arc::clone(catalog),
+            None => crate::models::model_catalog(),
+        }
+    }
+
+    /// File harvests here rather than in the process-wide catalog.
+    #[must_use]
+    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+        self.models = Some(catalog);
+        self
     }
 
     /// Pin the `claude` this adapter starts, skipping the search — `claude_availability`'s rule:
@@ -144,6 +166,53 @@ impl ClaudeHostAdapter {
             .spawn()
             .map_err(AdapterError::Io)
     }
+
+    /// Spawn a host, ask it to open a session, take the handshake result, and kill it.
+    ///
+    /// The harvest's whole procedure. It does **not** go through [`AgentAdapter::start`]: that
+    /// returns a `Box<dyn AgentSession>`, and the handshake result would then have to be read back
+    /// out through the trait, which has no method for it. Spawning here keeps the value where it is
+    /// produced — `cadre-claude-sdk` did the same, waiting for the `initialize` response and
+    /// dropping the session around it.
+    ///
+    /// Bounded by [`START_TIMEOUT`], the same as a real spawn: a harvest that hung would hold a
+    /// Refresh button open for ever.
+    async fn handshake(
+        &self,
+        opts: &SpawnOptions,
+        executable: &str,
+    ) -> Result<serde_json::Value, String> {
+        let child = self.spawn_host(opts).map_err(|err| err.to_string())?;
+        let transport = Arc::new(HostTransport::new(child).map_err(|err| err.to_string())?);
+        let client = JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn Transport>);
+        // No handlers: nothing drives this session, so there is nothing to route. `start`'s own
+        // reply is the only thing read.
+        client.start(ClientHandlers {
+            on_notification: Box::new(|_, _| {}),
+            on_server_request: Box::new(|_, _, _| {}),
+        });
+
+        let request = json!({
+            "executable": executable,
+            "cwd": opts.cwd,
+            "env": opts.env,
+        });
+        let reply = match tokio::time::timeout(START_TIMEOUT, client.request(START, request)).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(reason)) => {
+                client.close();
+                return Err(reason);
+            }
+            Err(_) => {
+                client.close();
+                return Err("the Claude host did not answer within a minute".to_string());
+            }
+        };
+        // Killed before the value is returned, so a host nobody will speak to again is not left
+        // running for the life of the daemon.
+        client.close();
+        Ok(reply.get("init").cloned().unwrap_or(serde_json::Value::Null))
+    }
 }
 
 #[async_trait]
@@ -183,6 +252,93 @@ impl AgentAdapter for ClaudeHostAdapter {
     /// A caller's own override outranks the search, for `probe`'s reason.
     fn executable(&self) -> Option<Result<String, String>> {
         Some(self.resolved_executable())
+    }
+
+    /// Whatever the last claude session on this machine learned. Never a probe — see
+    /// [`crate::models`].
+    ///
+    /// The same catalog the old driver read, and for its reason: this is answered on every roster
+    /// read, so it must not walk `PATH` or start a process.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.catalog().for_vendor(Vendor::Claude)
+    }
+
+    /// What became of the last harvest, so an empty [`Self::models`] can be read for what it is.
+    ///
+    /// Without this, "the harvest has not run" and "the harvest ran and failed" are one observation
+    /// and a client can only say *"nothing harvested yet"* — true on a fresh daemon, a lie on one
+    /// whose vendor refused an hour ago.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.catalog().harvest_of(Vendor::Claude)
+    }
+
+    /// Start a `claude` for its handshake alone, read the model list out of it, and stop.
+    ///
+    /// **A `start` with the session discarded**, which is what makes this cheap: the host returns
+    /// the handshake's own result on `start`, so this spawns a host, reads `init` off the reply, and
+    /// kills it. No second code path through the SDK and no new protocol — `cadre-claude-sdk` did
+    /// the same thing, waiting for the `initialize` response and dropping the session.
+    ///
+    /// It deliberately does **not** go through [`AgentAdapter::start`]: that returns a
+    /// `Box<dyn AgentSession>`, and the handshake result would then have to be read back out
+    /// through the trait, which has no method for it. Spawning here keeps the value where it is
+    /// produced.
+    ///
+    /// The stamp is taken **before** the spawn, `claude` having been observed to upgrade itself in
+    /// place: a list from the old build filed under the new build's identity reads as current for
+    /// ever.
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        use cadre_protocol::generated::ModelHarvestOutcome;
+
+        let executable = match self.resolved_executable() {
+            Ok(path) => path,
+            Err(err) => {
+                let detail = format!("CADRE cannot find claude on this machine: {err}");
+                self.catalog()
+                    .record_outcome(Vendor::Claude, ModelHarvestOutcome::VendorError, Some(detail));
+                return ModelHarvestOutcome::VendorError;
+            }
+        };
+        let stamp = self.catalog().stamp_of(&executable);
+
+        // A handshake, not a conversation: the working directory does not change the model list.
+        // The executable is passed to `handshake` directly rather than through `SpawnOptions`,
+        // which has no such field — an adapter's own `executable` is where a pinned path lives.
+        let opts = SpawnOptions::new(".");
+        let init = match self.handshake(&opts, &executable).await {
+            Ok(init) => init,
+            Err(err) => {
+                self.catalog().record_outcome(
+                    Vendor::Claude,
+                    ModelHarvestOutcome::VendorError,
+                    Some(err),
+                );
+                return ModelHarvestOutcome::VendorError;
+            }
+        };
+
+        let list = crate::models::claude_models_from_initialize(&init);
+        if list.is_empty() {
+            /*
+              `Empty`, not a failure: the handshake answered and named no models. That is a real
+              answer from a build whose list has moved somewhere CADRE does not read, and calling it
+              a vendor error would send a reader looking for a broken binary.
+            */
+            self.catalog().record_outcome(
+                Vendor::Claude,
+                ModelHarvestOutcome::Empty,
+                Some("the handshake carried no model list".to_string()),
+            );
+            return ModelHarvestOutcome::Empty;
+        }
+        /*
+          `record` files the `Ok` outcome itself when the list is non-empty — and it does so *after*
+          the list, deliberately, so a reader between the two writes sees a stale outcome beside a
+          fresh list rather than the reverse. Recording the outcome here as well would be a second
+          write of the same fact and would put it on the wrong side of that ordering.
+        */
+        self.catalog().record(Vendor::Claude, &executable, stamp, list);
+        ModelHarvestOutcome::Ok
     }
 
     async fn start(

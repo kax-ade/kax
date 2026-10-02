@@ -67,7 +67,14 @@ async function main() {
         }
         try {
           session = new Session(emit);
-          await session.start({
+          /*
+            The handshake's own result goes back with the reply, because the model list lives in it.
+            The Rust side files that list against the executable it resolved, and it has to be the
+            *same* spawn's answer rather than a second one: a `claude` that upgraded itself between
+            two calls would have the old build's list filed under the new build's identity, where it
+            reads as current for ever.
+          */
+          const init = await session.start({
             executable: params.executable,
             cwd: params.cwd,
             env: params.env,
@@ -78,7 +85,7 @@ async function main() {
             resumeSessionAt: params.resumeSessionAt,
             settings: params.settings,
           });
-          reply(id, { ok: true });
+          reply(id, { ok: true, init });
         } catch (err) {
           /*
             A refusal, reported — never a silent nothing. The common case is a `claude` that will

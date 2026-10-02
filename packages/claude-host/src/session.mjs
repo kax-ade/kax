@@ -151,14 +151,17 @@ export class Session {
       spawn. The binary is resolved and the control channel opened inside this call, so it is the
       earliest point the host can know the executable was real.
 
-      It is also where the model list comes from (`cadre-claude-sdk::Session`'s `initialize`), so
-      the harvest rides the same round trip rather than costing a second one.
+      The result is **returned**, not discarded: the model list lives in it, and the Rust side files
+      it on the same round trip. `cadre-claude-sdk` read the list off the handshake for the same
+      reason — one spawn, one answer.
     */
-    await this.#started.initializationResult();
+    const init = await this.#started.initializationResult();
 
-    // The pump. Deliberately not awaited by the caller: messages arrive as frames from here on.
+    // The pump starts only once the handshake succeeded, so a refused start leaves nothing running
+    // that the caller has no handle on. Deliberately not awaited: messages arrive as frames from
+    // here on.
     void this.#pump();
-    return this;
+    return init;
   }
 
   async #pump() {
