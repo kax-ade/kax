@@ -321,7 +321,7 @@ mod tests {
         );
         // A result longer than the bound is read only to the bound, and says so.
         let long = "[x] noise\n".repeat(MAX_LINES_PER_RESULT + 1);
-        assert_eq!(summary_shas(&long).1, false, "the cut is reported");
+        assert!(!summary_shas(&long).1, "the cut is reported");
     }
 
     /// **Both halves of the evidence.** A commit command with git's line is attributed; a `git log`
