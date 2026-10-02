@@ -767,6 +767,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * It raises, it does not prompt: nothing is installed by it, `no` just leaves the plugin off, and
    * when several plugins are held the first is shown and the rest follow as this answers.
    */
+  /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
+  const machineRowNow = useCallback((current: ReturnType<typeof store.getState>, id: string) => {
+    return current.machines.get(id) ?? current.contexts.get("local")?.machines.get(id);
+  }, [store]);
+
   useEffect(() => {
     if (pendingChange || machineId === undefined) return;
     /*
@@ -796,7 +801,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       // here. The dialog omits the line rather than naming an empty path.
       source: undefined,
     });
-  }, [machineId, pendingChange, store, activeRows, localRows]);
+  }, [machineId, pendingChange, store, activeRows, localRows, machineRowNow]);
 
   useEffect(() => {
     read();
@@ -894,11 +899,6 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   useEffect(() => {
     if (machine?.plugins !== undefined) setError(undefined);
   }, [machine?.plugins]);
-
-  /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
-  function machineRowNow(current: ReturnType<typeof store.getState>, id: string) {
-    return current.machines.get(id) ?? current.contexts.get("local")?.machines.get(id);
-  }
 
   /**
    * Whether the viewer may change this machine's roster **right now**, from the store's enforcing
