@@ -534,6 +534,22 @@ describe("controller", () => {
     void pending.then(() => { settled = true; }, () => { settled = true; });
     await Promise.resolve();
     expect(settled).toBe(false);
+
+    /*
+      And then it is answered, which is not decoration: a worktree write holds a **30-second deadline**,
+      and a pending one left behind keeps that timer armed for the rest of the file. This suite runs
+      under fake timers further down, where a stray timer is visible — `vi.getTimerCount()` counts it,
+      and a test asserting "exactly one dial is in flight" starts seeing two. (Found by that test
+      failing, which is how this one came to clean up after itself.)
+    */
+    const second = engine.sent.filter((c) => c.type === "worktree.create")[1] as { requestId: string };
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: second.requestId,
+      worktree: { worktreeId: "w-2", projectId: "p-1", ref: "feat/fine", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    await expect(pending).resolves.toMatchObject({ worktreeId: "w-2" });
   });
 
   /*
