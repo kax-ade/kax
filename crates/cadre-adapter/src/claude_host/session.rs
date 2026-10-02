@@ -1,0 +1,363 @@
+//! One Claude session, over the host's frames.
+//!
+//! # What it maps, and what it refuses to map
+//!
+//! Every `event` notification is relayed straight to
+//! [`crate::claude::normalize::normalize_claude`] as a `Value`. This module names exactly one
+//! JSON-RPC method of its own (`permission`) and treats everything else as opaque — which is the
+//! property that keeps a vendor change from becoming a Rust change.
+//!
+//! # The two ids, and why the caller never sees both
+//!
+//! A permission has the **JSON-RPC id** the host asked on, and the **tool-use id** the CLI
+//! correlates on. `cadred` keys its pending requests by the tool-use id — that is what its
+//! `trackPendingRequest` has always used and what the client shows — so the mapping is held here,
+//! and `respond_permission` takes the tool-use id and finds the frame id itself.
+//!
+//! # No deadline, and that is load-bearing
+//!
+//! An approval may arrive minutes later from another person on another machine. Nothing here
+//! expires a pending request: the host holds the SDK promise open and this holds the correlation.
+//! `cadre-claude-sdk` asserted the same property with a paused clock, and the model proceeding on a
+//! decision nobody made is the failure that test existed to prevent.
+//!
+//! # The maps are `std::sync::Mutex`, not tokio's
+//!
+//! `ClientHandlers`' callbacks are **synchronous** (`Box<dyn Fn(…) + Send + Sync>`), because the
+//! client's read pump owns that loop and awaiting inside a handler would deadlock it against the
+//! very reply it is waiting to deliver. A `tokio::sync::Mutex` cannot be held across one of those
+//! callbacks without `blocking_lock`, which panics when called from a runtime thread — so these are
+//! std mutexes, locked briefly and never held across an `.await`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use cadre_protocol::generated::EventKind;
+use serde_json::{json, Value};
+
+use crate::claude::adapter::{agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION};
+use crate::claude::normalize::normalize_claude;
+use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
+use crate::queue::EventSink;
+use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope};
+
+/// Notifications the host sends.
+const EVENT: &str = "event";
+const CLOSED: &str = "closed";
+/// The method the host asks an approval on. Its reply is a response on the same id.
+const PERMISSION: &str = "permission";
+/// Methods this driver calls. Each is a request, so a refusal is a reported error rather than a
+/// silence — which is what makes "no `claude`" reach the reader.
+const INPUT: &str = "input";
+const CONTROL: &str = "control";
+const CLOSE: &str = "close";
+
+/// The event data the daemon keys a pending approval on.
+///
+/// `requestId` is the **tool-use id**, not the JSON-RPC id: the daemon's `trackPendingRequest` has
+/// always keyed on the tool-use id and the client shows it, so this keeps the wire shape identical
+/// to the crate this replaces.
+fn permission_request_data(tool_use_id: &str, tool: &str, input: Value) -> Value {
+    let mut data = serde_json::Map::new();
+    data.insert("requestId".into(), json!(tool_use_id));
+    data.insert("tool".into(), json!(tool));
+    data.insert("input".into(), input);
+    Value::Object(data)
+}
+
+pub struct ClaudeHostSession {
+    client: Arc<JsonRpcClient>,
+    /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
+    pending: Arc<Mutex<HashMap<String, Value>>>,
+    /// The questions this session has asked, for `answer_question`, keyed by tool-use id.
+    questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>>,
+    /// The `claude` this session drives, for the model catalog key.
+    executable: String,
+    /// Kept so the event stream stays open for the session's lifetime.
+    _sink: EventSink,
+}
+
+impl std::fmt::Debug for ClaudeHostSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeHostSession")
+            .field("executable", &self.executable)
+            .finish()
+    }
+}
+
+impl ClaudeHostSession {
+    /// Build the session and the handler half the client needs.
+    ///
+    /// Returned together because the handlers close over the session's own maps: constructing them
+    /// apart would mean handing that state out and back, which is how a handler ends up holding a
+    /// different map from the session it answers for.
+    #[must_use]
+    pub fn new(
+        client: Arc<JsonRpcClient>,
+        sink: EventSink,
+        executable: String,
+    ) -> (Self, ClientHandlers) {
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        let questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>> =
+            Arc::default();
+
+        let event_sink = sink.clone();
+        let permission_sink = sink.clone();
+        let on_question = Arc::clone(&questions);
+        let on_permission = Arc::clone(&pending);
+
+        let handlers = ClientHandlers {
+            /*
+              Relayed verbatim, and that is the whole contract. `normalize_claude` is the same
+              function the transcript mirror calls, so a live session and a replayed file cannot
+              come to disagree about what a message means — and a shape neither knows is dropped
+              there rather than crashing here.
+            */
+            on_notification: Box::new(move |method, params| match method {
+                EVENT => {
+                    if let Some(message) = params.get("message") {
+                        for event in normalize_claude(message) {
+                            event_sink.push(event);
+                        }
+                    }
+                }
+                CLOSED => {
+                    let reason = params
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("the session ended");
+                    // An `error`, not a status: a session that ended for a reason the reader can
+                    // act on must not look like one that finished its work.
+                    event_sink.emit(EventKind::Error, json!({ "message": reason }));
+                }
+                // Not a method this build knows. Ignored rather than fatal, the same rule the
+                // vendor's own message vocabulary follows.
+                _ => {}
+            }),
+            on_server_request: Box::new(move |id, method, params| {
+                if method != PERMISSION {
+                    // Not answered, and deliberately: the client's own `respond` is the only way to
+                    // reply, and inventing one here for a method this build does not model would be
+                    // answering on behalf of something that never asked us.
+                    return;
+                }
+                let tool_use_id = params
+                    .get("toolUseId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let tool = params
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let input = params.get("input").cloned().unwrap_or(Value::Null);
+
+                /*
+                  **A question, or a permission?** The one tool the vendor answers through this
+                  channel that is not asking for permission. Told apart by name, as the crate this
+                  replaces did: `requiresUserInteraction` is a hint about the control, not a
+                  statement about the payload's shape.
+
+                  A question CADRE cannot render degrades to an ordinary permission request rather
+                  than becoming an ask nobody can answer — the same fallback the old adapter made,
+                  and for the same reason: emitting only an error left the tool call open forever
+                  with no command able to retire it.
+                */
+                if tool == ASK_USER_QUESTION {
+                    if let Ok(asked) = asked_questions(&input) {
+                        let data = agent_question_data(&tool_use_id, &asked);
+                        on_question
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(tool_use_id.clone(), asked);
+                        on_permission
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(tool_use_id, id.clone());
+                        permission_sink.emit(EventKind::AgentQuestion, data);
+                        return;
+                    }
+                    permission_sink.emit(
+                        EventKind::Error,
+                        json!({ "message": "this session asked a question CADRE cannot render, so \
+                             it is offered as an ordinary permission request — denying it refuses \
+                             the tool call" }),
+                    );
+                }
+
+                on_permission
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(tool_use_id.clone(), id.clone());
+                permission_sink.emit(
+                    EventKind::PermissionRequest,
+                    permission_request_data(&tool_use_id, &tool, input),
+                );
+            }),
+        };
+
+        (
+            Self {
+                client,
+                pending,
+                questions,
+                executable,
+                _sink: sink,
+            },
+            handlers,
+        )
+    }
+
+    /// The executable this session drives — the model catalog's key.
+    #[must_use]
+    pub fn executable(&self) -> &str {
+        &self.executable
+    }
+}
+
+#[async_trait]
+impl AgentSession for ClaudeHostSession {
+    async fn send(&self, text: &str) -> Result<(), AdapterError> {
+        self.client
+            .request(INPUT, json!({ "text": text }))
+            .await
+            .map_err(AdapterError::Other)?;
+        Ok(())
+    }
+
+    async fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        scope: ApprovalScope,
+        _by: Option<&ApprovalDecider>,
+    ) -> Result<(), AdapterError> {
+        /*
+          `request_id` is the **tool-use id** — what the daemon keys on and what its client shows —
+          and the frame id is looked up from it. Answering a request nobody waits on is a refusal
+          rather than a panic: a duplicate or late decision is a race the daemon can cause (an
+          approval arriving just as the session ends), and it must be reported.
+        */
+        let frame_id = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(request_id);
+        let Some(frame_id) = frame_id else {
+            return Err(AdapterError::Other(format!(
+                "no pending approval for {request_id}: it was already answered, or the session ended"
+            )));
+        };
+        self.questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(request_id);
+        /*
+          `scope: session` sends `"session"` and nothing else: the host holds the CLI's own suggested
+          rules and passes them to the SDK when the answer asks for them. Sending CADRE's own guess
+          would be inventing a rule the vendor never offered, which is how a remembered decision
+          stops matching the tool it was meant to cover.
+
+          Written as a literal rather than serializing `ApprovalScope`, which is a CADRE type with no
+          serde derive: the wire spelling of this protocol is the host's, and making a protocol enum
+          serialize just to spell two words would couple the two types for no gain.
+        */
+        let scope_word = match scope {
+            ApprovalScope::Once => "once",
+            ApprovalScope::Session => "session",
+        };
+        let body = if allow {
+            json!({ "allow": true, "scope": scope_word })
+        } else {
+            json!({ "allow": false, "message": "denied by the operator" })
+        };
+        self.client.respond(&frame_id, body);
+        Ok(())
+    }
+
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &crate::contract::QuestionAnswer<'_>,
+    ) -> Result<(), AdapterError> {
+        let asked = self
+            .questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(request_id);
+        let Some(asked) = asked else {
+            return Err(AdapterError::Other(format!(
+                "no pending question for {request_id}"
+            )));
+        };
+        let frame_id = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(request_id);
+        let Some(frame_id) = frame_id else {
+            return Err(AdapterError::Other(format!(
+                "the question {request_id} has no open request"
+            )));
+        };
+        let updated = answered_input(&asked.input, &asked, answer);
+        self.client
+            .respond(&frame_id, json!({ "allow": true, "updatedInput": updated }));
+        Ok(())
+    }
+
+    async fn set_model(&self, model: &str) -> Result<(), AdapterError> {
+        let outcome = self
+            .client
+            .request(CONTROL, json!({ "control": "setModel", "value": model }))
+            .await
+            .map_err(AdapterError::Other)?;
+        /*
+          **`unsupported` is a refusal, not a failure.** An older `claude` that does not know the
+          call leaves the session running on its previous model; reporting that as a broken session
+          would end working work over a rebind that simply did not take.
+        */
+        if outcome.get("unsupported").and_then(Value::as_bool) == Some(true) {
+            return Err(AdapterError::Other(
+                "this claude build cannot change model mid-session".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        self.client
+            .request(
+                CONTROL,
+                json!({ "control": "setPermissionMode", "value": mode }),
+            )
+            .await
+            .map_err(AdapterError::Other)?;
+        Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
+        self.client
+            .request(CONTROL, json!({ "control": "interrupt" }))
+            .await
+            .map_err(AdapterError::Other)?;
+        /*
+          `Confirmed`, and the distinction is the SDK's rather than ours: `query.interrupt()`
+          resolves once the CLI has acknowledged, and `cadre-claude-sdk` reported `AlreadyIdle` only
+          when its own `interrupt_receipt_v1` said nothing was running. The SDK exposes no such
+          receipt here, so claiming `AlreadyIdle` would be asserting something this driver did not
+          learn — and a caller acts on it (it decides whether to wait for a turn to settle).
+        */
+        Ok(cadre_protocol::lifecycle::InterruptOutcome::Confirmed)
+    }
+
+    async fn stop(&self) -> Result<(), AdapterError> {
+        // A courtesy `close`, then the transport dies. The host also exits on stdin EOF, so this is
+        // an orderly shutdown rather than the only one.
+        let _ = self.client.request(CLOSE, Value::Null).await;
+        self.client.close();
+        Ok(())
+    }
+}
