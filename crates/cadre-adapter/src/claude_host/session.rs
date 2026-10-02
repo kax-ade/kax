@@ -38,9 +38,10 @@ use serde_json::{json, Value};
 
 use crate::claude::adapter::{agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION};
 use crate::claude::normalize::normalize_claude;
+use crate::claude::subagents::SubagentTracker;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
 use crate::queue::EventSink;
-use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope};
+use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope, NormalizedEvent};
 
 /// Notifications the host sends.
 const EVENT: &str = "event";
@@ -64,6 +65,46 @@ fn permission_request_data(tool_use_id: &str, tool: &str, input: Value) -> Value
     data.insert("tool".into(), json!(tool));
     data.insert("input".into(), input);
     Value::Object(data)
+}
+
+/// Normalize one SDK message, with the session's subagents folded in.
+///
+/// # Why this is not just `normalize_claude`
+///
+/// It nearly was, and that was a regression. `normalize_claude(&Value)` is the *transcript mirror's*
+/// function: it reads the message vocabulary and knows nothing about subagents, so every
+/// `system/task_*` frame collapses to a bare `status { phase }` and no event is ever tagged with
+/// the agent that produced it. The old driver built a [`SubagentTracker`] over the same stream, and
+/// dropping it would leave a subagent's tool calls attributed to its **parent** — which is worse
+/// than losing the rows, because it silently rewrites the conversation.
+///
+/// `cadre-claude-sdk`'s typed `Message` is what the tracker reads, and it is reached here from the
+/// `Value` the host relays, through the same `Inbound::from_value` the crate's own tests use. That
+/// keeps the plan's contract — the host relays values, the normalizer does not change — while
+/// restoring the half of the old pump that lived above it.
+///
+/// A frame the typed parse does not model falls back to the plain value path, which is what it
+/// always was: a shape neither side knows produces whatever `normalize_claude` makes of it rather
+/// than producing nothing.
+fn normalize_with_subagents(tracker: &mut SubagentTracker, message: &Value) -> Vec<NormalizedEvent> {
+    /*
+      `Inbound::from_value`, not `serde_json::from_value`: the crate parses its own frames through a
+      discriminating reader (control frames, keep-alives, unmodelled lines), and `Message` is not
+      `DeserializeOwned` by design — a bare `from_value` would accept a `control_request` as a
+      message. This is the same entry point `subagents.rs`'s own tests use.
+    */
+    let cadre_claude_sdk::Inbound::Message(typed) = cadre_claude_sdk::Inbound::from_value(message.clone())
+    else {
+        return normalize_claude(message);
+    };
+    let mut events = match &typed {
+        cadre_claude_sdk::Message::System(system) => tracker
+            .observe(system)
+            .unwrap_or_else(|| normalize_claude(message)),
+        _ => normalize_claude(message),
+    };
+    tracker.tag(&typed, &mut events);
+    events
 }
 
 pub struct ClaudeHostSession {
@@ -114,6 +155,13 @@ impl ClaudeHostSession {
         let on_question = Arc::clone(&questions);
         let on_permission = Arc::clone(&pending);
         let mcp_names = Arc::clone(&session_mcp);
+        /*
+          The subagent tracker is stateful across a session's whole stream — a `task_progress` names
+          the task and nothing else, so a snapshot needs what the `task_started` said. A `Mutex`
+          because the handler is a plain `Fn`: the client owns one closure and calls it from its read
+          pump, and there is no `&mut self` to hang state on.
+        */
+        let subagents: Arc<Mutex<SubagentTracker>> = Arc::default();
 
         let handlers = ClientHandlers {
             /*
@@ -125,7 +173,10 @@ impl ClaudeHostSession {
             on_notification: Box::new(move |method, params| match method {
                 EVENT => {
                     if let Some(message) = params.get("message") {
-                        for event in normalize_claude(message) {
+                        let mut tracker = subagents
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for event in normalize_with_subagents(&mut tracker, message) {
                             event_sink.push(crate::claude::adapter::stamp_mcp_origin(
                                 event, &mcp_names,
                             ));
