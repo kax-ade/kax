@@ -416,9 +416,18 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
-        // A courtesy `close`, then the transport dies. The host also exits on stdin EOF, so this is
-        // an orderly shutdown rather than the only one.
-        let _ = self.client.request(CLOSE, Value::Null).await;
+        /*
+          **The courtesy `close` is bounded, and the kill does not depend on it.** It was awaited
+          unbounded, so a host whose `Session.close()` stalled — waiting on the SDK iterator's
+          `return()`, which waits on `claude` — would hang shutdown before the transport was ever
+          closed. The child is killed either way, so the only question is whether a caller waits for
+          a politeness that may never come. (Raised by an independent review.)
+        */
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.client.request(CLOSE, Value::Null),
+        )
+        .await;
         self.client.close();
         Ok(())
     }

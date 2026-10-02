@@ -84,6 +84,14 @@ async function main() {
             forkSession: params.forkSession,
             resumeSessionAt: params.resumeSessionAt,
             settings: params.settings,
+            /*
+              **Forwarded, and the omission cost a whole fix.** The Rust side merges the ambient and
+              session MCP layers and puts the result here; this line was missing, so the value was
+              dropped one layer below the code that produced it. The Rust fix looked complete because
+              its test exercised the merge *helper* — which was correct — while the forwarding path
+              was not. An end-to-end assertion is the only thing that catches the second half.
+            */
+            mcpServers: params.mcpServers,
           });
           reply(id, { ok: true, init });
         } catch (err) {
@@ -151,7 +159,13 @@ async function main() {
       allow: value?.allow === true,
       scope: value?.scope,
       message: value?.message,
-      suggestions: value?.suggestions,
+      /*
+        **An answered question's replacement input.** The Rust side builds it — question text mapped
+        to the chosen labels, which is the shape the CLI's `AskUserQuestion` requires — and without
+        this line the SDK would receive a bare `{behavior: "allow"}` and the model would see the
+        question answered with nothing.
+      */
+      updatedInput: value?.updatedInput,
     });
   };
 

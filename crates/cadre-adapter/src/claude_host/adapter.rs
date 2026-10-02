@@ -405,8 +405,8 @@ impl AgentAdapter for ClaudeHostAdapter {
             "forkSession": opts.arg_str("forkSession").is_some(),
             "resumeSessionAt": opts.arg_str("resumeSessionAt"),
         });
-        match tokio::time::timeout(START_TIMEOUT, client.request(START, start)).await {
-            Ok(Ok(_)) => {}
+        let init = match tokio::time::timeout(START_TIMEOUT, client.request(START, start)).await {
+            Ok(Ok(reply)) => reply,
             Ok(Err(reason)) => return Err(AdapterError::Unavailable(reason)),
             Err(_) => {
                 return Err(AdapterError::Unavailable(
@@ -414,6 +414,25 @@ impl AgentAdapter for ClaudeHostAdapter {
                      load the Agent SDK"
                         .to_string(),
                 ))
+            }
+        };
+
+        /*
+          **The model list is filed off every start, not only off a refresh.** The handshake carries
+          it, and the old driver recorded it here — `catalog.record(...)` inside its own handshake
+          task. Dropping it meant `models()` answered from the *built-in floor* for the life of the
+          daemon: a machine that had run a dozen sessions still showed the picker it had before the
+          first one, and only the explicit Refresh would have filled it. (Raised by an independent
+          review.)
+
+          The stamp is taken from the catalog, which keys on the executable — and it is read here
+          rather than at spawn time because `start` has already resolved the executable above.
+        */
+        if let Some(init) = init.get("init") {
+            let list = crate::models::claude_models_from_initialize(init);
+            if !list.is_empty() {
+                let stamp = self.catalog().stamp_of(&executable);
+                self.catalog().record(Vendor::Claude, &executable, stamp, list);
             }
         }
 
@@ -532,7 +551,19 @@ impl HostTransport {
                         return;
                     }
                 };
-                if write_frame(&mut stdin, &frame).await.is_err() {
+                if let Err(err) = write_frame(&mut stdin, &frame).await {
+                    /*
+                      **Recorded, not just returned from.** The old version dropped out of the loop
+                      silently, so `Transport::failure()` stayed `None` and every pending request
+                      rejected with the generic "transport closed" — losing the reason, which is the
+                      whole point of `failure()` existing. And with the write half dead and the read
+                      half alive, a caller could keep sending: each `send` discards its channel-send
+                      error, so it looked accepted. (Raised by an independent review.)
+                    */
+                    *write_failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(format!("the Claude host could not be written to: {err}"));
                     return;
                 }
             }

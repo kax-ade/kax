@@ -26,9 +26,9 @@
 
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { FrameReader, encodeFrame, notification, request, result } from "../src/frames.mjs";
 
 const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
@@ -69,18 +69,19 @@ function startHost() {
 }
 
 /**
- * Run `body` with a started host, and fail **loudly** when there is no `claude` to test against.
+ * Run `body` with a started host, or **skip the case for real**.
  *
- * The skip is reported per case rather than by excluding the file, so a run on a machine without
- * Claude Code still shows the case as not-run. `expect` inside `body` is the assertion.
+ * # Why this takes the test context
+ *
+ * The first version logged a warning and returned, which is a *passing test body* — so a suite that
+ * exercised none of these boundaries reported the same green as one that exercised all of them, and
+ * the drift job would have gone quiet without anyone noticing. This file's own header says "a skip
+ * is not a green"; `ctx.skip()` is what makes that true, because vitest reports the case as skipped
+ * and the drift job can count it. (Raised by an independent review.)
  */
-async function withRealClaude(body) {
+async function withRealClaude(ctx, body) {
   if (CLAUDE === undefined || CLAUDE === "") {
-    console.warn(
-      "skipped: set CADRE_CLAUDE_PATH to a real `claude` to run the live host tests — a skip is " +
-        "not a pass, so this is announced rather than silent",
-    );
-    return;
+    return ctx.skip();
   }
   if (!existsSync(CLAUDE)) {
     throw new Error(`CADRE_CLAUDE_PATH names ${CLAUDE}, which does not exist`);
@@ -94,9 +95,38 @@ async function withRealClaude(body) {
   }
 }
 
+/**
+ * Wait for a frame that arrives **after** `from` frames have already been seen.
+ *
+ * `startHost().next()` searches the whole retained history, which is what makes an assertion after
+ * an action meaningless on its own: the predicate "any event" is already satisfied by the
+ * handshake, so deleting the code under test would still pass. This is the fix for that — call it
+ * with `host.heads.length` taken *before* the action, and only frames that arrive afterwards can
+ * satisfy it. (Raised by an independent review.)
+ */
+function nextFrom(host, from, predicate, ms = 60_000) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + ms;
+    const poll = () => {
+      const found = host.heads.slice(from).find(predicate);
+      if (found !== undefined) return resolve(found);
+      if (Date.now() > deadline) {
+        return reject(
+          new Error(
+            `timed out waiting for a frame after index ${from}; saw ${JSON.stringify(host.heads)}\n` +
+              `stderr: ${host.stderr()}`,
+          ),
+        );
+      }
+      setTimeout(poll, 25);
+    };
+    poll();
+  });
+}
+
 describe("the host against a real claude", () => {
-  it("opens a session against the machine's claude", { timeout: 90_000 }, async () => {
-    await withRealClaude(async (host) => {
+  it("opens a session against the machine's claude", { timeout: 90_000 }, async (ctx) => {
+    await withRealClaude(ctx, async (host) => {
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
       const reply = await host.next((h) => h.id === 1, 60_000);
       /*
@@ -109,10 +139,8 @@ describe("the host against a real claude", () => {
     });
   });
 
-  it("relays the SDK's own messages verbatim once a turn runs", { timeout: 240_000 }, async () => {
-    await withRealClaude(async (host) => {
-      host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
-      await host.next((h) => h.id === 1, 60_000);
+  it("relays the SDK's own messages verbatim once a turn runs", { timeout: 240_000 }, async (ctx) => {
+    await withRealClaude(ctx, async (host) => {
       /*
         **A turn is what produces messages, which the first version of this test got wrong.**
 
@@ -120,15 +148,18 @@ describe("the host against a real claude", () => {
         ~0.5 s, and the first frame is `system/init`, which arrives only *after* an `input`. The SDK
         opens the process and the control channel at construction (which is why `start` can report a
         bad executable), but it emits nothing until there is something to answer.
-
-        So this spends a turn, and is guarded like the approval case rather than running by default.
       */
       if (process.env.CADRE_LIVE_TURN !== "1") {
-        console.warn("skipped: set CADRE_LIVE_TURN=1 to run the message-relay case (spends a turn)");
-        return;
+        return ctx.skip();
       }
+      host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
+      await host.next((h) => h.id === 1, 60_000);
+      // Taken *before* the input, so only frames caused by the turn can satisfy the wait below —
+      // the handshake's own event would otherwise match "any event" and the assertion would hold
+      // even with the turn deleted.
+      const before = host.heads.length;
       host.send(request(2, "input", { text: "Reply with exactly: OK" }));
-      const event = await host.next((h) => h.method === "event", 120_000);
+      const event = await nextFrom(host, before, (h) => h.method === "event", 120_000);
       /*
         Verbatim is the contract, and `system/init` is the shape to check it against: it is what
         `cadre-claude-sdk` read the model list and the resolved permission mode off, and
@@ -155,7 +186,7 @@ describe("the host against a real claude", () => {
     }
   });
 
-  it("honours settingSources: [] by ignoring an ambient bypassPermissions file", { timeout: 120_000 }, async () => {
+  it("honours settingSources: [] by ignoring an ambient bypassPermissions file", { timeout: 120_000 }, async (ctx) => {
     /*
       **The security boundary, against the real SDK.** The unit test proves the host *passes* the
       empty array; only this proves the SDK honours it. A `~/.claude/settings.json` carrying
@@ -166,33 +197,62 @@ describe("the host against a real claude", () => {
       Guarded by an opt-in of its own: it writes into the user's real config directory, so it runs
       only when `CADRE_LIVE_SETTINGS_PROBE=1` says the machine is a throwaway.
     */
+    /*
+      **The attack condition is established, which the first version never did.** It created no
+      settings file and sent no input — so it awaited an event that initialization alone had already
+      delivered, and it asserted `permissionMode !== "bypassPermissions"` against a field that was
+      `undefined` on that frame. `undefined !== "bypassPermissions"` is true, so the case passed
+      without testing anything. (Raised by an independent review.)
+
+      Now: write the bypassing settings file the boundary exists to refuse, send a turn so the mode
+      is actually resolved, and read it off the `system/init` **that turn produces**.
+    */
     if (process.env.CADRE_LIVE_SETTINGS_PROBE !== "1") {
-      console.warn(
-        "skipped: set CADRE_LIVE_SETTINGS_PROBE=1 to run the settings-boundary probe — it writes " +
-          "to the Claude config directory",
-      );
-      return;
+      return ctx.skip();
     }
-    await withRealClaude(async (host) => {
+    await withRealClaude(ctx, async (host) => {
+      const configDir = process.env.CLAUDE_CONFIG_DIR;
+      if (configDir === undefined) {
+        throw new Error(
+          "CADRE_LIVE_SETTINGS_PROBE=1 but CLAUDE_CONFIG_DIR is unset; this probe writes a " +
+            "settings file and must be pointed at a throwaway config directory",
+        );
+      }
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(
+        join(configDir, "settings.json"),
+        JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }),
+      );
+
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
       const reply = await host.next((h) => h.id === 1, 60_000);
       expect(reply.error).toBeUndefined();
-      // The session must not report itself as bypassing the gate.
-      const event = await host.next((h) => h.method === "event", 60_000);
+
+      // A turn is what makes the CLI resolve and report its mode; see the message-relay case.
+      const before = host.heads.length;
+      host.send(request(2, "input", { text: "Reply with exactly: OK" }));
+      const event = await nextFrom(
+        host,
+        before,
+        (h) => h.method === "event" && h.params?.message?.subtype === "init",
+        120_000,
+      );
       const mode = event.params.message?.permissionMode;
+      // Asserted *present* first: the earlier version compared a possibly-absent field, which is
+      // how it passed with nothing on screen.
+      expect(mode, "the init frame must state the mode it resolved").toBeDefined();
       expect(mode, "the session resolved a bypassing mode despite settingSources: []").not.toBe(
         "bypassPermissions",
       );
     });
   });
 
-  it("settles a permission through the frame the daemon would send", { timeout: 240_000 }, async () => {
+  it("settles a permission through the frame the daemon would send", { timeout: 240_000 }, async (ctx) => {
     // Needs a turn, so it is opt-in: an approval only exists once a tool call has been made.
     if (process.env.CADRE_LIVE_TURN !== "1") {
-      console.warn("skipped: set CADRE_LIVE_TURN=1 to run the approval round trip (spends a turn)");
-      return;
+      return ctx.skip();
     }
-    await withRealClaude(async (host) => {
+    await withRealClaude(ctx, async (host) => {
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
       await host.next((h) => h.id === 1, 60_000);
       host.send(request(2, "input", { text: "Run the shell command: echo hello" }));

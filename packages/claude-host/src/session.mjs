@@ -114,7 +114,7 @@ export class Session {
    * has no `PATH` fallback (its own error says so), so "which claude" must have exactly one answer
    * and it is CADRE's resolver.
    */
-  async start({ executable, cwd, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings }) {
+  async start({ executable, cwd, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings, mcpServers }) {
     if (this.#closed) throw new Error("this session has already closed");
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
@@ -130,7 +130,14 @@ export class Session {
       pathToClaudeCodeExecutable: executable,
       // The security boundary. See the module header.
       settingSources: [],
-      ...(cwd === undefined ? {} : { cwd }),
+      /*
+        **`cwd` is deliberately NOT passed.** The Rust side already spawned this process with
+        `.current_dir(&opts.cwd)`, and the SDK resolves a relative `cwd` against the process's. For
+        an absolute session path the two agree and passing it changes nothing; for a relative one
+        the SDK would resolve `project` inside `/repo/project` and target `/repo/project/project`.
+        Keeping the process's own directory is the single application of it. (Raised by an
+        independent review.)
+      */
       ...(env === undefined ? {} : { env }),
       ...(model === undefined ? {} : { model }),
       ...(permissionMode === undefined ? {} : { permissionMode }),
@@ -138,6 +145,13 @@ export class Session {
       ...(forkSession === undefined ? {} : { forkSession }),
       ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
       ...(settings === undefined ? {} : { settings }),
+      /*
+        **The MCP roster, or nothing.** This was missing from the first cut, and the Rust side's
+        fix for it looked complete because it only repaired the merge *helper* — the value was then
+        dropped here, one layer down, so no server ever reached the SDK. Both halves are needed and
+        only an end-to-end assertion catches the second.
+      */
+      ...(mcpServers === undefined || mcpServers === null ? {} : { mcpServers }),
       canUseTool: (toolName, input, options) => this.#onPermission(toolName, input, options),
     };
     this.lastOptions = options;
@@ -182,7 +196,7 @@ export class Session {
       // Release anyone still holding a permission: their session is gone, so the promise can never
       // be settled by an answer. Resolving `null` is the SDK's own "no decision" (it proceeds on
       // the CLI's configured mode), which is what an unreachable approver means.
-      for (const resolve of this.#pending.values()) resolve(null);
+      for (const { resolve } of this.#pending.values()) resolve(null);
       this.#pending.clear();
     }
   }
@@ -203,7 +217,13 @@ export class Session {
   #onPermission(toolName, input, options) {
     const id = `perm-${this.#nextRequestId++}`;
     return new Promise((resolve) => {
-      this.#pending.set(id, resolve);
+      /*
+        The resolver **and the CLI's own suggestions**, held together. Storing only the resolver
+        meant a `scope: "session"` answer had no rules to remember — the suggestions are the CLI's,
+        they arrive with the *request*, and the answer does not carry them back. Keeping them here
+        is what makes "allow, and stop asking" mean anything.
+      */
+      this.#pending.set(id, { resolve, suggestions: options?.suggestions });
       this.#emit(
         request(id, METHOD.PERMISSION, {
           toolUseId: options?.toolUseID,
@@ -228,28 +248,52 @@ export class Session {
    * Settle a pending approval.
    *
    * `allow` / `deny` come from CADRE's model; `scope` decides whether the decision is remembered
-   * for the session. CADRE's `ApprovalScope` is `Once | Session`, and the SDK expresses that as
-   * `updatedPermissions` with a `destination` — `'session'` for the remembered case. Returning the
-   * suggestions the SDK itself offered is how the "don't ask again" case stays correct across
-   * tools: the host does not invent a rule, it accepts the CLI's own.
+   * for the session; `updatedInput` carries an answered question's replacement input.
+   *
+   * CADRE's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
+   * `updatedPermissions` with a destination. The rules are the CLI's own — they arrive with the
+   * *request*, held in this map — because a remembered decision has to match the tool it was meant
+   * to cover, and a rule CADRE invented would not.
+   *
+   * **They are read from the map, not from the answer.** An earlier cut required the caller to send
+   * them back, and the Rust side never did: `updatedPermissions` was therefore never produced on the
+   * real path, and "remember this" silently behaved as "once". The unit test masked it by passing
+   * suggestions into `answer` directly. (Raised by an independent review.)
    */
-  answer(requestId, { allow, scope, message, suggestions }) {
-    const resolve = this.#pending.get(requestId);
-    if (resolve === undefined) {
+  answer(requestId, { allow, scope, message, updatedInput }) {
+    const pending = this.#pending.get(requestId);
+    if (pending === undefined) {
       return { settled: false, reason: "no such pending request" };
     }
     this.#pending.delete(requestId);
     if (allow) {
-      const updated = scope === "session" && Array.isArray(suggestions) ? { updatedPermissions: suggestions } : {};
-      resolve({ behavior: "allow", ...updated });
+      const remembered =
+        scope === "session" && Array.isArray(pending.suggestions)
+          ? { updatedPermissions: pending.suggestions }
+          : {};
+      pending.resolve({
+        behavior: "allow",
+        ...remembered,
+        ...(updatedInput === undefined ? {} : { updatedInput }),
+      });
     } else {
-      resolve({ behavior: "deny", message: message ?? "denied by the operator" });
+      pending.resolve({ behavior: "deny", message: message ?? "denied by the operator" });
     }
     return { settled: true };
   }
 
-  /** A user turn. */
+  /**
+   * A user turn.
+   *
+   * **Refused once the session has ended.** Without the check the turn is pushed onto a queue
+   * nobody drains — the SDK's iterator is finished — and the caller gets `{accepted: true}` for a
+   * message no model will ever see. That is the worst shape a failure can take here: the composer
+   * clears and the reader waits for a reply that is not coming. (Raised by an independent review.)
+   */
   input(text) {
+    if (this.#closed) {
+      return { accepted: false, reason: "the session has ended" };
+    }
     this.#turns.push({
       type: "user",
       message: { role: "user", content: text },

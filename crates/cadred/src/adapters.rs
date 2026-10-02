@@ -638,7 +638,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None)
+    create_adapter_registry_with(None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -654,9 +654,30 @@ pub fn create_adapter_registry() -> dm::AdapterRegistry {
 #[must_use]
 pub fn create_adapter_registry_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
-    for adapter in registrations_with(providers.clone()) {
+    /*
+      The Claude driver's Node resolver, built from the store. `node_runtime.resolve()` answers with
+      the first acceptable of configured → system → managed, which is exactly the chain a plugin
+      service spawn already uses — so what the Settings page shows is what this driver runs, rather
+      than a second answer the driver derived for itself.
+    */
+    let node = node_runtime.map(|store| {
+        let resolver: ad::claude_host::NodeResolver = Arc::new(move || {
+            store
+                .resolve()
+                .node
+                .map(|located| located.path)
+                .ok_or_else(|| {
+                    "no Node.js is available to CADRE. Install Node 22 or newer, or download one \
+                     in Settings."
+                        .to_string()
+                })
+        });
+        resolver
+    });
+    for adapter in registrations_with(providers.clone(), node) {
         registry.register(Arc::new(adapter));
     }
     if let Some(fake) = fake_adapter_registration() {
@@ -811,7 +832,7 @@ pub fn fake_adapter_registration() -> Option<BridgedAdapter> {
 /// only fence is the reader's attention.
 #[must_use]
 pub fn registrations() -> Vec<BridgedAdapter> {
-    registrations_with(None)
+    registrations_with(None, None)
 }
 
 /// The same table, with the machine's provider store on every entry.
@@ -822,15 +843,12 @@ pub fn registrations() -> Vec<BridgedAdapter> {
 #[must_use]
 pub fn registrations_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node: Option<ad::claude_host::NodeResolver>,
 ) -> Vec<BridgedAdapter> {
-    bare_registrations()
+    registrations_for(node)
         .into_iter()
         .map(|adapter| with_providers(adapter, providers.clone()))
         .collect()
-}
-
-fn bare_registrations() -> Vec<BridgedAdapter> {
-    registrations_for(None)
 }
 
 /// The registrations, with the Claude driver's Node resolver supplied.
@@ -1322,7 +1340,7 @@ mod tests {
         let store = Arc::new(crate::providers::ProvidersStore::new(
             std::env::temp_dir().join("cadred-registry-store"),
         ));
-        let wired = registrations_with(Some(Arc::clone(&store)));
+        let wired = registrations_with(Some(Arc::clone(&store)), None);
         assert!(!wired.is_empty());
         for adapter in &wired {
             assert!(
