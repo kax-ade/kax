@@ -111,16 +111,42 @@ func TestRemoteKeySetFetchesAtConstruction(t *testing.T) {
 // cannot reach its dependency is the right backoff, and it is visible in the restart count.
 func TestRemoteKeySetRefusesAnUnreachableEndpointAtBoot(t *testing.T) {
 	t.Parallel()
-	fake := newJWKSServer(t, []byte(`{"keys":[]}`))
-	url := fake.server.URL
-	fake.server.Close()
+	// **Port 0, because nothing is listening on it and nothing can be.** A bind of port 0 does
+	// not listen on port 0: it asks the kernel for a free port and is handed a real one, so no
+	// listener ever exists on 0 and a concurrent test cannot acquire it. The obvious
+	// way to write "unreachable" is to stand a server up, take its URL and Close it -- and that
+	// is what made this test flaky. Close releases the port, and the next bind(:0) in the package
+	// can be handed it: on Linux the ephemeral allocator picks a random free port
+	// (net.ipv4.ip_local_port_range) rather than the next one along, so "the port just freed" is
+	// an ordinary candidate. This package runs eleven t.Parallel() tests and eight of them serve
+	// a *valid* key set from keyFromSeed, so a sibling that drew the released port would answer
+	// this fetch, NewRemoteKeySet would succeed, and the failure would read as a broken boot path
+	// (the `PLAINTEXT-JWKS` risk) that never happened. Seen once in 148 CI runs of main's
+	// `go (database-backed)` job, for cf571b76.
+	//
+	// Reserving a port and releasing it does not fix that -- it narrows the window without
+	// closing it, because the port is reusable from the moment it is released, and a later bind
+	// can still take it before the dial. Port 0 removes the window rather than narrowing it,
+	// while the failure still lands where the product should fail -- the dial, and so `fetch`'s
+	// transport branch. `net.Listen("tcp", ":0")` is unusable here for the same reason it is the
+	// bug: whatever port it returns is a real, reusable one. CI runs on self-hosted Linux, where
+	// the allocator is the random one described above rather than macOS's cursor.
+	url := "http://127.0.0.1:0/"
 
 	_, err := NewRemoteKeySet(context.Background(), RemoteKeySetOptions{URL: url, Now: newTestClock().now})
 	if err == nil {
-		t.Fatalf("NewRemoteKeySet succeeded against a closed endpoint, want a refusal")
+		t.Fatalf("NewRemoteKeySet succeeded against an endpoint nothing is listening on, want a refusal")
 	}
-	if strings.Contains(err.Error(), url) {
-		t.Errorf("the error quotes the endpoint URL (%q), which the transport error must not carry", err)
+	// What makes this a test of the *dial* rather than of some later refusal is the endpoint: a
+	// port nothing can listen on cannot answer, so the connection is the only thing that can
+	// fail. The assertion below corroborates that rather than proving it -- "could not be
+	// fetched" covers any non-redirect `client.Do` failure, cancellation included -- but it is
+	// what keeps the two halves apart, a dial that failed from a document that was rejected.
+	if !strings.Contains(err.Error(), "could not be fetched") {
+		t.Errorf("error = %v, want the endpoint refused at the transport", err)
+	}
+	if strings.Contains(err.Error(), url) || strings.Contains(err.Error(), "127.0.0.1:0") {
+		t.Errorf("the error quotes the endpoint (%q), which the transport error must not carry", err)
 	}
 }
 
