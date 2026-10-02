@@ -67,6 +67,53 @@ func findLog(t *testing.T, buf *syncBuffer, msg string) map[string]any {
 	return nil
 }
 
+// waitForLog waits for a line to have been written, then returns it.
+//
+// The close line is written by the connection's own goroutine while it unwinds, and nothing an
+// outside observer can see orders it before that goroutine reaches logClosed. `serve`'s teardown
+// defer decrements the socket gauge one statement *before* it logs (server.go), so a test that
+// waits on the gauge and then reads the log can be satisfied in the window before the line exists.
+// The window is sub-microsecond, but `waitFor` polls every 50 ms: measured at 2 failures in 3000
+// runs of TestConnectionLifecycleIsLoggedAndCounted, each with the line it was looking for sitting
+// in the buffer it printed as evidence, and seen on main as "no `relay: connection closed` line".
+//
+// So for the close line the condition is the line itself. The other lifecycle lines do not need
+// this: `opened` is written before the handshake, `authenticated` before `ready`, and the room
+// verdict before its acknowledgement, so a test that has seen the wire event following one of them
+// has already sequenced it. Only the close sites use this.
+//
+// The *wait* tolerates a buffer it cannot parse; the return does not. Once the line is there the
+// whole buffer must decode, which is #749's machine-readable contract and what findLog checks.
+func waitForLog(t *testing.T, buf *syncBuffer, msg string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	waitFor(t, 3*time.Second, "the "+msg+" line", func() bool {
+		found = findLogIfPresent(buf, msg)
+		return found != nil
+	})
+	jsonLogs(t, buf)
+	return found
+}
+
+// findLogIfPresent is findLog without the failure: nil when the line has not been written yet. A
+// record it cannot parse is skipped rather than fatal, because this runs inside a poll; the strict
+// decode happens in waitForLog once the poll succeeds.
+func findLogIfPresent(buf *syncBuffer, msg string) map[string]any {
+	for _, raw := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if raw == "" {
+			continue
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			continue
+		}
+		if line["msg"] == msg {
+			return line
+		}
+	}
+	return nil
+}
+
 // observedHarness is newHarness served the way cmd/cadre-relay serves it: behind the observe
 // middleware, which is what assigns the request id every lifecycle line joins on.
 func observedHarness(t *testing.T, buf *syncBuffer) *harness {
@@ -100,12 +147,19 @@ func TestConnectionLifecycleIsLoggedAndCounted(t *testing.T) {
 		t.Fatal("the owner was refused its own session")
 	}
 	c.close()
-	waitForConnectCloseCount(t, h, socketsBefore)
+	// The wait is for the line, not for the gauge. The gauge reaches its final value one statement
+	// *before* `serve` writes this line (server.go), so waiting on it here read the log early.
+	closed := waitForLog(t, &buf, "relay: connection closed")
+	// Safe to assert *after* the wait rather than as the wait: the teardown runs
+	// `stage.Add(-1)` and only then `s.logClosed`, so a close line in the buffer means the gauge
+	// has already been decremented.
+	if after := currentSockets(t, h); after != socketsBefore {
+		t.Fatalf("the socket gauge did not return to %+v, got %+v", socketsBefore, after)
+	}
 
 	opened := findLog(t, &buf, "relay: connection opened")
 	authenticated := findLog(t, &buf, "relay: connection authenticated")
 	room := findLog(t, &buf, "relay: room request")
-	closed := findLog(t, &buf, "relay: connection closed")
 
 	requestID, _ := opened["request_id"].(string)
 	if requestID == "" {
@@ -252,13 +306,6 @@ func currentSockets(t *testing.T, h *harness) sockets {
 	return counts
 }
 
-// waitForConnectCloseCount waits for the connection to have been torn down, which happens on the
-// read loop's goroutine after the peer's close frame arrives.
-func waitForConnectCloseCount(t *testing.T, h *harness, before sockets) {
-	t.Helper()
-	waitFor(t, 3*time.Second, "the socket to be torn down", func() bool { return currentSockets(t, h) == before })
-}
-
 func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // TestRelayReadyIs503WhileADependencyIsDown mirrors cadre-api's: Postgres or Redis down is 503,
@@ -324,9 +371,13 @@ func TestARelayInitiatedCloseIsNotBlamedOnThePeer(t *testing.T) {
 		conn.closeWith(CloseInternalError, "relay going away")
 	}
 	c.closeCode(3 * time.Second)
-	waitFor(t, 3*time.Second, "the socket to be torn down", func() bool { return currentSockets(t, h).user == 0 })
-
-	closed := findLog(t, &buf, "relay: connection closed")
+	// The close line, not the gauge: same ordering as the lifecycle test above -- the teardown
+	// decrements the gauge before it logs, so the line is the later of the two. Assert the gauge
+	// separately afterwards, rather than as the wait, for the same reason.
+	closed := waitForLog(t, &buf, "relay: connection closed")
+	if left := currentSockets(t, h).user; left != 0 {
+		t.Fatalf("the relay-initiated close left %d user socket(s) on the gauge", left)
+	}
 	if closed["close"] != "1011" || closed["reason"] != "relay going away" {
 		t.Fatalf("a relay-initiated close was logged as %v", closed)
 	}
@@ -382,10 +433,7 @@ func TestAMachineThatHangsUpDuringTheProofIsAPeerClose(t *testing.T) {
 	c := h.helloAwaitingProof(t, h.token(t, tokens.KindMachine, testMachine), "h")
 	_ = c.socket.Close(1001, "going away")
 
-	waitFor(t, 3*time.Second, "the close line", func() bool {
-		return strings.Contains(buf.String(), "relay: connection closed")
-	})
-	closed := findLog(t, &buf, "relay: connection closed")
+	closed := waitForLog(t, &buf, "relay: connection closed")
 	if closed["close"] != "peer_1001" || closed["peer_code"] != float64(1001) {
 		t.Fatalf("close line = %v", closed)
 	}
@@ -408,10 +456,7 @@ func TestAnOversizedMessageRecordsWhyTheSocketEnded(t *testing.T) {
 	c.hello(h.token(t, tokens.KindUser, testOwner), "h")
 	c.sendJSON("room", "big", map[string]string{"type": "session.join", "sessionId": strings.Repeat("x", 4096)})
 
-	waitFor(t, 3*time.Second, "the close line", func() bool {
-		return strings.Contains(buf.String(), "relay: connection closed")
-	})
-	closed := findLog(t, &buf, "relay: connection closed")
+	closed := waitForLog(t, &buf, "relay: connection closed")
 	reason, _ := closed["reason"].(string)
 	if !strings.HasPrefix(reason, "read error: ") {
 		t.Fatalf("close line = %v", closed)
