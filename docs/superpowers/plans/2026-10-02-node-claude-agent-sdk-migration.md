@@ -123,15 +123,76 @@
 
 **Done when:** CI goes red when a control subtype or capability is removed.
 
-## Task 8: Delete the old driver
+## Task 8: Delete the old driver — **not one line, and the estimate was wrong**
 
-**Files:** delete `crates/cadre-claude-sdk/`; delete `crates/cadre-adapter/src/claude/` after moving `normalize.rs`
+> **Corrected 2026-10-03, after Tasks 1–7 were implemented and merged (#1177).** Everything below is
+> measured against the tree as it stands, not predicted. The original text said "delete
+> `crates/cadre-claude-sdk/`; delete `crates/cadre-adapter/src/claude/` after moving `normalize.rs`"
+> and listed three checklist items. That was wrong about the size and wrong about the shape.
 
-- [ ] Only after Task 7 is live. Deleting without it removes the only thing that currently notices a vendor change.
-- [ ] `cd crates && cargo test --workspace --locked --no-fail-fast` green with the crate gone.
-- [ ] `grep -rn "cadre_claude_sdk" crates/` returns nothing.
+**What the original got right:** Task 7 must be live first. Deleting the crate without its
+replacement drift probe removes the only thing that notices a vendor change.
 
-**Done when:** the workspace builds and tests with neither the crate nor the old `claude/` module present.
+**What it got wrong: it is not a deletion, it is a refactor of `claude/`.**
+
+`crates/cadre-adapter/src/claude/` is **5,194 lines across six files**, and the new driver still
+depends on **four** of them:
+
+| file | lines | who still needs it |
+|---|---|---|
+| `executable.rs` | 336 | the host driver, **and `pty/adapter.rs`** — this is the `claude` resolver and it is not going anywhere |
+| `normalize.rs` | 937 | the host driver's `normalize_with_subagents` — the same function the transcript mirror calls |
+| `ambient_mcp.rs` | 983 | the host driver's `merge_mcp`; `cadre-adapter/tests/live_mcp_parity.rs` also imports it directly |
+| `adapter.rs` | 2,387 | `AskedQuestions`/`answered_input`/`agent_question_data`/`stamp_mcp_origin`/`claude_availability` — and the last is used by `pty/adapter.rs` too |
+| `subagents.rs` | 536 | the host driver's subagent tracking |
+| `mod.rs` | 15 | the module's own exports |
+
+So "delete `claude/` after moving `normalize.rs`" describes one file of five. The old `ClaudeAdapter`
+and `ClaudeSdkSession` *are* deletable — but they are the parts of `adapter.rs` around the helpers,
+and separating them is the work.
+
+**And `cadre-claude-sdk` is reached from sixteen files outside its own crate**, counting only
+non-comment lines — **44 references.** Ten of those files are *not* under `claude/` at all, and each
+needs a home before the crate can go:
+
+| file | refs | what it is |
+|---|---|---|
+| `cadre-adapter/src/providers.rs` | 5 | comments about `setting_sources`; nearest to free |
+| `cadre-adapter/src/version.rs` | 3 | re-exports `CLAUDE_RECORDED_AGAINST` |
+| `cadre-adapter/src/codex_app_server/contract.rs` | 3 | docs |
+| `cadre-adapter/src/types.rs` | 2 | **`AdapterError::Claude`** — a variant of a shared error type wrapping `cadre_claude_sdk::ClaudeError`; the host driver never produces it |
+| `cadre-adapter/src/models.rs` | 2 | docs |
+| `cadre-daemon/src/ops.rs`, `cadre-protocol/src/{binding,builtin_models}.rs`, `cadred/src/{paths}.rs`, `cadred/tests/live_provider_auth.rs` | 1 each | docs, except `live_provider_auth.rs`, which constructs a `ClaudeAdapter` |
+
+(Counted with `grep -vE ':\s*[0-9]+:\s*(///|//!|//)'`, so comments are excluded throughout. The two
+under `claude/` hold most of the weight: `adapter.rs` 34, `normalize.rs` 14 — and both are files that
+**survive**, which is the point: the dependency is concentrated in exactly the code the new driver
+keeps.)
+
+**Revised tasks:**
+
+- [ ] Only after Task 7 is live.
+- [ ] **Split `claude/adapter.rs`**: move the helpers the new driver uses into a module that is not
+      named for a driver (`claude/support.rs`, or fold them into the files they belong to), leaving
+      `ClaudeAdapter`/`ClaudeSdkSession` isolated as the thing to delete. This is the bulk of the work
+      — 2,387 lines to divide into "shared" and "the old driver".
+- [ ] **Give `AdapterError::Claude` a home.** Either the variant goes with the crate, or it is
+      re-pointed at a local error. It is the one reference in a *shared* type, so it cannot be
+      worked around.
+- [ ] **Give `CLAUDE_RECORDED_AGAINST` a home** — `version.rs` re-exports it from the crate.
+- [ ] Delete `ClaudeAdapter`, `ClaudeSdkSession`, `harvest_handshake`, `pump`, `claude_options` and
+      the `cadre-claude-sdk` dependency; keep `executable.rs`, `normalize.rs`, `ambient_mcp.rs`,
+      `subagents.rs`.
+- [ ] Re-point `cadred/tests/live_provider_auth.rs`, which constructs a `ClaudeAdapter` directly.
+- [ ] `cd crates && cargo test --workspace --locked --no-fail-fast` green.
+- [ ] `grep -rn "cadre_claude_sdk" crates/ --include='*.rs'` returns nothing.
+
+**Done when:** the workspace builds and tests with neither the crate nor the old `ClaudeAdapter`
+present. **The `claude/` module still exists**, because four of its files are shared infrastructure
+that two drivers and the PTY adapter all read.
+
+**Estimate: half a day to a day**, and it is a mechanical-but-wide refactor rather than a deletion —
+which is why it was not folded into #1177 at the end of an already-long change.
 
 ---
 
