@@ -224,6 +224,15 @@ pub enum ProjectEvent {
 
 pub type ProjectEventSink = Arc<dyn Fn(&ProjectEvent) + Send + Sync>;
 
+/// A command that failed: its message, and the `requestId` it carried when it had one.
+///
+/// Named rather than written in place because it is the one closure in [`Reply`] that
+/// `clippy::type_complexity` refuses, and because the name documents the second argument — which is
+/// what lets a client settle the one request a refusal named instead of raising a notice nobody
+/// asked for (#1138). The shape is the daemon's, not this crate's: `cadred` builds it around
+/// `vcs_error`, and `ProjectManager` calls it from exactly one place.
+pub type ReplyErrorSink = Box<dyn Fn(&str, Option<String>) + Send + Sync>;
+
 /// The one connection that asked. `ReplyContext` in the TypeScript.
 ///
 /// Three closures rather than one taking a `DaemonEvent`, because the daemon's event union is
@@ -233,11 +242,9 @@ pub struct Reply {
     pub projects: Box<dyn Fn(Vec<ProjectInfo>) + Send + Sync>,
     pub worktrees: Box<dyn Fn(String, Vec<WorktreeInfo>) + Send + Sync>,
     /// A command that failed. The TypeScript sends `session.event{ sessionId: "vcs", kind:
-    /// "error" }` — a *reply*, not a broadcast, because only the caller can act on it.
-    ///
-    /// The second argument is the failed command's `requestId`, when it carried one, so the caller
-    /// can settle the one request it refused rather than raise a notice nobody asked for (#1138).
-    pub error: Box<dyn Fn(&str, Option<String>) + Send + Sync>,
+    /// "error" }` — a *reply*, not a broadcast, because only the caller can act on it. See
+    /// [`ReplyErrorSink`] for the second argument.
+    pub error: ReplyErrorSink,
 }
 
 impl Reply {
