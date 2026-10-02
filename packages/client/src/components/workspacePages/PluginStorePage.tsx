@@ -776,8 +776,13 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       again. `activeRows`/`localRows` are the component's own subscriptions to exactly those two
       maps, so they are the right dependencies rather than a second subscription of my own.
     */
-    const held = machineRowNow(store.getState(), machineId)?.plugins
-      ?.find((plugin) => plugin.question !== undefined && !plugin.enabled);
+    // The row is read straight from the store rather than through `machineRowNow`: that helper is
+    // re-created each render, so naming it as a dependency would re-run this effect on every render
+    // and leaving it out is what `react-hooks/exhaustive-deps` (rightly) refuses. This reads the
+    // same two maps the helper does -- the active context's rows, then the local context's.
+    const current = store.getState();
+    const row = current.machines.get(machineId) ?? current.contexts.get("local")?.machines.get(machineId);
+    const held = row?.plugins?.find((plugin) => plugin.question !== undefined && !plugin.enabled);
     if (held?.question === undefined) return;
     setPendingChange({
       pluginId: held.manifest.id,
