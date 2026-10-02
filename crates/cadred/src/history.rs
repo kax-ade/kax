@@ -1407,17 +1407,37 @@ mod tests {
             }
             format!("{record}\n")
         };
-        let use_ = |id: &str, command: &str| serde_json::json!({"role":"assistant","content":[
-            {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]});
-        let out = |id: &str, text: String| serde_json::json!({"role":"user","content":[
-            {"type":"tool_result","tool_use_id":id,"content":text}]});
+        let use_ = |id: &str, command: &str| {
+            serde_json::json!({"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]})
+        };
+        let out = |id: &str, text: String| {
+            serde_json::json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":text}]})
+        };
         let body = [
-            line("a1", None, use_("t1", "git add -A && git commit -m 'commit 4'")),
-            line("u1", Some("a1"), out("t1", format!("[main {four}] commit 4\n 1 file changed"))),
+            line(
+                "a1",
+                None,
+                use_("t1", "git add -A && git commit -m 'commit 4'"),
+            ),
+            line(
+                "u1",
+                Some("a1"),
+                out("t1", format!("[main {four}] commit 4\n 1 file changed")),
+            ),
             line("a2", Some("u1"), use_("t2", "git log -1")),
-            line("u2", Some("a2"), out("t2", format!("[main {nine}] printed by a log, not made"))),
+            line(
+                "u2",
+                Some("a2"),
+                out("t2", format!("[main {nine}] printed by a log, not made")),
+            ),
             line("a3", Some("u2"), use_("t3", "git commit -am 'commit 7'")),
-            line("u3", Some("a3"), out("t3", format!("[main {seven}] commit 7\n 1 file changed"))),
+            line(
+                "u3",
+                Some("a3"),
+                out("t3", format!("[main {seven}] commit 7\n 1 file changed")),
+            ),
         ]
         .concat();
         std::fs::write(&transcript, body).unwrap();
@@ -1444,20 +1464,31 @@ mod tests {
             .iter()
             .map(|commit| commit.subject.as_str())
             .collect();
-        assert_eq!(mine, vec!["commit 7", "commit 4"], "two, newest first, not the logged one");
+        assert_eq!(
+            mine,
+            vec!["commit 7", "commit 4"],
+            "two, newest first, not the logged one"
+        );
         assert_eq!(repo_summary.session_commits_complete, Some(true));
 
         // A session whose transcript committed nothing: an empty answer, not the branch.
         std::fs::write(
             &transcript,
-            [line("a1", None, use_("t1", "ls")), line("u1", Some("a1"), out("t1", "a\nb".into()))]
-                .concat(),
+            [
+                line("a1", None, use_("t1", "ls")),
+                line("u1", Some("a1"), out("t1", "a\nb".into())),
+            ]
+            .concat(),
         )
         .unwrap();
         let none = service.vcs_summary(&summary_cmd("s-mirrored")).await;
         let none = none.repo.expect("a repository");
         assert_eq!(none.session_commits, Some(Vec::new()), "{none:?}");
-        assert_eq!(none.commits.len(), 10, "the branch history is still there for the disclosure");
+        assert_eq!(
+            none.commits.len(),
+            10,
+            "the branch history is still there for the disclosure"
+        );
     }
 
     /// **A relay caller with no machine role is refused for all three** — and the refusal is a
