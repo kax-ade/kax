@@ -20,6 +20,7 @@
  */
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { BUNDLED_PLUGIN_ROSTER } from "../src/scenarios/pluginRoster.js";
 
 /** Every source the page put on the wire, as the scenario's stub recorded it. */
 async function sent(page: import("@playwright/test").Page): Promise<string[]> {
@@ -105,7 +106,15 @@ test.describe("the plugin registry's catalog", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
     const machineCatalog = page.getByRole("list", { name: "Plugin Store", exact: true });
     await expect(machineCatalog.getByText("2D Asset Studio", { exact: true })).toBeVisible();
-    await expect(machineCatalog.getByRole("listitem")).toHaveCount(9);
+    /*
+      One row per bundled package, **read from the roster rather than written down**. The literal it
+      replaced was 9, and it stayed 9 when `plugins/` gained `cadre.core` and `cadre.git-panel`
+      (#1169): the store drew eleven and this went red on every commit, for a page that was right.
+      The scenario seeds exactly `BUNDLED_PLUGIN_ROSTER` (see `plugin-store-catalog-offline`), so the
+      roster *is* the expected count — and a hard-coded copy can only ever say what the roster said
+      on the day somebody typed it.
+    */
+    await expect(machineCatalog.getByRole("listitem")).toHaveCount(BUNDLED_PLUGIN_ROSTER.length);
     await machineCatalog.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
     await expect(machineCatalog.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
   });
