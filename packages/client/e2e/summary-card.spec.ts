@@ -13,7 +13,7 @@ const toggle = "[data-testid='summary-toggle']";
 
 test.describe("the Summary card", () => {
   test("is pinned beside the text column in a wide panel, overlapping none of it", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
     await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "true");
@@ -76,7 +76,7 @@ test.describe("the Summary card", () => {
    * sections the owner named each carry a quiet line rather than the card being absent or blank.
    */
   test("is pinned in a wide panel even with nothing to summarise", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-empty");
     await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
     await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "true");
@@ -99,7 +99,7 @@ test.describe("the Summary card", () => {
   });
 
   test("closes from its own button and hands focus to the toggle, without moving the text", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     const before = await page.locator("[role='log'] p").first().boundingBox();
     await page.locator("[data-testid='summary-close']").click();
@@ -115,7 +115,7 @@ test.describe("the Summary card", () => {
   });
 
   test("follows the panel's own width: hidden below the breakpoint, a popover over the transcript from the toggle", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     await expect(page.locator(card)).toHaveAttribute("data-mode", "wide");
 

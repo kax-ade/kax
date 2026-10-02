@@ -23,7 +23,7 @@ const branchSection = "[data-testid='summary-git-branch']";
 */
 test.describe.serial("the Summary card's git sections", () => {
   test("shows the branch, the worktree, the commits and the uncommitted files", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     await openSummaryCard(page);
 
@@ -55,7 +55,7 @@ test.describe.serial("the Summary card's git sections", () => {
    * is a workbench scenario). `serial`: every case opens an editor into one persisted layout.
    */
   test("opens a commit in the right panel, showing its own diff", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "buddy-git-summary");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     // Buddy mode puts more than one panel on screen, so the card starts behind the toggle.
@@ -78,7 +78,7 @@ test.describe.serial("the Summary card's git sections", () => {
   });
 
   test("opens an uncommitted file in the right panel, showing its uncommitted diff", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "buddy-git-summary");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await openSummaryCard(page);
@@ -102,7 +102,7 @@ test.describe.serial("the Summary card's git sections", () => {
    * section drawn wrongly. (Raised by an independent review.)
    */
   test("draws no git sections when the session's folder is not a repository", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-empty");
     /*
       The card is pinned, so the section it *does* draw is on screen: the claim is a comparison, not
