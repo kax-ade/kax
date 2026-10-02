@@ -70,6 +70,8 @@ export const summary = {
     image: "image",
   },
   git: {
+    /** The one title the branch, commits and uncommitted changes are grouped under (#1155). */
+    groupTitle: "Git",
     /** The section title: the checkout the session is working in. */
     branchTitle: "Branch",
     /** The session's folder is not a git repository, or the machine could not say. */
@@ -81,8 +83,11 @@ export const summary = {
     detached: "detached at {{sha}}",
     /** A linked worktree, and the checkout it belongs to. */
     worktreeOf: "worktree of {{repo}}",
-    /** Against the upstream: `↑2 ↓1`. Said in words to a screen reader. */
-    aheadBehind: "↑{{ahead}} ↓{{behind}}",
+    /**
+     * The divergence line, **naming what it is against** (#1155). A bare `↑0 ↓62` on a checkout the
+     * reader believes is current reads as a wrong number rather than as a behind-the-remote branch.
+     */
+    aheadBehindAgainst: "↑{{ahead}} ↓{{behind}} to {{upstream}}",
     aheadBehindAria: "{{ahead}} ahead, {{behind}} behind {{upstream}}",
     noUpstream: "no upstream",
     refresh: "Refresh git status",

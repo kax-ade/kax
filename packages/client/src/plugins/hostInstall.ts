@@ -105,6 +105,20 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
  * `unknown`: the store holds only the active connection's rows. A dead chat whose vendor allows a
  * takeover is still `present` -- the tab may follow it into the resumed session; one whose vendor
  * refuses is as ended as an ended one.
+ *
+ * # Why this reads `state` and the vendor, and not `status` (#1155)
+ *
+ * It read `status` until this, and that was the same defect `SessionPanel`'s `composerReason` was
+ * fixed for -- see the note there. `status` is the liveness of a **binding**: for a *mirrored*
+ * (human-started) conversation the daemon flips it to `ended` after five minutes with no growth
+ * (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is the resting state of any chat someone has
+ * stopped typing into. Reading it here made an open, on-screen chat report itself as ended, and a
+ * plugin section bound to that chat rendered "The chat this tab belonged to has ended." on a chat
+ * nobody had ended -- the report against the git panel.
+ *
+ * So the axis is `state` (what is executing it *now*), plus the one thing that makes a dead chat
+ * genuinely over: a vendor CADRE cannot adopt, which cannot be continued by anyone. `alive` is a
+ * process of ours mid-turn; `dead` is a chat typing would restart in place at the same id.
  */
 export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteScope): PluginAnchorState {
   const foreign = scope.contextId !== undefined && scope.contextId !== state.active.contextId;
@@ -113,7 +127,7 @@ export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteSco
   const session = state.sessions.get(scope.sessionId ?? "");
   const sessionState = scope.sessionId === undefined ? "none"
     : foreign || session === undefined || session.machineId !== scope.machineId ? "unknown"
-    : session.status === "ended" || (session.state === "dead" && takeoverRefusal(session.vendor) !== undefined) ? "ended"
+    : session.state === "dead" && takeoverRefusal(session.vendor) !== undefined ? "ended"
     : "present";
   return { machine, session: sessionState };
 }

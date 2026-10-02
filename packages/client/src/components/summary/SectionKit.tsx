@@ -97,6 +97,67 @@ export function Section({
 }
 
 /**
+ * A titled wrapper that folds a run of sections away together (#1155).
+ *
+ * The owner: "branch + commits + changes should all belong to the 'Git' section ... and can be
+ * collapsed together." Before this they were three top-level sections of the card, each folded on
+ * its own, and a reader who did not want git on every chat had to fold three rows; the Sections
+ * inside keep their own fold as well, so the group is an *outer* disclosure rather than a
+ * replacement for the inner ones.
+ *
+ * It carries the same seam class as {@link Section} so it sits in the card's list as one entry, and
+ * it is deliberately **not** a `Section`: a `Section`'s body is leaf content, while this body is a
+ * list of sections, and the extra `mx-3` on each of those nests them under the group's title.
+ *
+ * The fold is the same persisted `useSectionFold`, keyed by the group id -- which is why `id` is a
+ * `SummarySectionId` the loader must know, or a stored "folded" for the group would be dropped.
+ */
+export function SectionGroup({
+  id,
+  title,
+  children,
+}: {
+  id: SummarySectionId;
+  title: string;
+  children: ReactNode;
+}) {
+  const { folded, toggle } = useSectionFold(id);
+  const bodyId = `summary-group-${id}-${useId()}`;
+  return (
+    <section
+      data-summary-group={id}
+      data-folded={folded ? "" : undefined}
+      aria-label={title}
+      className="mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t"
+    >
+      <h3 className="flex items-baseline gap-2 text-xs font-medium text-muted-foreground">
+        <button
+          type="button"
+          // A distinct testid from `summary-section-toggle`: the group's row is not a section's, and
+          // a locator that counted sections must not start counting the group.
+          data-testid="summary-group-toggle"
+          aria-expanded={!folded}
+          aria-controls={folded ? undefined : bodyId}
+          onClick={toggle}
+          className={cn(
+            "flex min-w-0 flex-1 items-baseline gap-1 rounded-sm py-1 pr-7 text-left hover:text-foreground",
+            FOCUS_RING_INSET,
+          )}
+        >
+          {folded ? (
+            <ChevronRight aria-hidden className="mt-px size-3 shrink-0" />
+          ) : (
+            <ChevronDown aria-hidden className="mt-px size-3 shrink-0" />
+          )}
+          <span className="truncate">{title}</span>
+        </button>
+      </h3>
+      {folded ? null : <div id={bodyId}>{children}</div>}
+    </section>
+  );
+}
+
+/**
  * The control that unfolds a list further: "N more running agents", "N more completed agents".
  *
  * Quiet, like the `↓ N more` overflow it sits beside, and a *button* rather than an `aria-expanded`
