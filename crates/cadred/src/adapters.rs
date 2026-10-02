@@ -830,9 +830,51 @@ pub fn registrations_with(
 }
 
 fn bare_registrations() -> Vec<BridgedAdapter> {
+    registrations_for(None)
+}
+
+/// The registrations, with the Claude driver's Node resolver supplied.
+///
+/// # Why Node arrives here rather than inside the driver
+///
+/// The Claude host is a Node child, so this driver needs a Node. `node_runtime` — the store that
+/// knows about a configured, system or downloaded one — lives in **this** crate, and this crate
+/// depends on `cadre-adapter`, so the driver cannot reach it. The resolver is injected instead,
+/// exactly as `asset_studio::supervisor` takes one.
+///
+/// `None` falls back to a plain `PATH` walk, which is what a registry built without a daemon (a
+/// unit test, a tool that only lists adapters) should get: it answers honestly for the machine it is
+/// running on rather than pretending there is a store behind it.
+fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<BridgedAdapter> {
+    /*
+      A host script that cannot be found is a **refusal at registration**, not a spawn that fails
+      later. `discover_host` returning `None` means the package is not where this build expects it —
+      a packaging bug — and naming that here is what keeps it from surfacing as a Claude session
+      that starts and then says nothing.
+    */
+    let claude = match ad::claude_host::discover_host() {
+        Some(script) => {
+            let resolver = node.unwrap_or_else(ad::claude_host::fallback_node_resolver);
+            BridgedAdapter::new(
+                Arc::new(ad::claude_host::ClaudeHostAdapter::new(script, resolver)),
+                true,
+            )
+        }
+        None => {
+            /*
+              **No host script: the Claude driver is not registered at all.** Registering one anyway
+              would advertise `claude` as a spawnable vendor and then fail every spawn with a
+              message about a missing file — and `probe()` would have to lie to say otherwise,
+              since it has no process to check. Not registering is the honest answer, and it is the
+              same shape the mirrors use for a vendor that writes no transcript: `None` is a
+              statement rather than a gap.
+            */
+            BridgedAdapter::new(Arc::new(MissingClaudeHostAdapter), true)
+        }
+    };
+
     vec![
-        // `true` here and nowhere else — see the module docs.
-        BridgedAdapter::new(Arc::new(ad::claude::ClaudeAdapter::new()), true),
+        claude,
         BridgedAdapter::new(
             Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
             false,
@@ -842,6 +884,56 @@ fn bare_registrations() -> Vec<BridgedAdapter> {
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
         // retained and this is one line to restore.
     ]
+}
+
+/// The `claude` registration when this build cannot find its host script.
+///
+/// It exists so the vendor appears in the roster — with a **refusal** in `probe()` that names the
+/// missing file — rather than vanishing, which would read to a client as "this build has no Claude
+/// support" when the truth is "this install is incomplete". A spawn is refused at the same place
+/// every other unavailable vendor's is.
+#[derive(Debug)]
+struct MissingClaudeHostAdapter;
+
+#[async_trait::async_trait]
+impl ad::AgentAdapter for MissingClaudeHostAdapter {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn vendor(&self) -> cadre_protocol::generated::Vendor {
+        cadre_protocol::generated::Vendor::Claude
+    }
+
+    fn capabilities(&self) -> ad::AdapterCapabilities {
+        ad::AdapterCapabilities {
+            interactive_approvals: true,
+            mode: None,
+        }
+    }
+
+    fn probe(&self) -> Option<ad::AdapterAvailability> {
+        Some(ad::AdapterAvailability::Unavailable {
+            reason: format!(
+                "the Claude host script was not found; set {} to it, or reinstall so it ships \
+                 beside the daemon",
+                ad::claude_host::HOST_ENV
+            ),
+        })
+    }
+
+    async fn start(
+        &self,
+        _opts: ad::SpawnOptions,
+    ) -> Result<
+        (Box<dyn ad::AgentSession>, ad::Events),
+        ad::AdapterError,
+    > {
+        Err(ad::AdapterError::Unavailable(format!(
+            "the Claude host script was not found; set {} to it",
+            ad::claude_host::HOST_ENV
+        )))
+    }
 }
 
 /// The two read-only transcript mirrors, for [`crate::mirror`].

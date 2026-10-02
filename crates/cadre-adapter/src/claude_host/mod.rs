@@ -30,7 +30,9 @@
 //! is ignored rather than crashing a host.
 
 pub mod adapter;
+pub mod script;
 pub mod session;
 
 pub use adapter::{ClaudeHostAdapter, NodeResolver};
+pub use script::{discover_host, fallback_node_resolver, HOST_ENV, NODE_ENV};
 pub use session::ClaudeHostSession;
