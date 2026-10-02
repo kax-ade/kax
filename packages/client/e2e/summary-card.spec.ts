@@ -146,8 +146,8 @@ test.describe("the Summary card", () => {
   });
 
   test("is hidden in each of two panes side by side, however wide, and each pane opens its own", async ({ page }) => {
-    // 2800, not 2400: two panes of 1400 clear the 1384 breakpoint individually. See the assertion below.
-    await page.setViewportSize({ width: 2800, height: 900 });
+    // 3000, not 2400: two panes of 1500 clear the 1448 breakpoint individually. See the assertion below.
+    await page.setViewportSize({ width: 3000, height: 900 });
     await gotoScenario(page, "session-summary-card-multi");
     const toggles = page.locator(toggle);
     await expect(toggles).toHaveCount(2);
@@ -159,17 +159,18 @@ test.describe("the Summary card", () => {
     /*
       Each pane is above the breakpoint on its own: the second pane is what keeps the cards hidden.
 
-      **The width asserted has to be the real breakpoint, not a remembered 1100.** It was 1100 while
-      the column reserved a gutter; since 2026-10-01 the card pins only where the margin beside the
-      centred column holds it, which is `SUMMARY_CARD_BREAKPOINT_PX` = 1384. Two panes at 2400px are
-      1200px each - *below* that - so with the old literal this case would still have passed while
-      no longer testing what it says: the cards would be hidden for being too narrow rather than for
+      **The width asserted has to be the real breakpoint, not a remembered literal.** It was 1100
+      while the column reserved a gutter; since 2026-10-01 the card pins only where the margin
+      beside the centred column holds it, which is `SUMMARY_CARD_BREAKPOINT_PX`. That moved from
+      1384 to 1448 when `--chat-measure` went from 46rem to 50rem on 2026-10-02, and the panes had
+      to widen with it: two panes at 2800px are 1400px each, which is now *below* the breakpoint, so
+      this case would have passed for the wrong reason - hidden for being too narrow rather than for
       having a neighbour, which is the single-panel rule and not this one.
 
-      1400 per pane puts them back above it: 2800px, two panes of 1400.
+      1500 per pane puts them back above it: 3000px, two panes of 1500.
     */
     const widths = await page.locator("[role='log']").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
-    for (const width of widths) expect(width, "each pane must clear the breakpoint on its own").toBeGreaterThanOrEqual(1384);
+    for (const width of widths) expect(width, "each pane must clear the breakpoint on its own").toBeGreaterThanOrEqual(1448);
 
     await toggles.nth(1).click();
     await expect(page.locator(card)).toHaveCount(1);
