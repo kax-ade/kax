@@ -770,7 +770,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
   const machineRowNow = useCallback((current: ReturnType<typeof store.getState>, id: string) => {
     return current.machines.get(id) ?? current.contexts.get("local")?.machines.get(id);
-  }, []);
+  }, [store]);
 
   useEffect(() => {
     if (pendingChange || machineId === undefined) return;
