@@ -193,6 +193,7 @@ async fn worktree_commands_separate_options_from_paths_and_refs() {
             worktree_path: dest,
             git_ref: "feat/x".to_string(),
             delete_ref: true,
+            force: false,
             config: None,
         })
         .await

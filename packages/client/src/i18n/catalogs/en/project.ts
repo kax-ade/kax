@@ -144,6 +144,87 @@ export const project = {
   },
 
   /**
+   * Worktrees: a project's linked checkouts, listed and managed (#1138).
+   *
+   * Its own subject because it is its own section of project settings, and because the strings are
+   * about *checkouts* rather than about the project they were cut from. Every sentence that
+   * describes a consequence is written here rather than assembled from fragments: what a remove
+   * loses is the one thing a reader must not have to infer from a checkbox.
+   */
+  worktrees: {
+    section: "Worktrees",
+    reloadAria: "reload worktrees",
+    loading: "Reading this repository's worktrees…",
+    empty: "This repository has no linked worktrees yet.",
+    emptyHint: "A worktree is a second checkout of this repository on its own branch, so an agent can work there without touching the folder you are sitting in.",
+    main: "main checkout",
+    missing: "missing on disk",
+    missingHint: "Its directory is gone, so nothing can run in it. Removing it clears the record git still keeps.",
+    clean: "clean",
+    // Two sentences for one state, because the count is the fact and the noun is a plural rule.
+    dirty_one: "{{count}} uncommitted file",
+    dirty_other: "{{count}} uncommitted files",
+    conflicted: "conflicts",
+    inUse: "a chat is running here",
+    lastActivity: "Last worked in {{when}}",
+    neverUsed: "No chat has run here yet",
+    newCta: "New worktree…",
+    newAria: "new worktree",
+    notRepo: "This folder is not a repository CADRE can isolate, so it has no worktrees.",
+    // The dialog.
+    createTitle: "New worktree",
+    createLead: "A second checkout of {{project}}, on a branch of its own.",
+    createRefLabel: "Branch",
+    createRefAria: "new worktree branch name",
+    createRefPlaceholder: "feat/my-change",
+    createRefHint: "An existing branch is checked out as it is; a new one is created.",
+    createBaseLabel: "Start from",
+    createBaseAria: "new worktree base",
+    createBaseHint: "Defaults to {{base}}. Leave it empty unless you want the new {{refKind}} cut from somewhere else.",
+    createBaseUnset: "this repository's own HEAD (it reports no default branch)",
+    createCta: "Create",
+    cancel: "Cancel",
+    // Legible failures, keyed by the kind of thing git refused.
+    // Why a name was refused, under the field it was typed in. One sentence each, because the
+    // fixes differ: characters, an edge character, revision syntax, a leading dash.
+    refEmpty: "Enter a branch name.",
+    refLeadingDash: "A branch name cannot begin with \"-\"; git would read it as an option.",
+    refSlash: "A branch name cannot begin or end with \"/\", or contain \"//\".",
+    refSyntax: "A branch name cannot contain \"..\" or \"@{\".",
+    refDot: "No part of a branch name, between its slashes, can begin or end with \".\".",
+    refChars: "A branch name cannot contain a space or any of ~ ^ : ? * [ \\.",
+    invalidRef: "\"{{ref}}\" is not a usable branch name. Names cannot contain spaces or any of ^ ~ : ? * [ \\, cannot contain \"..\", and cannot begin with \"-\".",
+    refTaken: "A branch named \"{{ref}}\" already exists in another worktree. Choose another name, or remove that worktree first.",
+    refCheckedOut: "\"{{ref}}\" is already checked out in another worktree. Choose another name, or remove that worktree first.",
+    createFailed: "The worktree was not created: {{reason}}",
+    created: "Created {{ref}} at {{path}}.",
+    // The remove confirmation.
+    removeTitle: "Remove the worktree {{ref}}?",
+    removeLead: "This deletes the folder at {{path}}.",
+    removeLoses: "Anything you have not committed in it is gone. There is no undo.",
+    removeDirty: "This worktree has uncommitted changes.",
+    removeDirty_one: "It has {{count}} uncommitted file, which will be deleted.",
+    removeDirty_other: "It has {{count}} uncommitted files, which will be deleted.",
+    removeDeleteRef: "Also delete the branch {{ref}}",
+    removeDeleteRefHint: "A deleted branch is gone unless it was merged or pushed. To keep the work, open a pull request first — or leave this unchecked.",
+    removeCta: "Remove worktree",
+    removeDirtyCta: "Delete the files and remove",
+    removeFailed: "The worktree was not removed: {{reason}}",
+    removed: "Removed {{ref}}.",
+    // The row actions.
+    openChat: "New chat here",
+    openChatAria: "start a chat in {{ref}}",
+    review: "Review changes",
+    reviewAria: "view the uncommitted changes in {{ref}}",
+    reviewNeedsChat: "Start a chat here first — a Review tab belongs to a conversation.",
+    remove: "Remove…",
+    removeAria: "remove the worktree {{ref}}",
+    missingRemoveAria: "remove the worktree record for {{ref}}",
+    cannotRemovePrimary: "The main checkout cannot be removed.",
+    readOnly: "Only this machine's owner or a collaborator can change its worktrees.",
+  },
+
+  /**
    * The window's scope selector, which names the **machine** the sidebar is showing.
    *
    * It replaced the project switcher in this slot (design 2026-09-12). The project moved down into

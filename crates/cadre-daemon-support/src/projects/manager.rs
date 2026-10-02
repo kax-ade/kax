@@ -18,7 +18,7 @@ use super::worktree_watcher::{
 };
 use super::{
     IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply,
-    SessionActivityProbe, SessionActivitySource,
+    SessionActivityProbe, SessionActivitySource, ShellCwdProbe, ShellCwdSource,
 };
 
 pub struct ProjectManagerDeps {
@@ -27,6 +27,8 @@ pub struct ProjectManagerDeps {
     pub worktree_root: Option<PathBuf>,
     pub new_id: IdFactory,
     pub create_watcher: CreateWorktreeWatcher,
+    /// Where terminal panels are running, for the removal guard (#1138). See [`ShellCwdProbe`].
+    pub shell_cwds: ShellCwdProbe,
 }
 
 pub struct ProjectManager {
@@ -39,6 +41,8 @@ pub struct ProjectManager {
     /// `manager_for` time would leave whichever worktree manager was built first reporting nothing
     /// forever. See [`ProjectManager::on_session_activity`].
     sessions: SessionActivitySource,
+    /// Where live terminal panels are running, for the removal guard. See [`ShellCwdProbe`].
+    shell_cwds: ShellCwdSource,
     create_watcher: CreateWorktreeWatcher,
     /// Shared as an `Arc` because every watcher callback publishes through it, and a watcher
     /// outlives the `start_watcher` call that built it. Cloning the *contents* into the callback
@@ -75,6 +79,7 @@ impl ProjectManager {
             worktree_root: deps.worktree_root,
             new_id: deps.new_id,
             sessions: SessionActivitySource::default(),
+            shell_cwds: ShellCwdSource::default(),
             create_watcher: deps.create_watcher,
             handlers: Arc::new(Mutex::new(Vec::new())),
             worktree_managers: Mutex::new(HashMap::new()),
@@ -111,14 +116,38 @@ impl ProjectManager {
         self.sessions.set(probe);
     }
 
+    /// Tell this manager how to see the live **terminal panels**, so `worktree.remove` refuses a
+    /// checkout one of them is running in (#1138). See [`ShellCwdProbe`] for why it is separate from
+    /// [`ProjectManager::on_session_activity`] and why unwired is the wrong default here.
+    pub fn on_shell_cwds(&self, probe: ShellCwdProbe) {
+        self.shell_cwds.set(probe);
+    }
+
+    /// What the installed shell probe answers, for a test that has to know the wiring is real.
+    ///
+    /// Not a production accessor: the guard is the only caller that matters, and it asks the source
+    /// directly (`WorktreeManager::remove`). This exists so `cadred`'s composition-root test can
+    /// assert on the *wiring* rather than on a removal it would have to arrange a whole agent for.
+    #[must_use]
+    pub fn shell_cwds_for_test(&self) -> Vec<String> {
+        self.shell_cwds.query()
+    }
+
     /// Handle one project/worktree command.
     ///
     /// Never returns an error: the TypeScript wraps the whole body in `try/catch` and answers a
     /// failure as a `session.event{error}` on the *reply* channel, because a command that fails
     /// must not tear the connection down. [`Reply`] carries that.
     pub async fn handle(&self, command: ProjectCommand, reply: &Reply) {
+        let request_id = match &command {
+            ProjectCommand::WorktreeCreate { request_id, .. }
+            | ProjectCommand::WorktreeRemove { request_id, .. } => request_id.clone(),
+            // `project.add` carries one too, but its refusal has always gone out bare and the
+            // client's fallback for that is what it is built around; see `cadred::projects`.
+            _ => None,
+        };
         if let Err(error) = self.dispatch(command, reply).await {
-            reply.error(&error.to_string());
+            reply.error(&error.to_string(), request_id);
         }
     }
 
@@ -189,7 +218,9 @@ impl ProjectManager {
                 let project = self.require_project(&project_id)?;
                 let worktrees = self.manager_for(&project)?.list(&project).await?;
                 self.reconcile(&project, &worktrees);
-                for worktree in &worktrees {
+                // A missing checkout has no directory to watch, and notify refuses to watch one —
+                // which used to fail the whole listing (#1138).
+                for worktree in worktrees.iter().filter(|w| w.missing != Some(true)) {
                     self.start_watcher(&project, worktree).await?;
                 }
                 reply.worktrees(project_id, worktrees);
@@ -198,6 +229,7 @@ impl ProjectManager {
                 project_id,
                 git_ref,
                 base,
+                request_id,
             } => {
                 let project = self.require_project(&project_id)?;
                 let worktree = self
@@ -210,14 +242,19 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Created,
                     worktree,
+                    request_id,
                 }));
             }
             ProjectCommand::WorktreeRemove {
                 worktree_id,
                 delete_ref,
+                force,
+                request_id,
             } => {
                 let (project, manager) = self.find_worktree(&worktree_id).await?;
-                let worktree = manager.remove(&project, &worktree_id, delete_ref).await?;
+                let worktree = manager
+                    .remove(&project, &worktree_id, delete_ref, force)
+                    .await?;
                 self.stop_watcher(&worktree_id).await;
                 self.project_by_worktree_id
                     .lock()
@@ -231,6 +268,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Removed,
                     worktree,
+                    request_id,
                 }));
             }
             ProjectCommand::WorktreeMerge { worktree_id, into } => {
@@ -249,6 +287,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Merged,
                     worktree,
+                    request_id: None,
                 }));
             }
             ProjectCommand::WorktreeOpenReview { worktree_id } => {
@@ -271,7 +310,14 @@ impl ProjectManager {
         self.registry.list()
     }
 
-    /// Every worktree this daemon has seen, synchronously.
+    /// Every worktree this daemon has seen, **that still exists on disk**, synchronously.
+    ///
+    /// *"That still exists"* is part of the answer and not a filter a caller could do instead: the
+    /// consumer is a *filesystem grant list* (see below), and a path granted because of a directory
+    /// that is gone is a grant for whatever is put at that path next — a worktree removed outside
+    /// CADRE, its directory recreated by something else, and every principal on this machine can read
+    /// it. The `missing` rows stay in the registry (a reader has to be able to see and clear them),
+    /// and they are not roots. (Raised by an independent review.)
     ///
     /// The companion to [`ProjectManager::list_projects`], and it exists for the same consumer:
     /// D2 grants a *worktree* as a root in its own right, and a sidecar worktree lives outside its
@@ -287,6 +333,7 @@ impl ProjectManager {
             .lock()
             .expect("worktrees")
             .values()
+            .filter(|worktree| worktree.missing != Some(true))
             .cloned()
             .collect()
     }
@@ -388,6 +435,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Created,
                     worktree,
+                    request_id: None,
                 }));
                 Ok(resolution)
             }
@@ -481,6 +529,7 @@ impl ProjectManager {
             self.worktree_root.clone(),
             Arc::clone(&self.new_id),
             self.sessions.clone(),
+            self.shell_cwds.clone(),
         ));
         self.worktree_managers
             .lock()

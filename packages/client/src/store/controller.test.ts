@@ -491,15 +491,111 @@ describe("controller", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
     controller.listWorktrees("p-1");
-    controller.createWorktree("p-1", "feat/x", "main");
-    controller.removeWorktree("w-1");
+    void controller.createWorktree("p-1", "feat/x", "main");
+    void controller.removeWorktree("w-1");
     controller.mergeWorktree("w-1");
     controller.openReview("w-1");
     expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
-    expect(engine.sent).toContainEqual({ type: "worktree.create", projectId: "p-1", ref: "feat/x", base: "main" });
-    expect(engine.sent).toContainEqual({ type: "worktree.remove", worktreeId: "w-1" });
+    expect(engine.sent).toContainEqual(expect.objectContaining({ type: "worktree.create", projectId: "p-1", ref: "feat/x", base: "main" }));
+    expect(engine.sent).toContainEqual(expect.objectContaining({ type: "worktree.remove", worktreeId: "w-1" }));
     expect(engine.sent).toContainEqual({ type: "worktree.merge", worktreeId: "w-1" });
     expect(engine.sent).toContainEqual({ type: "worktree.openReview", worktreeId: "w-1" });
+  });
+
+  /*
+    **A worktree write is awaited, and a refusal settles exactly the request it names** (#1138).
+
+    Two attempts, one refused by id and one left outstanding: the correlated refusal must reject only
+    its own, and the other must still be waiting. Without the correlation - which the daemon grew at
+    the same time, on the `worktree.create`/`worktree.remove` commands - a client with two forms open
+    could only give up on both, or on neither.
+  */
+  it("rejects only the refused worktree write, by request id", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    const refused = controller.createWorktree("p-1", "feat/taken");
+    const pending = controller.createWorktree("p-1", "feat/fine");
+    const first = engine.sent.find((c) => c.type === "worktree.create") as { requestId: string };
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: "2026-10-01T00:00:00.000Z",
+      requestId: first.requestId,
+      event: { kind: "error", data: { message: "git worktree add failed: fatal: a branch named 'feat/taken' already exists" } },
+    });
+
+    await expect(refused).rejects.toThrow(/already exists/);
+    // The second is untouched: it is somebody else's request, and the store has not answered it.
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    /*
+      And then it is answered, which is not decoration: a worktree write holds a **30-second deadline**,
+      and a pending one left behind keeps that timer armed for the rest of the file. This suite runs
+      under fake timers further down, where a stray timer is visible — `vi.getTimerCount()` counts it,
+      and a test asserting "exactly one dial is in flight" starts seeing two. (Found by that test
+      failing, which is how this one came to clean up after itself.)
+    */
+    const second = engine.sent.filter((c) => c.type === "worktree.create")[1] as { requestId: string };
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: second.requestId,
+      worktree: { worktreeId: "w-2", projectId: "p-1", ref: "feat/fine", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    await expect(pending).resolves.toMatchObject({ worktreeId: "w-2" });
+  });
+
+  /*
+    And the answer settles it just as precisely. `worktree.lifecycle{created}` is broadcast to every
+    client on the machine, so the `requestId` is what tells a colleague's creation from ours - without
+    it, a client would resolve its own pending form on somebody else's worktree.
+  */
+  it("resolves a worktree creation only for the request that asked", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const mine = controller.createWorktree("p-1", "feat/mine");
+    const sent = engine.sent.find((c) => c.type === "worktree.create") as { requestId: string };
+
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: "somebody-elses-request",
+      worktree: { worktreeId: "w-x", projectId: "p-1", ref: "feat/theirs", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    let settled = false;
+    void mine.then(() => {}, () => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: sent.requestId,
+      worktree: { worktreeId: "w-1", projectId: "p-1", ref: "feat/mine", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    await expect(mine).resolves.toMatchObject({ worktreeId: "w-1", ref: "feat/mine" });
+  });
+
+  /*
+    A frame that never left is answered now rather than at the deadline: waiting thirty seconds to say
+    "no connection" is indistinguishable from a button that did nothing.
+  */
+  it("rejects a worktree write that could not be sent", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    engine.send = () => false;
+    const controller = createController(store, engine);
+
+    await expect(controller.createWorktree("p-1", "feat/x")).rejects.toThrow(/was not sent/);
+    await expect(controller.removeWorktree("w-1")).rejects.toThrow(/was not sent/);
   });
 
   /**
@@ -4003,3 +4099,43 @@ describe("machines with a session list outstanding", () => {
     expect(createSessionStore().getState().awaitingSessionList.size).toBe(0);
   });
 });
+
+  /*
+    **An uncorrelated VCS error must not settle a worktree write** (#1138, raised by an independent
+    review).
+
+    `session.event{sessionId: "vcs"}` is how *every* project and worktree failure is reported, and only
+    `worktree.create` and `worktree.remove` carry a `requestId`. So an error with no id is a failed
+    merge, a failed list, a failed `project.add` - anything - and rejecting the whole pending map for
+    one would report an ongoing creation as failed while the command went on to succeed, leaving the
+    caller with a promise it cannot recover. The 30-second deadline is the honest answer instead.
+  */
+  it("leaves a worktree write pending when an uncorrelated VCS error arrives", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const mine = controller.createWorktree("p-1", "feat/mine");
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: "2026-10-01T00:00:00.000Z",
+      event: { kind: "error", data: { message: "git worktree add failed: fatal: something else went wrong" } },
+    });
+
+    let settled = false;
+    void mine.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    // And it still settles on its own answer afterwards.
+    const sent = engine.sent.find((c) => c.type === "worktree.create") as { requestId: string };
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: sent.requestId,
+      worktree: { worktreeId: "w-1", projectId: "p-1", ref: "feat/mine", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    await expect(mine).resolves.toMatchObject({ worktreeId: "w-1" });
+  });

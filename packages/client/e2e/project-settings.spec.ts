@@ -48,9 +48,10 @@ test("Project settings opens on the active project and names it", async ({ page 
   await expect(dialog).toBeVisible();
   const nav = dialog.getByRole("navigation", { name: "project settings sections" });
   await expect(nav.getByText("cadre")).toBeVisible();
-  // One page today. Named rather than counted, so a second section arriving is a deliberate edit to
-  // this line instead of a number nobody reads.
-  await expect(nav.getByRole("button")).toHaveText(["General"]);
+  // Named rather than counted, so a third section arriving is a deliberate edit to this line instead
+  // of a number nobody reads. `Worktrees` joined it in #1138; its own page has its own spec
+  // (`worktrees.spec.ts`).
+  await expect(nav.getByRole("button")).toHaveText(["General", "Worktrees"]);
   await expect(nav.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
 });
 

@@ -646,8 +646,40 @@ export const ProjectAddCmd = z.object({
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
 export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
-export const WorktreeCreateCmd = z.object({ type: z.literal("worktree.create"), projectId: ProjectId, ref: z.string().min(1), base: z.string().optional() });
-export const WorktreeRemoveCmd = z.object({ type: z.literal("worktree.remove"), worktreeId: WorktreeId, deleteRef: z.boolean().optional() });
+/**
+ * Cut a linked worktree on `ref` (created from `base`, `HEAD` when absent, unless the branch already
+ * exists, in which case it is checked out as it is).
+ *
+ * `requestId`, when present, is echoed on the `worktree.lifecycle{created}` that answers it **and** on
+ * the `session.event{sessionId: "vcs"}` error that refuses it — so the dialog that asked can settle on
+ * its own answer instead of reading a global notice (#1138). Absent is the old, uncorrelated command.
+ */
+export const WorktreeCreateCmd = z.object({
+  type: z.literal("worktree.create"),
+  projectId: ProjectId,
+  ref: z.string().min(1),
+  base: z.string().optional(),
+  requestId: RequestId.optional(),
+});
+/**
+ * Remove a linked worktree. **The main checkout is always refused**, by the daemon, whatever is sent.
+ *
+ * - `deleteRef` also deletes its branch — force-deleted, merged or not. Absent keeps it.
+ * - `force` removes a checkout that has uncommitted or untracked files, which git otherwise refuses.
+ *   Those changes are gone; there is no undo. Absent means a dirty worktree is refused, which is the
+ *   non-destructive answer and the one every older client gets (#1138).
+ * - `requestId`: as on {@link WorktreeCreateCmd}.
+ *
+ * The daemon also refuses while a **running** session is in the worktree, `force` or not: deleting the
+ * directory under a live agent is not a thing any flag should mean.
+ */
+export const WorktreeRemoveCmd = z.object({
+  type: z.literal("worktree.remove"),
+  worktreeId: WorktreeId,
+  deleteRef: z.boolean().optional(),
+  force: z.boolean().optional(),
+  requestId: RequestId.optional(),
+});
 export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });
 export const WorktreeOpenReviewCmd = z.object({ type: z.literal("worktree.openReview"), worktreeId: WorktreeId });
 

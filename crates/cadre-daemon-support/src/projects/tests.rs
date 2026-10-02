@@ -79,6 +79,7 @@ impl VcsProvider for FakeProvider {
             git_ref: "feat/x".into(),
             path: "/repo-wt".into(),
             is_primary: false,
+            missing: false,
         })
     }
     async fn remove_worktree(&self, _: &RemoveWorktreeParams) -> VcsResult<()> {
@@ -149,6 +150,11 @@ fn no_sessions() -> SessionActivitySource {
     SessionActivitySource::default()
 }
 
+/// No terminal panels anywhere: the probe a `WorktreeManager` needs. See [`ShellCwdSource`].
+fn no_shells() -> ShellCwdSource {
+    ShellCwdSource::default()
+}
+
 fn sample_project() -> ProjectInfo {
     ProjectInfo {
         parent_project_id: None,
@@ -198,6 +204,7 @@ fn watcher_fixture(caps: &'static VcsCapabilities) -> (ProjectInfo, WorktreeInfo
                 summary: None,
             },
             last_activity_at: Some("t".into()),
+            missing: None,
         },
     )
 }
@@ -576,6 +583,7 @@ impl Harness {
             worktree_root: Some(root.join("wts")),
             new_id: counter_ids(),
             create_watcher,
+            shell_cwds: Arc::new(Vec::new),
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -655,7 +663,7 @@ async fn add_project_list_create_worktree_list_worktrees_merge() {
         Reply {
             projects: Box::new(move |projects| a.lock().unwrap().push(projects)),
             worktrees: Box::new(move |_, worktrees| b.lock().unwrap().push(worktrees)),
-            error: Box::new(move |message| c.lock().unwrap().push(message.to_string())),
+            error: Box::new(move |message, _| c.lock().unwrap().push(message.to_string())),
         }
     };
 
@@ -670,6 +678,7 @@ async fn add_project_list_create_worktree_list_worktrees_merge() {
                 project_id: project_id.clone(),
                 git_ref: "feat/x".into(),
                 base: Some("main".into()),
+                request_id: None,
             },
             &reply,
         )
@@ -755,6 +764,7 @@ async fn starts_and_stops_worktree_watchers_for_worktree_lifecycle() {
                 project_id,
                 git_ref: "feat/watch".into(),
                 base: Some("main".into()),
+                request_id: None,
             },
             &Reply::discarding(),
         )
@@ -770,6 +780,8 @@ async fn starts_and_stops_worktree_watchers_for_worktree_lifecycle() {
             ProjectCommand::WorktreeRemove {
                 worktree_id: created.worktree_id.clone(),
                 delete_ref: false,
+                force: false,
+                request_id: None,
             },
             &Reply::discarding(),
         )
@@ -796,6 +808,7 @@ async fn knows_the_worktrees_it_has_seen_and_forgets_one_that_disappeared() {
                 project_id: project_id.clone(),
                 git_ref: "feat/x".into(),
                 base: Some("main".into()),
+                request_id: None,
             },
             &Reply::discarding(),
         )
@@ -857,7 +870,7 @@ async fn an_unknown_project_is_answered_to_the_caller_that_asked() {
     let errors = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&errors);
     let reply = Reply {
-        error: Box::new(move |message| sink.lock().unwrap().push(message.to_string())),
+        error: Box::new(move |message, _| sink.lock().unwrap().push(message.to_string())),
         ..Reply::discarding()
     };
     h.manager
@@ -905,11 +918,12 @@ async fn refuses_to_remove_the_primary_worktree() {
         Some(root.join("wts")),
         counter_ids(),
         no_sessions(),
+        no_shells(),
     );
     let all = manager.list(&project).await.unwrap();
     let primary = all.iter().find(|w| w.is_primary).expect("a primary");
     let err = manager
-        .remove(&project, &primary.worktree_id, false)
+        .remove(&project, &primary.worktree_id, false, false)
         .await
         .expect_err("removing the primary worktree");
     assert!(
@@ -947,6 +961,7 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         Some(root.join("wts")),
         counter_ids(),
         no_sessions(),
+        no_shells(),
     );
     let created = manager
         .create(&project, "feat/x", Some("main"))
@@ -999,6 +1014,7 @@ fn listing_provider(worktrees: &[(&str, &str, bool)]) -> Arc<dyn VcsProvider> {
                 git_ref: (*git_ref).to_string(),
                 path: (*path).into(),
                 is_primary: *is_primary,
+                missing: false,
             })
             .collect(),
     })
@@ -1081,6 +1097,7 @@ fn roster(rows: &[(Option<&str>, &str, &str)]) -> SessionActivityProbe {
             worktree_id: worktree_id.map(str::to_string),
             cwd: (*cwd).to_string(),
             at: (*at).to_string(),
+            live: false,
         })
         .collect();
     Arc::new(move || rows.clone())
@@ -1095,6 +1112,7 @@ fn activity_manager(
         Some("/wts".into()),
         counter_ids(),
         sessions.clone(),
+        no_shells(),
     )
 }
 
@@ -1296,6 +1314,7 @@ async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_m
             worktree_id: None,
             cwd: cwd.clone(),
             at: "2026-06-12T09:00:00.000Z".into(),
+            live: false,
         }]
     }));
     h.manager
@@ -1382,6 +1401,7 @@ async fn hydrate_fills_the_registry_without_a_command() {
         worktree_root: Some(root.join("wts")),
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
 
     assert!(
@@ -1415,6 +1435,7 @@ async fn hydrating_twice_reads_the_store_once() {
         worktree_root: Some(root.join("wts")),
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
 
     manager.hydrate().await.expect("first");
@@ -1522,7 +1543,7 @@ async fn a_refused_project_add_is_answered_to_the_caller_and_not_broadcast() {
     let reply = Reply {
         projects: Box::new(|_| {}),
         worktrees: Box::new(|_, _| {}),
-        error: Box::new(move |message| sink.lock().unwrap().push(message.to_string())),
+        error: Box::new(move |message, _| sink.lock().unwrap().push(message.to_string())),
     };
     let fs_root = if cfg!(windows) { "C:\\" } else { "/" };
     t.manager
@@ -1883,6 +1904,7 @@ async fn project_add_with_a_parent_announces_refiled_folders_before_the_answer()
         worktree_root: None,
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
@@ -1964,4 +1986,631 @@ async fn hydrate_never_repoints_a_worktree_project_onto_an_over_broad_root() {
         "{}",
         project.path
     );
+}
+
+// ── #1138: managing worktrees from the desktop ────────────────────────────────────────────────
+
+/// Every reply a command produced, so a case can assert on the answer *and* its correlation.
+#[derive(Default)]
+struct Answers {
+    lists: Mutex<Vec<Vec<WorktreeInfo>>>,
+    errors: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl Answers {
+    fn reply(self: &Arc<Self>) -> Reply {
+        let (lists, errors) = (Arc::clone(self), Arc::clone(self));
+        Reply {
+            projects: Box::new(|_| {}),
+            worktrees: Box::new(move |_, w| lists.lists.lock().unwrap().push(w)),
+            error: Box::new(move |message, request_id| {
+                errors
+                    .errors
+                    .lock()
+                    .unwrap()
+                    .push((message.to_string(), request_id));
+            }),
+        }
+    }
+    /// The last listing, or a panic that says **why there was none**.
+    ///
+    /// The error list is folded into the message rather than left to a later assertion: a failed
+    /// listing is exactly the defect most of these cases are about, and a bare "no
+    /// worktree.list.result" hides the daemon's own sentence behind a harness artefact. (Caught by
+    /// falsifying the deleted-checkout case: it went red inside this helper, with the reason the
+    /// test was looking for nowhere on screen.)
+    /// The last listing, or a panic that says **why there was none**.
+    ///
+    /// The error list is folded into the message rather than left to a later assertion: a failed
+    /// listing is exactly the defect most of these cases are about, and a bare "no
+    /// worktree.list.result" hides the daemon's own sentence behind a harness artefact. (Caught by
+    /// falsifying the deleted-checkout case: it went red inside this helper, with the reason the
+    /// test was looking for nowhere on screen.)
+    fn last_list(&self) -> Vec<WorktreeInfo> {
+        self.lists
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "no worktree.list.result; the manager answered errors instead: {:?}",
+                    self.errors()
+                )
+            })
+    }
+    fn errors(&self) -> Vec<(String, Option<String>)> {
+        self.errors.lock().unwrap().clone()
+    }
+}
+
+impl Harness {
+    async fn create(&self, project_id: &str, git_ref: &str, answers: &Arc<Answers>) {
+        self.manager
+            .handle(
+                ProjectCommand::WorktreeCreate {
+                    project_id: project_id.to_string(),
+                    git_ref: git_ref.to_string(),
+                    base: None,
+                    request_id: Some(format!("req-{git_ref}")),
+                },
+                &answers.reply(),
+            )
+            .await;
+    }
+    async fn remove(
+        &self,
+        worktree_id: &str,
+        delete_ref: bool,
+        force: bool,
+        answers: &Arc<Answers>,
+    ) {
+        self.manager
+            .handle(
+                ProjectCommand::WorktreeRemove {
+                    worktree_id: worktree_id.to_string(),
+                    delete_ref,
+                    force,
+                    request_id: Some("req-rm".into()),
+                },
+                &answers.reply(),
+            )
+            .await;
+    }
+    async fn list(&self, project_id: &str, answers: &Arc<Answers>) -> Vec<WorktreeInfo> {
+        self.manager
+            .handle(
+                ProjectCommand::WorktreeList {
+                    project_id: project_id.to_string(),
+                },
+                &answers.reply(),
+            )
+            .await;
+        answers.last_list()
+    }
+    fn removed(&self) -> Vec<cadre_protocol::generated::WorktreeLifecycle> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                ProjectEvent::Worktree(w) if w.change == WorktreeLifecycleChange::Removed => {
+                    Some(w.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+async fn branch_exists(repo: &Path, name: &str) -> bool {
+    tokio::process::Command::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ])
+        .current_dir(repo)
+        .status()
+        .await
+        .expect("git")
+        .success()
+}
+
+/// A repository with no linked worktree lists exactly its main checkout, and a created one is listed
+/// beside it with its branch, clean, and not missing. The created event echoes the request id.
+#[tokio::test]
+async fn lists_the_main_checkout_alone_then_the_created_worktree_beside_it() {
+    let root = TempDir::new("cadre-wt-list");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+
+    let before = h.list(&project_id, &answers).await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0].is_primary);
+
+    h.create(&project_id, "feat/new", &answers).await;
+    assert!(answers.errors().is_empty(), "{:?}", answers.errors());
+    let lifecycle = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|event| match event {
+            ProjectEvent::Worktree(w) if w.change == WorktreeLifecycleChange::Created => {
+                Some(w.clone())
+            }
+            _ => None,
+        })
+        .expect("created");
+    assert_eq!(lifecycle.request_id.as_deref(), Some("req-feat/new"));
+
+    let after = h.list(&project_id, &answers).await;
+    let linked: Vec<_> = after.iter().filter(|w| !w.is_primary).collect();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].r#ref, "feat/new");
+    assert_eq!(linked[0].status.state, WorktreeState::Clean);
+    assert_eq!(linked[0].missing, None, "a present checkout is not marked");
+}
+
+/// An invalid name and a branch already checked out elsewhere are refused, legibly, and the refusal
+/// carries the request id so the dialog that asked can show it.
+#[tokio::test]
+async fn an_invalid_or_taken_branch_is_refused_with_its_request_id() {
+    let root = TempDir::new("cadre-wt-bad");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+
+    h.create(&project_id, "bad..name", &answers).await;
+    h.create(&project_id, "main", &answers).await;
+
+    let errors = answers.errors();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].1.as_deref(), Some("req-bad..name"));
+    assert!(errors[0].0.contains("revision syntax"), "{}", errors[0].0);
+    assert_eq!(errors[1].1.as_deref(), Some("req-main"));
+    assert!(
+        errors[1].0.contains("already used by worktree"),
+        "{}",
+        errors[1].0
+    );
+    assert!(!h.has_worktree_change(WorktreeLifecycleChange::Created));
+}
+
+/// **A directory deleted on disk is listed as missing, and does not break the listing.** It used to
+/// fail the whole `worktree.list` (and every `project` spawn target), because `git status` was run in
+/// a directory that is not there. Removing it then prunes git's record without needing `force`.
+#[tokio::test]
+async fn a_deleted_checkout_is_listed_as_missing_and_can_be_removed() {
+    let root = TempDir::new("cadre-wt-missing");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/gone", &answers).await;
+    let created = h.created_worktree();
+    std::fs::remove_dir_all(&created.path).unwrap();
+
+    let listed = h.list(&project_id, &answers).await;
+    assert!(
+        answers.errors().is_empty(),
+        "the listing failed: {:?}",
+        answers.errors()
+    );
+    let gone = listed
+        .iter()
+        .find(|w| w.worktree_id == created.worktree_id)
+        .expect("a missing checkout is still listed, so it can be cleaned up");
+    assert_eq!(gone.missing, Some(true));
+
+    h.remove(&created.worktree_id, false, false, &answers).await;
+    assert!(answers.errors().is_empty(), "{:?}", answers.errors());
+    assert_eq!(h.removed().len(), 1);
+    let listed = h.list(&project_id, &answers).await;
+    assert_eq!(listed.len(), 1, "git's record was not pruned");
+}
+
+/// The spawn path lists first, so the same deleted checkout must not stop a chat in the project.
+#[tokio::test]
+async fn a_deleted_checkout_does_not_block_a_project_spawn() {
+    let root = TempDir::new("cadre-wt-missing-spawn");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project = h.add_project(&root, None).await;
+    let answers = Arc::new(Answers::default());
+    h.create(&project.project_id, "feat/gone", &answers).await;
+    std::fs::remove_dir_all(h.created_worktree().path).unwrap();
+
+    let resolved = h
+        .manager
+        .resolve_spawn_target(&SpawnTarget::SpawnTargetProject(SpawnTargetProject {
+            kind: "project".into(),
+            project_id: project.project_id.clone(),
+        }))
+        .await
+        .expect("a project spawn failed over a deleted sibling worktree");
+    assert_eq!(resolved.cwd, project.path);
+}
+
+/// Clean: removed, and the branch kept by default. With `deleteRef` the branch goes too.
+#[tokio::test]
+async fn removes_a_clean_worktree_and_deletes_its_branch_only_when_asked() {
+    let root = TempDir::new("cadre-wt-rm");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+
+    h.create(&project_id, "feat/keep", &answers).await;
+    h.create(&project_id, "feat/drop", &answers).await;
+    let list = h.list(&project_id, &answers).await;
+    let id_of = |r: &str| list.iter().find(|w| w.r#ref == r).unwrap().clone();
+    let (keep, drop) = (id_of("feat/keep"), id_of("feat/drop"));
+
+    h.remove(&keep.worktree_id, false, false, &answers).await;
+    h.remove(&drop.worktree_id, true, false, &answers).await;
+    assert!(answers.errors().is_empty(), "{:?}", answers.errors());
+    assert!(!Path::new(&keep.path).exists());
+    assert!(!Path::new(&drop.path).exists());
+    assert!(
+        branch_exists(root.path(), "feat/keep").await,
+        "the branch was deleted unasked"
+    );
+    assert!(
+        !branch_exists(root.path(), "feat/drop").await,
+        "deleteRef kept the branch"
+    );
+    let removed = h.removed();
+    assert_eq!(removed.len(), 2);
+    assert_eq!(removed[0].request_id.as_deref(), Some("req-rm"));
+}
+
+/// **Dirty: refused without `force`, and the files are still there.** With `force` it goes.
+#[tokio::test]
+async fn a_dirty_worktree_is_refused_unless_forced() {
+    let root = TempDir::new("cadre-wt-dirty");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/dirty", &answers).await;
+    let created = h.created_worktree();
+    let scratch = Path::new(&created.path).join("unsaved.txt");
+    std::fs::write(&scratch, "work in progress\n").unwrap();
+
+    h.remove(&created.worktree_id, false, false, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a dirty worktree was removed without force"
+    );
+    assert_eq!(errors[0].1.as_deref(), Some("req-rm"));
+    assert!(
+        errors[0].0.contains("modified or untracked"),
+        "{}",
+        errors[0].0
+    );
+    assert!(scratch.exists(), "the uncommitted file was lost");
+
+    h.remove(&created.worktree_id, false, true, &answers).await;
+    assert_eq!(answers.errors().len(), 1, "{:?}", answers.errors());
+    assert!(!Path::new(&created.path).exists());
+}
+
+/// **In use: refused, `force` or not.** A live session in the checkout pins it; an ended one does not.
+#[tokio::test]
+async fn a_worktree_with_a_live_session_is_refused_even_when_forced() {
+    let root = TempDir::new("cadre-wt-inuse");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/busy", &answers).await;
+    let created = h.created_worktree();
+
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (cwd, flag) = (format!("{}/src", created.path), Arc::clone(&live));
+    h.manager.on_session_activity(Arc::new(move || {
+        vec![SessionActivity {
+            worktree_id: None,
+            cwd: cwd.clone(),
+            at: "2026-10-01T00:00:00.000Z".into(),
+            live: flag.load(Ordering::SeqCst),
+        }]
+    }));
+
+    h.remove(&created.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a worktree was removed under a live session"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(Path::new(&created.path).exists());
+    assert!(branch_exists(root.path(), "feat/busy").await);
+
+    live.store(false, Ordering::SeqCst);
+    h.remove(&created.worktree_id, false, false, &answers).await;
+    assert_eq!(
+        answers.errors().len(),
+        1,
+        "an ended session still pinned it: {:?}",
+        answers.errors()
+    );
+    assert!(!Path::new(&created.path).exists());
+}
+
+/// **The main checkout is never removed**, `force` and `deleteRef` notwithstanding.
+#[tokio::test]
+async fn the_main_checkout_is_refused() {
+    let root = TempDir::new("cadre-wt-main");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    let main = h.list(&project_id, &answers).await.remove(0);
+    assert!(main.is_primary);
+
+    h.remove(&main.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].0.contains("primary"), "{}", errors[0].0);
+    assert!(root.path().join("a.txt").exists());
+    assert!(branch_exists(root.path(), "main").await);
+}
+
+/// The same deleted checkout under the **real** watcher factory: notify refuses to watch a path that
+/// does not exist, so a listing that tried to arm one for it failed as a whole (#1138).
+#[tokio::test]
+async fn a_deleted_checkout_does_not_fail_the_listing_under_real_watchers() {
+    let root = TempDir::new("cadre-wt-missing-watch");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, default_create_watcher());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/gone", &answers).await;
+    let created = h.created_worktree();
+    // Forget the watcher the create armed, as a daemon restart would, so the listing has to decide.
+    h.manager.stop_all().await;
+    std::fs::remove_dir_all(&created.path).unwrap();
+    let fresh = Harness::new(&root, default_create_watcher());
+    let project_id = fresh.add_project(&root, None).await.project_id;
+
+    let listed = fresh.list(&project_id, &answers).await;
+    assert!(
+        answers.errors().is_empty(),
+        "the listing failed: {:?}",
+        answers.errors()
+    );
+    assert!(listed.iter().any(|w| w.missing == Some(true)));
+}
+
+/// **A missing checkout is not a filesystem grant.** `known_worktrees` is the daemon's root list for
+/// worktrees, so a path granted because of a directory that is gone is a grant for whatever is put
+/// there next — and unlike a project's own root, a worktree's is one CADRE created and can recreate.
+#[tokio::test]
+async fn a_missing_worktree_is_not_a_filesystem_grant() {
+    let root = TempDir::new("cadre-wt-grant");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/gone", &answers).await;
+    let created = h.created_worktree();
+    assert!(
+        h.manager
+            .known_worktrees()
+            .iter()
+            .any(|w| w.worktree_id == created.worktree_id),
+        "a live worktree is a root"
+    );
+
+    std::fs::remove_dir_all(&created.path).unwrap();
+    let listed = h.list(&project_id, &answers).await;
+    assert!(listed
+        .iter()
+        .any(|w| w.worktree_id == created.worktree_id && w.missing == Some(true)));
+    assert!(
+        !h.manager
+            .known_worktrees()
+            .iter()
+            .any(|w| w.worktree_id == created.worktree_id),
+        "a grant survived the directory it was granted for"
+    );
+}
+
+/// A **locked** checkout whose directory is gone is not `prunable` — git keeps the lock precisely to
+/// support a checkout that is temporarily away — and it used to reach `git status` in a directory that
+/// does not exist and fail the whole listing (#1138).
+#[tokio::test]
+async fn a_locked_checkout_whose_directory_vanished_does_not_fail_the_listing() {
+    let root = TempDir::new("cadre-wt-locked");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/locked", &answers).await;
+    let created = h.created_worktree();
+    git(
+        root.path(),
+        &["worktree", "lock", "--reason", "t", &created.path],
+    )
+    .await;
+    std::fs::remove_dir_all(&created.path).unwrap();
+
+    let listed = h.list(&project_id, &answers).await;
+    assert!(
+        answers.errors().is_empty(),
+        "the listing failed: {:?}",
+        answers.errors()
+    );
+    let gone = listed
+        .iter()
+        .find(|w| w.worktree_id == created.worktree_id)
+        .expect("listed");
+    assert_eq!(
+        gone.missing,
+        Some(true),
+        "a locked, absent checkout is still gone"
+    );
+}
+
+/// **A live session pins every checkout that contains it**, not only the one it is attributed to.
+///
+/// A worktree can be cut inside another one, and the innermost-owner rule that dates activity gives
+/// such a session to the nested checkout alone — so removing the *outer* one would delete the nested
+/// checkout, and the running agent in it, without the guard noticing.
+#[tokio::test]
+async fn an_enclosing_worktree_is_not_removed_while_a_nested_one_has_a_live_session() {
+    let root = TempDir::new("cadre-wt-nested");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/outer", &answers).await;
+    let outer = h.created_worktree();
+    // A linked worktree cut *inside* another one, which git allows.
+    let nested = Path::new(&outer.path).join("nested");
+    git(
+        root.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/nested",
+            nested.to_str().unwrap(),
+        ],
+    )
+    .await;
+
+    let cwd = nested.join("src").display().to_string();
+    h.manager.on_session_activity(Arc::new(move || {
+        vec![SessionActivity {
+            worktree_id: None,
+            cwd: cwd.clone(),
+            at: "2026-10-01T00:00:00.000Z".into(),
+            live: true,
+        }]
+    }));
+
+    h.remove(&outer.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "the enclosing worktree was removed under a nested live session"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(
+        nested.exists(),
+        "the nested checkout's directory was deleted"
+    );
+}
+
+/// **A running terminal panel pins the checkout it is in** (#1138).
+///
+/// A checkout can be a running build's cwd with no agent in sight, and the shell manager keeps those
+/// in a table of its own — so a guard that reads only the session roster removes a directory out from
+/// under a `cargo watch`. Raised by an independent review.
+#[tokio::test]
+async fn a_worktree_with_a_live_terminal_in_it_is_refused() {
+    let root = TempDir::new("cadre-wt-shell");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/build", &answers).await;
+    let created = h.created_worktree();
+
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (cwd, flag) = (format!("{}/crates", created.path), Arc::clone(&live));
+    h.manager.on_shell_cwds(Arc::new(move || {
+        if flag.load(Ordering::SeqCst) {
+            vec![cwd.clone()]
+        } else {
+            Vec::new()
+        }
+    }));
+
+    h.remove(&created.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a worktree was removed with a terminal running in it"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(Path::new(&created.path).exists());
+
+    live.store(false, Ordering::SeqCst);
+    h.remove(&created.worktree_id, false, false, &answers).await;
+    assert_eq!(answers.errors().len(), 1, "{:?}", answers.errors());
+    assert!(!Path::new(&created.path).exists());
+}
+
+/// **A cwd reached through a symlink still pins the checkout** (#1138).
+///
+/// Lexical normalisation does not resolve symlinks, and the case is not exotic on macOS: `/tmp` is a
+/// symlink to `/private/tmp`, so a checkout under `TMPDIR` is recorded by git as one spelling and a
+/// session spawned through the other. Raised by an independent review.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_through_a_symlink_alias_still_pins_the_checkout() {
+    let root = TempDir::new("cadre-wt-alias");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/alias", &answers).await;
+    let created = h.created_worktree();
+
+    // A second name for the same directory, which is what `/tmp` is on macOS.
+    let alias_parent = TempDir::new("cadre-wt-alias-link");
+    let link = alias_parent.path().join("link");
+    std::os::unix::fs::symlink(Path::new(&created.path), &link).unwrap();
+
+    h.manager.on_session_activity(Arc::new({
+        let cwd = link.join("src").display().to_string();
+        move || {
+            vec![SessionActivity {
+                worktree_id: None,
+                cwd: cwd.clone(),
+                at: "2026-10-01T00:00:00.000Z".into(),
+                live: true,
+            }]
+        }
+    }));
+
+    h.remove(&created.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a session reached through a symlink did not pin the checkout"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(Path::new(&created.path).exists());
 }

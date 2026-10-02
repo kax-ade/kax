@@ -89,6 +89,17 @@ export const WorktreeInfo = z.object({
    * ships bundled with the app.
    */
   lastActivityAt: Timestamp.optional(),
+  /**
+   * **The checkout's directory is gone**, while git still records the worktree — what
+   * `git worktree list --porcelain` marks `prunable` (#1138).
+   *
+   * A directory deleted outside CADRE leaves exactly this behind, and it is not a live checkout:
+   * nothing can run in it and its `status` is not a reading of anything (the daemon reports it
+   * `clean` with zero files, because there are none). A client should draw it as missing and offer
+   * only removal, which prunes git's record. Absent means present, so an older daemon's rows read
+   * as they always did.
+   */
+  missing: z.boolean().optional(),
 });
 export type WorktreeInfo = z.infer<typeof WorktreeInfo>;
 

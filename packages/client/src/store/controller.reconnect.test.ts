@@ -571,13 +571,15 @@ describe("controller command delivery", () => {
     const { store, engine, controller, problems } = await dead();
 
     controller.addProject("m-1", "/work/cadre");
-    controller.removeWorktree("wt-1");
     controller.mergeWorktree("wt-1");
+    // **`removeWorktree` is awaited now** (#1138), so its non-delivery is its own promise's rejection
+    // rather than a notice: a caller with a confirmation dialog open has somewhere to show it, and a
+    // global notice is the answer only for the commands no conversation can own.
+    void controller.removeWorktree("wt-1").catch(() => {});
 
     expect(engine.sent).toEqual([]);
     expect(problems.map((problem) => problem.what)).toEqual([
       "The project was not added",
-      "The worktree was not discarded",
       "The worktree was not merged",
     ]);
     for (const problem of problems) expect(problem.detail).toContain("no connection to the daemon");
@@ -596,7 +598,7 @@ describe("controller command delivery", () => {
     controller.acquireTurn("s-1");
     controller.releaseTurn("s-1");
     controller.addProject("m-1", "/work/cadre");
-    controller.removeWorktree("wt-1");
+    void controller.removeWorktree("wt-1");
     controller.mergeWorktree("wt-1");
 
     expect(store.getState().sendFailures.size).toBe(0);

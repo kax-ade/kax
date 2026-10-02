@@ -365,6 +365,7 @@ impl VcsProvider for PerforceProvider {
             git_ref: stream.clone(),
             path: PathBuf::from(root),
             is_primary: true,
+            missing: false,
         }])
     }
 
@@ -415,6 +416,7 @@ impl VcsProvider for PerforceProvider {
             git_ref: params.git_ref.clone(),
             path: params.dest.clone(),
             is_primary: false,
+            missing: false,
         })
     }
 

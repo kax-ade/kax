@@ -62,6 +62,9 @@ pub struct RemoveWorktreeParams {
     pub git_ref: String,
     /// Delete the branch/stream as well as the checkout.
     pub delete_ref: bool,
+    /// Remove the checkout even though it holds uncommitted or untracked changes, which are lost.
+    /// `false` lets the VCS refuse a dirty checkout, which is the non-destructive default (#1138).
+    pub force: bool,
     pub config: Option<Value>,
 }
 
@@ -123,6 +126,9 @@ pub struct ProviderWorktree {
     pub git_ref: String,
     pub path: PathBuf,
     pub is_primary: bool,
+    /// The checkout's directory no longer exists, though the VCS still records it — git's
+    /// `prunable` (#1138). A provider that cannot tell reports `false`.
+    pub missing: bool,
 }
 
 /// What a version-control backend has to be able to do.

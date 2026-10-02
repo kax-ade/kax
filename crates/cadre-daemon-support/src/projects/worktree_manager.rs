@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use cadre_protocol::generated::{ProjectInfo, WorktreeInfo};
+use cadre_protocol::generated::{ProjectInfo, WorktreeInfo, WorktreeState, WorktreeStatus};
 use cadre_vcs::{
     CreateWorktreeParams, MergeParams, MergeResult, ProviderWorktree, RemoveWorktreeParams,
     VcsProvider,
 };
 
-use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource};
+use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource, ShellCwdSource};
 
 pub struct WorktreeManager {
     provider: Arc<dyn VcsProvider>,
@@ -18,6 +18,8 @@ pub struct WorktreeManager {
     new_id: IdFactory,
     /// The session roster, for `lastActivityAt`. See [`last_activity_of`].
     sessions: SessionActivitySource,
+    /// Where live terminal panels are running, for the removal guard. See [`ShellCwdSource`].
+    shell_cwds: ShellCwdSource,
     /// Worktree ids are minted here and remembered by path, so a `list` after a `create` reports
     /// the same id the create did. Keyed by the *normalised* path, because git reports
     /// `C:/repo/wt` where the create asked for `C:\repo\wt`.
@@ -31,6 +33,7 @@ impl WorktreeManager {
         worktree_root: Option<PathBuf>,
         new_id: IdFactory,
         sessions: SessionActivitySource,
+        shell_cwds: ShellCwdSource,
     ) -> Self {
         Self {
             provider,
@@ -38,6 +41,7 @@ impl WorktreeManager {
                 .unwrap_or_else(|| crate::home::home_dir().join(".cadre").join("worktrees")),
             new_id,
             sessions,
+            shell_cwds,
             ids_by_path: Mutex::new(HashMap::new()),
         }
     }
@@ -99,14 +103,21 @@ impl WorktreeManager {
     }
 
     /// # Errors
-    /// When the worktree is unknown, is the primary one, or the provider refuses to remove it.
+    /// When the worktree is unknown, is the primary one, has a live session in it, or the provider
+    /// refuses to remove it (a dirty checkout without `force`, among others).
     pub async fn remove(
         &self,
         project: &ProjectInfo,
         worktree_id: &str,
         delete_ref: bool,
+        force: bool,
     ) -> Result<WorktreeInfo, ProjectError> {
-        let worktree = self.find(project, worktree_id).await?;
+        let listing = self.list(project).await?;
+        let worktree = listing
+            .iter()
+            .find(|candidate| candidate.worktree_id == worktree_id)
+            .cloned()
+            .ok_or_else(|| ProjectError::Unknown(format!("unknown worktree {worktree_id}")))?;
         // Two checks rather than one, and both are needed: `isPrimary` is what the provider says,
         // and the path comparison catches a provider that mislabels the checkout the project
         // itself lives in. Removing that would delete the user's repository.
@@ -115,12 +126,56 @@ impl WorktreeManager {
                 "cannot remove primary worktree".into(),
             ));
         }
+        /*
+          **A live session in it is a refusal, `force` or not** (#1138). `force` is consent to lose
+          uncommitted *files*; it is not consent to pull a directory out from under a running agent,
+          which would go on writing into a path that no longer exists.
+
+          **Containment, not attribution** — and the difference is load-bearing twice over, both raised
+          by an independent review:
+
+          * A worktree can be cut *inside* another one (measured: `git worktree add ../a/nested` while
+            `../a` is itself a linked worktree). `lastActivityAt`'s rule picks the innermost owner and
+            gives such a session to the nested checkout alone, which is right for "when was anybody
+            last working here" and wrong for deleting a directory: removing the *outer* checkout would
+            take the nested one, and the agent running in it, with it.
+          * A session's declared `worktreeId` can name an id nothing holds any more, because a project
+            re-registered — or a daemon restarted — mints fresh ids while the session keeps running.
+            Containment by `cwd` does not care which id a session claims.
+
+          So a live session pins every checkout that **contains** it: the same component-wise
+          `Path::starts_with` matching `innermost_owner` does, refused if any live session is under it.
+        */
+        let here = spellings(&worktree.path);
+        let live = self
+            .sessions
+            .query()
+            .into_iter()
+            .filter(|session| session.live)
+            .filter(|session| contains(&here, &session.cwd))
+            .count()
+            // **And the terminal panels**, which are a second table rather than a kind of session
+            // (#1138). A checkout can be a running build's cwd with no agent in sight, and deleting the
+            // directory under it does the same harm: on Unix the process keeps writing into files that
+            // are no longer there. Raised by an independent review.
+            + self
+                .shell_cwds
+                .query()
+                .into_iter()
+                .filter(|cwd| contains(&here, cwd))
+                .count();
+        if live > 0 {
+            return Err(ProjectError::Refused(format!(
+                "a session is running in this worktree ({live} running); stop it before removing the worktree"
+            )));
+        }
         self.provider
             .remove_worktree(&RemoveWorktreeParams {
                 project_path: PathBuf::from(&project.path),
                 worktree_path: PathBuf::from(&worktree.path),
                 git_ref: worktree.r#ref.clone(),
                 delete_ref,
+                force,
                 config: project.vcs.config.clone(),
             })
             .await?;
@@ -179,21 +234,46 @@ impl WorktreeManager {
         let path = worktree.path.display().to_string();
         let worktree_id = self.id_for_path(&path);
         let last_activity_at = last_activity_of(worktree, &worktree_id, siblings, sessions);
+        // **A missing checkout is not asked for its status** (#1138). `git status` in a directory
+        // that does not exist fails, and that one failure used to fail the whole listing — and with
+        // it every `project` spawn target, which lists first. There are no files, so "clean, zero
+        // changes" is the literal answer, and `missing` is what tells a reader not to trust it as
+        // a reading of a live checkout.
+        /*
+          **`missing` is the directory's absence, and git's `prunable` is only one way to learn it.** A
+          *locked* worktree whose directory is gone is deliberately **not** prunable — the lock is how
+          git supports a checkout that is temporarily away (a removable drive) — so `prunable` alone
+          leaves exactly that case reaching `status()`, failing, and taking the whole listing with it,
+          which is the defect this field exists to close. Measured on git 2.54: `worktree lock` then
+          `rm -rf` prints `locked <reason>` and no `prunable`. (Raised by an independent review.)
+        */
+        let gone = worktree.missing || !worktree.path.is_dir();
+        let status = if gone {
+            WorktreeStatus {
+                state: WorktreeState::Clean,
+                changed_files: 0,
+                ahead: None,
+                behind: None,
+                summary: None,
+            }
+        } else {
+            self.provider
+                .status(
+                    &worktree.path,
+                    project.default_ref.as_deref(),
+                    project.vcs.config.as_ref(),
+                )
+                .await?
+        };
         Ok(WorktreeInfo {
             worktree_id,
             project_id: project.project_id.clone(),
             r#ref: worktree.git_ref.clone(),
             path,
             is_primary: worktree.is_primary,
-            status: self
-                .provider
-                .status(
-                    &worktree.path,
-                    project.default_ref.as_deref(),
-                    project.vcs.config.as_ref(),
-                )
-                .await?,
+            status,
             last_activity_at,
+            missing: gone.then_some(true),
         })
     }
 
@@ -338,6 +418,71 @@ pub fn slug(git_ref: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Every spelling of `path` a containment test should try, most-resolved first.
+///
+/// **Lexical normalisation is not enough, and the case is not exotic on macOS**: `normalize` collapses
+/// `.` and `..` and nothing else, so a session whose cwd is `/tmp/wt/x` does not lexically start with
+/// `/private/tmp/wt` — and `/tmp` is a symlink to `/private/tmp` on every macOS install, which is
+/// exactly where a worktree under `TMPDIR` lives. So the canonical spelling is added too, and a
+/// containment test tries every pairing: either may be the one the checkout's path or the session's
+/// cwd happens to be recorded in, because the worktree path comes from git and the cwd from a client,
+/// and neither is obliged to be canonical. (Raised by an independent review.)
+///
+/// # The longest existing ancestor, not the whole path
+///
+/// `Path::canonicalize` fails unless the **entire** path exists, and a session's cwd is very often a
+/// directory that does not: a worktree whose only file is at the root, a subdirectory the agent has
+/// not created yet, a `src/` somebody deleted. Canonicalising the whole path then silently falls back
+/// to the lexical spelling, which is the bug this whole function exists to avoid — measured by the
+/// symlink case in this module's tests, which failed with a cwd of `<link>/src` over a fixture whose
+/// repository holds one file.
+///
+/// So the deepest **existing** ancestor is resolved and the remainder is appended to it. The
+/// remainder cannot contain a symlink that matters: it does not exist, so nothing traverses it.
+///
+/// **A path nothing can resolve keeps its lexical spelling**, which is the conservative direction —
+/// fewer spellings means less chance of matching, and the alternative, dropping the path, would
+/// remove a checkout that might be in use.
+fn spellings(path: &str) -> Vec<PathBuf> {
+    let lexical = cadre_vcs::path::normalize(Path::new(path));
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe: &Path = Path::new(path);
+    let resolved = loop {
+        if let Ok(resolved) = probe.canonicalize() {
+            break Some(
+                tail.iter()
+                    .rev()
+                    .fold(resolved, |path, part| path.join(part)),
+            );
+        }
+        let Some(name) = probe.file_name() else {
+            break None;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            break None;
+        };
+        probe = parent;
+    };
+    match resolved {
+        Some(resolved) if resolved != lexical => vec![resolved, lexical],
+        _ => vec![lexical],
+    }
+}
+
+/// Whether any spelling of the checkout `here` contains `cwd`.
+///
+/// Component-wise (`Path::starts_with`), so a sibling directory whose name merely starts with the
+/// checkout's does not count — the same matching `innermost_owner` records. Both spellings of `cwd`
+/// are tried against both spellings of the checkout, see [`spellings`].
+fn contains(here: &[PathBuf], cwd: &str) -> bool {
+    here.iter().any(|root| {
+        spellings(cwd)
+            .iter()
+            .any(|candidate| candidate.starts_with(root))
+    })
 }
 
 /// `path.normalize` for the purpose of comparing two spellings of one checkout.

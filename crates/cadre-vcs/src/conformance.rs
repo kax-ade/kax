@@ -315,6 +315,7 @@ fn worktree_lifecycle(
                     worktree_path: dest.clone(),
                     git_ref: git_ref.clone(),
                     delete_ref: true,
+                    force: false,
                     config: None,
                 })
                 .await
