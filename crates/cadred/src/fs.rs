@@ -843,7 +843,7 @@ mod tests {
                 &cadre_daemon_support::projects::Reply {
                     projects: Box::new(|_| {}),
                     worktrees: Box::new(|_, _| {}),
-                    error: Box::new(|_| {}),
+                    error: Box::new(|_, _| {}),
                 },
             )
             .await;

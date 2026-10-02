@@ -328,6 +328,38 @@ The header of a chat in a worktree has **Merge**, **Discard** (not on the reposi
 checkout) and **Open Review**. When the chat is too narrow to fit them beside its title, they move
 into the header's **⋯** menu.
 
+### Managing a repository's worktrees
+
+A worktree is a second checkout of one repository, on a branch of its own, so an agent can work in
+it without touching the folder you are sitting in. Open a project's **⋯** menu in the chat list and
+choose **Edit project › Worktrees** to see and manage every checkout the repository has.
+
+The page lists each one with its branch, its folder and whether it has uncommitted changes, and says
+whether a chat is running in it. The repository's **main checkout** is listed too — it is what the
+others are cut from — and it cannot be removed from here.
+
+- **New worktree…** asks for a branch name and, optionally, where to start it from. An empty
+  **Start from** means the repository's default branch (the one the daemon reports), or the current
+  commit if it reports none. An existing branch is checked out as it is; a new one is created. If
+  git refuses — the name is not a valid branch name, or a branch of that name is already checked out
+  somewhere else — the reason appears under the field.
+- **New chat here** opens a chat draft set to run in that checkout, so the agent works there rather
+  than in the folder you are browsing.
+- **Review changes** shows that checkout's uncommitted changes for the chat that is using it. A
+  worktree with no chat says so: the Review tab belongs to a conversation.
+- **Remove…** deletes the checkout. The confirmation says what goes: **anything you have not
+  committed in that folder is lost, and there is no undo.** If there are uncommitted changes you are
+  asked a second time before they are deleted. You may also tick **Also delete the branch**, which is
+  off by default — a deleted branch is gone unless it had been merged or pushed. A worktree that a
+  chat is running in cannot be removed until you stop the chat.
+
+A checkout whose folder was deleted outside CADRE is shown as **missing on disk**. Nothing can run in
+it, so it offers only its removal, which clears the record git still keeps.
+
+Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
+can see the list. On a shared machine, the actions are simply not shown to a reader who could not
+perform them.
+
 ## 3. Working with other people
 
 ### Inviting somebody to your workspace

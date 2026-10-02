@@ -67,6 +67,10 @@ pub struct SessionActivity {
     pub cwd: String,
     /// When it was last worked on — the daemon's `modifiedAt`, or `startedAt` when it has none.
     pub at: String,
+    /// A process is running this conversation right now — CADRE's own (`alive`) or one started
+    /// outside it (`occupied`). What `worktree.remove` refuses on: deleting a checkout under a live
+    /// agent is not something any flag should mean (#1138).
+    pub live: bool,
 }
 
 /// The session roster, asked at the moment a `WorktreeInfo` is built.
@@ -154,10 +158,16 @@ pub enum ProjectCommand {
         project_id: String,
         git_ref: String,
         base: Option<String>,
+        /// Echoed on the `created` lifecycle and on a refusal (#1138).
+        request_id: Option<String>,
     },
     WorktreeRemove {
         worktree_id: String,
         delete_ref: bool,
+        /// Remove a checkout holding uncommitted changes. `false` lets git refuse one.
+        force: bool,
+        /// Echoed on the `removed` lifecycle and on a refusal (#1138).
+        request_id: Option<String>,
     },
     WorktreeMerge {
         worktree_id: String,
@@ -188,7 +198,10 @@ pub struct Reply {
     pub worktrees: Box<dyn Fn(String, Vec<WorktreeInfo>) + Send + Sync>,
     /// A command that failed. The TypeScript sends `session.event{ sessionId: "vcs", kind:
     /// "error" }` — a *reply*, not a broadcast, because only the caller can act on it.
-    pub error: Box<dyn Fn(&str) + Send + Sync>,
+    ///
+    /// The second argument is the failed command's `requestId`, when it carried one, so the caller
+    /// can settle the one request it refused rather than raise a notice nobody asked for (#1138).
+    pub error: Box<dyn Fn(&str, Option<String>) + Send + Sync>,
 }
 
 impl Reply {
@@ -199,7 +212,7 @@ impl Reply {
         Self {
             projects: Box::new(|_| {}),
             worktrees: Box::new(|_, _| {}),
-            error: Box::new(|_| {}),
+            error: Box::new(|_, _| {}),
         }
     }
 
@@ -211,8 +224,8 @@ impl Reply {
         (self.worktrees)(project_id, worktrees);
     }
 
-    fn error(&self, message: &str) {
-        (self.error)(message);
+    fn error(&self, message: &str, request_id: Option<String>) {
+        (self.error)(message, request_id);
     }
 }
 

@@ -13,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -54,6 +54,8 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
+import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
+import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
 import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
@@ -4908,6 +4910,177 @@ function settingsProjectEntry(name = "cadre"): ProjectEntry {
     },
     health: "ok",
   };
+}
+
+/**
+ * The project the worktree shots configure: one **daemon** project, so it carries `vcs.capabilities`
+ * and a machine — which is what decides whether the section can list anything at all.
+ *
+ * Its own entry rather than `settingsProjectEntry`'s, which is a workspace project checked out
+ * nowhere: `checkouts` is empty there, and the section reads the daemon project to know whether the
+ * VCS isolates. A fixture that reused it would photograph the "not a repository" sentence in every
+ * shot and look like the feature was broken.
+ */
+function worktreeProjectEntry(): ProjectEntry {
+  const project = WORKTREE_PROJECT;
+  return {
+    key: `${ORG_PROJECT_PREFIX}op-worktrees`,
+    name: project.name,
+    path: project.path,
+    kind: "registered",
+    sessionCount: 2,
+    checkouts: [{ project }],
+    health: "ok",
+  };
+}
+
+const WORKTREE_PROJECT: ProjectInfo = {
+  projectId: "project-worktrees",
+  machineId: "machine-studio",
+  name: "cadre",
+  path: "/work/cadre",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+/**
+ * One machine, its project, and the worktrees the shot needs.
+ *
+ * **Four rows plus the main checkout**, and each is a state the page has to say something about
+ * rather than decoration: the main checkout (which cannot be removed), a clean one nobody has ever
+ * run a chat in, a dirty one with a chat in it, and one whose directory is gone. `onlyPrimary` is the
+ * empty state, which is the shot that has to explain the concept; `isolation: "none"` is a folder
+ * that is not a repository, which must say so rather than show an empty list.
+ */
+function seedWorktreeProject(
+  store: StoreApi<SessionState>,
+  role: WorkspaceRole | "observer",
+  options: { onlyPrimary?: boolean; isolation?: VcsIsolation; project?: ProjectInfo } = {},
+): void {
+  /*
+    **The local context, deliberately.** These shots are about a *daemon* project — its worktrees are
+    on a machine and its `vcs.capabilities` decide whether the section can list anything — and a
+    relay workspace is the wrong context for that: `activateServer` moves the active context to the
+    relay and files `project.lifecycle`/`worktree.list.result` under *that* context, so a section
+    rendering the daemon's context would show an empty list while its own listing arrived somewhere
+    else. (Measured: the first version of these shots did exactly that.)
+  */
+  seedMachines(store, [{ ...MACHINES[0], machineId: "machine-studio" }]);
+  /*
+    **The project the list belongs to is a parameter, and it has to be.** The settings modal renders the
+    entry the *sidebar tree* built, so a scenario that draws the real shell must attach the rows to
+    that entry's project id — applying them to a second project id would list nothing and look like the
+    page was broken. (Measured: the first version of the sidebar shots did exactly that.)
+  */
+  const base = options.project ?? WORKTREE_PROJECT;
+  const project: ProjectInfo = {
+    ...base,
+    vcs: {
+      ...base.vcs!,
+      capabilities: { ...base.vcs!.capabilities, isolation: options.isolation ?? "worktree" },
+    },
+  };
+  store.getState().applyEvent({ type: "project.lifecycle", change: "added", project });
+  /*
+    The linked checkouts are **sidecar** — under `~/.cadre/worktrees`, the daemon's own root — which is
+    where `WorktreeManager::create` puts them, and the main checkout is the project's own path.
+  */
+  const sidecar = (slug: string): string => `/home/u/.cadre/worktrees/${project.name}/${slug}`;
+  const rows = options.onlyPrimary === true
+    ? [worktree(project, "wt-main", "main", project.path, true, "clean", 0)]
+    : [
+        worktree(project, "wt-main", "main", project.path, true, "clean", 0),
+        worktree(project, "wt-feature", "feat/parser", sidecar("feat-parser"), false, "clean", 0, "2026-09-28T09:12:00.000Z"),
+        worktree(project, "wt-dirty", "fix/1113", sidecar("fix-1113"), false, "dirty", 3, "2026-10-01T18:40:00.000Z"),
+        // A directory somebody deleted outside CADRE: still listed, marked, and removable so the
+        // record can be cleared.
+        worktree(project, "wt-gone", "feat/abandoned", sidecar("feat-abandoned"), false, "clean", 0, undefined, true),
+      ];
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: project.projectId, worktrees: rows });
+  if (options.onlyPrimary !== true) {
+    // A chat in the dirty one, so the row can say a session is using it and the dialog can be reached
+    // in the state where the daemon refuses a removal.
+    seedSession(store, claudeSession("session-dirty-wt", sidecar("fix-1113"), {
+      machineId: project.machineId, projectId: project.projectId, worktreeId: "wt-dirty", lastSeq: 1,
+    }));
+  }
+  /*
+    **The write gate reads the relay's own answer, not a role.** `useMachineWritable` consults
+    `machineAccess` — `GET /machines/access`, the same predicate the daemon enforces — so an observer
+    is seeded by writing *that* map rather than by withholding a role somewhere else. It is written
+    into the local context directly, because that is the context these shots render; in production
+    `refreshMachineAccess` always files it under a `serverId` (see `MachinePermissionIcon`), and a
+    local context with no relay to ask is writable by construction, which is the state the other three
+    shots are in.
+  */
+  if (role === "observer") {
+    // Through the store's own setter, which is the seam `GET /machines/access` lands on — mutating the
+    // context map directly would publish no new identity for the top-level `machineAccess` the
+    // selector actually reads.
+    store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "read" }]);
+  }
+}
+
+function worktree(
+  project: ProjectInfo,
+  worktreeId: string,
+  ref: string,
+  path: string,
+  isPrimary: boolean,
+  state: WorktreeState,
+  changedFiles: number,
+  lastActivityAt?: string,
+  missing = false,
+): WorktreeInfo {
+  return {
+    worktreeId,
+    projectId: project.projectId,
+    ref,
+    path,
+    isPrimary,
+    status: { state, changedFiles },
+    ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+    ...(missing ? { missing: true } : {}),
+  };
+}
+
+/** The create dialog, alone: the same component the section opens, with a refusal when asked for one. */
+function WorktreeCreateShot({ refused = false }: { refused?: boolean }) {
+  const [busy] = useState(false);
+  return (
+    <WorktreeCreateDialog
+      project="cadre"
+      defaultBase="main"
+      refKind="branch"
+      busy={busy}
+      onSubmit={async (ref) => {
+        if (refused) throw new Error(`git worktree add failed: fatal: a branch named '${ref}' already exists`);
+      }}
+      onClose={() => {}}
+    />
+  );
+}
+
+/** The remove confirmation, clean or dirty. `dirty` is the second question the dialog asks. */
+function WorktreeRemoveShot({ dirty = false }: { dirty?: boolean }) {
+  const [busy] = useState(false);
+  const target = dirty
+    ? worktree(WORKTREE_PROJECT, "wt-dirty", "fix/1113", "/home/u/.cadre/worktrees/cadre/fix-1113", false, "dirty", 3)
+    : worktree(WORKTREE_PROJECT, "wt-feature", "feat/parser", "/home/u/.cadre/worktrees/cadre/feat-parser", false, "clean", 0);
+  return (
+    <WorktreeRemoveDialog
+      worktree={target}
+      status={target.status}
+      busy={busy}
+      onSubmit={async () => {}}
+      onClose={() => {}}
+    />
+  );
 }
 
 /** The same shape for a folder no workspace project claims: nothing to rename, and a sentence saying so. */
@@ -11401,6 +11574,150 @@ export const SCENARIOS: Scenario[] = [
     "is already part of ." -- a sentence that reads as a broken app rather than as a fact about what
     the relay would disclose. The pair is what shows the substitution reads as a sentence either way.
   */
+  /*
+    Worktrees (#1138): the list, the create dialog, and the two remove confirmations.
+
+    Five shots, and each exists because it is a *different sentence* rather than a different
+    decoration. The list has three states a reader meets in order -- a repository with none ("what is
+    a worktree"), a repository with four (one of them the main checkout, one dirty, one with a chat
+    running in it, one whose directory is gone, and the last with no chat ever), and a project whose
+    VCS cannot isolate at all. The dialogs are the two destructive flows: a clean removal, where the
+    only question is the branch, and a dirty one, where the reader is asked a second and narrower
+    question about files that are about to stop existing.
+
+    Both themes for the list and for the dirty confirmation, because the destructive ink and the
+    warning both have to read on a light background as well as a dark one.
+  */
+  {
+    id: "project-worktrees-list",
+    title: "Project Settings — worktrees",
+    description: "A repository's linked checkouts: the main one, a dirty one, one a chat is running in, and one whose directory is gone.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-list-dark",
+    title: "Project Settings — worktrees (dark)",
+    description: "The same page on a dark background: the destructive ink and the missing marker both have to read.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedWorktreeProject(store, "owner");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-empty",
+    title: "Project Settings — no worktrees yet",
+    description: "A repository with none: what a worktree is, and the button that makes one.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { onlyPrimary: true });
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-unavailable",
+    title: "Project Settings — a folder that cannot isolate",
+    description: "A non-repository project says so rather than showing an empty worktree list.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { isolation: "none" });
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-member",
+    title: "Project Settings — worktrees, read-only",
+    description: "An observer may list them and may not change them: New worktree and Remove are absent, not refused.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "observer");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktree-create",
+    title: "New worktree…",
+    description: "The name, the base it defaults to, and the rule the field validates against.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { onlyPrimary: true });
+      return renderComponent(store, controller, <WorktreeCreateShot />);
+    },
+  },
+  {
+    id: "project-worktree-create-dark",
+    title: "New worktree… (dark)",
+    description: "The same dialog on a dark background.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedWorktreeProject(store, "owner", { onlyPrimary: true });
+      return renderComponent(store, controller, <WorktreeCreateShot />);
+    },
+  },
+  {
+    id: "project-worktree-create-refused",
+    title: "New worktree — a taken branch",
+    description: "The daemon's refusal, routed back under the field that caused it rather than to a notice elsewhere.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { onlyPrimary: true });
+      return renderComponent(store, controller, <WorktreeCreateShot refused />);
+    },
+  },
+  {
+    id: "project-worktree-remove-clean",
+    title: "Remove a worktree",
+    description: "A clean checkout: what the removal deletes, and the branch question, answered honestly.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner");
+      return renderComponent(store, controller, <WorktreeRemoveShot />);
+    },
+  },
+  {
+    id: "project-worktree-remove-dirty",
+    title: "Remove a worktree with uncommitted changes",
+    description: "The second, narrower question: three uncommitted files are named, and deleting them is its own button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner");
+      return renderComponent(store, controller, <WorktreeRemoveShot dirty />);
+    },
+  },
+  {
+    id: "project-worktree-remove-dirty-dark",
+    title: "Remove a worktree with uncommitted changes (dark)",
+    description: "The same warning on a dark background.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedWorktreeProject(store, "owner");
+      return renderComponent(store, controller, <WorktreeRemoveShot dirty />);
+    },
+  },
   {
     id: "move-folder-named-holder",
     title: "Move folder — the holder is named",
@@ -15743,6 +16060,49 @@ export const SCENARIOS: Scenario[] = [
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
       store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  /*
+    The worktrees page as a *user* reaches it: the real sidebar, the real project heading, and the menu
+    that opens project settings.
+
+    Three shots, because the page has three answers to give and each is a different sentence: the
+    owner's list (four states of a checkout on it), the read-only list (an observer sees the same rows
+    and none of the controls, plus the sentence saying why), and a folder that cannot isolate at all
+    (which says so instead of drawing an empty list).
+  */
+  {
+    id: "sidebar-project-worktrees",
+    title: "Sidebar - a project's worktrees",
+    description: "The project heading's menu opens project settings on the worktrees page: four checkouts, one of them missing.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedSidebar(store);
+      // The entry the modal renders is the sidebar tree's, so the rows go on **its** project.
+      seedWorktreeProject(store, "owner", { project: SIDEBAR_PROJECT });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-worktrees-readonly",
+    title: "Sidebar - worktrees for a read-only role",
+    description: "An observer may read the list and may change nothing on it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedSidebar(store);
+      seedWorktreeProject(store, "observer", { project: SIDEBAR_PROJECT });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-worktrees-norepo",
+    title: "Sidebar - a project that cannot isolate",
+    description: "A folder that is not a repository says so rather than showing an empty worktree list.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedSidebar(store);
+      seedWorktreeProject(store, "owner", { isolation: "none", project: SIDEBAR_PROJECT });
       return renderComponent(store, controller, sidebarFrame());
     },
   },

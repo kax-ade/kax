@@ -1831,7 +1831,13 @@ export type ProjectLifecycleMsg = z.infer<typeof ProjectLifecycle>;
 export const WorktreeListResult = z.object({ type: z.literal("worktree.list.result"), projectId: ProjectId, worktrees: z.array(WorktreeInfo) });
 export type WorktreeListResultMsg = z.infer<typeof WorktreeListResult>;
 
-export const WorktreeLifecycle = z.object({ type: z.literal("worktree.lifecycle"), change: z.enum(["created", "removed", "merged"]), worktree: WorktreeInfo });
+export const WorktreeLifecycle = z.object({
+  type: z.literal("worktree.lifecycle"),
+  change: z.enum(["created", "removed", "merged"]),
+  worktree: WorktreeInfo,
+  /** The `requestId` of the `worktree.create` / `worktree.remove` this answers, when it carried one. */
+  requestId: RequestId.optional(),
+});
 export type WorktreeLifecycleMsg = z.infer<typeof WorktreeLifecycle>;
 
 export const WorktreeStatusEvent = z.object({ type: z.literal("worktree.status"), worktreeId: WorktreeId, status: WorktreeStatus, files: z.array(FileStatusEntry).optional() });

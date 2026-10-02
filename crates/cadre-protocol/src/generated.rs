@@ -12004,6 +12004,8 @@ pub struct WorktreeCreateCmd {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
     pub r#ref: String,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
     pub r#type: String,
 }
 
@@ -12024,6 +12026,8 @@ pub struct WorktreeInfo {
     pub is_primary: bool,
     #[serde(rename = "lastActivityAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub last_activity_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub missing: Option<bool>,
     pub path: String,
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
@@ -12039,6 +12043,8 @@ pub struct WorktreeInfo {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeLifecycle {
     pub change: WorktreeLifecycleChange,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
     pub r#type: String,
     pub worktree: WorktreeInfo,
 }
@@ -12129,6 +12135,10 @@ impl WorktreeOpenReviewCmd {
 pub struct WorktreeRemoveCmd {
     #[serde(rename = "deleteRef", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub delete_ref: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub force: Option<bool>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
     pub r#type: String,
     #[serde(rename = "worktreeId")]
     pub worktree_id: WorktreeId,

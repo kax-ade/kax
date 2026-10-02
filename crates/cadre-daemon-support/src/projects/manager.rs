@@ -117,8 +117,15 @@ impl ProjectManager {
     /// failure as a `session.event{error}` on the *reply* channel, because a command that fails
     /// must not tear the connection down. [`Reply`] carries that.
     pub async fn handle(&self, command: ProjectCommand, reply: &Reply) {
+        let request_id = match &command {
+            ProjectCommand::WorktreeCreate { request_id, .. }
+            | ProjectCommand::WorktreeRemove { request_id, .. } => request_id.clone(),
+            // `project.add` carries one too, but its refusal has always gone out bare and the
+            // client's fallback for that is what it is built around; see `cadred::projects`.
+            _ => None,
+        };
         if let Err(error) = self.dispatch(command, reply).await {
-            reply.error(&error.to_string());
+            reply.error(&error.to_string(), request_id);
         }
     }
 
@@ -189,7 +196,9 @@ impl ProjectManager {
                 let project = self.require_project(&project_id)?;
                 let worktrees = self.manager_for(&project)?.list(&project).await?;
                 self.reconcile(&project, &worktrees);
-                for worktree in &worktrees {
+                // A missing checkout has no directory to watch, and notify refuses to watch one —
+                // which used to fail the whole listing (#1138).
+                for worktree in worktrees.iter().filter(|w| w.missing != Some(true)) {
                     self.start_watcher(&project, worktree).await?;
                 }
                 reply.worktrees(project_id, worktrees);
@@ -198,6 +207,7 @@ impl ProjectManager {
                 project_id,
                 git_ref,
                 base,
+                request_id,
             } => {
                 let project = self.require_project(&project_id)?;
                 let worktree = self
@@ -210,14 +220,19 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Created,
                     worktree,
+                    request_id,
                 }));
             }
             ProjectCommand::WorktreeRemove {
                 worktree_id,
                 delete_ref,
+                force,
+                request_id,
             } => {
                 let (project, manager) = self.find_worktree(&worktree_id).await?;
-                let worktree = manager.remove(&project, &worktree_id, delete_ref).await?;
+                let worktree = manager
+                    .remove(&project, &worktree_id, delete_ref, force)
+                    .await?;
                 self.stop_watcher(&worktree_id).await;
                 self.project_by_worktree_id
                     .lock()
@@ -231,6 +246,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Removed,
                     worktree,
+                    request_id,
                 }));
             }
             ProjectCommand::WorktreeMerge { worktree_id, into } => {
@@ -249,6 +265,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Merged,
                     worktree,
+                    request_id: None,
                 }));
             }
             ProjectCommand::WorktreeOpenReview { worktree_id } => {
@@ -388,6 +405,7 @@ impl ProjectManager {
                     r#type: WorktreeLifecycle::TYPE.to_string(),
                     change: WorktreeLifecycleChange::Created,
                     worktree,
+                    request_id: None,
                 }));
                 Ok(resolution)
             }

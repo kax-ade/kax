@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use cadre_protocol::generated::{ProjectInfo, WorktreeInfo};
+use cadre_protocol::generated::{ProjectInfo, WorktreeInfo, WorktreeState, WorktreeStatus};
 use cadre_vcs::{
     CreateWorktreeParams, MergeParams, MergeResult, ProviderWorktree, RemoveWorktreeParams,
     VcsProvider,
@@ -99,14 +99,21 @@ impl WorktreeManager {
     }
 
     /// # Errors
-    /// When the worktree is unknown, is the primary one, or the provider refuses to remove it.
+    /// When the worktree is unknown, is the primary one, has a live session in it, or the provider
+    /// refuses to remove it (a dirty checkout without `force`, among others).
     pub async fn remove(
         &self,
         project: &ProjectInfo,
         worktree_id: &str,
         delete_ref: bool,
+        force: bool,
     ) -> Result<WorktreeInfo, ProjectError> {
-        let worktree = self.find(project, worktree_id).await?;
+        let listing = self.list(project).await?;
+        let worktree = listing
+            .iter()
+            .find(|candidate| candidate.worktree_id == worktree_id)
+            .cloned()
+            .ok_or_else(|| ProjectError::Unknown(format!("unknown worktree {worktree_id}")))?;
         // Two checks rather than one, and both are needed: `isPrimary` is what the provider says,
         // and the path comparison catches a provider that mislabels the checkout the project
         // itself lives in. Removing that would delete the user's repository.
@@ -115,12 +122,60 @@ impl WorktreeManager {
                 "cannot remove primary worktree".into(),
             ));
         }
+        // **A live session in it is a refusal, `force` or not** (#1138). `force` is consent to lose
+        // uncommitted *files*; it is not consent to pull a directory out from under a running agent,
+        // which would go on writing into a path that no longer exists. Attributed by the same rule
+        // `lastActivityAt` uses, so a session in a nested worktree does not pin its parent.
+        let siblings: Vec<ProviderWorktree> = listing
+            .iter()
+            .map(|info| ProviderWorktree {
+                git_ref: info.r#ref.clone(),
+                path: PathBuf::from(&info.path),
+                is_primary: info.is_primary,
+                missing: info.missing == Some(true),
+            })
+            .collect();
+        let here = siblings
+            .iter()
+            .find(|sibling| {
+                normalise(&sibling.path.display().to_string()) == normalise(&worktree.path)
+            })
+            .cloned()
+            .unwrap_or_else(|| ProviderWorktree {
+                git_ref: worktree.r#ref.clone(),
+                path: PathBuf::from(&worktree.path),
+                is_primary: false,
+                missing: false,
+            });
+        let live = self
+            .sessions
+            .query()
+            .into_iter()
+            .filter(|session| session.live)
+            .filter(|session| {
+                belongs_here(
+                    session,
+                    worktree_id,
+                    &cadre_vcs::path::normalize(&here.path),
+                    &siblings
+                        .iter()
+                        .map(|sibling| cadre_vcs::path::normalize(&sibling.path))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .count();
+        if live > 0 {
+            return Err(ProjectError::Refused(format!(
+                "a session is running in this worktree ({live} running); stop it before removing the worktree"
+            )));
+        }
         self.provider
             .remove_worktree(&RemoveWorktreeParams {
                 project_path: PathBuf::from(&project.path),
                 worktree_path: PathBuf::from(&worktree.path),
                 git_ref: worktree.r#ref.clone(),
                 delete_ref,
+                force,
                 config: project.vcs.config.clone(),
             })
             .await?;
@@ -179,21 +234,37 @@ impl WorktreeManager {
         let path = worktree.path.display().to_string();
         let worktree_id = self.id_for_path(&path);
         let last_activity_at = last_activity_of(worktree, &worktree_id, siblings, sessions);
+        // **A missing checkout is not asked for its status** (#1138). `git status` in a directory
+        // that does not exist fails, and that one failure used to fail the whole listing — and with
+        // it every `project` spawn target, which lists first. There are no files, so "clean, zero
+        // changes" is the literal answer, and `missing` is what tells a reader not to trust it as
+        // a reading of a live checkout.
+        let status = if worktree.missing {
+            WorktreeStatus {
+                state: WorktreeState::Clean,
+                changed_files: 0,
+                ahead: None,
+                behind: None,
+                summary: None,
+            }
+        } else {
+            self.provider
+                .status(
+                    &worktree.path,
+                    project.default_ref.as_deref(),
+                    project.vcs.config.as_ref(),
+                )
+                .await?
+        };
         Ok(WorktreeInfo {
             worktree_id,
             project_id: project.project_id.clone(),
             r#ref: worktree.git_ref.clone(),
             path,
             is_primary: worktree.is_primary,
-            status: self
-                .provider
-                .status(
-                    &worktree.path,
-                    project.default_ref.as_deref(),
-                    project.vcs.config.as_ref(),
-                )
-                .await?,
+            status,
             last_activity_at,
+            missing: worktree.missing.then_some(true),
         })
     }
 

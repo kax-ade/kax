@@ -194,6 +194,40 @@ test.describe("the time line in Chinese", () => {
   });
 });
 
+/*
+  The worktrees page in Chinese (#1138).
+
+  A separate block rather than a scenario of its own, for the reason the time-line one records: the
+  catalogue is a dynamic import, so the page reports ready before the Chinese lands — screenshotting
+  on the ready flag alone would photograph English with a Chinese locale set. These wait for
+  `documentElement.lang` first, which is only set once the catalogue has been applied.
+*/
+test.describe("the worktrees page in Chinese", () => {
+  test.use({ locale: "zh-CN" });
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+      Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
+      Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
+    });
+  });
+
+  for (const [id, wait] of [
+    ["project-worktrees-list", "工作树"],
+    ["project-worktree-create", "新建工作树"],
+    ["project-worktree-remove-dirty", "移除工作树"],
+  ] as const) {
+    test(`captures ${id}-zh`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await gotoScenario(page, id);
+      await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
+      await expect(page.getByText(wait).first()).toBeVisible();
+      await page.screenshot({ path: `screenshots/${id}-zh.png`, fullPage: false });
+    });
+  }
+});
+
 for (const mode of ["light", "dark"]) {
   test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });

@@ -12873,6 +12873,9 @@
         },
         "base": {
           "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [
@@ -12911,6 +12914,9 @@
         },
         "lastActivityAt": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "missing": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -12940,6 +12946,9 @@
         },
         "worktree": {
           "$ref": "#/$defs/WorktreeInfo"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [
@@ -13039,6 +13048,12 @@
         },
         "deleteRef": {
           "type": "boolean"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [

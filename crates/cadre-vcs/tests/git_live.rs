@@ -96,6 +96,7 @@ async fn lists_the_primary_worktree_then_adds_and_removes_a_linked_one() {
             worktree_path: dest.clone(),
             git_ref: "feat/x".to_string(),
             delete_ref: true,
+            force: false,
             config: None,
         })
         .await
