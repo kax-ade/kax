@@ -40,34 +40,73 @@ export const MAX_JSON_BYTES = 8 * 1024 * 1024;
 export const MAX_BLOB_BYTES = 24 * 1024 * 1024;
 
 /**
- * Requests from `cadred`.
+ * The methods `cadred` calls. Each is a JSON-RPC request, so a caller can await it and read the
+ * refusal.
  *
- * Every op is a request — it carries an `id` the host echoes on its reply — so a caller can await
- * it and read the refusal. Nothing here is fire-and-forget, which is what lets `start` report a
- * missing `claude` as a refusal rather than as silence.
+ * # Why JSON-RPC, when this is a private protocol between two of our own processes
+ *
+ * Because the Rust side already owns a **tested** request/response correlation layer
+ * (`crates/cadre-adapter/src/jsonrpc/`, which the Codex driver uses) and the plan's whole
+ * "this is one day" argument rests on reusing it: pending-request lifetime, cancellation on drop,
+ * and what happens to waiters when a transport ends are the parts that are easy to get wrong and
+ * they are already written. A bespoke `{id, op}` shape would have meant writing a second one — the
+ * exact bug class this design is meant to avoid.
+ *
+ * The mapping is direct and is why the shapes below are what they are:
+ *
+ * | here | Rust |
+ * |---|---|
+ * | a request (`start`, `input`, `control`, `close`) | `JsonRpcClient::request` |
+ * | a notification (`event`, `closed`) | `ClientHandlers::on_notification` |
+ * | a server request (`permission`) | `ClientHandlers::on_server_request` → `respond` |
  */
-export const OP = {
-  /** Open the session. The only op that may arrive first, and it may arrive only once. */
-  START: "host/start",
+export const METHOD = {
+  /** Open the session. The only method that may arrive first, and it may arrive only once. */
+  START: "start",
   /** A user turn. `text` is sent as-is; the host never rewrites a prompt. */
-  INPUT: "host/input",
-  /** Settle a pending `host/permission`. */
-  ANSWER: "host/answer",
+  INPUT: "input",
   /** `setModel` / `interrupt` / `setPermissionMode`, forwarded to the `Query` object. */
-  CONTROL: "host/control",
+  CONTROL: "control",
   /** End the session and exit. */
-  CLOSE: "host/close",
+  CLOSE: "close",
+  /**
+   * A notification: one SDK message, verbatim. See the header on why nothing is modelled here.
+   *
+   * A notification rather than a request because there is nothing to answer — the daemon's reply
+   * would be a round trip per token of assistant output.
+   */
+  EVENT: "event",
+  /** A notification: the session ended, for a reason worth reporting. Always last. */
+  CLOSED: "closed",
+  /**
+   * A **server request**: the CLI is blocked on an approval, and the daemon answers it.
+   *
+   * This is the one inbound shape the host suspends on. It is a JSON-RPC request (not a
+   * notification) precisely so the answer travels back on its own id, which is what lets the
+   * decision arrive minutes later from another machine without the host holding a timer.
+   */
+  PERMISSION: "permission",
 };
 
-/** Events from the host. `host/event` is the only one that repeats. */
-export const EVENT = {
-  /** One SDK message, verbatim. See the header on why nothing is modelled here. */
-  MESSAGE: "host/event",
-  /** The CLI is blocked on an approval. Answered with `host/answer`. */
-  PERMISSION: "host/permission",
-  /** The session ended, for a reason worth reporting. Always last. */
-  CLOSED: "host/closed",
-};
+/** A JSON-RPC request head. `id` correlates the reply. */
+export function request(id, method, params) {
+  return { jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) };
+}
+
+/** A JSON-RPC notification: no `id`, so nothing is awaited. */
+export function notification(method, params) {
+  return { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) };
+}
+
+/** A successful reply to an inbound request. */
+export function result(id, value) {
+  return { jsonrpc: "2.0", id, result: value ?? {} };
+}
+
+/** A refused reply. `message` is the sentence a person reads; never a stack trace. */
+export function error(id, message) {
+  return { jsonrpc: "2.0", id, error: { code: -32000, message } };
+}
 
 /** Encode one frame. `blob` is always empty here; the parameter exists for the shared reader. */
 export function encodeFrame(head, blob = Buffer.alloc(0)) {

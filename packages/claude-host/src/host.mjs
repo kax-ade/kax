@@ -4,17 +4,25 @@
  *
  * # What this process is, and what it is not
  *
- * It is **the SDK's process**. It owns one `query()` and relays what the SDK produces, verbatim,
- * as frames. It is not a second adapter: it knows nothing about CADRE's normalized event log, its
+ * It is **the SDK's process**. It owns one `query()` and relays what the SDK produces, verbatim, as
+ * frames. It is not a second adapter: it knows nothing about CADRE's normalized event log, its
  * session model, or which tool call means what. Everything above the pipe is the Rust side's, which
  * is what keeps `normalize_claude(&Value)` unchanged and the daemon unaware that Claude now arrives
  * through Node.
  *
- * It is also **not** a resolver. It never searches for `claude`; the path arrives on `host/start`
- * and is passed straight to `pathToClaudeCodeExecutable`. The SDK has no `PATH` fallback (its own
- * error message says so), and CADRE's Rust resolver already owns "which claude" — `CADRE_CLAUDE_PATH`,
+ * It is also **not** a resolver. It never searches for `claude`; the path arrives on `start` and
+ * goes straight to `pathToClaudeCodeExecutable`. The SDK has no `PATH` fallback (its own error
+ * message says so), and CADRE's Rust resolver already owns "which claude" — `CADRE_CLAUDE_PATH`,
  * the PATH walk, and the npm-shim refusal. Two answers to that question is how the packaged engine
  * broke before.
+ *
+ * # JSON-RPC, so the Rust side can reuse its correlator
+ *
+ * The three shapes are the three `crates/cadre-adapter/src/jsonrpc/` already handles: a request
+ * (`start`/`input`/`control`/`close`, answered on their id), a notification (`event`/`closed`,
+ * answered by nobody), and a **server request** (`permission`, which the daemon answers). Modelling
+ * the permission as a plain request is what lets an approval arrive minutes later from another
+ * machine without a timer anywhere: the id is held by the correlator, not by this process.
  *
  * # stdin is the protocol and stdout is the protocol
  *
@@ -23,7 +31,7 @@
  */
 
 import process from "node:process";
-import { FrameReader, OP, EVENT, writeFrame } from "./frames.mjs";
+import { FrameReader, METHOD, error, notification, result, writeFrame } from "./frames.mjs";
 import { Session } from "./session.mjs";
 
 /** stderr only. stdout carries frames; a stray write there corrupts the stream. */
@@ -31,43 +39,44 @@ function log(fields) {
   process.stderr.write(`[claude-host] ${JSON.stringify(fields)}\n`);
 }
 
-function reply(id, body) {
-  writeFrame(process.stdout, { id, ...body });
-}
-
-function fail(id, reason) {
-  writeFrame(process.stdout, { id, ok: false, reason });
-}
+/*
+  `result` and `error` in `frames.mjs` *build* a reply; these *send* one. Keeping the two apart is
+  what lets the builder be a pure function, and the first cut of this file got it wrong in the one
+  way that is invisible: it called the builders and discarded them, so the host answered nothing and
+  a caller waited for ever on a request that had already been handled.
+*/
+const reply = (id, value) => writeFrame(process.stdout, result(id, value));
+const refuse = (id, message) => writeFrame(process.stdout, error(id, message));
 
 async function main() {
   const reader = new FrameReader();
   let session;
   /*
-    The session emits frames from its own callbacks, which is where the permission requests come
-    from — they are not replies to anything, so they carry no request id.
+    The session emits notifications from its own callbacks — which is where the permission requests
+    come from. They are requests, so they carry an id the daemon answers.
   */
   const emit = (frame) => writeFrame(process.stdout, frame);
 
-  const handle = async ({ head }) => {
-    const { id, op } = head ?? {};
-    switch (op) {
-      case OP.START: {
+  const handle = async (head) => {
+    const { id, method, params = {} } = head ?? {};
+    switch (method) {
+      case METHOD.START: {
         if (session !== undefined) {
-          fail(id, "this host drives one session; it has already been started");
+          refuse(id, "this host drives one session; it has already been started");
           return;
         }
         try {
           session = new Session(emit);
           await session.start({
-            executable: head.executable,
-            cwd: head.cwd,
-            env: head.env,
-            model: head.model,
-            permissionMode: head.permissionMode,
-            resume: head.resume,
-            forkSession: head.forkSession,
-            resumeSessionAt: head.resumeSessionAt,
-            settings: head.settings,
+            executable: params.executable,
+            cwd: params.cwd,
+            env: params.env,
+            model: params.model,
+            permissionMode: params.permissionMode,
+            resume: params.resume,
+            forkSession: params.forkSession,
+            resumeSessionAt: params.resumeSessionAt,
+            settings: params.settings,
           });
           reply(id, { ok: true });
         } catch (err) {
@@ -77,42 +86,29 @@ async function main() {
             that never fills.
           */
           session = undefined;
-          fail(id, String(err?.message ?? err));
+          refuse(id, String(err?.message ?? err));
         }
         return;
       }
-      case OP.INPUT: {
-        if (session === undefined) return fail(id, "no session has been started");
+      case METHOD.INPUT: {
+        if (session === undefined) return refuse(id, "no session has been started");
         try {
-          reply(id, { ok: true, ...session.input(head.text) });
+          reply(id, { ok: true, ...session.input(params.text) });
         } catch (err) {
-          fail(id, String(err?.message ?? err));
+          refuse(id, String(err?.message ?? err));
         }
         return;
       }
-      case OP.ANSWER: {
-        if (session === undefined) return fail(id, "no session has been started");
-        const outcome = session.answer(head.requestId, {
-          allow: head.allow,
-          scope: head.scope,
-          message: head.message,
-          suggestions: head.suggestions,
-        });
-        if (outcome.settled) reply(id, { ok: true });
-        else fail(id, outcome.reason);
-        return;
-      }
-      case OP.CONTROL: {
-        if (session === undefined) return fail(id, "no session has been started");
+      case METHOD.CONTROL: {
+        if (session === undefined) return refuse(id, "no session has been started");
         try {
-          const outcome = await session.control(head.control, head.value);
-          reply(id, outcome);
+          reply(id, await session.control(params.control, params.value));
         } catch (err) {
-          fail(id, String(err?.message ?? err));
+          refuse(id, String(err?.message ?? err));
         }
         return;
       }
-      case OP.CLOSE: {
+      case METHOD.CLOSE: {
         await session?.close();
         reply(id, { ok: true });
         // The last thing this process does. `cadred` treats exit as the end either way, so a close
@@ -121,11 +117,35 @@ async function main() {
       }
       default:
         /*
-          An op this build does not know is refused **by name** rather than ignored. A silent no-op
-          would look to the Rust side like a request that never completed.
+          An unknown method is refused **by name** rather than ignored. A silent no-op would look to
+          the Rust side like a request that never completed.
         */
-        fail(id, `unsupported op: ${String(op)}`);
+        refuse(id, `unsupported method: ${String(method)}`);
     }
+  };
+
+  /**
+   * Answer a permission the session asked about.
+   *
+   * The daemon sends this as a JSON-RPC **response** on the id the host used — the same shape
+   * `JsonRpcClient` correlates on the other side. `error` means the daemon could not decide (a
+   * withdrawal, a session that ended), which settles the promise as `null`: the SDK's own "no
+   * decision", so the CLI falls back to its configured mode rather than the model waiting forever.
+   */
+  const answer = (head) => {
+    if (session === undefined) return;
+    const { id, result: value, error: failure } = head;
+    if (failure !== undefined) {
+      log({ op: "permission", id, refused: failure?.message });
+      session.answer(id, { allow: false, message: failure?.message ?? "the decision could not be made" });
+      return;
+    }
+    session.answer(id, {
+      allow: value?.allow === true,
+      scope: value?.scope,
+      message: value?.message,
+      suggestions: value?.suggestions,
+    });
   };
 
   process.stdin.on("data", (chunk) => {
@@ -141,8 +161,15 @@ async function main() {
       process.exit(2);
     }
     for (const frame of frames) {
+      const head = frame.head ?? {};
+      // A reply to a request *we* sent is an answer, not a new request. `method` is what tells them
+      // apart — the same rule `JsonRpcMessage::from_value` applies on the Rust side.
+      if (head.method === undefined && head.id !== undefined) {
+        answer(head);
+        continue;
+      }
       // Sequential by construction: `handle` is async, so a second frame cannot overtake the first.
-      void handle(frame).catch((err) => {
+      void handle(head).catch((err) => {
         log({ op: "handler", error: String(err?.message ?? err) });
       });
     }
@@ -155,12 +182,10 @@ async function main() {
 
   // Ready. The Rust side spawns and waits, so saying so is what turns "the process started" into
   // "the protocol is live".
-  writeFrame(process.stdout, { op: "host/ready" });
+  writeFrame(process.stdout, notification("ready"));
 }
 
 main().catch((err) => {
   process.stderr.write(`[claude-host] fatal: ${String(err?.stack ?? err)}\n`);
   process.exit(1);
 });
-
-export { EVENT };

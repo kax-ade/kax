@@ -31,7 +31,7 @@
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { EVENT } from "./frames.mjs";
+import { METHOD, notification, request } from "./frames.mjs";
 
 /**
  * A queue an `AsyncIterable` can drain while a producer pushes.
@@ -152,16 +152,16 @@ export class Session {
   async #pump() {
     try {
       for await (const message of this.#started) {
-        this.#emit({ op: EVENT.MESSAGE, message });
+        this.#emit(notification(METHOD.EVENT, { message }));
       }
-      this.#emit({ op: EVENT.CLOSED, reason: "the session ended" });
+      this.#emit(notification(METHOD.CLOSED, { reason: "the session ended" }));
     } catch (err) {
       /*
         A thrown iterator is reported as `closed` with the reason rather than swallowed: the Rust
         side turns it into a `session.event` the reader can see. Reporting nothing would leave a
         pane waiting for a turn that will never come.
       */
-      this.#emit({ op: EVENT.CLOSED, reason: String(err?.message ?? err) });
+      this.#emit(notification(METHOD.CLOSED, { reason: String(err?.message ?? err) }));
     } finally {
       this.#closed = true;
       // Release anyone still holding a permission: their session is gone, so the promise can never
@@ -175,27 +175,37 @@ export class Session {
   /**
    * The approval interception point.
    *
-   * Returns a promise it does not resolve here — the resolve is stored and settled by
-   * `host/answer`. This is the same shape the TypeScript adapter had before the Rust port, and the
-   * shape the evaluation's §4.6 correction is about: an async request/response keyed by a
-   * correlation id is exactly what bridges over a pipe.
+   * Returns a promise it does not resolve here. **The request goes out as a JSON-RPC request**, and
+   * the answer comes back as a JSON-RPC *response on the same id* — which is the whole reason the
+   * protocol is JSON-RPC rather than a bespoke `{op, id}` pair: the Rust side already owns a tested
+   * correlator for exactly this shape (`crates/cadre-adapter/src/jsonrpc/`), including what happens
+   * to a pending request when the transport ends.
+   *
+   * This is the same shape the TypeScript adapter had before the Rust port, and the shape the
+   * evaluation's §4.6 correction is about: an async request/response keyed by a correlation id is
+   * exactly what bridges over a pipe.
    */
   #onPermission(toolName, input, options) {
-    const requestId = `perm-${this.#nextRequestId++}`;
-    const toolUseId = options?.toolUseID;
+    const id = `perm-${this.#nextRequestId++}`;
     return new Promise((resolve) => {
-      this.#pending.set(requestId, resolve);
-      this.#emit({
-        op: EVENT.PERMISSION,
-        requestId,
-        toolUseId,
-        tool: toolName,
-        input,
-        // The paths that made the CLI ask, when it says. A reader deciding on a Write wants to know
-        // which file, and the SDK hands it over rather than making CADRE guess from `input`.
-        ...(options?.blockedPath === undefined ? {} : { blockedPath: options.blockedPath }),
-        ...(options?.decisionReason === undefined ? {} : { decisionReason: options.decisionReason }),
-      });
+      this.#pending.set(id, resolve);
+      this.#emit(
+        request(id, METHOD.PERMISSION, {
+          toolUseId: options?.toolUseID,
+          tool: toolName,
+          input,
+          // The paths that made the CLI ask, when it says. A reader deciding on a Write wants to
+          // know which file, and the SDK hands it over rather than making CADRE guess from `input`.
+          ...(options?.blockedPath === undefined ? {} : { blockedPath: options.blockedPath }),
+          ...(options?.decisionReason === undefined ? {} : { decisionReason: options.decisionReason }),
+          /*
+            The CLI's own "don't ask again" suggestions, forwarded so the daemon can offer them. The
+            host does not invent a rule: a remembered decision has to be the CLI's, or it will not
+            match the tool it was meant to cover.
+          */
+          ...(options?.suggestions === undefined ? {} : { suggestions: options.suggestions }),
+        }),
+      );
     });
   }
 

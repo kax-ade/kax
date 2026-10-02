@@ -77,6 +77,7 @@ pub mod codex_tail;
 pub mod commands;
 pub mod contract;
 pub mod history;
+pub mod jsonrpc;
 pub mod mirror;
 pub mod models;
 pub mod path_search;

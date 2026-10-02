@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import { notification } from "../src/frames.mjs";
 import { Session } from "../src/session.mjs";
 
 /**
@@ -128,7 +129,7 @@ describe("the permission bridge", () => {
   }
 
   it("emits a request frame and leaves the promise pending", async () => {
-    const { session, frames, ask } = await started();
+    const { frames, ask } = await started();
     let settled;
     void ask("Bash", { command: "rm -rf /" }, { toolUseID: "t1" }).then((r) => {
       settled = r;
@@ -137,15 +138,21 @@ describe("the permission bridge", () => {
     await Promise.resolve();
     expect(settled).toBeUndefined();
     expect(frames).toHaveLength(1);
-    expect(frames[0]).toMatchObject({ op: "host/permission", tool: "Bash", toolUseId: "t1" });
-    expect(frames[0].requestId).toBeTruthy();
+    /*
+      **A JSON-RPC request, not a bespoke `{op, id}` pair.** The id the daemon answers on is the
+      request's own id, which is what lets the Rust side reuse its tested `JsonRpcClient` — pending
+      lifetime, cancellation on drop and transport-end all included — instead of a second correlator
+      written for this one protocol.
+    */
+    expect(frames[0]).toMatchObject({ jsonrpc: "2.0", method: "permission" });
+    expect(frames[0].id).toBeTruthy();
+    expect(frames[0].params).toMatchObject({ tool: "Bash", toolUseId: "t1" });
   });
 
   it("settles when the answer arrives", async () => {
     const { session, frames, ask } = await started();
     const decision = ask("Bash", { command: "ls" }, { toolUseID: "t1" });
-    const { requestId } = frames[0];
-    expect(session.answer(requestId, { allow: true, scope: "once" })).toEqual({ settled: true });
+    expect(session.answer(frames[0].id, { allow: true, scope: "once" })).toEqual({ settled: true });
     expect(await decision).toEqual({ behavior: "allow" });
   });
 
@@ -159,14 +166,14 @@ describe("the permission bridge", () => {
     const { session, frames, ask } = await started();
     const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }];
     const decision = ask("Bash", { command: "ls" }, { toolUseID: "t1", suggestions });
-    session.answer(frames[0].requestId, { allow: true, scope: "session", suggestions });
+    session.answer(frames[0].id, { allow: true, scope: "session", suggestions });
     expect(await decision).toEqual({ behavior: "allow", updatedPermissions: suggestions });
   });
 
   it("denies with the operator's reason", async () => {
     const { session, frames, ask } = await started();
     const decision = ask("Bash", { command: "ls" }, { toolUseID: "t1" });
-    session.answer(frames[0].requestId, { allow: false, message: "not on prod" });
+    session.answer(frames[0].id, { allow: false, message: "not on prod" });
     expect(await decision).toEqual({ behavior: "deny", message: "not on prod" });
   });
 
@@ -196,7 +203,7 @@ describe("the permission bridge", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(settled).toBe(false);
-    session.answer(frames[0].requestId, { allow: true });
+    session.answer(frames[0].id, { allow: true });
     expect(await decision).toEqual({ behavior: "allow" });
   });
 
@@ -258,7 +265,7 @@ describe("the message stream", () => {
     await session.start({ executable: "/usr/bin/claude" });
     await session.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(frames[0]).toEqual({ op: "host/event", message: odd });
+    expect(frames[0]).toEqual(notification("event", { message: odd }));
   });
 
   it("reports a failing stream as closed with the reason", async () => {
@@ -275,6 +282,10 @@ describe("the message stream", () => {
     const session = new Session(emit, query);
     await session.start({ executable: "/usr/bin/claude" });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(frames.at(-1)).toMatchObject({ op: "host/closed", reason: expect.stringContaining("claude exited") });
+    expect(frames.at(-1)).toMatchObject({
+      jsonrpc: "2.0",
+      method: "closed",
+      params: { reason: expect.stringContaining("claude exited") },
+    });
   });
 });
