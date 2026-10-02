@@ -4315,6 +4315,11 @@
         "installed": {
           "$ref": "#/$defs/PluginInstalled"
         },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "shadowed": {
           "$ref": "#/$defs/PluginShadowed"
         }
@@ -4599,6 +4604,11 @@
         },
         "pluginId": {
           "$ref": "#/$defs/PluginId"
+        },
+        "answering": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         },
         "enabled": {
           "type": "boolean"
@@ -6621,6 +6631,20 @@
         },
         "replaced": {
           "$ref": "#/$defs/PluginVersion"
+        },
+        "permissionsChanged": {
+          "type": "boolean"
+        },
+        "addedPermissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginPermission"
+          }
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [

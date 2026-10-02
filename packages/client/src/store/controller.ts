@@ -1013,6 +1013,13 @@ export interface Controller {
     machineId: string,
     pluginId: string,
     enabled: boolean,
+    /**
+     * The question this answers, when it answers §5.3's re-raised screen: the id the install
+     * reported as `installed.question`. The daemon refuses an id that is no longer the open
+     * question, because an install can land while the screen is up and the answer must not enable a
+     * declaration the person never saw. Omitted by an ordinary Enable/Disable.
+     */
+    answering?: string,
   ): Promise<MachinePluginsSnapshot>;
   /**
    * Put a package on `machineId` -- from an archive already on that machine's disk, from a URL the
@@ -6118,7 +6125,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // re-read here - Settings asking again is a refresh and has to reach the daemon.
       return ensureMachinePlugins(machineId);
     },
-    setMachinePluginEnabled(machineId, pluginId, enabled) {
+    setMachinePluginEnabled(machineId, pluginId, enabled, answering) {
       if (!machinePluginsReachable(machineId)) {
         return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
@@ -6127,6 +6134,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         machineId,
         pluginId,
         enabled,
+        // Spread rather than always-present: the field is `.optional()`, and a transport that
+        // serialised `undefined` as `null` would fail the daemon's parse.
+        ...(answering === undefined ? {} : { answering }),
         requestId,
       }));
     },

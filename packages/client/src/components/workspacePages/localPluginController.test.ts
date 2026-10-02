@@ -31,12 +31,19 @@ describe("independent local plugin connection", () => {
     const active = store.getState().active;
     await local.load();
     await local.controller.readMachinePlugins("this-machine");
-    await local.controller.setMachinePluginEnabled("this-machine", "cadre.desktop-pet", false);
+    await local.controller.setMachinePluginEnabled("this-machine", "cadre.desktop-pet", false, "0.2.0");
     expect(engine.connect).toHaveBeenCalledWith(store.getState().daemonUrl, expect.any(Object));
-    expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled", machineId: "this-machine", enabled: false }));
+    // Including the version the answer was about: the daemon refuses a stale one, so it has to
+    // reach the wire rather than being dropped by the local connection's own builder.
+    expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "machine.plugins.setEnabled",
+      machineId: "this-machine",
+      enabled: false,
+      answering: "0.2.0",
+    }));
     expect(base.switchContext).not.toHaveBeenCalled();
     expect(store.getState().active).toEqual(active);
-    await expect(local.controller.setMachinePluginEnabled("remote", "cadre.desktop-pet", true)).rejects.toThrow("this machine");
+    await expect(local.controller.setMachinePluginEnabled("remote", "cadre.desktop-pet", true, "0.2.0")).rejects.toThrow("this machine");
     local.dispose();
     expect(engine.disconnect).toHaveBeenCalled();
   });
@@ -136,14 +143,14 @@ describe("routePluginControllerByMachine", () => {
     const routed = routePluginControllerByMachine(base, local, () => "this-machine");
 
     await routed.readMachinePlugins("this-machine");
-    await routed.setMachinePluginEnabled("this-machine", "pet", true);
+    await routed.setMachinePluginEnabled("this-machine", "pet", true, "1.0.0");
     await routed.readMachineNode("this-machine");
     await routed.readPluginConfig("this-machine", "pet");
     await routed.writePluginConfig("this-machine", "pet", {});
     await routed.installMachinePlugin("this-machine", { kind: "path", path: "/tmp/pet.tgz" });
     await routed.uninstallMachinePlugin("this-machine", { pluginId: "pet" });
     expect(local.readMachinePlugins).toHaveBeenCalledWith("this-machine");
-    expect(local.setMachinePluginEnabled).toHaveBeenCalledWith("this-machine", "pet", true);
+    expect(local.setMachinePluginEnabled).toHaveBeenCalledWith("this-machine", "pet", true, "1.0.0");
     expect(local.readMachineNode).toHaveBeenCalledWith("this-machine");
     expect(local.readPluginConfig).toHaveBeenCalledWith("this-machine", "pet");
     expect(local.writePluginConfig).toHaveBeenCalledWith("this-machine", "pet", {}, undefined);
@@ -154,11 +161,11 @@ describe("routePluginControllerByMachine", () => {
     }
 
     await routed.readMachinePlugins("machine-studio");
-    await routed.setMachinePluginEnabled("machine-studio", "pet", false);
+    await routed.setMachinePluginEnabled("machine-studio", "pet", false, undefined);
     await routed.installMachinePlugin("machine-studio", { kind: "url", url: "https://example.com/p.tgz" });
     expect(base.installMachinePlugin).toHaveBeenCalledWith("machine-studio", { kind: "url", url: "https://example.com/p.tgz" });
     expect(base.readMachinePlugins).toHaveBeenCalledWith("machine-studio");
-    expect(base.setMachinePluginEnabled).toHaveBeenCalledWith("machine-studio", "pet", false);
+    expect(base.setMachinePluginEnabled).toHaveBeenCalledWith("machine-studio", "pet", false, undefined);
     expect(local.readMachinePlugins).toHaveBeenCalledTimes(1);
   });
 

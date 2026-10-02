@@ -10,7 +10,7 @@
 use crate::generated::{
     PluginContribution, PluginContributionEditor, PluginContributionPanelSection,
     PluginContributionPanelView, PluginContributionService, PluginContributionTheme,
-    PluginContributionWidget,
+    PluginContributionWidget, PluginPermission,
 };
 
 /// The `kind` of every arm [`PluginContribution`] declares, read off the generated `KIND` consts.
@@ -53,6 +53,56 @@ pub fn contribution_kind(contribution: &PluginContribution) -> &'static str {
 #[must_use]
 pub fn is_known_contribution_kind(kind: &str) -> bool {
     PLUGIN_CONTRIBUTION_KINDS.contains(&kind)
+}
+
+/// A permission's spelling on the wire, which is also its spelling in a manifest and in
+/// `installed.json`.
+///
+/// A `match` rather than `serde_json::to_value(..)`, for [`crate::binding::vendor_wire_name`]'s
+/// reason and with its fence: [`permission_wire_names_agree_with_serde`] asserts the two agree, so
+/// this cannot drift from the `rename` attributes in [`crate::generated`]. The daemon needs the
+/// string form because the installed-package index stores permissions as **strings** — a build that
+/// meets a value it does not know must keep it rather than fail the record — and the comparison the
+/// widening rule makes is between a decoded manifest and those strings.
+///
+/// Exhaustive: a permission added to the zod enum stops this compiling until it is listed, which is
+/// the same fence [`contribution_kind`] has and for the same reason.
+#[must_use]
+pub fn permission_wire_name(permission: PluginPermission) -> &'static str {
+    match permission {
+        PluginPermission::Network => "network",
+        PluginPermission::Storage => "storage",
+        PluginPermission::Downloads => "downloads",
+        PluginPermission::Panel => "panel",
+        PluginPermission::DataSessions => "data:sessions",
+        PluginPermission::DataGit => "data:git",
+        PluginPermission::DataFiles => "data:files",
+    }
+}
+
+/// The [`PluginPermission`] a wire string names, or `None` for one this build does not know.
+///
+/// The inverse of [`permission_wire_name`], and a `match` rather than `serde_json::from_value(..)`
+/// for its reason. `None` is a real answer and not a failure: the installed-package index stores
+/// permissions as strings so a build that meets a value a newer one wrote keeps the record rather
+/// than dropping it, and this is where such a value is dropped **at the boundary** — the wire type
+/// is the closed enum, so an unknown permission cannot be carried onto it, and a caller wanting to
+/// name what was added can only name the members it has a word for.
+///
+/// The fence is [`permission_wire_names_agree_with_serde`], which holds this pair to the generated
+/// enum's own `rename` attributes in both directions, so the round trip cannot lose a member.
+#[must_use]
+pub fn permission_from_wire_name(name: &str) -> Option<PluginPermission> {
+    match name {
+        "network" => Some(PluginPermission::Network),
+        "storage" => Some(PluginPermission::Storage),
+        "downloads" => Some(PluginPermission::Downloads),
+        "panel" => Some(PluginPermission::Panel),
+        "data:sessions" => Some(PluginPermission::DataSessions),
+        "data:git" => Some(PluginPermission::DataGit),
+        "data:files" => Some(PluginPermission::DataFiles),
+        _ => None,
+    }
 }
 
 /// The Zod `PluginId` grammar: `^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$`. One or two
@@ -142,5 +192,50 @@ mod tests {
         }
         assert!(!is_known_contribution_kind("timeline"));
         assert!(!is_known_contribution_kind(""));
+    }
+
+    /// [`permission_wire_name`] is the `rename` attribute, not a second spelling of it -- and the
+    /// values it produces are the ones the artifact publishes, so the string form the daemon writes
+    /// into `installed.json` and the string a manifest may carry are the same string.
+    ///
+    /// Read off the artifact rather than from a hand-written list here, because a list here would be
+    /// the very kind of transcription this test exists to replace: the enum's `enum` array in
+    /// `plugin.schema.json` is what a *manifest author* is held to, and a permission that appeared
+    /// there but not in this match would be one no index could ever record.
+    #[test]
+    fn permission_wire_names_agree_with_serde() {
+        use serde_json::json;
+        let every = [
+            PluginPermission::Network,
+            PluginPermission::Storage,
+            PluginPermission::Downloads,
+            PluginPermission::Panel,
+            PluginPermission::DataSessions,
+            PluginPermission::DataGit,
+            PluginPermission::DataFiles,
+        ];
+        for permission in every {
+            assert_eq!(
+                serde_json::to_value(permission).unwrap(),
+                json!(permission_wire_name(permission))
+            );
+        }
+
+        let path = crate::artifact_path(crate::PERMISSIVE_ARTIFACT);
+        let artifact: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the artifact")).unwrap();
+        let mut from_artifact: Vec<String> = artifact["$defs"]["PluginPermission"]["enum"]
+            .as_array()
+            .expect("PluginPermission is a closed enum")
+            .iter()
+            .map(|value| value.as_str().expect("each member is a string").to_string())
+            .collect();
+        let mut named: Vec<String> = every
+            .iter()
+            .map(|permission| permission_wire_name(*permission).to_string())
+            .collect();
+        from_artifact.sort();
+        named.sort();
+        assert_eq!(named, from_artifact);
     }
 }

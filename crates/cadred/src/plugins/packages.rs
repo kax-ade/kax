@@ -765,6 +765,13 @@ fn load_one(dir: &Path, daemon: &semver::Version) -> Result<PluginManifest, Pack
 
 /// The record a bundled package reports as. `installed_at` is left empty because a bundled
 /// package was not installed at a moment this loader knows; the store stamps what it shows.
+///
+/// **The permissions are read from the manifest**, which matters more than the other fields here.
+/// An installed id shadows a bundled one, so this record is what `package.installed` answers with
+/// for a bundled plugin that nothing has been sideloaded over — and the widening rule compares an
+/// incoming declaration against it. Recording `None` would make collecting the first sideloaded
+/// update of a bundled plugin look like a comparison against nothing, which the rule reads as
+/// "cannot tell" and does not raise: a declaration could grow on a bundled id and never be shown.
 fn bundled_record(manifest: &PluginManifest) -> InstalledPluginRecord {
     InstalledPluginRecord {
         version: manifest.version.clone(),
@@ -773,6 +780,15 @@ fn bundled_record(manifest: &PluginManifest) -> InstalledPluginRecord {
         sha256: None,
         installed_at: String::new(),
         platform: "any".to_string(),
+        permissions: Some(
+            manifest
+                .permissions
+                .iter()
+                .map(|permission| {
+                    cadre_protocol::plugin_roster::permission_wire_name(*permission).to_string()
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -883,6 +899,7 @@ mod tests {
             sha256: None,
             installed_at: "2026-09-08T00:00:00Z".into(),
             platform: "any".into(),
+            permissions: Some(Vec::new()),
         }
     }
 

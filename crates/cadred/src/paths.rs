@@ -2456,6 +2456,43 @@ pub struct StoredPlugins {
     pub zero_split_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
+    /**
+     * Ids whose declared permissions changed under the person and who have **not been answered
+     * yet** (spec 2026-09-30 §5.3).
+     *
+     * # Why this cannot be derived from the declarations
+     *
+     * The rule's whole job is to leave a plugin disabled until somebody says yes. Reading that state
+     * off "the incoming set differs from the recorded one" is wrong in the one case that matters: an
+     * install records the **incoming** declaration, so once a widening install has landed, a
+     * *reinstall of that same version* compares two identical sets, computes "nothing changed", and
+     * would enable the plugin — answering the unanswered confirmation for the person. The pending
+     * state is not a property of the two declarations; it is a fact about whether a question has
+     * been asked and not yet answered, so it has to be recorded as one.
+     *
+     * # What clears it
+     *
+     * A `machine.plugins.setEnabled` for the id, in **either** direction, and an uninstall. That is
+     * the answer, and it is the only thing §5.3 leaves the person to give: the two choices are "turn
+     * it on" and "leave it off", and the second is the absence of the first. A later install that
+     * changes the declaration again re-adds the id, because that is a new question.
+     *
+     * # Why the value is the version and not just a flag
+     *
+     * Two things a boolean cannot do, both raised by an independent review of this change:
+     *
+     * - **A stale confirmation must not answer a newer declaration.** A window can be showing the
+     *   screen for v2 while another installs v3; answering the v2 dialog then enables v3, whose
+     *   additions were never shown. Recording *which version* asked lets the answer be checked
+     *   against it.
+     * - **A reinstall has nothing to compare against.** The comparison is between the incoming
+     *   declaration and the *recorded* one, and after a widening install those are the same set — so
+     *   the delta comes out empty, and an empty delta on this screen has a meaning of its own
+     *   ("nothing was added"). The version tells a reinstall apart from a withdrawal, which the
+     *   delta alone cannot.
+     */
+    #[serde(default)]
+    pub awaiting_permission_answer: std::collections::BTreeMap<String, AwaitingAnswer>,
 }
 
 /// Read which plugins are enabled. A missing, unreadable or invalid file yields none enabled —
@@ -2477,7 +2514,70 @@ pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<Stri
     }
 }
 
-/// Turn one plugin on or off, leaving every other id in the roster alone.
+/// The question one re-raised permission screen is waiting on (§5.3).
+///
+/// # Why the identity is an opaque id
+///
+/// The answer has to name *the question the person was shown*, and every named property of a
+/// package fails at that job in a way an independent review found. A version is a string the
+/// package chooses, so v2 can be replaced by v3 and then by a different v2; the declaration is
+/// rewritten by every install, so an answer compared against "the declaration on file" compares the
+/// new question with the new package. An id minted when the question is raised, and replaced by
+/// every later install that raises one, is the only thing a stale answer cannot reproduce.
+///
+/// `version` and `permissions` are kept beside it because the *screen* needs them — a reinstall of
+/// the version that asked has no new delta to show — not because the answer is checked against them.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AwaitingAnswer {
+    pub id: String,
+    pub version: String,
+    /// The declaration the question was raised about, as the wire strings a manifest uses.
+    pub permissions: Vec<String>,
+}
+
+/// Which plugins are waiting for an answer to a re-raised permission screen (§5.3), and which
+/// version raised the question.
+///
+/// # `None` is "cannot tell", and it is not the same as "nothing is pending"
+///
+/// A missing file means no plugin is pending — there is nowhere for the state to be, and every
+/// plugin on such a machine is off anyway. **An unreadable or unparseable one is different**: the
+/// daemon cannot rule out that an answer is owed, and the caller is deciding whether to *enable* a
+/// plugin with a declaration nobody has been shown. An independent review of this change found that
+/// treating the two alike let a failed read authorise exactly the enable the rule forbids.
+///
+/// So the failure is reported as [`None`], and the one caller takes the conservative branch: it
+/// keeps the plugin disabled rather than guessing. That is deliberately *not* the direction
+/// [`read_enabled_plugins`] takes. Its failure mode is a plugin nobody can use, which is annoying
+/// and visible; this one's is a plugin with an unseen declaration that runs anyway, which is the
+/// defect §5.3 exists to prevent.
+#[must_use]
+pub fn read_awaiting_permission_answer(
+    state_dir: &Path,
+) -> Option<std::collections::BTreeMap<String, AwaitingAnswer>> {
+    let raw = match std::fs::read_to_string(plugins_path(state_dir)) {
+        Ok(raw) => raw,
+        // No file: nothing has ever been asked on this machine.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Some(std::collections::BTreeMap::new())
+        }
+        Err(err) => {
+            eprintln!("[cadre] plugins.json could not be read ({err}) -- cannot tell what is awaiting an answer");
+            return None;
+        }
+    };
+    match serde_json::from_str::<StoredPlugins>(&raw) {
+        Ok(stored) => Some(stored.awaiting_permission_answer),
+        Err(err) => {
+            eprintln!(
+                "[cadre] plugins.json is invalid ({err}) -- cannot tell what is awaiting an answer"
+            );
+            None
+        }
+    }
+}
+
 ///
 /// **Read-modify-write under a lock scoped to this file**, the same shape [`write_stored_provider`]
 /// and [`patch_config`] use and for the same reason: two writers racing must not lose the earlier
@@ -2510,6 +2610,79 @@ pub fn set_plugin_enabled(
             stored.enabled.remove(plugin_id);
         }
         Ok(true)
+    })
+}
+
+/// Turn one plugin on or off **and record that any pending permission question is answered**.
+///
+/// The two facts are written in **one** read-modify-write, under the plugin lock, deliberately.
+/// This is what the widening rule's answer goes through (spec 2026-09-30 §5.3), so a person pressing
+/// *Turn it on* or *Leave it off* is giving that answer — and a version that set the bit in one write
+/// and cleared the flag in a second would have a window in which the plugin is on while still marked
+/// as awaiting an answer. A reinstall landing inside that window would find the pair disagreeing, and
+/// "has this been answered" is precisely the fact the flag exists to make unambiguous.
+///
+/// **Either direction clears it.** "Leave it off" is an answer too: the plugin stays disabled, which
+/// is the state it is already in, and what changes is that it is no longer *waiting*. A later install
+/// of that same declaration is then an ordinary install rather than a question already answered.
+///
+/// Unlike [`set_plugin_enabled`], this is **not** what an install calls — see
+/// [`mark_awaiting_permission_answer`], which is the opposite write.
+pub fn answer_plugin_permission(
+    state_dir: &Path,
+    plugin_id: &str,
+    enabled: bool,
+) -> std::io::Result<PathBuf> {
+    update_enabled_plugins(state_dir, |stored| {
+        if enabled {
+            stored.enabled.insert(plugin_id.to_string());
+        } else {
+            stored.enabled.remove(plugin_id);
+        }
+        stored.awaiting_permission_answer.remove(plugin_id);
+        Ok(true)
+    })
+}
+
+/// Turn a plugin **off** and record that it is waiting for an answer to the re-raised screen.
+///
+/// The install path's write, and the counterpart of [`answer_plugin_permission`]: one atomic
+/// read-modify-write establishes both halves of §5.3's "the plugin is left disabled on the machine
+/// until the person answers". Two writes would leave a moment where the plugin is off but not yet
+/// marked, and a reinstall in that moment would compute "the declaration did not change" against a
+/// record this install is about to write and enable the plugin — the bypass this flag exists to
+/// close.
+///
+/// # Errors
+///
+/// The same as [`set_plugin_enabled`].
+pub fn mark_awaiting_permission_answer(
+    state_dir: &Path,
+    plugin_id: &str,
+    question: AwaitingAnswer,
+) -> std::io::Result<PathBuf> {
+    update_enabled_plugins(state_dir, |stored| {
+        stored.enabled.remove(plugin_id);
+        stored
+            .awaiting_permission_answer
+            .insert(plugin_id.to_string(), question);
+        Ok(true)
+    })
+}
+
+/// Retire an outstanding question that no longer has a package behind it, leaving the enable bit
+/// as it is.
+///
+/// What a fresh install of an id calls when it finds a question left over from a package that was
+/// uninstalled (uninstall deliberately does not clear it — see there). Without this the stale
+/// question would attach itself to the *new* package's next install. A no-op for an id with
+/// nothing pending.
+pub fn retire_permission_question(state_dir: &Path, plugin_id: &str) -> std::io::Result<PathBuf> {
+    update_enabled_plugins(state_dir, |stored| {
+        Ok(stored
+            .awaiting_permission_answer
+            .remove(plugin_id)
+            .is_some())
     })
 }
 
@@ -2784,6 +2957,20 @@ pub fn plugin_package_dir(state_dir: &Path, plugin_id: &str, version: &str) -> P
 /// the whole record (or the whole index) over one unfamiliar word. That is read tolerance, not
 /// preservation: a *field* this build does not know is dropped on the next write, because the
 /// struct has no slot to carry it through.
+///
+/// `permissions` is here for a reason the other fields do not have, and it is a **plain `Vec<String>`
+/// for the same reason `source` is one**. The index is the only place a daemon can read the
+/// permissions an installed version declared *after* that version's manifest has left the disk -- an
+/// install deletes the directory it replaces -- and a daemon needs exactly one of those, at the
+/// moment it unpacks a new one, to answer "does this widen what the person agreed to" (spec
+/// 2026-09-30 §5.3). The alternative was reading the outgoing manifest before the rename, which
+/// works and reads a file that is about to be deleted to learn something the record could simply
+/// hold.
+///
+/// A string and not the generated `PluginPermission` enum, deliberately: this field is *read* by a
+/// build that may not know a value a newer one wrote, and the tolerant reader above must not turn an
+/// unfamiliar permission into a dropped record. Kept, never compared as a typed set beyond
+/// membership.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPluginRecord {
@@ -2795,6 +2982,16 @@ pub struct InstalledPluginRecord {
     pub sha256: Option<String>,
     pub installed_at: String,
     pub platform: String,
+    /// What the manifest at this version declared, as it read at install time.
+    ///
+    /// **Absent means "no record of it", never "none declared"**, and the two are not
+    /// interchangeable to a caller: the widening rule is a subset comparison against a *previous*
+    /// declaration, and a record written before this field existed has none to compare. A reader
+    /// therefore treats a missing value as "cannot tell" and takes the conservative branch, rather
+    /// than as an empty set -- which would report every permission as added, on nothing but an
+    /// upgrade from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<String>>,
 }
 
 /// `installed.json`: every installed package by id. The directory is the truth about *what is on
@@ -4439,6 +4636,7 @@ mod tests {
             sha256: None,
             installed_at: "2026-09-08T00:00:00Z".into(),
             platform: "any".into(),
+            permissions: None,
         };
         update_installed_plugins(&dir, |index| {
             index.plugins.insert("a".into(), local.clone());
@@ -4477,6 +4675,7 @@ mod tests {
             sha256: Some("ab".repeat(32)),
             installed_at: "2026-09-08T00:00:01Z".into(),
             platform: "win32-x64".into(),
+            permissions: Some(vec!["data:git".into()]),
         };
         update_installed_plugins(&dir, |index| {
             assert!(

@@ -139,9 +139,15 @@ export function createLocalPluginController(
     controller: {
       ...base,
       async readMachinePlugins(id) { await requireLocal(id); return roster({ type: "machine.plugins.read", machineId: id }); },
-      async setMachinePluginEnabled(id, pluginId, enabled) {
+      async setMachinePluginEnabled(id, pluginId, enabled, answering) {
         await requireLocal(id);
-        return roster({ type: "machine.plugins.setEnabled", machineId: id, pluginId, enabled });
+        return roster({
+          type: "machine.plugins.setEnabled",
+          machineId: id,
+          pluginId,
+          enabled,
+          ...(answering === undefined ? {} : { answering }),
+        });
       },
       async installMachinePlugin(id, source) {
         await requireLocal(id);
@@ -200,7 +206,7 @@ export function routePluginControllerByMachine(
   return {
     ...base,
     readMachinePlugins: (machineId) => on(machineId).readMachinePlugins(machineId),
-    setMachinePluginEnabled: (machineId, pluginId, enabled) => on(machineId).setMachinePluginEnabled(machineId, pluginId, enabled),
+    setMachinePluginEnabled: (machineId, pluginId, enabled, answering) => on(machineId).setMachinePluginEnabled(machineId, pluginId, enabled, answering),
     installMachinePlugin: (machineId, source) => on(machineId).installMachinePlugin(machineId, source),
     uninstallMachinePlugin: (machineId, target) => on(machineId).uninstallMachinePlugin(machineId, target),
     readMachineNode: (machineId) => on(machineId).readMachineNode(machineId),
