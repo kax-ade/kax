@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { SCENARIO_IDS } from "../src/scenarios/registry";
 import { gotoScenario } from "./_ready";
+import { openSummaryCard } from "./_summary";
 
 test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
@@ -162,6 +163,63 @@ for (const mode of ["light", "dark"]) for (const id of ["buddy-git-summary", "bu
     await page.screenshot({ path: `screenshots/${id}-${mode}.png`, fullPage: false });
   });
 }
+
+/**
+ * The `cadre.core` section, in both themes and both languages.
+ *
+ * Four captures, one frame. The scenario is a single id themed by the `mode` query (the
+ * `buddy-git-summary` shape) rather than two roster entries, so nothing but the palette can differ
+ * between them. Together they cover what the theme and locale contract is for: **none of the
+ * frame's colour or text comes from the host document**, so a frame that hard-coded a palette or an
+ * English string would look right in exactly one of the four.
+ *
+ * **The card is scrolled to the section first, and asserted inside the frame.** The section is
+ * appended after every built-in, so at 1000px it is below the fold — and a top-level locator cannot
+ * see into it at all, because the frame is an opaque origin. `frameLocator` is the only way to see
+ * what the section actually drew; an assertion written against the page would pass on the chrome
+ * while the frame showed nothing.
+ */
+for (const mode of ["light", "dark"] as const) {
+  test(`captures session-core-summary-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await gotoScenario(page, "session-core-summary", { query: { mode } });
+    await openSummaryCard(page);
+    const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
+    await expect(body.locator("[data-testid='core-plan-item']").first()).toBeVisible();
+    await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
+    // **The card, not the page.** At 1600x1000 the section sits below the fold of a card that is
+    // ~1368px of scroll, so a full-page shot photographs the chrome above it and nothing else. The
+    // card is also the unit a reader compares: the built-in Subagents and Goals sections draw the
+    // same script immediately above the plugin's, which is the duplication worth seeing.
+    await page.locator("[data-testid='summary-card']").first().screenshot({ path: `screenshots/session-core-summary-${mode}.png` });
+  });
+}
+
+test.describe("the cadre.core section in Chinese", () => {
+  test.use({ locale: "zh-CN" });
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+      Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
+      Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
+    });
+  });
+
+  test("captures session-core-summary-zh", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await gotoScenario(page, "session-core-summary", { query: { mode: "light" } });
+    await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
+    await openSummaryCard(page);
+    // **The frame's own word, not the host's.** The host document being `zh-CN` says nothing about
+    // what the sandboxed frame drew: its strings are its own bundle, resolved from the tag the host
+    // pushed on `init`. Asserting the host's language would pass for a frame that never read it.
+    const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
+    await expect(body.locator("[data-testid='core-heading-subagents']")).toHaveText("子代理");
+    await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
+    await page.locator("[data-testid='summary-card']").first().screenshot({ path: "screenshots/session-core-summary-zh.png" });
+  });
+});
 
 /**
  * The transcript's time line in both themes and both languages (#1062).
