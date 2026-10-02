@@ -43,6 +43,8 @@ import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
+import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
+import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -3778,6 +3780,15 @@ function workbenchScenario(
      * commit or a changed file can be opened into the Review tab (#1063). Opt-in like `subagents`.
      */
     vcs?: boolean;
+    /**
+     * Enable the bundled `cadre.git-panel` plugin **and** serve its `plugin.data.*` reads, so its
+     * Summary-card section renders real content in a scenario (#1103).
+     *
+     * The plugin was the first consumer of the panel and data API and shipped without anyone seeing
+     * it draw: no screenshot or e2e harness existed for a section that reads `plugin.data.*`, which
+     * is how it shipped reading nothing at all (#1116). This is the harness.
+     */
+    gitPanelEnabled?: boolean;
     /** With `vcs`, open a git diff in the Review tab before settling. */
     openGitDiff?: "commit" | "worktree";
     /**
@@ -3933,6 +3944,7 @@ function workbenchScenario(
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
+        || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
         || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID)
         || (options.corePluginEnabled === true && plugin.manifest.id === "cadre.core"),
     }));
@@ -3959,11 +3971,47 @@ function workbenchScenario(
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
+    if (options.gitPanelEnabled === true) {
+      // The installed set, which `seedPluginRoster` only writes when it is still `undefined` -- and
+      // on this path it has already run. Without the id here the contribution is never *offered*,
+      // so the pane would find no section even with the roster enabled.
+      const installed = store.getState().installedPlugins ?? [];
+      if (!installed.includes("cadre.git-panel")) {
+        store.setState({ installedPlugins: [...installed, "cadre.git-panel"] });
+      }
+    }
     setPluginHostRuntime({
       ...requirePluginHostRuntime(),
       currentContextId: () => store.getState().active.contextId,
       anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
       onAnchorStateChanged: (listener) => store.subscribe(listener),
+      /*
+        **The `plugin.data.*` family, over this scenario's own controller** (#1103).
+
+        A plugin frame's reads go `frame -> bridge -> dataRegistration -> reader`, and the scenario
+        harness installs no `installPluginHost` — so without this every member of the family is
+        refused by name and a data-reading section draws its failure copy. That is exactly how the
+        git panel shipped unseen: no scenario rendered it, so nothing caught it reading an envelope
+        the host does not send (#1116).
+
+        The deps are the **controller's own readers**, not a second set of fake answers, and the
+        fixture behind them is `answerVcs` — the same fake checkout the built-in git sections draw
+        from. So the panel and the built-in are looking at one set of answers, which is the point of
+        dogfooding the API against its first consumer.
+      */
+      ...(options.gitPanelEnabled === true
+        ? {
+            dataRegistration: (request: PluginBridgeCallRequest) => pluginDataRegistration(request, {
+              getState: () => store.getState() as unknown as ReturnType<PluginDataDeps["getState"]>,
+              readVcsSummary: (sessionId: string) => controller.readVcsSummary(sessionId),
+              readVcsDiff: (sessionId: string, target: string, maxBytes: number) => controller.readVcsDiff(sessionId, target, maxBytes),
+              readVcsRemote: (sessionId: string) => controller.readVcsRemote(sessionId),
+              readSessionHistory: (sessionId: string, before: string | undefined, maxBytes: number) =>
+                controller.readSessionHistory(sessionId, before, maxBytes),
+              isPluginInstalled: (pluginId: string) => store.getState().installedPlugins?.includes(pluginId) === true,
+            }),
+          }
+        : {}),
     });
   }
   // The project is what the workspace roots come from now, so every workbench
@@ -4101,6 +4149,9 @@ function workbenchScenario(
     ]);
   }
   if (options.vcs) answerVcs(mock, "session-editor");
+  // The session's own `pr` records, for the plugin's history read. Only worth answering when the
+  // plugin is on: nothing else in a scenario reads `session.history` for this session.
+  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor");
   if (options.subagents) {
     // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
     // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
@@ -7396,6 +7447,139 @@ interface VcsFixtureOptions {
   readonly notRepo?: boolean;
   readonly sessionCommits?: number | "unknown";
   readonly gh?: "ok" | "absent";
+}
+
+/**
+ * Install the bundled `cadre.git-panel` as an **enabled, installed** plugin, so its Summary-card
+ * section is offered.
+ *
+ * Two separate facts, and both are needed: the machine's roster row must say `enabled`, and
+ * `installedPlugins` must name the id (`contribtributionOffered` requires both). The roster marks
+ * every bundled package `enabled: false` -- the fresh-machine default -- and `seedPluginRoster`
+ * writes `installedPlugins` **once**, from whatever was enabled at that moment, so this runs after
+ * the chat is seeded and writes both.
+ *
+ * Read off the real roster entry rather than a hand-copied manifest: the scenario must describe the
+ * package the app ships, and the package the daemon loads, or it is testing a third thing.
+ */
+/**
+ * Answer `session.history` for the plugin's read, the way a daemon does.
+ *
+ * **This is not optional, and its absence is invisible.** The plugin reads the session's own `pr`
+ * records through `plugin.data.sessions.events`, which the host forwards to `session.history`. With
+ * no reply the controller's request times out, the panel draws *"This session's own pull requests
+ * could not be read"*, and the PR row it does show came from `gh` alone — so a fixture that skipped
+ * this would still look like a working panel while the session-authored half of every row was
+ * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
+ * one row, marked with both sources.
+ */
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.sessionId !== sessionId || command.type !== "session.history") return;
+    setTimeout(() => {
+      mock.emit({
+        type: "session.history.result",
+        requestId: command.requestId,
+        machineId: command.machineId,
+        sessionId,
+        events: [{
+          seq: 0,
+          ts: "2026-10-01T00:00:00Z",
+          event: {
+            kind: "pr",
+            data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+          },
+        }],
+        hasMore: false,
+      } as never);
+    }, 0);
+  };
+}
+
+function enableGitPanel(store: StoreApi<SessionState>): void {
+  const state = store.getState();
+  const row = state.machines.get("machine-studio");
+  const existing: readonly MachinePluginStateMsg[] = row?.plugins ?? [];
+  const plugin = existing.find((entry) => entry.manifest.id === "cadre.git-panel")
+    ?? BUNDLED_PLUGIN_ROSTER.find((entry) => entry.manifest.id === "cadre.git-panel")!;
+  const roster: MachinePluginStateMsg[] = existing.some((entry) => entry.manifest.id === "cadre.git-panel")
+    ? existing.map((entry) => (entry.manifest.id === "cadre.git-panel" ? { ...entry, enabled: true } : entry))
+    : [...existing, { ...plugin, enabled: true }];
+  state.setMachinePlugins("machine-studio", roster);
+  /*
+    **And the workbench's own mirror of the same fact.** The pane reads the roster from
+    `workbench/pluginRegistry.ts`, *never* from the store — see that module's header — and a real
+    boot keeps the two in step through `Controller.settlePlugins`. A scenario has no controller
+    round trip to do that, so both writes happen here; without the mirror the pane sits on
+    "Waiting for X's plugins" and the frame is never created at all, which is a blank section rather
+    than a wrong one.
+  */
+  mirrorMachinePlugins("machine-studio", roster);
+  const installed = store.getState().installedPlugins ?? [];
+  if (!installed.includes("cadre.git-panel")) {
+    store.setState({ installedPlugins: [...installed, "cadre.git-panel"] });
+  }
+}
+
+/**
+ * Serve the plugin's `plugin.data.*` reads, over this scenario's own controller.
+ *
+ * **Why this is needed at all.** A frame's reads go `frame -> bridge -> dataRegistration -> reader`,
+ * and the scenario harness installs no `installPluginHost` -- the production boot does (`main.tsx`
+ * hands it `pluginDataReaders(controller)`) -- so without a registration on the runtime seam every
+ * member of the family is refused by name and a data-reading section draws its *failure* copy.
+ * That is a rendered failure rather than a crash, which is exactly how a panel that reads nothing
+ * can ship: it looks like an answer.
+ *
+ * **The deps are the production ones.** `pluginDataReaders` is the same function `main.tsx` passes,
+ * and the fixture behind it is `answerVcs` -- the same fake checkout the built-in git sections draw
+ * from. So the plugin and the built-in are looking at one set of answers, which is what makes this
+ * a test of the API against its first consumer rather than of two fixtures.
+ *
+ * The scope fence, the anchor check, the redaction and the permission gate are all the real ones:
+ * this replaces the *reader*, never the family.
+ */
+function installPluginGitData(store: StoreApi<SessionState>, controller: Controller): void {
+  /*
+    **No `requirePluginHostRuntime()` here, deliberately.** Every member of the seam is optional, and
+    the `session-*` scenarios install no runtime at all -- that is the workbench path's job, and
+    these are not workbench scenarios. Requiring one throws *before the frame is ever built*, which
+    is a page that never becomes ready rather than a section that fails to read: a much worse
+    failure to debug, and it would have hidden the very thing these scenarios exist to show.
+  */
+  setPluginHostRuntime({
+    // The five members every runtime must carry, as no-ops: this scenario drives `plugin.data.*`
+    // only, and the git panel makes no `plugin.call`, uploads nothing and sends no turn. Refusing
+    // rather than answering, so a frame that reached one would see the refusal a host gives it
+    // rather than a fixture inventing a success.
+    canWrite: () => false,
+    call: async () => { throw new Error("this scenario answers no plugin.call"); },
+    upload: async () => { throw new Error("this scenario accepts no upload"); },
+    download: async () => { throw new Error("this scenario hands out no file"); },
+    sendInput: () => false,
+    currentContextId: () => store.getState().active.contextId,
+    anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    onAnchorStateChanged: (listener) => store.subscribe(listener),
+    dataRegistration: (request: PluginBridgeCallRequest) => pluginDataRegistration(request, {
+      getState: () => store.getState() as unknown as ReturnType<PluginDataDeps["getState"]>,
+      /*
+        **The four readers, spelled out rather than imported from `main.tsx`.** `pluginDataReaders`
+        is the production factory and would be the obvious thing to call -- but `main.tsx` is the app
+        *entry*: importing it boots the whole application (its `platform`, its `App`, its Tauri
+        handle) as a side effect, and in the scenario page that throws `Cannot read properties of
+        undefined (reading 'invoke')` and takes **every** scenario down with it, git or not. So the
+        four one-line forwards are repeated here. `main.test.ts` pins the production copies.
+      */
+      readVcsSummary: (sessionId: string) => controller.readVcsSummary(sessionId),
+      readVcsDiff: (sessionId: string, target: string, maxBytes: number) => controller.readVcsDiff(sessionId, target, maxBytes),
+      readVcsRemote: (sessionId: string) => controller.readVcsRemote(sessionId),
+      readSessionHistory: (sessionId: string, before: string | undefined, maxBytes: number) =>
+        controller.readSessionHistory(sessionId, before, maxBytes),
+      isPluginInstalled: (pluginId: string) => store.getState().installedPlugins?.includes(pluginId) === true,
+    }),
+  });
 }
 
 function answerVcs(mock: MockSessionTransport, sessionId: string, options: boolean | VcsFixtureOptions = {}): void {
@@ -14419,6 +14603,67 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true });
     },
   },
+  {
+    /*
+      **The same section in the real workbench layout**, which is the pairing worth having: the
+      `session-*` pair above renders the card alone and wide, and this one shows the plugin section
+      in the app a person actually uses, beside the built-in git group it will replace (#1103).
+      It also exercises `gitPanelEnabled` on the *workbench* path -- the wiring there is separate
+      from the session path's, and a flag only one of them honours is a fixture that rots.
+    */
+    id: "plugin-git-panel-workbench",
+    title: "Plugin - the git panel in the workbench, beside the built-in it replaces",
+    description:
+      "The git panel plugin's Summary-card section in the real workbench layout, drawing the host's "
+      + "real plugin.data.* answers. The built-in git sections are drawn from the same fixture, so "
+      + "this is the duplication #1103 exists to remove, photographed.",
+    render() {
+      // `pluginEnabled` is the roster gate itself: every `*Enabled` flag below is read inside it, so
+      // a scenario that named one without it would render no sections and say nothing about why.
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true });
+    },
+  },
+  /*
+    **The git panel plugin, rendered with real data** (#1116, #1103).
+
+    The plugin is the first consumer of the panel and data API, and it shipped without anyone ever
+    seeing it draw: no scenario rendered a section that reads `plugin.data.*`, so nothing caught it
+    reading an `{ok, value}` envelope the host does not send -- it drew *"Could not read this
+    session's git information"* for reads that had succeeded, which is what the owner saw.
+
+    These two scenarios are that harness. They render the **real** bundled package -- the manifest
+    the daemon loads, the frame `build-plugin-packages.mjs` builds -- through the **real** bridge,
+    over the **real** `pluginDataRegistration`, onto the same fake checkout the built-in git
+    sections draw from (`answerVcs`). Nothing here is a stand-in for the plugin: a fixture that
+    faked the frame would have proved nothing about the seam that broke.
+
+    Wide and card-pinned, like the `session-git-*` pair beside them, because the Summary card only
+    shows itself above its breakpoint -- and a narrow window would photograph the chat and not the
+    thing under review.
+  */
+  ...([
+    ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok" }],
+    ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok" }],
+  ] as const).map(([id, what, options]): Scenario => ({
+    id,
+    title: `Plugin - the git panel, ${what}`,
+    description:
+      `The bundled cadre.git-panel plugin drawing its Summary-card section from the host's real ` +
+      `plugin.data.* answers: ${what}. The frame is a sandboxed document in host-drawn chrome, and ` +
+      `every value it draws crossed the plugin bridge -- which is the seam that was broken.`,
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+      answerVcs(mock, sessionId, options);
+      answerPluginHistory(mock, sessionId);
+      // The plugin must be installed *and* enabled for its section to be offered: the roster marks
+      // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
+      // only placed for an installed, enabled plugin at the session level.
+      enableGitPanel(store);
+      installPluginGitData(store, controller);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  })),
   {
     id: "buddy-git-commit-review",
     title: "Buddy - a commit opened from the Summary card",
