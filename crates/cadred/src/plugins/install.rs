@@ -2991,7 +2991,10 @@ pub(crate) mod tests {
             !first.permissions_changed,
             "a first install compares against nothing and does not raise"
         );
-        assert_eq!(first.added_permissions, None, "a first install reports no delta, not an empty set");
+        assert_eq!(
+            first.added_permissions, None,
+            "a first install reports no delta, not an empty set"
+        );
         assert!(
             crate::plugins::is_enabled(&state, "hello-frame"),
             "an ordinary install leaves the plugin on"
@@ -3061,7 +3064,10 @@ pub(crate) mod tests {
             !same.permissions_changed,
             "the same set in another order is the same declaration"
         );
-        assert_eq!(same.added_permissions, None, "nothing moved, so no delta is claimed");
+        assert_eq!(
+            same.added_permissions, None,
+            "nothing moved, so no delta is claimed"
+        );
         assert!(
             crate::plugins::is_enabled(&state, "hello-frame"),
             "an upgrade that changed nothing stays on -- no second screen, no disable"
@@ -3085,7 +3091,10 @@ pub(crate) mod tests {
             .expect("1.0.0");
 
         assert!(!first.permissions_changed);
-        assert_eq!(first.added_permissions, None, "a first install reports no delta, not an empty set");
+        assert_eq!(
+            first.added_permissions, None,
+            "a first install reports no delta, not an empty set"
+        );
         assert!(
             crate::plugins::is_enabled(&state, "hello-frame"),
             "a first install is enabled the way it always was"
@@ -3645,10 +3654,24 @@ pub(crate) mod tests {
         let dir = scratch("ordinary-no-raise");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
-        install_manifest(&shared, &deps, &dir, "v1", &manifest_with("1.0.0", &["network"])).await;
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
         // The state file now exists (the install wrote the enable bit), and nothing is outstanding.
         assert!(paths::plugins_path(&state).is_file());
-        let second = install_manifest(&shared, &deps, &dir, "v1b", &manifest_with("1.1.0", &["network"])).await;
+        let second = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1b",
+            &manifest_with("1.1.0", &["network"]),
+        )
+        .await;
 
         assert!(
             !second.permissions_changed,
