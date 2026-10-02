@@ -23,6 +23,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
+import { acquirePluginPackagesLock, pluginPackagesLockPath } from "./plugin-package-lock.mjs";
 import { pluginsSubmoduleProblem } from "../../../scripts/check-plugins-submodule.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -175,6 +176,77 @@ export function packageIconFile(dir) {
 }
 
 /**
+ * The frame documents `manifest` names that are **not** under `dist`: what a package built as far as
+ * its manifest but missing a frame it declares would fail on at runtime. `[]` for a whole package.
+ *
+ * `manifest.json` is written last, so on its own it means "this build finished" -- but it is written
+ * by *a* build, and a package is written in place. Run this against a `dist` a concurrent build
+ * wiped and the manifest can still be there while the frame the peer had not written yet is gone.
+ * That is exactly the package `CADRE_PLUGIN_PACKAGES=reuse` would otherwise hand the daemon: one
+ * whose manifest lists a contribution whose document is not on disk, which the daemon then refuses
+ * to serve. `pack-sidecar.mjs` refuses the same shape before it copies.
+ */
+export function missingFrameOutputs(manifest, dist) {
+  return manifest.contributions
+    .filter((c) => c.entry !== undefined && (c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView"))
+    .map((c) => c.entry)
+    .filter((entry) => !existsSync(join(dist, entry)));
+}
+
+/**
+ * What `CADRE_PLUGIN_PACKAGES=reuse` would be reusing that is not there: a package with no
+ * `dist/manifest.json` (the file written last, so it means a whole package), a loader that was never
+ * built, or a package whose **built** manifest is present but names a frame document that is not
+ * (`missingFrameOutputs`). Empty means every package is whole and may be reused.
+ *
+ * It reads the **built** `dist/manifest.json`, not the source `plugins/<dir>/manifest.json`, because
+ * the built one is what the daemon, `pack-sidecar.mjs` and `cadre plugin pack` all read. The two can
+ * disagree -- reuse explicitly permits stale output -- and the source is the wrong side of that
+ * disagreement in both directions: a frame renamed in source but still correctly present under its
+ * old name in the built manifest would be refused as missing, and a frame the built manifest names
+ * that source has since dropped would never be checked at all. The built manifest is also re-parsed
+ * here for the same reason: an unreadable or unparseable `dist/manifest.json` is a package nothing
+ * can consume, so it is a reason to rebuild rather than to wave through.
+ */
+export function pluginPackageReuseProblems(root = PLUGINS_ROOT, distPluginDir = LOADER_DIST) {
+  const problems = [];
+  for (const { id, dir } of listPackages(root)) {
+    const dist = join(dir, "dist");
+    const builtManifest = join(dist, "manifest.json");
+    if (!existsSync(builtManifest)) {
+      problems.push(`${id} is not built`);
+      continue;
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(builtManifest, "utf8"));
+      // `missingFrameOutputs` reads `manifest.contributions`, so a *shape* the daemon would refuse
+      // (`null`, `{}`, `{"contributions":null}`) throws there just as a parse error would. Checked
+      // inside this `try` so every way the file can be unusable is one reuse problem -- and so this
+      // returns "rebuild" rather than throwing out of the test global setup, which calls this before
+      // its build fallback and would otherwise abort the whole suite on a manifest the build itself
+      // would have replaced.
+      if (!Array.isArray(manifest?.contributions)) {
+        throw new Error("it has no `contributions` array");
+      }
+    } catch (error) {
+      problems.push(`${id} has an unreadable manifest: ${error.message}`);
+      continue;
+    }
+    const missing = missingFrameOutputs(manifest, dist);
+    if (missing.length > 0) problems.push(`${id} names a frame it did not build: ${missing.join(", ")}`);
+  }
+  // Every `loader: true` entry, not just the first: `find` would hide a second one whose document
+  // was never built, and the app ships whatever this set names.
+  for (const [name, spec] of Object.entries(FRAMES)) {
+    if (spec.loader === true && !existsSync(join(distPluginDir, `${name}.html`))) {
+      problems.push(`the loader frame ${name}.html is not built`);
+    }
+  }
+  return problems;
+}
+
+/**
  * One package. `manifest.json` is written **last**: a build that dies inside `pnpm install` leaves a
  * directory with frames and no `node_modules`, and without its manifest that directory is not a
  * package to anything that reads one (`listPackages` here, `pack-sidecar.mjs`, the daemon).
@@ -295,13 +367,28 @@ export function hostTriple() {
  * Every package, plus the loader. `TAURI_ENV_TARGET_TRIPLE` is what the Tauri CLI sets in the
  * environment of `beforeBuildCommand` for a `tauri build --target …`, which is how a cross-target
  * packaging run gets packages for the target rather than the host.
+ *
+ * **Held under a lock**, because the build is in place: it empties each `plugins/<dir>/dist/` and
+ * writes the frames back into it over several child processes, so a second invocation running at
+ * the same time wipes the first one's output from under it and dies on a file that was there a
+ * moment ago (see `plugin-package-lock.mjs`). Two `pnpm tauri dev` starts, or a dev start beside a
+ * `tauri build` or the test global setup, is enough. The second waits for the first.
  */
 export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
   // An unfetched submodule lists no packages, and this would build an app that ships none.
   const problem = pluginsSubmoduleProblem(resolve(PACKAGE_DIR, "../.."));
   if (problem) throw new Error(problem);
-  buildLoaderFrame();
-  for (const pkg of listPackages()) buildPackage(pkg, triple);
+  const release = acquirePluginPackagesLock(pluginPackagesLockPath(PLUGINS_ROOT), {
+    onWait: (holder) => console.log(
+      `[cadre] another plugin-package build holds the lock (pid ${holder?.pid ?? "?"}, since ${holder?.startedAt ?? "?"}); waiting`,
+    ),
+  });
+  try {
+    buildLoaderFrame();
+    for (const pkg of listPackages()) buildPackage(pkg, triple);
+  } finally {
+    release();
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

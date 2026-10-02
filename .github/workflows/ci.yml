@@ -456,6 +456,20 @@ jobs:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm test
 
+      # The plugin-package build's own `node --test` files, which nothing else runs.
+      #
+      # `pnpm test` is vitest under `packages/*`, whose `include` is `src/**` — so the build script's
+      # tests, which sit in `scripts/`, were written and then never executed by any workflow. They are
+      # here rather than folded into `pnpm test:scripts` (root `scripts/` only) because they need the
+      # checkout built: the concurrency case runs `build-plugin-packages.mjs` twice for real, and the
+      # reuse cases read a built `plugins/*/dist`. `pnpm build` above produced one, and the two cases
+      # that cannot use it -- an unbuilt tree -- skip with a printed reason rather than passing empty.
+      #
+      # `--test-concurrency=1` is load-bearing, not tidiness: the concurrency case is the point, and a
+      # runner that overlapped it with the file-level cases would race *itself*.
+      - name: Plugin package build (node --test)
+        run: node --test --test-concurrency=1 packages/client/scripts/*.test.mjs
+
       # `pnpm test` runs the Go suites without `-race`, because the race detector needs cgo
       # and the developer machine this was built on has no C toolchain — so for the whole of
       # the Go relay's construction its concurrency was argued by inspection rather than
