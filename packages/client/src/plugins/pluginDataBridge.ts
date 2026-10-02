@@ -728,7 +728,7 @@ function redactedPath(path: string): string {
     makes that case fold rather than leak. A value whose decoded form is not absolute is returned
     exactly as it came, so nothing a reader sees is rewritten on a guess.
   */
-  let decoded = path;
+  let decoded: string;
   try {
     decoded = decodeURIComponent(path);
   } catch {
