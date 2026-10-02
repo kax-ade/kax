@@ -143,8 +143,20 @@ export class Session {
     this.lastOptions = options;
     this.#started = this.#queryFn({ prompt: this.#turns, options });
 
-    // The pump. It is deliberately not awaited by the caller: `start` returns as soon as the query
-    // is constructed, and the messages arrive as frames.
+    /*
+      **Await the handshake, so a bad `claude` is a refusal to start rather than a session that
+      silently dies.** Found by the live test: without this, `start` answered `{ok: true}` for a
+      path that does not exist, and the failure arrived later as `closed` — which the Rust side
+      reports as an error *on a session*, reading as a broken conversation rather than a broken
+      spawn. The binary is resolved and the control channel opened inside this call, so it is the
+      earliest point the host can know the executable was real.
+
+      It is also where the model list comes from (`cadre-claude-sdk::Session`'s `initialize`), so
+      the harvest rides the same round trip rather than costing a second one.
+    */
+    await this.#started.initializationResult();
+
+    // The pump. Deliberately not awaited by the caller: messages arrive as frames from here on.
     void this.#pump();
     return this;
   }

@@ -98,15 +98,29 @@ describe("the host process", () => {
     expect(reply.error.message).toMatch(/never searches/);
   });
 
-  it("refuses a second start on the same host", async () => {
-    // One host is one session. The supervisor respawns per session, so a second start is a caller
-    // bug and must be reported rather than silently opening a second query in one process.
+  it("allows a retry after a start that failed, and refuses a second session once one is live", async () => {
+    /*
+      **Two different refusals, and the distinction is the point.**
+
+      A start that *failed* leaves no session, so a retry must be allowed — a transient failure
+      should not wedge the host for the life of the process. The "one session" guard exists for a
+      start that *succeeded*, which needs a real `claude`; that half is asserted in `live.test.mjs`,
+      where one is available.
+
+      This case is here because the first version asserted the guard on the failure path, where it
+      does not apply — it passed only because a failed start used to be reported as a success.
+    */
     running = startHost();
     running.send(request(1, METHOD.START, { executable: "/nonexistent/claude" }));
-    await running.next((h) => h.id === 1);
+    const first = await running.next((h) => h.id === 1);
+    expect(first.error.message).toMatch(/not found|native binary/i);
+
+    // The retry is permitted, and fails for the same real reason rather than a false "already
+    // started".
     running.send(request(2, METHOD.START, { executable: "/nonexistent/claude" }));
-    const reply = await running.next((h) => h.id === 2);
-    expect(reply.error.message).toMatch(/one session|already been started/);
+    const second = await running.next((h) => h.id === 2);
+    expect(second.error.message).toMatch(/not found|native binary/i);
+    expect(second.error.message).not.toMatch(/already been started/);
   });
 
   it("ends the process when the pipe closes", async () => {

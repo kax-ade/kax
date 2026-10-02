@@ -41,6 +41,12 @@ function fakeQuery({ messages = [] } = {}) {
       interrupt: vi.fn(async () => {}),
       setPermissionMode: vi.fn(async () => {}),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
+      /*
+        The handshake. `start` awaits it so a bad `claude` is refused there rather than becoming a
+        session that silently dies later — the live test caught the host answering `{ok: true}` for
+        a path that did not exist, and failing afterwards as `closed`.
+      */
+      initializationResult: vi.fn(async () => ({ commands: [], models: [{ id: "claude-opus-5" }] })),
       return: async () => {
         state.returned = true;
         release();
@@ -276,6 +282,9 @@ describe("the message stream", () => {
           next: () => Promise.reject(new Error("claude exited")),
         };
       },
+      // The handshake succeeds and the *stream* fails, which is the case this covers: the failure
+      // is in the turn loop rather than at startup.
+      initializationResult: async () => ({}),
       return: async () => {},
     });
     const { frames, emit } = collector();
