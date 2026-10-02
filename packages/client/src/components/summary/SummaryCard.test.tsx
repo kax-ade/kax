@@ -849,7 +849,4 @@ describe("the Subagents section's three states", () => {
     expect(card()!.querySelector("[data-summary-section='subagents']")).toBeNull();
   });
 
-  function sectionBody(id: string): string {
-    return document.querySelector(`[data-summary-section="${id}"]`)?.textContent ?? "";
-  }
 });

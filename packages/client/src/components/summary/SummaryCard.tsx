@@ -25,7 +25,7 @@
  * did, running and finished, with each row still opening the child or the command beside the chat.
  */
 
-import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Circle,
