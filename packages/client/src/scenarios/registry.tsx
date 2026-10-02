@@ -3971,6 +3971,15 @@ function workbenchScenario(
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
+    if (options.gitPanelEnabled === true) {
+      // The installed set, which `seedPluginRoster` only writes when it is still `undefined` -- and
+      // on this path it has already run. Without the id here the contribution is never *offered*,
+      // so the pane would find no section even with the roster enabled.
+      const installed = store.getState().installedPlugins ?? [];
+      if (!installed.includes("cadre.git-panel")) {
+        store.setState({ installedPlugins: [...installed, "cadre.git-panel"] });
+      }
+    }
     setPluginHostRuntime({
       ...requirePluginHostRuntime(),
       currentContextId: () => store.getState().active.contextId,
@@ -4140,6 +4149,9 @@ function workbenchScenario(
     ]);
   }
   if (options.vcs) answerVcs(mock, "session-editor");
+  // The session's own `pr` records, for the plugin's history read. Only worth answering when the
+  // plugin is on: nothing else in a scenario reads `session.history` for this session.
+  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor");
   if (options.subagents) {
     // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
     // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
@@ -7450,6 +7462,42 @@ interface VcsFixtureOptions {
  * Read off the real roster entry rather than a hand-copied manifest: the scenario must describe the
  * package the app ships, and the package the daemon loads, or it is testing a third thing.
  */
+/**
+ * Answer `session.history` for the plugin's read, the way a daemon does.
+ *
+ * **This is not optional, and its absence is invisible.** The plugin reads the session's own `pr`
+ * records through `plugin.data.sessions.events`, which the host forwards to `session.history`. With
+ * no reply the controller's request times out, the panel draws *"This session's own pull requests
+ * could not be read"*, and the PR row it does show came from `gh` alone — so a fixture that skipped
+ * this would still look like a working panel while the session-authored half of every row was
+ * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
+ * one row, marked with both sources.
+ */
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.sessionId !== sessionId || command.type !== "session.history") return;
+    setTimeout(() => {
+      mock.emit({
+        type: "session.history.result",
+        requestId: command.requestId,
+        machineId: command.machineId,
+        sessionId,
+        events: [{
+          seq: 0,
+          ts: "2026-10-01T00:00:00Z",
+          event: {
+            kind: "pr",
+            data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+          },
+        }],
+        hasMore: false,
+      } as never);
+    }, 0);
+  };
+}
+
 function enableGitPanel(store: StoreApi<SessionState>): void {
   const state = store.getState();
   const row = state.machines.get("machine-studio");
@@ -14555,6 +14603,26 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true });
     },
   },
+  {
+    /*
+      **The same section in the real workbench layout**, which is the pairing worth having: the
+      `session-*` pair above renders the card alone and wide, and this one shows the plugin section
+      in the app a person actually uses, beside the built-in git group it will replace (#1103).
+      It also exercises `gitPanelEnabled` on the *workbench* path -- the wiring there is separate
+      from the session path's, and a flag only one of them honours is a fixture that rots.
+    */
+    id: "plugin-git-panel-workbench",
+    title: "Plugin - the git panel in the workbench, beside the built-in it replaces",
+    description:
+      "The git panel plugin's Summary-card section in the real workbench layout, drawing the host's "
+      + "real plugin.data.* answers. The built-in git sections are drawn from the same fixture, so "
+      + "this is the duplication #1103 exists to remove, photographed.",
+    render() {
+      // `pluginEnabled` is the roster gate itself: every `*Enabled` flag below is read inside it, so
+      // a scenario that named one without it would render no sections and say nothing about why.
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true });
+    },
+  },
   /*
     **The git panel plugin, rendered with real data** (#1116, #1103).
 
@@ -14587,6 +14655,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller, mock } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
       answerVcs(mock, sessionId, options);
+      answerPluginHistory(mock, sessionId);
       // The plugin must be installed *and* enabled for its section to be offered: the roster marks
       // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
       // only placed for an installed, enabled plugin at the session level.

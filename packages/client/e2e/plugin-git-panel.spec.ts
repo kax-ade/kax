@@ -32,7 +32,7 @@ async function openPanel(page: import("@playwright/test").Page, id = "plugin-git
   // CDP rather than the DOM -- the same access the panel fixture's spec uses.
   const panel = frame.contentFrame().locator("[data-testid='git-panel']");
   await panel.waitFor();
-  return { section, panel: frame.contentFrame() };
+  return { section, frame, panel: frame.contentFrame() };
 }
 
 test.describe("the git panel plugin's section", () => {
@@ -49,12 +49,51 @@ test.describe("the git panel plugin's section", () => {
   test("shows this chat's commits under their own heading, the branch's folded", async ({ page }) => {
     const { panel } = await openPanel(page);
     await expect(panel.getByText("Commits by this chat")).toBeVisible();
-    // Two of the branch's six, and not the first two: a colleague's commit sits between them.
-    await expect(panel.locator(".git-panel-session-commit")).toHaveCount(2);
-    // The branch's history is present but folded, titled with its count.
+    /*
+      **The identities, not just the count.** `toHaveCount(2)` is satisfied by the first two of the
+      branch's six, which is precisely the defect the section exists to avoid -- and by two rows
+      drawn from the wrong list. The fixture's session commits are the 1st and 3rd of the branch,
+      with a colleague's between them, so the sha and the subject have to be the session's own.
+    */
+    const mine = panel.locator(".git-panel-session-commit");
+    await expect(mine).toHaveCount(2);
+    await expect(mine.locator(".git-panel-commit-sha")).toHaveText(["4f2a1c9", "2d0a9f7"]);
+    await expect(mine.locator(".git-panel-commit-subject")).toHaveText([
+      "keep the session name draft while it is being edited (#1059)",
+      "feat(desktop): the Summary card, pinned beside the chat (#1063)",
+    ]);
+    /*
+      **And the branch's history starts folded.** Rendering the first two branch commits instead of
+      the session's would satisfy a count; so would a history drawn open by default, which is the
+      thing the `<details>` is there to prevent. The `open` attribute is how a reader's own press
+      differs from the frame's default.
+    */
     const history = panel.locator(".git-panel-branch-history");
     await expect(history).toHaveCount(1);
     await expect(history.locator("summary")).toHaveText("Branch history (6 commits)");
+    await expect(history).not.toHaveAttribute("open", /.*/);
+    // The branch's own rows are in the DOM -- inside a closed `<details>` -- but none of them is
+    // *shown*, which is the difference a count cannot make. The session's two are visible.
+    await expect(panel.locator(".git-panel-commit:visible")).toHaveCount(0);
+    await expect(panel.locator(".git-panel-session-commit:visible")).toHaveCount(2);
+  });
+
+  test("a PR this session opened is folded with gh's, and says so", async ({ page }) => {
+    /*
+      **The session-authored half of a row.** `gh` reports #1061 and the transcript recorded the
+      same PR, which is the ordinary case for a session that opened its own: one row carrying
+      **both** sources. A fixture that answered only `gh` would draw a plausible row with
+      `data-sources="gh"` and pass every other case here, so this is the one that pins it — and the
+      history reply it depends on is `answerPluginHistory`, whose absence is otherwise silent (the
+      controller times out and the panel hedges instead).
+    */
+    const { panel } = await openPanel(page);
+    const row = panel.locator(".git-panel-pr");
+    await expect(row).toHaveCount(1);
+    await expect(row).toHaveAttribute("data-sources", "gh+session");
+    await expect(row.locator(".git-panel-pr-source")).toHaveText("Opened by this session, open now");
+    // And the failure wording the missing history reply would have produced is absent.
+    await expect(panel.getByText(/could not be read/)).toHaveCount(0);
   });
 
   test("a chat that made no commits says so in words, and never claims the search was complete", async ({ page }) => {
@@ -65,19 +104,32 @@ test.describe("the git panel plugin's section", () => {
     await expect(panel.locator(".git-panel-session-commit")).toHaveCount(0);
   });
 
-  test("draws the pull request it opened, marked with the source that asserted it", async ({ page }) => {
+  test("draws the pull request with the title, the link and the branch it came from", async ({ page }) => {
     const { panel } = await openPanel(page);
     const row = panel.locator(".git-panel-pr");
-    await expect(row).toHaveCount(1);
-    await expect(row).toHaveAttribute("data-sources", "gh");
+    await expect(row.locator(".git-panel-pr-label")).toHaveText("AlayaGear/gear-cadre#1061");
     await expect(row.locator(".git-panel-pr-title")).toHaveText("Summary card: goals, subagents and git");
+    // The URL is shown in full rather than as an anchor: the sandbox has no `allow-popups`, so a
+    // link could not open. Asserted as the absence of an anchor *and* the presence of the text.
+    await expect(row.locator("a")).toHaveCount(0);
+    await expect(row.locator(".git-panel-pr-url")).toHaveText("https://github.com/AlayaGear/gear-cadre/pull/1061");
   });
 
   test("the section is a sandboxed frame, and the theme reaches it", async ({ page }) => {
-    const { section } = await openPanel(page);
+    const { section, panel } = await openPanel(page);
     const frame = section.locator("iframe");
     // The sandbox the panel API is built on is unchanged by any of this.
     await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
     await expect(frame).toHaveAttribute("title", "Git");
+    /*
+      **A themed value, read inside the frame.** The sandbox and title would both hold with theme
+      propagation deleted outright, so on their own they assert nothing about the theme. The
+      tokens arrive as custom properties on the frame's own root, which is what a frame does with
+      them -- so the document's computed background has to be a real colour rather than the
+      `transparent` fallback its stylesheet declares for a host that predates the contract.
+    */
+    const background = await panel.locator("body").evaluate((node) => getComputedStyle(node).backgroundColor);
+    expect(background).not.toBe("rgba(0, 0, 0, 0)");
+    expect(background).not.toBe("transparent");
   });
 });
