@@ -314,6 +314,63 @@ jobs:
 
           exit "$failed"
 
+      # **The Claude driver's own drift probe, moved with the driver.**
+      #
+      # Until 2026-10-02 this was `cadre-claude-sdk`'s `tests/live.rs`: CADRE spoke the control
+      # protocol itself, so that suite re-asked the binary whether it still answered the same way.
+      # The vendor's SDK speaks it now, and the question changes with that. What CADRE depends on is
+      # no longer a list of control subtypes — it cannot see them through the SDK — but the SDK's
+      # own surface, each item of which is a live test beside the host: that
+      # `pathToClaudeCodeExecutable` still selects the binary, that `settingSources: []` is still
+      # honoured, that `canUseTool` is still called, that the takeover trio still exists, and that
+      # stream-json still arrives in the shape `normalize_claude` reads.
+      #
+      # That last one is the honest port of the capability assertion this replaces. The old job
+      # failed when a *capability* disappeared, because a missing capability was a feature CADRE
+      # could no longer offer; the same is true here of a message the normalizer cannot read, and
+      # it is detected the same way — by asking the real thing rather than by comparing a version.
+      #
+      # The SDK is installed at `latest` rather than at the version `package.json` pins, and that is
+      # the whole point: a drift job that installs the version we already chose proves only that
+      # yesterday still works. The pin protects a release; this detects a vendor.
+      - name: Does the Agent SDK still match the claude it drives?
+        timeout-minutes: 15
+        working-directory: packages/claude-host
+        run: |
+          set -uo pipefail
+          # `set +e`, for the reason the Rust step above spells out: `shell: bash` already passed
+          # `-e`, and this step wants to report *which* check failed rather than stopping at the
+          # first non-zero exit.
+          set +e
+          # The lockfile, if one is committed, is deliberately bypassed: a pinned tree is the thing
+          # this job exists to look past.
+          npm install --omit=optional --no-audit --no-fund
+          npm install --omit=optional --no-audit --no-fund --no-save "@anthropic-ai/claude-agent-sdk@latest"
+          sdk=$(node -p "require('./node_modules/@anthropic-ai/claude-agent-sdk/package.json').version")
+          cli=$("${CADRE_CLAUDE_PATH:-claude}" --version 2>&1 | tr -d '\r')
+          echo "SDK $sdk against $cli against $CADRE_CLAUDE_PATH"
+          {
+            echo
+            echo "### Claude host"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| \`@anthropic-ai/claude-agent-sdk\` | \`$sdk\` |"
+            echo "| \`claude\` | \`$cli\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A failing live case here means one of: the vendor moved the option this host passes, the
+          # SDK renamed a message field the normalizer reads, or the binary could not be started.
+          # The step summary above names both versions, which is what makes the first two
+          # distinguishable from the third.
+          npx vitest run test/live.test.mjs
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Vendor drift::the Claude host no longer matches the SDK or the claude it drives"
+            echo "| \`claude host\` | **drifted** |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
       # A scheduled run has nobody watching it, so the red tick needs somewhere to land. One issue,
       # reused: a weekly job that opens a fresh issue every Monday teaches people to close them
       # unread, which is how a real drift report gets lost among its own duplicates.
