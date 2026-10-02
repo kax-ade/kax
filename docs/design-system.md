@@ -205,7 +205,7 @@ added to `SummaryBody`, not to a registry: the sections are not pluggable, the *
 - **Background commands** - shells the agent left running.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
-- **Git** - a `SectionGroup` (`#1155`) that folds its three child sections away in one press: the
+- **Git** - a `SectionGroup` (`#1157`) that folds its three child sections away in one press: the
   branch and worktree, the commits *this session* made (the branch's history behind a disclosure),
   and the uncommitted changes, of the session's checkout. "This session's" is read off its
   transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window. Open

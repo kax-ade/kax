@@ -132,7 +132,7 @@ function defaultOpenDiff(sessionId: string, target: string): Promise<void> {
 /**
  * The branch line, ahead/behind, and the worktree's parent when the checkout is a linked one.
  *
- * # Ahead/behind is against the **upstream**, and now says so (#1155)
+ * # Ahead/behind is against the **upstream**, and now says so (#1157)
  *
  * `↑0 ↓62` on a checkout whose `main` is genuinely 62 commits behind `origin/main` is correct, and it
  * read as a bug because the row showed two bare numbers and nothing else: on a checkout the owner

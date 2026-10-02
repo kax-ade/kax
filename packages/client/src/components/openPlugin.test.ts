@@ -76,7 +76,7 @@ describe("openPlugin", () => {
   });
 
   /*
-    **These chats are genuinely over** (#1155): `state: "dead"` *and* an ACP vendor, which CADRE
+    **These chats are genuinely over** (#1157): `state: "dead"` *and* an ACP vendor, which CADRE
     cannot take over, so no typing can continue them. That is what `pluginAnchorState` now means by
     "ended" -- the fix for an open chat reading as ended made a merely *idle* Claude/Codex chat
     `present`, because typing wakes one in place at the same id (`SessionPanel`'s `composerReason`
