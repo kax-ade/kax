@@ -593,7 +593,11 @@ impl GitView {
     /// resolving each abbreviation against the object database, or dropping an ambiguous match -
     /// either cost a process per commit or hide a commit the session really made. The overlap is
     /// reported rather than guessed at: every extra sha is a commit this window really contains.
-    async fn session_commits(&self, root: &Path, shas: &[String]) -> Result<(Vec<VcsCommit>, bool), Failed> {
+    async fn session_commits(
+        &self,
+        root: &Path,
+        shas: &[String],
+    ) -> Result<(Vec<VcsCommit>, bool), Failed> {
         let shas: Vec<&str> = shas
             .iter()
             .map(String::as_str)
@@ -625,7 +629,10 @@ impl GitView {
         // fifty rows and `complete: true` would say the list is exhaustive while one is missing.
         let matched_before_the_cap = mine.len();
         let mine = mine.into_iter().take(VCS_SESSION_COMMIT_LIMIT).collect();
-        Ok((mine, reached_end && !reply_cap_dropped(matched_before_the_cap)))
+        Ok((
+            mine,
+            reached_end && !reply_cap_dropped(matched_before_the_cap),
+        ))
     }
 
     /// Uncommitted changes: `git status` for the list, numstat for the counts.
@@ -1101,7 +1108,12 @@ impl GitView {
     /// forge is asked only when the pull-request read has already proved `gh` is present and signed
     /// in. When it has not, the numbers are still reported — they are facts about the commits — and
     /// `issuesUnavailable` carries the PR read's own reason, because it is the same `gh`.
-    async fn resolve_issue_refs(&self, dir: &Path, slug: &VcsRemoteResultGithub, remote: &mut Remote) {
+    async fn resolve_issue_refs(
+        &self,
+        dir: &Path,
+        slug: &VcsRemoteResultGithub,
+        remote: &mut Remote,
+    ) {
         let root = match self.tolerant(dir, &["rev-parse", "--show-toplevel"]).await {
             Ok(Some(root)) => strip_terminator(&root).to_owned(),
             _ => return,
@@ -1936,7 +1948,10 @@ pub fn issues_query(numbers: &[i64]) -> String {
 ///
 /// A reply with no `data.repository` at all is a failure — the repository could not be read, and
 /// that is a sentence for `issuesUnavailable`, not an empty list.
-fn parse_gh_issues(stdout: &str, numbers: &[i64]) -> Result<Vec<VcsRemoteResultIssuesItem>, String> {
+fn parse_gh_issues(
+    stdout: &str,
+    numbers: &[i64],
+) -> Result<Vec<VcsRemoteResultIssuesItem>, String> {
     let value: serde_json::Value =
         serde_json::from_str(stdout).map_err(|err| format!("gh's reply was not JSON: {err}"))?;
     let Some(repository) = value
@@ -1955,7 +1970,9 @@ fn parse_gh_issues(stdout: &str, numbers: &[i64]) -> Result<Vec<VcsRemoteResultI
         .map(|errors| {
             errors
                 .iter()
-                .filter(|error| error.get("type").and_then(serde_json::Value::as_str) == Some("NOT_FOUND"))
+                .filter(|error| {
+                    error.get("type").and_then(serde_json::Value::as_str) == Some("NOT_FOUND")
+                })
                 .filter_map(|error| {
                     error
                         .get("path")
@@ -3807,8 +3824,14 @@ mod tests {
     /// shapes that only look like one are not.
     #[test]
     fn a_subject_yields_only_its_own_repositorys_references() {
-        assert_eq!(issue_refs("fix(desktop): keep the draft (#1059)"), vec![1059]);
-        assert_eq!(issue_refs("#12 at the start, and #34 at the end #56"), vec![12, 34, 56]);
+        assert_eq!(
+            issue_refs("fix(desktop): keep the draft (#1059)"),
+            vec![1059]
+        );
+        assert_eq!(
+            issue_refs("#12 at the start, and #34 at the end #56"),
+            vec![12, 34, 56]
+        );
         // Another repository's number is not this one's. Caught by the word-character rule: the
         // byte before `#` is the repository name's last letter.
         assert!(issue_refs("see AlayaGear/gear-cadre-plugins#5").is_empty());
@@ -3838,7 +3861,11 @@ mod tests {
             short_sha: "0000000".to_owned(),
             subject: subject.to_owned(),
         };
-        let commits = [commit("newest (#3)"), commit("also #1 and #3"), commit("oldest #2")];
+        let commits = [
+            commit("newest (#3)"),
+            commit("also #1 and #3"),
+            commit("oldest #2"),
+        ];
         assert_eq!(referenced_numbers(&commits), vec![3, 1, 2]);
 
         let many: Vec<VcsCommit> = (1..=VCS_ISSUE_REF_LIMIT as i64 + 5)
@@ -3846,16 +3873,26 @@ mod tests {
             .collect();
         let capped = referenced_numbers(&many);
         assert_eq!(capped.len(), VCS_ISSUE_REF_LIMIT);
-        assert_eq!(capped.first(), Some(&1), "the newest commit's reference survives the cap");
+        assert_eq!(
+            capped.first(),
+            Some(&1),
+            "the newest commit's reference survives the cap"
+        );
     }
 
     /// One alias per number, and the repository travels as variables rather than inside the text.
     #[test]
     fn the_query_asks_issue_or_pull_request_per_number() {
         let query = issues_query(&[7, 1059]);
-        assert!(query.starts_with("query($owner:String!,$name:String!)"), "{query}");
+        assert!(
+            query.starts_with("query($owner:String!,$name:String!)"),
+            "{query}"
+        );
         assert!(query.contains("n7:issueOrPullRequest(number:7)"), "{query}");
-        assert!(query.contains("n1059:issueOrPullRequest(number:1059)"), "{query}");
+        assert!(
+            query.contains("n1059:issueOrPullRequest(number:1059)"),
+            "{query}"
+        );
         assert!(query.contains("__typename"), "{query}");
     }
 
@@ -3876,7 +3913,8 @@ mod tests {
             "n1061":{"__typename":"PullRequest","number":1061,"title":"a pull request","url":"https://github.com/o/r/pull/1061","state":"MERGED"},
             "n999999":null}},
             "errors":[{"type":"NOT_FOUND","path":["repository","n999999"]}]}"#;
-        let issues = parse_gh_issues(stdout, &[1134, 1061, 999_999]).expect("a repository answered");
+        let issues =
+            parse_gh_issues(stdout, &[1134, 1061, 999_999]).expect("a repository answered");
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0].number, 1134);
         assert_eq!(issues[0].state.as_deref(), Some("OPEN"));
@@ -3885,7 +3923,10 @@ mod tests {
         // named at all, is not that answer** and must not read as "not an issue".
         let forbidden = r#"{"data":{"repository":{"n7":null}},
             "errors":[{"type":"FORBIDDEN","path":["repository","n7"]}]}"#;
-        assert!(parse_gh_issues(forbidden, &[7]).is_err(), "an unresolved number is not 'not an issue'");
+        assert!(
+            parse_gh_issues(forbidden, &[7]).is_err(),
+            "an unresolved number is not 'not an issue'"
+        );
         let unexplained = r#"{"data":{"repository":{"n7":null}}}"#;
         assert!(parse_gh_issues(unexplained, &[7]).is_err());
         // An alias the reply does not carry at all is unresolved too.
@@ -3903,9 +3944,15 @@ mod tests {
     /// is — the difference between "this session made no commits" and "none were found".
     #[test]
     fn a_full_window_is_not_a_finished_search() {
-        assert!(log_reached_the_end(0), "an empty branch has no more history");
+        assert!(
+            log_reached_the_end(0),
+            "an empty branch has no more history"
+        );
         assert!(log_reached_the_end(VCS_SESSION_HISTORY_DEPTH - 1));
-        assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH), "the window filled: there may be more");
+        assert!(
+            !log_reached_the_end(VCS_SESSION_HISTORY_DEPTH),
+            "the window filled: there may be more"
+        );
         assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH + 1));
     }
 
@@ -3913,8 +3960,14 @@ mod tests {
     #[test]
     fn the_reply_cap_takes_its_share_of_the_completeness_claim() {
         assert!(!reply_cap_dropped(0));
-        assert!(!reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT), "exactly full is complete");
-        assert!(reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT + 1), "one match is missing");
+        assert!(
+            !reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT),
+            "exactly full is complete"
+        );
+        assert!(
+            reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT + 1),
+            "one match is missing"
+        );
     }
 
     /// **A failed pull-request listing must not cost the issues their answer (#1134 review).** The
@@ -3926,11 +3979,16 @@ mod tests {
     async fn issues_are_resolved_even_when_the_pull_request_listing_fails() {
         use std::os::unix::fs::PermissionsExt;
         if !git_available() {
-            eprintln!("SKIPPED issues_are_resolved_even_when_the_pull_request_listing_fails: no git");
+            eprintln!(
+                "SKIPPED issues_are_resolved_even_when_the_pull_request_listing_fails: no git"
+            );
             return;
         }
         let dir = repo("remote-issues-partial");
-        git(dir.path(), &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        git(
+            dir.path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
         std::fs::write(dir.path().join("tracked.txt"), "x\n").unwrap();
         git(dir.path(), &["commit", "-qam", "fix the parser (#12)"]);
 
@@ -4093,14 +4151,22 @@ mod tests {
             git(dir.path(), &["commit", "-am", subject]);
         }
         let remote = view.remote(&cmd, Some(cwd)).await;
-        assert!(remote.error.is_none(), "a missing gh is not an error: {remote:?}");
+        assert!(
+            remote.error.is_none(),
+            "a missing gh is not an error: {remote:?}"
+        );
         assert_eq!(
             remote.referenced_numbers,
             Some(vec![40, 12]),
             "newest first, distinct, and not another repository's #99: {remote:?}"
         );
-        assert_eq!(remote.issues, None, "nothing is called an issue unchecked: {remote:?}");
-        let why = remote.issues_unavailable.expect("the reason the forge was not asked");
+        assert_eq!(
+            remote.issues, None,
+            "nothing is called an issue unchecked: {remote:?}"
+        );
+        let why = remote
+            .issues_unavailable
+            .expect("the reason the forge was not asked");
         assert!(why.contains("gh is not available"), "{why}");
     }
 
