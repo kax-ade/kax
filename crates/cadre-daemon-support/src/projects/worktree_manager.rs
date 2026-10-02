@@ -10,7 +10,7 @@ use cadre_vcs::{
     VcsProvider,
 };
 
-use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource};
+use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource, ShellCwdSource};
 
 pub struct WorktreeManager {
     provider: Arc<dyn VcsProvider>,
@@ -18,6 +18,8 @@ pub struct WorktreeManager {
     new_id: IdFactory,
     /// The session roster, for `lastActivityAt`. See [`last_activity_of`].
     sessions: SessionActivitySource,
+    /// Where live terminal panels are running, for the removal guard. See [`ShellCwdSource`].
+    shell_cwds: ShellCwdSource,
     /// Worktree ids are minted here and remembered by path, so a `list` after a `create` reports
     /// the same id the create did. Keyed by the *normalised* path, because git reports
     /// `C:/repo/wt` where the create asked for `C:\repo\wt`.
@@ -31,6 +33,7 @@ impl WorktreeManager {
         worktree_root: Option<PathBuf>,
         new_id: IdFactory,
         sessions: SessionActivitySource,
+        shell_cwds: ShellCwdSource,
     ) -> Self {
         Self {
             provider,
@@ -38,6 +41,7 @@ impl WorktreeManager {
                 .unwrap_or_else(|| crate::home::home_dir().join(".cadre").join("worktrees")),
             new_id,
             sessions,
+            shell_cwds,
             ids_by_path: Mutex::new(HashMap::new()),
         }
     }
@@ -142,16 +146,24 @@ impl WorktreeManager {
           So a live session pins every checkout that **contains** it: the same component-wise
           `Path::starts_with` matching `innermost_owner` does, refused if any live session is under it.
         */
-        let here = cadre_vcs::path::normalize(Path::new(&worktree.path));
+        let here = spellings(&worktree.path);
         let live = self
             .sessions
             .query()
             .into_iter()
             .filter(|session| session.live)
-            .filter(|session| {
-                cadre_vcs::path::normalize(Path::new(&session.cwd)).starts_with(&here)
-            })
-            .count();
+            .filter(|session| contains(&here, &session.cwd))
+            .count()
+            // **And the terminal panels**, which are a second table rather than a kind of session
+            // (#1138). A checkout can be a running build's cwd with no agent in sight, and deleting the
+            // directory under it does the same harm: on Unix the process keeps writing into files that
+            // are no longer there. Raised by an independent review.
+            + self
+                .shell_cwds
+                .query()
+                .into_iter()
+                .filter(|cwd| contains(&here, cwd))
+                .count();
         if live > 0 {
             return Err(ProjectError::Refused(format!(
                 "a session is running in this worktree ({live} running); stop it before removing the worktree"
@@ -406,6 +418,71 @@ pub fn slug(git_ref: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Every spelling of `path` a containment test should try, most-resolved first.
+///
+/// **Lexical normalisation is not enough, and the case is not exotic on macOS**: `normalize` collapses
+/// `.` and `..` and nothing else, so a session whose cwd is `/tmp/wt/x` does not lexically start with
+/// `/private/tmp/wt` — and `/tmp` is a symlink to `/private/tmp` on every macOS install, which is
+/// exactly where a worktree under `TMPDIR` lives. So the canonical spelling is added too, and a
+/// containment test tries every pairing: either may be the one the checkout's path or the session's
+/// cwd happens to be recorded in, because the worktree path comes from git and the cwd from a client,
+/// and neither is obliged to be canonical. (Raised by an independent review.)
+///
+/// # The longest existing ancestor, not the whole path
+///
+/// `Path::canonicalize` fails unless the **entire** path exists, and a session's cwd is very often a
+/// directory that does not: a worktree whose only file is at the root, a subdirectory the agent has
+/// not created yet, a `src/` somebody deleted. Canonicalising the whole path then silently falls back
+/// to the lexical spelling, which is the bug this whole function exists to avoid — measured by the
+/// symlink case in this module's tests, which failed with a cwd of `<link>/src` over a fixture whose
+/// repository holds one file.
+///
+/// So the deepest **existing** ancestor is resolved and the remainder is appended to it. The
+/// remainder cannot contain a symlink that matters: it does not exist, so nothing traverses it.
+///
+/// **A path nothing can resolve keeps its lexical spelling**, which is the conservative direction —
+/// fewer spellings means less chance of matching, and the alternative, dropping the path, would
+/// remove a checkout that might be in use.
+fn spellings(path: &str) -> Vec<PathBuf> {
+    let lexical = cadre_vcs::path::normalize(Path::new(path));
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe: &Path = Path::new(path);
+    let resolved = loop {
+        if let Ok(resolved) = probe.canonicalize() {
+            break Some(
+                tail.iter()
+                    .rev()
+                    .fold(resolved, |path, part| path.join(part)),
+            );
+        }
+        let Some(name) = probe.file_name() else {
+            break None;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            break None;
+        };
+        probe = parent;
+    };
+    match resolved {
+        Some(resolved) if resolved != lexical => vec![resolved, lexical],
+        _ => vec![lexical],
+    }
+}
+
+/// Whether any spelling of the checkout `here` contains `cwd`.
+///
+/// Component-wise (`Path::starts_with`), so a sibling directory whose name merely starts with the
+/// checkout's does not count — the same matching `innermost_owner` records. Both spellings of `cwd`
+/// are tried against both spellings of the checkout, see [`spellings`].
+fn contains(here: &[PathBuf], cwd: &str) -> bool {
+    here.iter().any(|root| {
+        spellings(cwd)
+            .iter()
+            .any(|candidate| candidate.starts_with(root))
+    })
 }
 
 /// `path.normalize` for the purpose of comparing two spellings of one checkout.

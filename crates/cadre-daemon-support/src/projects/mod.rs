@@ -76,6 +76,19 @@ pub struct SessionActivity {
 /// The session roster, asked at the moment a `WorktreeInfo` is built.
 pub type SessionActivityProbe = Arc<dyn Fn() -> Vec<SessionActivity> + Send + Sync>;
 
+/// Where the **terminal panels** are running, asked at the moment a worktree is removed (#1138).
+///
+/// A second source rather than a field on [`SessionActivity`], because a terminal is not a session: it
+/// has its own process, its own table (`cadre-shell`), and no summary of any kind. Only the removal
+/// guard needs it — a checkout can be a running build's cwd just as easily as an agent's — and only a
+/// composition root can build it, for the reason [`SessionActivityProbe`] needs one.
+///
+/// Empty by default, which is the *permissive* direction, so the wiring has to be real: see
+/// `cadred/src/daemon.rs`, where the shell manager is built first and passed in. That is the opposite
+/// of [`SessionActivitySource`]'s default, and deliberately — an unwired activity probe loses a
+/// timestamp, while an unwired guard would let a directory be deleted under a process.
+pub type ShellCwdProbe = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// The slot a composition root drops the session roster into.
 ///
 /// A late-set cell rather than a constructor argument, because the wiring is circular: the session
@@ -88,6 +101,29 @@ pub type SessionActivityProbe = Arc<dyn Fn() -> Vec<SessionActivity> + Send + Sy
 /// does not gain a wrong one.
 #[derive(Clone, Default)]
 pub struct SessionActivitySource(Arc<Mutex<Option<SessionActivityProbe>>>);
+
+/// The slot a composition root drops the **shell** cwd probe into. See [`ShellCwdProbe`].
+///
+/// The same late-set shape as [`SessionActivitySource`] and for the same circular-wiring reason, with
+/// one difference that is the point of the type: an empty source here answers *"nothing is using any
+/// directory"*, which is the permissive answer. That is why the composition root must wire it — see
+/// `cadred/src/daemon.rs`, where the shell manager is built before the project manager and handed in.
+#[derive(Clone, Default)]
+pub struct ShellCwdSource(Arc<Mutex<Option<ShellCwdProbe>>>);
+
+impl ShellCwdSource {
+    pub fn set(&self, probe: ShellCwdProbe) {
+        *self.0.lock().expect("shell cwds") = Some(probe);
+    }
+
+    /// Ask the shell manager. The lock is released before the probe runs, as [`SessionActivitySource`]
+    /// does and for the same reason.
+    #[must_use]
+    pub fn query(&self) -> Vec<String> {
+        let probe = self.0.lock().expect("shell cwds").clone();
+        probe.map(|probe| probe()).unwrap_or_default()
+    }
+}
 
 impl SessionActivitySource {
     /// Install (or replace) the probe.

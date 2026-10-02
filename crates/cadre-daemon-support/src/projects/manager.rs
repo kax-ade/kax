@@ -18,7 +18,7 @@ use super::worktree_watcher::{
 };
 use super::{
     IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply,
-    SessionActivityProbe, SessionActivitySource,
+    SessionActivityProbe, SessionActivitySource, ShellCwdProbe, ShellCwdSource,
 };
 
 pub struct ProjectManagerDeps {
@@ -27,6 +27,8 @@ pub struct ProjectManagerDeps {
     pub worktree_root: Option<PathBuf>,
     pub new_id: IdFactory,
     pub create_watcher: CreateWorktreeWatcher,
+    /// Where terminal panels are running, for the removal guard (#1138). See [`ShellCwdProbe`].
+    pub shell_cwds: ShellCwdProbe,
 }
 
 pub struct ProjectManager {
@@ -39,6 +41,8 @@ pub struct ProjectManager {
     /// `manager_for` time would leave whichever worktree manager was built first reporting nothing
     /// forever. See [`ProjectManager::on_session_activity`].
     sessions: SessionActivitySource,
+    /// Where live terminal panels are running, for the removal guard. See [`ShellCwdProbe`].
+    shell_cwds: ShellCwdSource,
     create_watcher: CreateWorktreeWatcher,
     /// Shared as an `Arc` because every watcher callback publishes through it, and a watcher
     /// outlives the `start_watcher` call that built it. Cloning the *contents* into the callback
@@ -75,6 +79,7 @@ impl ProjectManager {
             worktree_root: deps.worktree_root,
             new_id: deps.new_id,
             sessions: SessionActivitySource::default(),
+            shell_cwds: ShellCwdSource::default(),
             create_watcher: deps.create_watcher,
             handlers: Arc::new(Mutex::new(Vec::new())),
             worktree_managers: Mutex::new(HashMap::new()),
@@ -109,6 +114,23 @@ impl ProjectManager {
     /// the field's whole defect was that it always had a value (#367).
     pub fn on_session_activity(&self, probe: SessionActivityProbe) {
         self.sessions.set(probe);
+    }
+
+    /// Tell this manager how to see the live **terminal panels**, so `worktree.remove` refuses a
+    /// checkout one of them is running in (#1138). See [`ShellCwdProbe`] for why it is separate from
+    /// [`ProjectManager::on_session_activity`] and why unwired is the wrong default here.
+    pub fn on_shell_cwds(&self, probe: ShellCwdProbe) {
+        self.shell_cwds.set(probe);
+    }
+
+    /// What the installed shell probe answers, for a test that has to know the wiring is real.
+    ///
+    /// Not a production accessor: the guard is the only caller that matters, and it asks the source
+    /// directly (`WorktreeManager::remove`). This exists so `cadred`'s composition-root test can
+    /// assert on the *wiring* rather than on a removal it would have to arrange a whole agent for.
+    #[must_use]
+    pub fn shell_cwds_for_test(&self) -> Vec<String> {
+        self.shell_cwds.query()
     }
 
     /// Handle one project/worktree command.
@@ -507,6 +529,7 @@ impl ProjectManager {
             self.worktree_root.clone(),
             Arc::clone(&self.new_id),
             self.sessions.clone(),
+            self.shell_cwds.clone(),
         ));
         self.worktree_managers
             .lock()

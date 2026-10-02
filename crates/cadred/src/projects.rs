@@ -474,6 +474,7 @@ mod tests {
                 worktree_root: Some(state_dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
             },
         ))
     }
@@ -1061,5 +1062,193 @@ mod tests {
         // Nothing resolved a spawn target for a discovered session, so the association can only be
         // by path. See `WorktreeManager`'s `last_activity_of`.
         assert_eq!(rows[0].worktree_id, None);
+    }
+
+    // ---------------------------------------------------------------- #
+    // The composition root's shell wiring (#1138)
+    // ---------------------------------------------------------------- #
+
+    /// A reply channel that keeps what the daemon said, so a test can report *why* an open was
+    /// refused rather than only that it was.
+    struct Recorder {
+        heard: Arc<Mutex<Vec<cadre_protocol::generated::DaemonEvent>>>,
+    }
+
+    impl cadre_transport::ReplyChannel for Recorder {
+        fn reply(&self, event: &cadre_protocol::generated::DaemonEvent) {
+            self.heard.lock().unwrap().push(event.clone());
+        }
+    }
+
+    /// A shell manager over fakes: no process is spawned and no PTY is opened, but `open` goes
+    /// through the manager's real path, which is what records the terminal's `cwd`.
+    fn fake_shells(cwds: Arc<Mutex<Vec<String>>>) -> Arc<cadre_shell::ShellManager> {
+        #[derive(Debug)]
+        struct NullChannel;
+        impl cadre_adapter::types::PtyChannel for NullChannel {
+            fn cols(&self) -> u16 {
+                80
+            }
+            fn rows(&self) -> u16 {
+                24
+            }
+            fn pid(&self) -> u32 {
+                -1i32 as u32
+            }
+            fn on_data(
+                &self,
+                _listener: cadre_adapter::types::DataListener,
+            ) -> cadre_adapter::types::Subscription {
+                cadre_adapter::types::Subscription::new(|| {})
+            }
+            fn write(&self, _data: &[u8]) -> bool {
+                true
+            }
+        }
+
+        #[derive(Debug)]
+        struct NullProcess;
+        impl cadre_shell::ShellProcess for NullProcess {
+            fn pid(&self) -> u32 {
+                -2i32 as u32
+            }
+            fn shell(&self) -> &str {
+                "sh"
+            }
+            fn channel(&self) -> Arc<dyn cadre_adapter::types::PtyChannel> {
+                Arc::new(NullChannel)
+            }
+            fn close(&self, _force: bool) {}
+            fn on_exit(&self, _listener: Box<dyn FnOnce(i32) + Send>) {}
+        }
+
+        #[derive(Debug)]
+        struct NullBytes {
+            cwd: String,
+        }
+        impl cadre_shell::ShellBytes for NullBytes {
+            fn attach(&self, _connection_id: &str, _sink: Arc<dyn cadre_shell::ShellSink>) {}
+            fn detach(&self, _connection_id: &str) {}
+            fn write(&self, _data: &[u8]) {}
+            fn resize(&self, _cols: u16, _rows: u16) {}
+            fn snapshot(&self) -> cadre_protocol::generated::DaemonEvent {
+                unreachable!("no snapshot is read in this test")
+            }
+            fn cols(&self) -> u16 {
+                80
+            }
+            fn rows(&self) -> u16 {
+                24
+            }
+            fn dispose(&self) {}
+            fn clear_ring(&self) {}
+            fn retained_bytes(&self) -> u64 {
+                0
+            }
+        }
+
+        let seen = Arc::clone(&cwds);
+        let bytes: cadre_shell::ShellBytesFactory = Arc::new(move |request| {
+            // The cwd the manager resolved for this terminal is the thing under test, and this is
+            // where a real byte path would be handed it — so a factory that is never called is a
+            // failure of the *manager*, which is what the assertion in the test is for.
+            seen.lock().unwrap().push(request.terminal_id.clone());
+            Arc::new(NullBytes {
+                cwd: request.terminal_id,
+            })
+        });
+        Arc::new(
+            cadre_shell::ShellManager::builder(
+                Arc::new(|_| Some(cadre_protocol::generated::Role::Owner)),
+                bytes,
+            )
+            .is_elevated(Arc::new(|| false))
+            .spawn(Arc::new(|_| {
+                Ok(Arc::new(NullProcess) as Arc<dyn cadre_shell::ShellProcess>)
+            }))
+            .new_id(Arc::new(|| "t1".to_string()))
+            .now(Arc::new(|| "2026-10-01T00:00:00.000Z".to_string()))
+            .now_ms(Arc::new(|| 0))
+            .default_cwd(Arc::new(|| "/tmp".to_string()))
+            .flavor(cadre_fs::paths::Flavor::Posix)
+            .build(),
+        )
+    }
+
+    /// **The composition root's shell probe is what the removal guard reads** (#1138).
+    ///
+    /// The guard lives in `cadre-daemon-support` and is tested there against a probe built by hand —
+    /// so those tests stay green if `cadred` never installs one, and an unwired probe answers *"nothing
+    /// is using any directory"*, which lets a checkout be deleted under a running terminal panel. This
+    /// test is the missing half: a terminal opens, and the project manager's probe reports the
+    /// directory it opened in.
+    ///
+    /// The wiring it asserts is `start_daemon`'s — `projects.on_shell_cwds(...)` over a `Weak` of the
+    /// shell manager it just built — reproduced here, because that function cannot be called with
+    /// fakes. A change that dropped the probe, or handed it a different manager, would leave the
+    /// assertion below reporting an empty list.
+    #[tokio::test]
+    async fn the_project_manager_sees_the_directories_the_shells_are_running_in() {
+        let state = tempdir("shell-probe");
+        let projects = project_manager(&state);
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let shells = fake_shells(Arc::clone(&opened));
+        {
+            let shells = Arc::downgrade(&shells);
+            projects.on_shell_cwds(Arc::new(move || {
+                shells
+                    .upgrade()
+                    .map(|shells| shells.live_cwds())
+                    .unwrap_or_default()
+            }));
+        }
+
+        let dir = tempdir("shell-probe-cwd");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        // The **transport's** context, not the daemon's: they are two types with one name, and the
+        // shell manager answers on the transport one. A local connection, because the machine's own
+        // user is who may open a terminal — see `authorize_shell`.
+        let ctx = Arc::new(cadre_transport::ReplyContext::new(
+            "local-shell".to_string(),
+            true,
+            Arc::new(Recorder {
+                heard: Arc::clone(&heard),
+            }),
+        ));
+        // A terminal needs an identified caller — `client.hello` in production — and on a loopback
+        // socket that identity is the machine's own user, which is what `authorize_shell` reads.
+        ctx.set_identity(cadre_transport::CallerIdentity {
+            user_id: "local-user".to_string(),
+            name: "local-user".to_string(),
+        });
+        shells.handle(
+            &ClientCommand::ShellOpen(cadre_protocol::generated::ShellOpen {
+                r#type: cadre_protocol::generated::ShellOpen::TYPE.to_string(),
+                request_id: Some("r-shell".to_string()),
+                project_id: None,
+                cwd: Some(dir.display().to_string()),
+                cols: None,
+                rows: None,
+            }),
+            &ctx,
+        );
+        assert_eq!(
+            shells.count(),
+            1,
+            "the terminal was not opened, so this test says nothing about the probe: {:?}",
+            heard.lock().unwrap()
+        );
+
+        // **The property.** The guard asks the *manager*, and the answer is the directory the terminal
+        // is running in — reached through the one closure `start_daemon` installs.
+        assert_eq!(
+            projects.shell_cwds_for_test(),
+            vec![dir.display().to_string()]
+        );
+        assert_eq!(
+            opened.lock().unwrap().len(),
+            1,
+            "the byte path was never built"
+        );
     }
 }

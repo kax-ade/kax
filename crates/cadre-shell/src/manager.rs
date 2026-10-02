@@ -411,6 +411,24 @@ impl ShellManager {
         self.inner.lock().terminals.len()
     }
 
+    /// Where the live terminals are running, for a caller that has to know whether *anything* is
+    /// using a directory. Not a client-facing list, for the reason [`Self::count`] gives.
+    ///
+    /// Exists for the worktree removal guard (#1138): a checkout can be a running agent's cwd, but it
+    /// can equally be the cwd of a **terminal panel** — a build, a test watch, a `git rebase` the human
+    /// started — and those live in this map rather than in the session roster. Deleting the directory
+    /// under one of them is the same harm, so the guard has to see both. `ShellInfo.cwd` is the same
+    /// field `shell.list` reports, so the two cannot disagree about where a terminal is.
+    #[must_use]
+    pub fn live_cwds(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .terminals
+            .values()
+            .map(|terminal| terminal.cwd.clone())
+            .collect()
+    }
+
     /// Answer a `shell.*` command. Returns `false` for anything else, untouched.
     pub fn handle(&self, command: &ClientCommand, ctx: &Arc<ReplyContext>) -> bool {
         match command {

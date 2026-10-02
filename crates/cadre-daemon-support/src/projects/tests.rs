@@ -150,6 +150,11 @@ fn no_sessions() -> SessionActivitySource {
     SessionActivitySource::default()
 }
 
+/// No terminal panels anywhere: the probe a `WorktreeManager` needs. See [`ShellCwdSource`].
+fn no_shells() -> ShellCwdSource {
+    ShellCwdSource::default()
+}
+
 fn sample_project() -> ProjectInfo {
     ProjectInfo {
         parent_project_id: None,
@@ -578,6 +583,7 @@ impl Harness {
             worktree_root: Some(root.join("wts")),
             new_id: counter_ids(),
             create_watcher,
+            shell_cwds: Arc::new(Vec::new),
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -912,6 +918,7 @@ async fn refuses_to_remove_the_primary_worktree() {
         Some(root.join("wts")),
         counter_ids(),
         no_sessions(),
+        no_shells(),
     );
     let all = manager.list(&project).await.unwrap();
     let primary = all.iter().find(|w| w.is_primary).expect("a primary");
@@ -954,6 +961,7 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         Some(root.join("wts")),
         counter_ids(),
         no_sessions(),
+        no_shells(),
     );
     let created = manager
         .create(&project, "feat/x", Some("main"))
@@ -1104,6 +1112,7 @@ fn activity_manager(
         Some("/wts".into()),
         counter_ids(),
         sessions.clone(),
+        no_shells(),
     )
 }
 
@@ -1392,6 +1401,7 @@ async fn hydrate_fills_the_registry_without_a_command() {
         worktree_root: Some(root.join("wts")),
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
 
     assert!(
@@ -1425,6 +1435,7 @@ async fn hydrating_twice_reads_the_store_once() {
         worktree_root: Some(root.join("wts")),
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
 
     manager.hydrate().await.expect("first");
@@ -1893,6 +1904,7 @@ async fn project_add_with_a_parent_announces_refiled_folders_before_the_answer()
         worktree_root: None,
         new_id: counter_ids(),
         create_watcher: inert_watchers(),
+        shell_cwds: Arc::new(Vec::new),
     });
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
@@ -2508,4 +2520,97 @@ async fn an_enclosing_worktree_is_not_removed_while_a_nested_one_has_a_live_sess
         nested.exists(),
         "the nested checkout's directory was deleted"
     );
+}
+
+/// **A running terminal panel pins the checkout it is in** (#1138).
+///
+/// A checkout can be a running build's cwd with no agent in sight, and the shell manager keeps those
+/// in a table of its own — so a guard that reads only the session roster removes a directory out from
+/// under a `cargo watch`. Raised by an independent review.
+#[tokio::test]
+async fn a_worktree_with_a_live_terminal_in_it_is_refused() {
+    let root = TempDir::new("cadre-wt-shell");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/build", &answers).await;
+    let created = h.created_worktree();
+
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (cwd, flag) = (format!("{}/crates", created.path), Arc::clone(&live));
+    h.manager.on_shell_cwds(Arc::new(move || {
+        if flag.load(Ordering::SeqCst) {
+            vec![cwd.clone()]
+        } else {
+            Vec::new()
+        }
+    }));
+
+    h.remove(&created.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a worktree was removed with a terminal running in it"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(Path::new(&created.path).exists());
+
+    live.store(false, Ordering::SeqCst);
+    h.remove(&created.worktree_id, false, false, &answers).await;
+    assert_eq!(answers.errors().len(), 1, "{:?}", answers.errors());
+    assert!(!Path::new(&created.path).exists());
+}
+
+/// **A cwd reached through a symlink still pins the checkout** (#1138).
+///
+/// Lexical normalisation does not resolve symlinks, and the case is not exotic on macOS: `/tmp` is a
+/// symlink to `/private/tmp`, so a checkout under `TMPDIR` is recorded by git as one spelling and a
+/// session spawned through the other. Raised by an independent review.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_through_a_symlink_alias_still_pins_the_checkout() {
+    let root = TempDir::new("cadre-wt-alias");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/alias", &answers).await;
+    let created = h.created_worktree();
+
+    // A second name for the same directory, which is what `/tmp` is on macOS.
+    let alias_parent = TempDir::new("cadre-wt-alias-link");
+    let link = alias_parent.path().join("link");
+    std::os::unix::fs::symlink(Path::new(&created.path), &link).unwrap();
+
+    h.manager.on_session_activity(Arc::new({
+        let cwd = link.join("src").display().to_string();
+        move || {
+            vec![SessionActivity {
+                worktree_id: None,
+                cwd: cwd.clone(),
+                at: "2026-10-01T00:00:00.000Z".into(),
+                live: true,
+            }]
+        }
+    }));
+
+    h.remove(&created.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a session reached through a symlink did not pin the checkout"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(Path::new(&created.path).exists());
 }
