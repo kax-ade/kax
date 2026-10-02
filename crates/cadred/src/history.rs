@@ -223,7 +223,18 @@ impl HistoryService {
     /// The reading itself is [`crate::git_view`]'s and runs no git outside it.
     pub async fn vcs_summary(&self, cmd: &VcsSummaryCmd) -> VcsSummaryResult {
         let cwd = self.cwd_of(&cmd.session_id);
-        self.git.summary(cmd, cwd).await
+        // What the session's own transcript says it committed (#1134). Best-effort: a session with
+        // no readable transcript still gets its summary, just without `sessionCommits`.
+        let evidence = match self.target(&cmd.session_id).await {
+            None => None,
+            Some((path, vendor)) => tokio::task::spawn_blocking(move || {
+                crate::session_commits::read_evidence(&path, vendor)
+            })
+            .await
+            .ok()
+            .flatten(),
+        };
+        self.git.summary_for_session(cmd, cwd, evidence).await
     }
 
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
@@ -1355,6 +1366,98 @@ mod tests {
             session_id: session_id.to_owned(),
             r#type: VcsRemoteCmd::TYPE.to_owned(),
         }
+    }
+
+    /// **The owner's case, end to end (#1134): a session that made two commits on a branch of ten
+    /// shows two.** A real repository with ten commits; a real Claude transcript on disk in which the
+    /// session committed two of them through its `Bash` tool and printed git's summary line for
+    /// each; a third `git log` call that *prints* a summary-shaped line and must not count. Read
+    /// through `HistoryService::vcs_summary`, which is the path a client's `vcs.summary` takes.
+    ///
+    /// Then the honest empty state: a session whose transcript made no commits gets
+    /// `sessionCommits: []` — an answer — and not the branch's ten.
+    #[tokio::test]
+    async fn a_session_that_made_two_commits_on_a_branch_of_ten_shows_two() {
+        let repo = crate::git_view::tests_support::repo("session-commits");
+        let git = crate::git_view::tests_support::git;
+        for n in 3..=10 {
+            std::fs::write(repo.path().join("tracked.txt"), "x\n".repeat(n)).unwrap();
+            git(repo.path(), &["commit", "-qam", &format!("commit {n}")]);
+        }
+        let log = git(repo.path(), &["log", "--format=%h %s"]);
+        let short = |subject: &str| -> String {
+            log.lines()
+                .find(|line| line.ends_with(subject))
+                .and_then(|line| line.split_whitespace().next())
+                .unwrap()
+                .to_owned()
+        };
+        let (four, seven, nine) = (short("commit 4"), short("commit 7"), short("commit 9"));
+
+        let manager = manager();
+        let transcript_dir = tempdir("session-commits-transcript");
+        let transcript = transcript_dir.join("s.jsonl");
+        let line = |uuid: &str, parent: Option<&str>, message: serde_json::Value| {
+            let mut record = serde_json::json!({
+                "type": message["role"], "uuid": uuid, "timestamp": "2026-10-02T00:00:00Z",
+                "message": message,
+            });
+            if let Some(parent) = parent {
+                record["parentUuid"] = serde_json::json!(parent);
+            }
+            format!("{record}\n")
+        };
+        let use_ = |id: &str, command: &str| serde_json::json!({"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]});
+        let out = |id: &str, text: String| serde_json::json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":text}]});
+        let body = [
+            line("a1", None, use_("t1", "git add -A && git commit -m 'commit 4'")),
+            line("u1", Some("a1"), out("t1", format!("[main {four}] commit 4\n 1 file changed"))),
+            line("a2", Some("u1"), use_("t2", "git log -1")),
+            line("u2", Some("a2"), out("t2", format!("[main {nine}] printed by a log, not made"))),
+            line("a3", Some("u2"), use_("t3", "git commit -am 'commit 7'")),
+            line("u3", Some("a3"), out("t3", format!("[main {seven}] commit 7\n 1 file changed"))),
+        ]
+        .concat();
+        std::fs::write(&transcript, body).unwrap();
+
+        let service = git_service(&manager, repo.path());
+        let tracked = transcript.clone();
+        service.index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1_755_000_000_000,
+                path: tracked.clone(),
+                session_id: "s-mirrored".to_owned(),
+                vendor: Vendor::Claude,
+            }]
+        }));
+
+        let summary = service.vcs_summary(&summary_cmd("s-mirrored")).await;
+        let repo_summary = summary.repo.expect("a repository");
+        assert_eq!(repo_summary.commits.len(), 10, "the branch has ten");
+        let mine: Vec<&str> = repo_summary
+            .session_commits
+            .as_deref()
+            .expect("the transcript was read")
+            .iter()
+            .map(|commit| commit.subject.as_str())
+            .collect();
+        assert_eq!(mine, vec!["commit 7", "commit 4"], "two, newest first, not the logged one");
+        assert_eq!(repo_summary.session_commits_complete, Some(true));
+
+        // A session whose transcript committed nothing: an empty answer, not the branch.
+        std::fs::write(
+            &transcript,
+            [line("a1", None, use_("t1", "ls")), line("u1", Some("a1"), out("t1", "a\nb".into()))]
+                .concat(),
+        )
+        .unwrap();
+        let none = service.vcs_summary(&summary_cmd("s-mirrored")).await;
+        let none = none.repo.expect("a repository");
+        assert_eq!(none.session_commits, Some(Vec::new()), "{none:?}");
+        assert_eq!(none.commits.len(), 10, "the branch history is still there for the disclosure");
     }
 
     /// **A relay caller with no machine role is refused for all three** — and the refusal is a

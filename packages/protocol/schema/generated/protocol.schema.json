@@ -12405,6 +12405,42 @@
             "additionalProperties": true
           }
         },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "title",
+              "url"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "referencedNumbers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "issuesUnavailable": {
+          "type": "string"
+        },
         "unavailable": {
           "type": "string"
         },
@@ -12458,6 +12494,15 @@
           }
         },
         "commitsTruncated": {
+          "type": "boolean"
+        },
+        "sessionCommits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VcsCommit"
+          }
+        },
+        "sessionCommitsComplete": {
           "type": "boolean"
         },
         "changes": {

@@ -38,6 +38,15 @@ export interface RepoView {
   readonly behind?: number | undefined;
   readonly commits: readonly VcsCommit[];
   readonly commitsTruncated: boolean;
+  /**
+   * The commits this session made, as the daemon read them off the session's own transcript
+   * (#1134). `undefined` when the daemon could not say - an older daemon, or a session with no
+   * readable transcript - which is **not** the same as an empty list: empty means the session's
+   * record was read and it committed nothing here.
+   */
+  readonly sessionCommits?: readonly VcsCommit[] | undefined;
+  /** False when the transcript was not read to its start, so an early commit may be missing. */
+  readonly sessionCommitsComplete: boolean;
   readonly changes: readonly VcsChange[];
   readonly changesTruncated: boolean;
 }
@@ -58,6 +67,11 @@ export function repoSummary(result: VcsSummaryResultMsg): RepoView | undefined {
     ...(repo.behind === undefined ? {} : { behind: repo.behind }),
     commits: repo.commits,
     commitsTruncated: repo.commitsTruncated === true,
+    ...(repo.sessionCommits === undefined ? {} : { sessionCommits: repo.sessionCommits }),
+    // **`=== true`, not `!== false`.** The field is optional on the wire, so an old or minimal
+    // daemon that sends `sessionCommits` without it would otherwise read as "the search was
+    // exhaustive" - and an empty list would then claim the chat has never committed.
+    sessionCommitsComplete: repo.sessionCommitsComplete === true,
     changes: repo.changes,
     changesTruncated: repo.changesTruncated === true,
   };
@@ -151,6 +165,58 @@ export function changeToFileDiff(change: VcsChange): FileDiff {
     removed: change.removed ?? 0,
     edits: [edit],
   };
+}
+
+/** One row of the Issues section: an issue the forge confirmed, or a reference nobody checked. */
+export type IssueRow =
+  | { readonly kind: "issue"; readonly number: number; readonly title: string; readonly url: string; readonly state?: string | undefined }
+  | { readonly kind: "reference"; readonly number: number };
+
+/**
+ * What the Issues section draws, from one `vcs.remote` answer (#1134).
+ *
+ * **One row per number, and a row never claims more than its source said.** When the forge
+ * answered, only the numbers it confirmed as *issues* are rows - a referenced number that turned
+ * out to be a pull request, or that the repository does not have, is dropped, because `#123` in a
+ * commit subject names a PR as often as an issue. When the forge could not be asked, the numbers
+ * are drawn as `reference` rows: they are facts about the commits and nothing more, and the
+ * section says the forge was not asked.
+ *
+ * `unchecked` is that second case - the caller's cue for the note - and is never true alongside
+ * confirmed issues.
+ */
+export function issueRows(remote: {
+  readonly issues?: readonly { number: number; title: string; url: string; state?: string | undefined }[] | undefined;
+  readonly referencedNumbers?: readonly number[] | undefined;
+}): { rows: readonly IssueRow[]; unchecked: boolean } {
+  if (remote.issues !== undefined) {
+    const seen = new Set<number>();
+    const rows: IssueRow[] = [];
+    for (const issue of remote.issues) {
+      if (seen.has(issue.number)) continue;
+      seen.add(issue.number);
+      rows.push({ kind: "issue", number: issue.number, title: issue.title, url: issue.url, ...(issue.state === undefined ? {} : { state: issue.state }) });
+    }
+    return { rows, unchecked: false };
+  }
+  const numbers = [...new Set(remote.referencedNumbers ?? [])];
+  return { rows: numbers.map((number) => ({ kind: "reference", number })), unchecked: numbers.length > 0 };
+}
+
+/**
+ * `url` when it is an absolute `http:`/`https:` URL, else `undefined`.
+ *
+ * The forge's `url` is a bare string on the wire, from a remote configured by whoever cloned the
+ * repository, and it reaches `openExternal`. Parsed rather than prefix-matched: the question is
+ * what the OS will do with it, and `protocol` is the answer.
+ */
+export function safeHttpUrl(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

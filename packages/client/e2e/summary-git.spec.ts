@@ -34,8 +34,9 @@ test.describe.serial("the Summary card's git sections", () => {
     await expect(page.locator("[data-testid='summary-git-worktree']")).toContainText("gear-cadre");
     await expect(page.locator("[data-testid='summary-git-repo']")).toContainText("gear-cadre");
 
-    // The commits, newest first, with their short sha.
-    const commits = page.locator("[data-testid='summary-git-commit']");
+    // The commits this chat made (#1134), newest first, with their short sha. The branch's own
+    // history is behind a disclosure now, so the first row is the chat's, not the branch's.
+    const commits = page.locator("[data-testid='summary-git-session-commit']");
     await expect(commits.first()).toContainText("keep the session name draft");
     await expect(commits.first()).toContainText("4f2a1c9");
 
@@ -61,8 +62,8 @@ test.describe.serial("the Summary card's git sections", () => {
     await openSummaryCard(page);
 
     // The row's own sha, so the assertions below are about *that* commit rather than any commit.
-    const sha = (await page.locator("[data-testid='summary-git-commit']").first().getAttribute("data-sha"))!;
-    await page.locator("[data-testid='summary-git-commit']").first().click();
+    const sha = (await page.locator("[data-testid='summary-git-session-commit']").first().getAttribute("data-sha"))!;
+    await page.locator("[data-testid='summary-git-session-commit']").first().click();
     const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     // Scoped to the commit, not to the session's edits, and drawn by the git reader.

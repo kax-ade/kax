@@ -262,6 +262,43 @@ export const VcsRepoSummary = z.object({
   commits: z.array(VcsCommit),
   /** True when the cap cut commits off the end of {@link commits}. */
   commitsTruncated: z.boolean().optional(),
+  /**
+   * The commits on this branch that **this session made**, newest first (#1134).
+   *
+   * # How "made by this session" is decided
+   *
+   * From the session's own transcript, never from a clock. A commit is the session's when one of
+   * its shell tool calls ran a history-writing `git` command (`commit`, `cherry-pick`, `revert`)
+   * and that call's result carries git's own summary line, `[<branch> <sha>] <subject>` — the sha
+   * the session created, printed by git into the session's record. Those shas are then looked up
+   * in the branch's history (bounded by the daemon's `VCS_SESSION_HISTORY_DEPTH`), so a commit the
+   * session made and later amended or rebased away is not shown.
+   *
+   * A time window was rejected: it would attribute every commit anyone made while the session was
+   * open — a colleague's push, a hand-made commit in another terminal — and could not say which
+   * were the session's.
+   *
+   * # What it cannot see
+   *
+   * A commit made outside the session's tools (by hand, by an IDE, by a script whose output does
+   * not carry git's summary line), and a `git merge`, which prints no sha. Neither is attributed.
+   *
+   * **Absent** when the transcript could not be read at all — an older daemon, a vendor without
+   * one — and a client then falls back to {@link commits} and says it is the branch's history.
+   * **Empty** is an answer: the session's record was read and it made no commits here.
+   */
+  sessionCommits: z.array(VcsCommit).optional(),
+  /**
+   * The search for {@link sessionCommits} was **exhaustive** — the transcript was read to its start
+   * *and* the branch's history was walked to its end.
+   *
+   * False means "there may be commits this session made that are not listed": a very long session
+   * whose early transcript was not read, or a candidate sha outside the daemon's
+   * `VCS_SESSION_HISTORY_DEPTH` window. **A client must not read an empty {@link sessionCommits}
+   * as proof this session made none unless this is true** — with it false the honest sentence is
+   * "none were found in what was read", not "this chat has not committed".
+   */
+  sessionCommitsComplete: z.boolean().optional(),
   /** Uncommitted changes, capped by the daemon's `VCS_CHANGE_LIMIT`. */
   changes: z.array(VcsChange),
   /** True when the cap cut changes off the end of {@link changes}. */
@@ -444,6 +481,59 @@ export const VcsRemoteResult = z.object({
       }),
     )
     .optional(),
+  /**
+   * The issues this branch's recent commits **reference** — the `#123` numbers their subjects
+   * carry — as `gh` resolves them.
+   *
+   * # Why the references come from the commits and not from anywhere else
+   *
+   * A commit subject is a statement about *this repository's history*, made by whoever wrote it; a
+   * `#123` in a chat message is a mention that may name any repository and any forge. So the
+   * subjects are the only place a reference can be read without guessing which repository it is
+   * about, and they are what this field is derived from.
+   *
+   * # What a reference is not
+   *
+   * **A referenced number is not an issue.** `#123` in a subject names a pull request as often as
+   * an issue — GitHub's own autolink cannot tell them apart either — so a number is only promoted
+   * to a row when the forge says it is an issue. Where the forge could not be asked,
+   * {@link referencedNumbers} carries the numbers alone and {@link issuesUnavailable} says why, and
+   * a client shows them as what they are: references nobody has checked.
+   *
+   * Absent when the branch has no recent commits, or none of their subjects carries a reference.
+   */
+  issues: z
+    .array(
+      z.object({
+        number: z.number().int(),
+        title: z.string(),
+        url: z.string(),
+        /**
+         * `OPEN` / `CLOSED`, as the forge spells it. Absent when the forge answered without a
+         * state — a client then says nothing about it rather than guessing.
+         */
+        state: z.string().optional(),
+      }),
+    )
+    .optional(),
+  /**
+   * The distinct `#N` references the branch's recent commit subjects carry, in the order the
+   * daemon first met them reading newest commit first, and capped by the daemon's
+   * `VCS_ISSUE_REF_LIMIT`.
+   *
+   * **Present whether or not the forge answered**, and it is what a client draws when
+   * {@link issues} is absent: the numbers are facts about the commits, and stating them as
+   * references claims nothing about whether they exist. A cross-repository `owner/repo#N` is not
+   * one of them: it names another repository, and this field is about this one.
+   */
+  referencedNumbers: z.array(z.number().int().positive()).optional(),
+  /**
+   * The forge could not be asked about {@link referencedNumbers} — `gh` absent, unauthenticated,
+   * or failed. **Not** the same as {@link unavailable}, which is about the pull requests: a forge
+   * can answer one question and not the other only if it is a bug, but they are separate reads and
+   * a client that shows unreferenced numbers needs to know *this* one failed.
+   */
+  issuesUnavailable: z.string().optional(),
   /** `gh` is absent, unauthenticated, or the call failed or timed out. Not an error. */
   unavailable: z.string().optional(),
   /**
