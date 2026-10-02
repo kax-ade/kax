@@ -57,8 +57,61 @@ describe("useGitSummary", () => {
     expect((controller as { readVcsSummary: ReturnType<typeof vi.fn> }).readVcsSummary).toHaveBeenCalledTimes(1);
   });
 
-  it("does not read at all when it is disabled", async () => {
+  /**
+   * **The owner's "still shows all commits" (#1157).** The maps are module state and outlive the
+   * page's daemon: a card first read against an engine that predates the session-scoped commits
+   * (#1141) held the branch's history under "Commits", and nothing re-read after the engine was
+   * replaced. A fresh mount revalidates now, so the answer follows the daemon.
+   *
+   * Falsified: without the forced revalidate the second mount leaves the stale answer on screen and
+   * this fails on `branch` staying `old`.
+   */
+  it("revalidates on mount rather than holding an answer for the life of the page", async () => {
     resetGitView();
+    const readVcsSummary = vi.fn(async () => ({ type: "vcs.summary.result", requestId: "r", sessionId: "s", repo: { ...REPO, branch: "old" } }));
+    const { controller, store } = fakeController({ readVcsSummary });
+    const first = renderHook(() => useGitSummary("s", true), { wrapper: wrapper(controller, store) });
+    await waitFor(() => expect(first.result.current.state.repo?.branch).toBe("old"));
+    // The engine changes underneath, as a dev restart does: the same session now answers differently.
+    readVcsSummary.mockImplementation(async () => ({ type: "vcs.summary.result", requestId: "r", sessionId: "s", repo: { ...REPO, branch: "new" } }));
+    first.unmount();
+    const second = renderHook(() => useGitSummary("s", true), { wrapper: wrapper(controller, store) });
+    // The held answer paints first, then the revalidation replaces it.
+    await waitFor(() => expect(second.result.current.state.repo?.branch).toBe("new"));
+    expect(readVcsSummary).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * A revalidated summary that names **another branch** must not leave the previous branch's pull
+   * requests on screen beside it (raised by an independent review). `prs[].branch` is the branch
+   * `gh` answered for, so a mismatch is the one case that re-reads the remote -- and a match is not
+   * a second `gh` call, which is the whole reason the remote is not forced on every mount.
+   */
+  it("re-reads the remote when the branch moved, and not when it did not", async () => {
+    resetGitView();
+    let branch = "main";
+    const readVcsSummary = vi.fn(async () => ({ type: "vcs.summary.result", requestId: "r", sessionId: "s", repo: { ...REPO, branch } }));
+    const readVcsRemote = vi.fn(async () => ({ type: "vcs.remote.result", requestId: "r", sessionId: "s", prs: [{ number: 1, title: "a PR", branch: "main", url: "https://example.test/1" }] }));
+    const { controller, store } = fakeController({ readVcsSummary, readVcsRemote });
+    // Both hooks, as the card mounts them: the remote read is `useGitRemote`'s.
+    const useBoth = () => ({ summary: useGitSummary("s", true), remote: useGitRemote("s", true) });
+    const first = renderHook(useBoth, { wrapper: wrapper(controller, store) });
+    await waitFor(() => expect(first.result.current.summary.state.repo?.branch).toBe("main"));
+    await waitFor(() => expect(readVcsRemote).toHaveBeenCalledTimes(1));
+    // The same branch: a remount revalidates the summary but does not pay for `gh` again.
+    first.unmount();
+    const same = renderHook(useBoth, { wrapper: wrapper(controller, store) });
+    await waitFor(() => expect(same.result.current.summary.state.load).toBe("ready"));
+    await waitFor(() => expect(readVcsRemote).toHaveBeenCalledTimes(1));
+    // Another branch: the held PRs are the old branch's, so the remote is re-read.
+    branch = "feature/x";
+    same.unmount();
+    const moved = renderHook(useBoth, { wrapper: wrapper(controller, store) });
+    await waitFor(() => expect(moved.result.current.summary.state.repo?.branch).toBe("feature/x"));
+    await waitFor(() => expect(readVcsRemote).toHaveBeenCalledTimes(2));
+  });
+
+  it("does not read at all when it is disabled", async () => {    resetGitView();
     const { controller, store } = fakeController();
     const { result } = renderHook(() => useGitSummary("s", false), { wrapper: wrapper(controller, store) });
     // A tick, so an effect that was going to run, would have.
