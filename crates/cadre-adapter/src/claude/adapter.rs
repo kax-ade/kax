@@ -533,7 +533,7 @@ const VENDOR_COMMANDS_PHASE: &str = "vendor_commands";
 /// second `--mcp-config` — so the stamp is decided per row rather than assumed for the frame.
 ///
 /// Any event that is not a roster passes through untouched.
-fn stamp_mcp_origin(
+pub(crate) fn stamp_mcp_origin(
     mut event: crate::types::NormalizedEvent,
     session_mcp: &BTreeSet<String>,
 ) -> crate::types::NormalizedEvent {
@@ -699,7 +699,7 @@ async fn pump(
 }
 
 /// The vendor tool that asks a person something rather than asking to do something.
-const ASK_USER_QUESTION: &str = "AskUserQuestion";
+pub(crate) const ASK_USER_QUESTION: &str = "AskUserQuestion";
 
 /// One question as the vendor asked it, kept so an answer can be translated back.
 ///
@@ -708,7 +708,7 @@ const ASK_USER_QUESTION: &str = "AskUserQuestion";
 /// asked shape an answer is a list of ids with nothing to resolve them against. `permission_request`
 /// needs no equivalent because `allow`/`deny` carries no reference to anything in the ask.
 #[derive(Clone, Debug)]
-struct AskedQuestion {
+pub(crate) struct AskedQuestion {
     /// CADRE's synthetic id, `q0`, `q1`, …
     id: String,
     /// The vendor's question text, which is the key its `answers` map uses.
@@ -734,9 +734,9 @@ struct AskedOption {
 /// would silently drop any field the vendor adds that CADRE does not read yet — turning a forward-
 /// compatible payload into a lossy one at exactly the boundary that must not be.
 #[derive(Clone, Debug)]
-struct AskedQuestions {
-    input: serde_json::Value,
-    questions: Vec<AskedQuestion>,
+pub(crate) struct AskedQuestions {
+    pub(crate) input: serde_json::Value,
+    pub(crate) questions: Vec<AskedQuestion>,
 }
 
 /// Read one `AskUserQuestion` input, or say why it cannot be rendered.
@@ -754,7 +754,7 @@ struct AskedQuestions {
 ///                    "multiSelect": false,
 ///                    "options": [ { "label": "OAuth", "description": "…" } ] } ] }
 /// ```
-fn asked_questions(input: &serde_json::Value) -> Result<AskedQuestions, String> {
+pub(crate) fn asked_questions(input: &serde_json::Value) -> Result<AskedQuestions, String> {
     let questions = input
         .get("questions")
         .and_then(serde_json::Value::as_array)
@@ -828,7 +828,7 @@ fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
 }
 
 /// The `agent_question` payload for one parsed ask.
-fn agent_question_data(request_id: &str, asked: &AskedQuestions) -> serde_json::Value {
+pub(crate) fn agent_question_data(request_id: &str, asked: &AskedQuestions) -> serde_json::Value {
     let questions: Vec<serde_json::Value> = asked
         .questions
         .iter()
@@ -922,7 +922,7 @@ fn permission_request_data(ask: &cadre_claude_sdk::PermissionRequest) -> serde_j
 /// - `notes` land on the **first** question's annotation, and the model is shown them inline with
 ///   that question's answer, so this is a visible attribution rather than a neutral delivery
 ///   detail. With the overwhelmingly common single-question ask it is exactly right.
-fn answered_input(
+pub(crate) fn answered_input(
     original: &serde_json::Value,
     asked: &AskedQuestions,
     answer: &crate::contract::QuestionAnswer<'_>,

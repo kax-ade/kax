@@ -35,6 +35,11 @@ description = "CADRE's agent adapters: the PTY binding and its PreToolUse approv
 # `EventKind` (the normalized log's own vocabulary) and `PermissionWithdrawalCause`. Restating
 # either here would fork the artifact, which is the drift `cadre-protocol` exists to prevent.
 cadre-protocol = { path = "../cadre-protocol" }
+# The frame the Claude host speaks, and the one `cadred` already uses to supervise a plugin Node
+# service. Reused rather than re-declared for the reason that crate's header gives: a second framing
+# for a second child is a second set of bounds (json and blob ceilings) to get right, and this one's
+# reader already checks its length prefix *before* allocating.
+cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 # The `sdk`-mode Claude driver. `src/claude/adapter.rs` is the thin `SpawnOptions` -> `ClaudeOptions`
 # wrapper around it; the control protocol itself is not restated here.
 cadre-claude-sdk = { path = "../cadre-claude-sdk" }

@@ -1,0 +1,38 @@
+//! `claude_host` — the Claude driver, over the Node Agent SDK host.
+//!
+//! This is the replacement for [`crate::claude`], which drove the vendor's control protocol from
+//! Rust with `cadre-claude-sdk`. That crate owned an undocumented, unversioned wire and carried a
+//! permanent maintenance tax; this driver owns none of it, because the vendor's own SDK does the
+//! speaking
+//! (`docs/superpowers/plans/2026-10-02-node-claude-agent-sdk-migration.md`).
+//!
+//! # The shape
+//!
+//! ```text
+//! cadred ──cadre_plugin_ipc frames──▶ node packages/claude-host ──Agent SDK──▶ the machine's claude
+//! ```
+//!
+//! The host is spawned and framed exactly as a plugin Node service is — the same
+//! [`crate::jsonrpc::Transport`], the same length-prefixed frames, the same supervised-child
+//! lifecycle. What differs per vendor is one enum and a mapping.
+//!
+//! # What this module deliberately does not do
+//!
+//! **It does not resolve the `claude` executable**, and it does not resolve Node. Both are injected
+//! ([`ClaudeHostAdapter::new`]), because both answers already live one layer up: `cadred` owns
+//! `node_runtime.rs`, and `crate::claude::executable` owns the `claude` search, `CADRE_CLAUDE_PATH`
+//! and the npm-shim refusal. A driver that re-derived either would be a second answer to a question
+//! that must have one — which is the defect that killed the packaged engine once already.
+//!
+//! **It does not parse a message.** Every SDK message is relayed as `serde_json::Value` and handed
+//! to [`crate::claude::normalize::normalize_claude`], the same function the transcript mirror uses.
+//! So the normalizer does not change, and a CLI shape this build has never seen passes through and
+//! is ignored rather than crashing a host.
+
+pub mod adapter;
+pub mod script;
+pub mod session;
+
+pub use adapter::{ClaudeHostAdapter, NodeResolver};
+pub use script::{discover_host, fallback_node_resolver, HOST_ENV, NODE_ENV};
+pub use session::ClaudeHostSession;

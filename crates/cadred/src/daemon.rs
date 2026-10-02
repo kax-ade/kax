@@ -345,7 +345,28 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // resolver consults, and an availability probe that ran first would memoise a program the owner
     // told this machine not to launch. See `crate::executables`.
     crate::executables::apply(&state_dir);
-    let registry = Arc::new(create_adapter_registry_with(Some(Arc::clone(&providers))));
+    /*
+      **The Node store is built here, ahead of the registry, because the Claude driver needs it.**
+      It was built below, beside the plugin supervisor, and that ordering quietly made the driver's
+      resolver unusable: `create_adapter_registry_with` ran first and had nothing to inject, so a
+      machine whose only Node is a configured or downloaded one could not start Claude even though
+      the Settings page offered it. Construction order is not visible in either function's signature,
+      which is why this went unnoticed. (Raised by an independent review.)
+
+      One store for the driver, the supervisor and the `machine.node.*` commands the Settings page
+      asks, so what Settings shows is exactly what a spawn runs. And one HTTP client for both things
+      this daemon downloads — a Node runtime and a plugin package — so there is one trust decision
+      per process rather than two.
+    */
+    let http = Arc::new(crate::http::DaemonHttpTransport::new());
+    let node_runtime = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
+        &state_dir,
+        Arc::clone(&http),
+    ));
+    let registry = Arc::new(create_adapter_registry_with(
+        Some(Arc::clone(&providers)),
+        Some(Arc::clone(&node_runtime)),
+    ));
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::new(create_vcs_registry()),
         store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(

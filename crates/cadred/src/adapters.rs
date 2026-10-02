@@ -638,7 +638,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None)
+    create_adapter_registry_with(None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -654,9 +654,30 @@ pub fn create_adapter_registry() -> dm::AdapterRegistry {
 #[must_use]
 pub fn create_adapter_registry_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
-    for adapter in registrations_with(providers.clone()) {
+    /*
+      The Claude driver's Node resolver, built from the store. `node_runtime.resolve()` answers with
+      the first acceptable of configured → system → managed, which is exactly the chain a plugin
+      service spawn already uses — so what the Settings page shows is what this driver runs, rather
+      than a second answer the driver derived for itself.
+    */
+    let node = node_runtime.map(|store| {
+        let resolver: ad::claude_host::NodeResolver = Arc::new(move || {
+            store
+                .resolve()
+                .node
+                .map(|located| located.path)
+                .ok_or_else(|| {
+                    "no Node.js is available to CADRE. Install Node 22 or newer, or download one \
+                     in Settings."
+                        .to_string()
+                })
+        });
+        resolver
+    });
+    for adapter in registrations_with(providers.clone(), node) {
         registry.register(Arc::new(adapter));
     }
     if let Some(fake) = fake_adapter_registration() {
@@ -811,7 +832,7 @@ pub fn fake_adapter_registration() -> Option<BridgedAdapter> {
 /// only fence is the reader's attention.
 #[must_use]
 pub fn registrations() -> Vec<BridgedAdapter> {
-    registrations_with(None)
+    registrations_with(None, None)
 }
 
 /// The same table, with the machine's provider store on every entry.
@@ -822,17 +843,56 @@ pub fn registrations() -> Vec<BridgedAdapter> {
 #[must_use]
 pub fn registrations_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node: Option<ad::claude_host::NodeResolver>,
 ) -> Vec<BridgedAdapter> {
-    bare_registrations()
+    registrations_for(node)
         .into_iter()
         .map(|adapter| with_providers(adapter, providers.clone()))
         .collect()
 }
 
-fn bare_registrations() -> Vec<BridgedAdapter> {
+/// The registrations, with the Claude driver's Node resolver supplied.
+///
+/// # Why Node arrives here rather than inside the driver
+///
+/// The Claude host is a Node child, so this driver needs a Node. `node_runtime` — the store that
+/// knows about a configured, system or downloaded one — lives in **this** crate, and this crate
+/// depends on `cadre-adapter`, so the driver cannot reach it. The resolver is injected instead,
+/// exactly as `asset_studio::supervisor` takes one.
+///
+/// `None` falls back to a plain `PATH` walk, which is what a registry built without a daemon (a
+/// unit test, a tool that only lists adapters) should get: it answers honestly for the machine it is
+/// running on rather than pretending there is a store behind it.
+fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<BridgedAdapter> {
+    /*
+      A host script that cannot be found is a **refusal at registration**, not a spawn that fails
+      later. `discover_host` returning `None` means the package is not where this build expects it —
+      a packaging bug — and naming that here is what keeps it from surfacing as a Claude session
+      that starts and then says nothing.
+    */
+    let claude = match ad::claude_host::discover_host() {
+        Some(script) => {
+            let resolver = node.unwrap_or_else(ad::claude_host::fallback_node_resolver);
+            BridgedAdapter::new(
+                Arc::new(ad::claude_host::ClaudeHostAdapter::new(script, resolver)),
+                true,
+            )
+        }
+        None => {
+            /*
+              **No host script: the Claude driver is not registered at all.** Registering one anyway
+              would advertise `claude` as a spawnable vendor and then fail every spawn with a
+              message about a missing file — and `probe()` would have to lie to say otherwise,
+              since it has no process to check. Not registering is the honest answer, and it is the
+              same shape the mirrors use for a vendor that writes no transcript: `None` is a
+              statement rather than a gap.
+            */
+            BridgedAdapter::new(Arc::new(MissingClaudeHostAdapter), true)
+        }
+    };
+
     vec![
-        // `true` here and nowhere else — see the module docs.
-        BridgedAdapter::new(Arc::new(ad::claude::ClaudeAdapter::new()), true),
+        claude,
         BridgedAdapter::new(
             Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
             false,
@@ -842,6 +902,56 @@ fn bare_registrations() -> Vec<BridgedAdapter> {
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
         // retained and this is one line to restore.
     ]
+}
+
+/// The `claude` registration when this build cannot find its host script.
+///
+/// It exists so the vendor appears in the roster — with a **refusal** in `probe()` that names the
+/// missing file — rather than vanishing, which would read to a client as "this build has no Claude
+/// support" when the truth is "this install is incomplete". A spawn is refused at the same place
+/// every other unavailable vendor's is.
+#[derive(Debug)]
+struct MissingClaudeHostAdapter;
+
+#[async_trait::async_trait]
+impl ad::AgentAdapter for MissingClaudeHostAdapter {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn vendor(&self) -> cadre_protocol::generated::Vendor {
+        cadre_protocol::generated::Vendor::Claude
+    }
+
+    fn capabilities(&self) -> ad::AdapterCapabilities {
+        ad::AdapterCapabilities {
+            interactive_approvals: true,
+            mode: None,
+        }
+    }
+
+    fn probe(&self) -> Option<ad::AdapterAvailability> {
+        Some(ad::AdapterAvailability::Unavailable {
+            reason: format!(
+                "the Claude host script was not found; set {} to it, or reinstall so it ships \
+                 beside the daemon",
+                ad::claude_host::HOST_ENV
+            ),
+        })
+    }
+
+    async fn start(
+        &self,
+        _opts: ad::SpawnOptions,
+    ) -> Result<
+        (Box<dyn ad::AgentSession>, ad::Events),
+        ad::AdapterError,
+    > {
+        Err(ad::AdapterError::Unavailable(format!(
+            "the Claude host script was not found; set {} to it",
+            ad::claude_host::HOST_ENV
+        )))
+    }
 }
 
 /// The two read-only transcript mirrors, for [`crate::mirror`].
@@ -1230,7 +1340,7 @@ mod tests {
         let store = Arc::new(crate::providers::ProvidersStore::new(
             std::env::temp_dir().join("cadred-registry-store"),
         ));
-        let wired = registrations_with(Some(Arc::clone(&store)));
+        let wired = registrations_with(Some(Arc::clone(&store)), None);
         assert!(!wired.is_empty());
         for adapter in &wired {
             assert!(

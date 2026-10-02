@@ -8,18 +8,19 @@ use async_trait::async_trait;
 use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::{json, Value};
 
-use super::client::{ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
 use super::contract;
 use super::mcp;
 use super::normalize::{
     normalize_app_server_notification, normalize_child_notification, notification_thread,
 };
-use super::protocol::is_approval_method;
 use crate::availability::AdapterAvailability;
 use crate::codex::executable::{
     codex_app_server_env, codex_availability, resolve_codex_app_server_command,
     CodexAppServerCommand, CODEX_PATH_ENV,
 };
+// The generic half lives in `crate::jsonrpc` since the Claude host needed it too; the Codex module
+// re-exports these, so the path here names where the code actually is.
+use crate::jsonrpc::{is_approval_method, ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
 use crate::path_search::{PathSearchDeps, Platform};
 use crate::queue::{self, Events};
 use crate::types::{
