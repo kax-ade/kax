@@ -1123,9 +1123,7 @@ mod tests {
         }
 
         #[derive(Debug)]
-        struct NullBytes {
-            cwd: String,
-        }
+        struct NullBytes;
         impl cadre_shell::ShellBytes for NullBytes {
             fn attach(&self, _connection_id: &str, _sink: Arc<dyn cadre_shell::ShellSink>) {}
             fn detach(&self, _connection_id: &str) {}
@@ -1153,9 +1151,7 @@ mod tests {
             // where a real byte path would be handed it — so a factory that is never called is a
             // failure of the *manager*, which is what the assertion in the test is for.
             seen.lock().unwrap().push(request.terminal_id.clone());
-            Arc::new(NullBytes {
-                cwd: request.terminal_id,
-            })
+            Arc::new(NullBytes)
         });
         Arc::new(
             cadre_shell::ShellManager::builder(
