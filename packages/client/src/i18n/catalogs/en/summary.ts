@@ -70,6 +70,8 @@ export const summary = {
     image: "image",
   },
   git: {
+    /** The one title the branch, commits and uncommitted changes are grouped under (#1155). */
+    groupTitle: "Git",
     /** The section title: the checkout the session is working in. */
     branchTitle: "Branch",
     /** The session's folder is not a git repository, or the machine could not say. */

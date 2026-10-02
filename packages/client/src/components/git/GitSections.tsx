@@ -45,7 +45,7 @@ import { platform } from "../../platform/index.js";
 import { setReviewTarget } from "../../diff/reviewTarget.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
-import { Overflow, Row, Section } from "../summary/SectionKit.js";
+import { Overflow, Row, Section, SectionGroup } from "../summary/SectionKit.js";
 import { commitTarget, issueRows, safeHttpUrl, worktreeTarget, type RepoView } from "./gitModel.js";
 import type { VcsCommit } from "@cadre/protocol";
 import { useGitRemote, useGitSummary, type GitRemoteState } from "./useGitView.js";
@@ -96,9 +96,21 @@ export function GitSections({ sessionId, onOpenDiff = defaultOpenDiff, enabled =
   }
   return (
     <>
-      <BranchSection repo={state.repo} onRefresh={refresh} />
-      <CommitsSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
-      <ChangesSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+      {/*
+        **One "Git" section** (owner, 2026-10-02: "branch + commits + changes should all belong to
+        the 'Git' section ... and can be collapsed together"). The daemon answered with a repository,
+        so the three session-git sections are drawn under one title that folds them away in a single
+        press. Their own folds survive inside it.
+
+        Issues and PRs stay outside the group: they are the forge's, best-effort, and they are
+        already absent rather than empty when `gh` cannot answer -- under a "Git" title their absence
+        would read as git being broken rather than as the forge being unreachable.
+      */}
+      <SectionGroup id="git" title={t("summary.git.groupTitle")}>
+        <BranchSection repo={state.repo} onRefresh={refresh} />
+        <CommitsSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+        <ChangesSection repo={state.repo} sessionId={sessionId} onOpenDiff={onOpenDiff} />
+      </SectionGroup>
       <RemoteSections remote={remote} />
       <IssuesSection remote={remote} />
     </>

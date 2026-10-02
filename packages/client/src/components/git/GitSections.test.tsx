@@ -200,3 +200,39 @@ describe("the Branch section", () => {
     expect(screen.getByTestId("summary-git-branch").getAttribute("aria-label")).toContain("no upstream");
   });
 });
+
+describe("the Git group", () => {
+  /**
+   * **The owner's fourth item (#1155).** Branch, commits and changes are one collapsible section
+   * rather than three top-level ones, and the inner sections keep their own ids and folds.
+   */
+  it("groups the branch, the commits and the changes under one foldable title", async () => {
+    renderGit({ upstream: "origin/main", ahead: 1, behind: 0 });
+    await waitFor(() => expect(screen.getByTestId("summary-git-divergence")).toBeTruthy());
+    const group = document.querySelector<HTMLElement>("[data-summary-group='git']")!;
+    expect(group).toBeTruthy();
+    // All three are inside the group, not siblings of it.
+    for (const id of ["git-branch", "git-commits", "git-changes"]) {
+      expect(group.querySelector(`[data-summary-section='${id}']`)).toBeTruthy();
+    }
+    // Folding the group hides all three at once, and the fold is remembered by the group's id.
+    fireEvent.click(group.querySelector("[data-testid='summary-group-toggle']")!);
+    expect(group.getAttribute("data-folded")).toBe("");
+    for (const id of ["git-branch", "git-commits", "git-changes"]) {
+      expect(group.querySelector(`[data-summary-section='${id}']`)).toBeNull();
+    }
+  });
+
+  /** The forge's sections are not git's: they stay outside and are never hidden by the group's fold. */
+  it("leaves the pull requests and issues outside the group", async () => {
+    renderGit({ upstream: "origin/main" }, {
+      referencedNumbers: [5],
+      issues: [{ number: 5, title: "an issue", url: "https://example.test/5", state: "OPEN" }],
+      prs: [{ number: 7, title: "a PR", url: "https://example.test/7" }],
+    });
+    await waitFor(() => expect(screen.getByTestId("summary-git-issue")).toBeTruthy());
+    const group = document.querySelector<HTMLElement>("[data-summary-group='git']")!;
+    expect(group.querySelector("[data-summary-section='git-issues']")).toBeNull();
+    expect(group.querySelector("[data-summary-section='git-prs']")).toBeNull();
+  });
+});

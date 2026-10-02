@@ -39,6 +39,7 @@ export const summary = {
     image: "图片",
   },
   git: {
+    groupTitle: "Git",
     branchTitle: "分支",
     notRepo: "不是 git 仓库",
     loading: "正在读取 git…",
