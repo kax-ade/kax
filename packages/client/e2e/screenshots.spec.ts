@@ -167,11 +167,12 @@ for (const mode of ["light", "dark"]) for (const id of ["buddy-git-summary", "bu
 /**
  * The `cadre.core` section, in both themes and both languages.
  *
- * Four captures, one frame. The scenario is a single id themed by the `mode` query (the
- * `buddy-git-summary` shape) rather than two roster entries, so nothing but the palette can differ
- * between them. Together they cover what the theme and locale contract is for: **none of the
- * frame's colour or text comes from the host document**, so a frame that hard-coded a palette or an
- * English string would look right in exactly one of the four.
+ * Four captures, one frame: light and dark in English, light and dark in Chinese. The scenario is a
+ * single id themed by the `mode` query (the `buddy-git-summary` shape) rather than four roster
+ * entries, so nothing but the palette and the language can differ between them. Together they cover
+ * what the theme and locale contract is for: **none of the frame's colour or text comes from the
+ * host document**, so a frame that hard-coded a palette or an English string would look right in
+ * exactly one of the four.
  *
  * **The card is scrolled to the section first, and asserted inside the frame.** The section is
  * appended after every built-in, so at 1000px it is below the fold — and a top-level locator cannot
@@ -206,19 +207,26 @@ test.describe("the cadre.core section in Chinese", () => {
     });
   });
 
-  test("captures session-core-summary-zh", async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 1000 });
-    await gotoScenario(page, "session-core-summary", { query: { mode: "light" } });
-    await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
-    await openSummaryCard(page);
-    // **The frame's own word, not the host's.** The host document being `zh-CN` says nothing about
-    // what the sandboxed frame drew: its strings are its own bundle, resolved from the tag the host
-    // pushed on `init`. Asserting the host's language would pass for a frame that never read it.
-    const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-    await expect(body.locator("[data-testid='core-heading-subagents']")).toHaveText("子代理");
-    await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
-    await page.locator("[data-testid='summary-card']").first().screenshot({ path: "screenshots/session-core-summary-zh.png" });
-  });
+  /*
+    **Light and dark, because "both languages" is not a claim one mode can support.** The pair is the
+    combination a layout is likeliest to break in, and a language change that only held in one theme
+    would go unseen with a single capture.
+  */
+  for (const mode of ["light", "dark"] as const) {
+    test(`captures session-core-summary-zh-${mode}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      await gotoScenario(page, "session-core-summary", { query: { mode } });
+      await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
+      await openSummaryCard(page);
+      // **The frame's own word, not the host's.** The host document being `zh-CN` says nothing about
+      // what the sandboxed frame drew: its strings are its own bundle, resolved from the tag the host
+      // pushed on `init`. Asserting the host's language would pass for a frame that never read it.
+      const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
+      await expect(body.locator("[data-testid='core-heading-subagents']")).toHaveText("子代理");
+      await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
+      await page.locator("[data-testid='summary-card']").first().screenshot({ path: `screenshots/session-core-summary-zh-${mode}.png` });
+    });
+  }
 });
 
 /**

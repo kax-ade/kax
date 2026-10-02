@@ -6,6 +6,7 @@ import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import { resolvePluginFrameLoader } from "../workbench/pluginFrameLoader.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 import { PANEL_FIXTURE_FRAMES, PANEL_FIXTURE_PLUGIN_ID } from "./pluginPanelFixture.js";
+import { resetPluginHostRuntime } from "../plugins/hostRuntime.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -270,6 +271,15 @@ const root = createRoot(host.root);
 // This is a separate rollup entry from src/main.tsx, so it must boot the
 // workbench itself: MonacoEditor awaits workbenchReady(), which rejects outright
 // if initWorkbench() was never called.
+/*
+  **The plugin host runtime is cleared before a scenario renders.** A scenario installs its own (the
+  studio fixture, the data fixture), and the harness has no teardown between scenarios — so a
+  runtime left over from an earlier render in the same page would carry its closures over this one's
+  store. One scenario per page load makes that rare rather than impossible: a capture run and an e2e
+  spec both re-render, and `installPluginDataFixture` restores *absence* rather than a fallback for
+  exactly this reason.
+*/
+resetPluginHostRuntime();
 const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenarioId} />;
 
 // Module-level, not an effect: StrictMode double-invokes effects and Vite HMR

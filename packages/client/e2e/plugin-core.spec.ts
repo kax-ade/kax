@@ -41,21 +41,32 @@ test("the section renders the harness's own surfaces from real plugin data", asy
   await expect(body.locator("[data-testid='core-subagent']").first()).toBeVisible();
 });
 
-test("the section carries no palette of its own, so it follows the host's theme", async ({ page }) => {
+test("the section paints with the host's own tokens, not a palette of its own", async ({ page }) => {
   /*
-    The theme contract, asserted the way it can be: the frame paints with the **host's** resolved
-    token values, which `followHostTheme` writes onto the frame's document. A frame with a hard-coded
-    palette is the defect the contract exists to fix, and the check is that the two modes differ --
-    a frame that ignored the push would render identically in both.
+    The theme contract, asserted against the **host's resolved token value** rather than against
+    "the two modes differ". A frame with two hard-coded palettes would pass the weaker check; what it
+    cannot do is paint with a value it never received. So the frame's computed colour is compared to
+    `--foreground` as the host document itself resolves it, in both modes.
   */
-  const colours: string[] = [];
   for (const mode of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 1200, height: 1000 });
     await gotoScenario(page, "session-core-summary", { query: { mode } });
     await openSummaryCard(page);
     const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
     await expect(body.locator("[data-testid='core-plan-item']").first()).toBeVisible();
-    colours.push(await body.locator("[data-testid='core']").evaluate((el) => getComputedStyle(el).color));
+    const frameColour = await body.locator("[data-testid='core']").evaluate((el) => getComputedStyle(el).color);
+    const hostToken = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--foreground").trim());
+    expect(hostToken, `${mode}: the host resolves --foreground`).not.toBe("");
+    // Both are `rgb(...)` in a browser; normalise through a shared element so a `#fff`/`rgb()`
+    // spelling difference cannot make a correct frame look wrong.
+    const normalised = await page.evaluate((value) => {
+      const probe = document.createElement("span");
+      probe.style.color = value;
+      document.body.append(probe);
+      const out = getComputedStyle(probe).color;
+      probe.remove();
+      return out;
+    }, hostToken);
+    expect(frameColour, `${mode}: the frame paints with the host's --foreground`).toBe(normalised);
   }
-  expect(colours[0]).not.toBe(colours[1]);
 });

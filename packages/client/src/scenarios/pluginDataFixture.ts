@@ -32,7 +32,7 @@
  */
 
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
-import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginHostRuntime, resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 import type { SessionState } from "../store/store.js";
@@ -60,11 +60,16 @@ export interface PluginDataFixtureStore {
  * wanting git data supplies its own readers (`answerVcs` answers the *daemon* for the built-in
  * sections); `cadre.core` reads none of them.
  *
- * **`session.history` is answered, from the seeded transcript**, and that is the honest stand-in
- * rather than a shortcut. In the app the daemon reads the vendor's transcript *file*; in a scenario
- * there is no file, and the transcript the scenario seeded into the store is the same conversation
- * by the same normalizer. So a page built from it is the page the real daemon would serve, not an
- * approximation of one — which is exactly what a screenshot and an e2e assertion need.
+ * **`session.history` is answered, from the seeded transcript**, and it answers the **whole**
+ * conversation in one page. In the app the daemon reads the vendor's transcript *file* and returns a
+ * byte-bounded window with an opaque cursor; a scenario has no file, and the transcript seeded into
+ * the store is the same conversation by the same normalizer — so the events are the daemon's, and
+ * **the paging is not**.
+ *
+ * `before` and `maxBytes` are therefore ignored, deliberately and visibly: the fixture returns every
+ * seeded event and `hasMore: false`, which is the shape a *short* session produces for real. A
+ * scenario driving the paging path would be testing this fixture, not the product, so the one
+ * consumer this exists for (`cadre.core`) reads a single page and stops.
  */
 function historyReader(store: PluginDataFixtureStore, method: string) {
   return async (sessionId: string, before: string | undefined, maxBytes: number): Promise<unknown> => {
@@ -113,7 +118,8 @@ function dataReaders(store: PluginDataFixtureStore) {
  * the rest of the seam absent, which is exactly what the app's own refusal path expects.
  */
 export function installPluginDataFixture(store: PluginDataFixtureStore): () => void {
-  const previous: PluginHostRuntime = pluginHostRuntime() ?? {
+  const installed = pluginHostRuntime();
+  const previous: PluginHostRuntime = installed ?? {
     currentContextId: () => store.getState().active.contextId,
     anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
     // The five members a frame would reach only for a *different* plugin's method. Absent here
@@ -139,6 +145,11 @@ export function installPluginDataFixture(store: PluginDataFixtureStore): () => v
       }),
   });
   return () => {
-    setPluginHostRuntime(previous);
+    // **Absence is restored as absence.** Restoring the *fallback* would leave a runtime behind for a
+    // scenario that never had one, and the closures it holds point at that scenario's store — which
+    // the next scenario would inherit through `currentContextId` and `anchorState`. The distinction
+    // only shows up across two scenarios in one page, which is exactly what a screenshot run does.
+    if (installed === undefined) resetPluginHostRuntime();
+    else setPluginHostRuntime(installed);
   };
 }
