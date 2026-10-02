@@ -9,9 +9,13 @@ import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
  * ever send. Now the entries are the real package manifests; this is the check that they parse.
  */
 describe("BUNDLED_PLUGIN_ROSTER", () => {
-  it("lists the nine bundled packages once each, by id", () => {
+  it("lists the bundled packages once each, by id", () => {
+    // **The roster is the daemon's own list, so it moves when the submodule does.** It carried nine
+    // packages until `cadre.git-panel` was added to `plugins/` (#1095) and this list was not — which
+    // is why no scenario or screenshot could show the git section the plugin contributes, and
+    // why the built-in-vs-plugin duplication went unseen. The two are kept level now.
     expect(BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.id).sort()).toEqual([
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.core", "cadre.desktop-pet", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.git-panel", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
     ]);
   });
 
