@@ -1121,21 +1121,34 @@ function WindowedMessages({
     const state = viewportStore.getState();
     if (!state.isAtBottom) return;
     /*
-      **The cast is the library's own, and there is no public writer to use instead.** The context
-      hands out `ReadonlyStore<ThreadViewportState>`, which is `Omit<StoreApi<…>, "setState">`, so
-      `isAtBottom` is readable and not writable — and that is deliberate on the library's part: the
-      flag is meant to be owned by its scroll handler, and this file is reaching past that on purpose
-      because the handler's answer is stale in the one window above.
+      **A cast, because there is no supported writer — and this one is as narrow as the types allow.**
 
-      The library writes this same field the same way. `useThreadViewportAutoScroll` calls
-      `writableStore(store).setState({ isAtBottom })`, where `writableStore` is a one-line identity
-      function that exists only to cast the type back; it is not exported from the package root, and
-      neither is any other setter for this field (checked against `0.15.8`'s `.d.ts`). So the choice
-      is this cast, or exporting nothing and leaving the defect in. `StoreApi` is the type zustand
-      returns from `createStore`, and `zustand` is a direct dependency of this package, so the cast
-      names a type this build already depends on rather than a private path into the library.
+      The context hands out `ReadonlyStore<ThreadViewportState>`, which is
+      `Omit<StoreApi<ThreadViewportState>, "setState" | "destroy">`, so `isAtBottom` is readable and
+      not writable. That narrowing is deliberate on the library's part: the flag is meant to be owned
+      by its scroll handler, and this file reaches past that on purpose, because the handler's answer
+      is stale in exactly the window above.
+
+      **No supported way to express this was found, and here is what was looked at** (against the
+      installed `0.15.8`):
+        - `writableStore`, the identity cast the library itself uses for this field, is not exported
+          from the package root (`node -e "require('@assistant-ui/react')"` → not a member; its
+          module `context/ReadonlyStore` is not in `index.d.ts` at all).
+        - `ThreadViewportState` declares no setter for `isAtBottom`; its only mutators are the
+          `register*` handles and `setTopAnchorTurn`.
+        - `ThreadPrimitive.Viewport`'s exported `autoScroll` prop is the nearest thing, and it is the
+          wrong instrument: it is an all-or-nothing switch for tail-following, whereas what is needed
+          is one flag cleared for the duration of a reveal. The pin this exists to stop is gated on
+          `autoScroll && … && store.getState().isAtBottom`
+          (`useThreadViewportAutoScroll.js:72`), so turning `autoScroll` off would also stop the
+          reader being followed while they *are* at the end — the behaviour this must not break.
+
+      So the store behind the type is a real zustand store and the cast restores one method the type
+      hides. Naming `StoreApi` from `zustand` (a direct dependency of this package) rather than going
+      through `unknown` is the point: the plain cast states "the same store, with `setState` back",
+      and the compiler rejects it if the two ever stop being assignable that way.
     */
-    (viewportStore as unknown as StoreApi<ThreadViewportState>).setState({ isAtBottom: false });
+    (viewportStore as StoreApi<ThreadViewportState>).setState({ isAtBottom: false });
   });
 
   /**
