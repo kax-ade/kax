@@ -21,6 +21,7 @@ import {
   unstable_useThreadMessageIds,
   useExternalMessageConverter,
   useExternalStoreRuntime,
+  useThreadViewportStore,
 } from "@assistant-ui/react";
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
 import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
@@ -1079,6 +1080,47 @@ function WindowedMessages({
   const anchor = useRef<Anchor | undefined>(undefined);
   /** The id at the top of what is mounted, so the scroll listener can read it without a rebind. */
   const head = useRef(ids[0]);
+  /*
+    **The library's idea of where the reader is, which is not ours and has to be told.**
+
+    A window extension or a rail reveal grows the scroll box by tens of thousands of pixels in one
+    commit. The library's `ResizeObserver` sees that growth, reads `isAtBottom` out of its own store
+    — the store has not been told anything, and its last answer was "yes" — and pins the reader to
+    the new end with `scrollToBottom("instant")`. Measured on `session-rounds-windowed`: a press on
+    the first dot mounted 90 rounds, the reveal's own `scrollTo({ top: 24 })` ran, and the library
+    then scrolled to `scrollHeight` 27646 — a 27622px override, leaving the pane at the very bottom
+    and the round it was asked for 26975px above it. That is the whole of
+    `round-jump.spec.ts`'s "mounts a round the window is holding back" and of the last-dot blank
+    band before it, and it is deterministic rather than load-dependent: the ordering above holds on
+    every machine, which is why the offset is byte-identical across three CI retries.
+
+    **Our own `atBottom` is not enough, and both halves of that matter.** The ref is the one the
+    window's arithmetic reads, and it *was* cleared — `reveal` clears it, which is why the window
+    grew at all. The library keeps a second copy in its zustand store, written from its own scroll
+    handler, and nothing in this file had ever written that one. Clearing the ref while leaving the
+    store set is what made the jump look like it worked: the window was right and the scroll was
+    immediately undone.
+
+    **Cleared while the end is the wrong place, and the one thing about this that is not measured.**
+    The clear has to land before the library's observer callback is *delivered* — that delivery, and
+    not any React effect, is what pins. A layout effect runs inside the commit, before control
+    returns to the browser, so it is the stricter of the two choices; a *passive* effect was tried as
+    well and the spec passed that way too, so this file does not claim the distinction is
+    load-bearing.
+
+    **It cannot fight the tail, which is the case to check before adding a writer here.** While the
+    reader is following the newest output their own scroll sets `atBottom.current` true, the effect
+    returns at its first line, and the store is left exactly as the library wrote it. The two only
+    disagree in the window between a reveal and the scroll it asked for, which is the window this
+    exists to close.
+  */
+  const viewportStore = useThreadViewportStore();
+  useLayoutEffect(() => {
+    if (atBottom.current || viewportStore === null) return;
+    const state = viewportStore.getState();
+    if (!state.isAtBottom) return;
+    viewportStore.setState({ isAtBottom: false });
+  });
 
   /**
    * Re-anchor once more transcript has actually arrived, and no sooner.
