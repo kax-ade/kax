@@ -4,6 +4,7 @@ import { AlertTriangle, MoreHorizontal, Split, X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { buttonVariants } from "./ui/button.js";
@@ -239,7 +240,32 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
       worktreeActions.push({
         id: "discard",
         label: t("session.sessionHeader.discard"),
-        run: () => controller.removeWorktree(worktree.worktreeId),
+        /*
+          **Handled, because `removeWorktree` now answers.** It used to be fire-and-forget and to
+          report a non-delivery through `sendProjectCommand`'s global notice — so this call site could
+          ignore it. Since #1138 it returns a promise that rejects with the daemon's own reason (a
+          live session in the worktree, a dirty checkout, a connection that is down), and a rejection
+          nobody handles is an unhandled rejection: audible in a browser console and *silent* in the
+          packaged app, which is the one failure mode this codebase has a whole file about
+          (`ErrorBoundary.installGlobalErrorReporting`). Raised by an independent review.
+
+          The read-only gate means this is only reachable for a principal that may write, so there is
+          no permission refusal to render here; what can fail is the checkout's own state, and the way
+          back to it is to say so where the reader is looking — the same notice the refused
+          `worktree.merge` beside it already produces.
+        */
+        run: () => {
+          // `Promise.resolve` wraps the call rather than chaining on it directly: a controller double
+          // whose `removeWorktree` returns nothing is a legitimate shape for a test, and
+          // `undefined.catch` is a TypeError rather than a handled failure. See the note above for why
+          // the rejection has to be handled at all.
+          void Promise.resolve(controller.removeWorktree(worktree.worktreeId)).catch((err: unknown) => {
+            reportWorkbenchProblem(
+              t("session.sessionHeader.discardFailed"),
+              err instanceof Error ? err.message : String(err),
+            );
+          });
+        },
       });
     }
     worktreeActions.push({

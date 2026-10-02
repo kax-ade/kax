@@ -274,6 +274,7 @@ export const session = {
     closeHint: "关闭（{{combo}}）。会话会继续运行，并保留在侧边栏中。",
     merge: "合并",
     discard: "丢弃",
+    discardFailed: "未能移除工作树",
     openReview: "打开评审",
     done: "标记完成",
     notDone: "取消完成",

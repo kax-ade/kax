@@ -122,46 +122,34 @@ impl WorktreeManager {
                 "cannot remove primary worktree".into(),
             ));
         }
-        // **A live session in it is a refusal, `force` or not** (#1138). `force` is consent to lose
-        // uncommitted *files*; it is not consent to pull a directory out from under a running agent,
-        // which would go on writing into a path that no longer exists. Attributed by the same rule
-        // `lastActivityAt` uses, so a session in a nested worktree does not pin its parent.
-        let siblings: Vec<ProviderWorktree> = listing
-            .iter()
-            .map(|info| ProviderWorktree {
-                git_ref: info.r#ref.clone(),
-                path: PathBuf::from(&info.path),
-                is_primary: info.is_primary,
-                missing: info.missing == Some(true),
-            })
-            .collect();
-        let here = siblings
-            .iter()
-            .find(|sibling| {
-                normalise(&sibling.path.display().to_string()) == normalise(&worktree.path)
-            })
-            .cloned()
-            .unwrap_or_else(|| ProviderWorktree {
-                git_ref: worktree.r#ref.clone(),
-                path: PathBuf::from(&worktree.path),
-                is_primary: false,
-                missing: false,
-            });
+        /*
+          **A live session in it is a refusal, `force` or not** (#1138). `force` is consent to lose
+          uncommitted *files*; it is not consent to pull a directory out from under a running agent,
+          which would go on writing into a path that no longer exists.
+
+          **Containment, not attribution** — and the difference is load-bearing twice over, both raised
+          by an independent review:
+
+          * A worktree can be cut *inside* another one (measured: `git worktree add ../a/nested` while
+            `../a` is itself a linked worktree). `lastActivityAt`'s rule picks the innermost owner and
+            gives such a session to the nested checkout alone, which is right for "when was anybody
+            last working here" and wrong for deleting a directory: removing the *outer* checkout would
+            take the nested one, and the agent running in it, with it.
+          * A session's declared `worktreeId` can name an id nothing holds any more, because a project
+            re-registered — or a daemon restarted — mints fresh ids while the session keeps running.
+            Containment by `cwd` does not care which id a session claims.
+
+          So a live session pins every checkout that **contains** it: the same component-wise
+          `Path::starts_with` matching `innermost_owner` does, refused if any live session is under it.
+        */
+        let here = cadre_vcs::path::normalize(Path::new(&worktree.path));
         let live = self
             .sessions
             .query()
             .into_iter()
             .filter(|session| session.live)
             .filter(|session| {
-                belongs_here(
-                    session,
-                    worktree_id,
-                    &cadre_vcs::path::normalize(&here.path),
-                    &siblings
-                        .iter()
-                        .map(|sibling| cadre_vcs::path::normalize(&sibling.path))
-                        .collect::<Vec<_>>(),
-                )
+                cadre_vcs::path::normalize(Path::new(&session.cwd)).starts_with(&here)
             })
             .count();
         if live > 0 {
@@ -239,7 +227,16 @@ impl WorktreeManager {
         // it every `project` spawn target, which lists first. There are no files, so "clean, zero
         // changes" is the literal answer, and `missing` is what tells a reader not to trust it as
         // a reading of a live checkout.
-        let status = if worktree.missing {
+        /*
+          **`missing` is the directory's absence, and git's `prunable` is only one way to learn it.** A
+          *locked* worktree whose directory is gone is deliberately **not** prunable — the lock is how
+          git supports a checkout that is temporarily away (a removable drive) — so `prunable` alone
+          leaves exactly that case reaching `status()`, failing, and taking the whole listing with it,
+          which is the defect this field exists to close. Measured on git 2.54: `worktree lock` then
+          `rm -rf` prints `locked <reason>` and no `prunable`. (Raised by an independent review.)
+        */
+        let gone = worktree.missing || !worktree.path.is_dir();
+        let status = if gone {
             WorktreeStatus {
                 state: WorktreeState::Clean,
                 changed_files: 0,
@@ -264,7 +261,7 @@ impl WorktreeManager {
             is_primary: worktree.is_primary,
             status,
             last_activity_at,
-            missing: worktree.missing.then_some(true),
+            missing: gone.then_some(true),
         })
     }
 

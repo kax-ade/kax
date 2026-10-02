@@ -3068,21 +3068,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
-   * A pending worktree write gives up, because the daemon refused it. See {@link failAdds}.
+   * The pending worktree write a refusal names, if it names one — and **nothing when it does not.**
    *
-   * `requestId` when the refusal carries one, all of them when it does not — the daemon correlates
-   * every `worktree.create` and `worktree.remove` it refuses, so the uncorrelated arm is for a daemon
-   * that predates the field, exactly as it is for adds.
+   * Deliberately narrower than {@link failAdds}, which falls back to every waiter it holds. That
+   * fallback is safe there because `pendingAdd` holds only adds and a bare `project.add` refusal is
+   * necessarily about one of them; here it is not, and the asymmetry is the point: a
+   * `session.event{vcs}` error is how *every* project and worktree failure is reported, and only
+   * `worktree.create` and `worktree.remove` carry a `requestId` at all. A failed **merge**, a failed
+   * **list**, a failed `project.add` — none of them name a request, and all of them arrive here. So an
+   * uncorrelated error that rejected the whole map would report an ongoing creation as failed because
+   * an unrelated merge a moment earlier did. The promise would then be gone while the command went on
+   * to succeed, which is the one outcome a caller cannot recover from.
+   *
+   * What an uncorrelated error therefore means for these two is ***nothing known***, and the request
+   * keeps its own deadline. The daemon correlates both commands (they are the only two it does), so
+   * this is the old-daemon path, where a 30-second timeout is the honest answer. (Raised by an
+   * independent review.)
    */
-  function failWorktrees(reason: string, requestId?: string) {
-    const waiting = requestId !== undefined
-      ? (pendingWorktree.has(requestId) ? [[requestId, pendingWorktree.get(requestId)!] as const] : [])
-      : [...pendingWorktree.entries()];
-    for (const [id, entry] of waiting) {
-      pendingWorktree.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new Error(reason));
-    }
+  function failWorktrees(reason: string, requestId: string | undefined) {
+    if (requestId === undefined) return;
+    const entry = pendingWorktree.get(requestId);
+    if (entry === undefined) return;
+    pendingWorktree.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
   }
 
   /**

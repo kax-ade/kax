@@ -7,6 +7,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { seedSession } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
+import * as problems from "../workbench/problems.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
@@ -41,7 +42,8 @@ function makeController(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
-    decide: vi.fn(),
+    decide: vi.fn(),
+
     answerQuestion: vi.fn(),
     takeover: vi.fn(),
     grantRole: vi.fn(),
@@ -139,6 +141,21 @@ const plainSession: SessionSummary = {
   startedAt: "2026-06-09T10:00:00Z",
   lastSeq: 0,
   state: "alive" as const,
+};
+
+/** The conversation the Discard cases act on: running, in the feature worktree. */
+const featureSession: SessionSummary = {
+  sessionId: "s-d",
+  machineId: "local",
+  vendor: "claude",
+  cwd: "/wt/feat-x",
+  name: "feat/x",
+  status: "running",
+  startedAt: "2026-06-09T10:00:00Z",
+  lastSeq: 0,
+  state: "alive" as const,
+  projectId: "p-1",
+  worktreeId: "w-x",
 };
 
 describe("SessionHeader", () => {
@@ -312,6 +329,41 @@ describe("SessionHeader", () => {
     expect(controller.mergeWorktree).toHaveBeenCalledWith("w-x");
     expect(controller.removeWorktree).toHaveBeenCalledWith("w-x");
     expect(controller.openReview).toHaveBeenCalledWith("w-x");
+  });
+
+  /**
+   * **A refused Discard is said out loud** (#1138, raised by an independent review).
+   *
+   * `removeWorktree` answers with a promise now, and its rejection is the daemon's own reason — a chat
+   * still running in the checkout, uncommitted changes, a connection that is down. Unhandled, that is
+   * a rejection the packaged app swallows entirely (there is no console), so the button would appear
+   * to do nothing. The assertion is on the *reported problem*, which is the surface a reader sees.
+   */
+  it("reports a refused Discard rather than swallowing it", async () => {
+    const store = createSessionStore();
+    seedGit(store);
+    const controller = makeController();
+    (controller.removeWorktree as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("a session is running in this worktree (1 running); stop it before removing the worktree"),
+    );
+    const report = vi.spyOn(problems, "reportWorkbenchProblem").mockReturnValue("id");
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SessionHeader session={featureSession} />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^discard$/i }));
+
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith(
+        "The worktree was not removed",
+        // The daemon's own sentence, passed through rather than reworded: it names the condition (a
+        // running session) the reader has to clear before this can succeed.
+        "a session is running in this worktree (1 running); stop it before removing the worktree",
+      ),
+    );
+    report.mockRestore();
   });
 
   /*

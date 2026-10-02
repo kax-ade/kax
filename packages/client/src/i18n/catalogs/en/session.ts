@@ -707,6 +707,8 @@ export const session = {
     closeHint: "Close ({{combo}}). The chat keeps running and stays in the sidebar.",
     merge: "Merge",
     discard: "Discard",
+    /** What a refused Discard says, above the notice that carries the daemon's own reason. */
+    discardFailed: "The worktree was not removed",
     openReview: "Open Review",
     /** File this conversation away. Not "Archive": that word means the encrypted transcript backup. */
     done: "Done",

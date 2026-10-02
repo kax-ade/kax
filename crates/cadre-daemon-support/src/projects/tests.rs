@@ -2383,3 +2383,129 @@ async fn a_deleted_checkout_does_not_fail_the_listing_under_real_watchers() {
     );
     assert!(listed.iter().any(|w| w.missing == Some(true)));
 }
+
+/// **A missing checkout is not a filesystem grant.** `known_worktrees` is the daemon's root list for
+/// worktrees, so a path granted because of a directory that is gone is a grant for whatever is put
+/// there next — and unlike a project's own root, a worktree's is one CADRE created and can recreate.
+#[tokio::test]
+async fn a_missing_worktree_is_not_a_filesystem_grant() {
+    let root = TempDir::new("cadre-wt-grant");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/gone", &answers).await;
+    let created = h.created_worktree();
+    assert!(
+        h.manager
+            .known_worktrees()
+            .iter()
+            .any(|w| w.worktree_id == created.worktree_id),
+        "a live worktree is a root"
+    );
+
+    std::fs::remove_dir_all(&created.path).unwrap();
+    let listed = h.list(&project_id, &answers).await;
+    assert!(listed
+        .iter()
+        .any(|w| w.worktree_id == created.worktree_id && w.missing == Some(true)));
+    assert!(
+        !h.manager
+            .known_worktrees()
+            .iter()
+            .any(|w| w.worktree_id == created.worktree_id),
+        "a grant survived the directory it was granted for"
+    );
+}
+
+/// A **locked** checkout whose directory is gone is not `prunable` — git keeps the lock precisely to
+/// support a checkout that is temporarily away — and it used to reach `git status` in a directory that
+/// does not exist and fail the whole listing (#1138).
+#[tokio::test]
+async fn a_locked_checkout_whose_directory_vanished_does_not_fail_the_listing() {
+    let root = TempDir::new("cadre-wt-locked");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/locked", &answers).await;
+    let created = h.created_worktree();
+    git(
+        root.path(),
+        &["worktree", "lock", "--reason", "t", &created.path],
+    )
+    .await;
+    std::fs::remove_dir_all(&created.path).unwrap();
+
+    let listed = h.list(&project_id, &answers).await;
+    assert!(
+        answers.errors().is_empty(),
+        "the listing failed: {:?}",
+        answers.errors()
+    );
+    let gone = listed
+        .iter()
+        .find(|w| w.worktree_id == created.worktree_id)
+        .expect("listed");
+    assert_eq!(
+        gone.missing,
+        Some(true),
+        "a locked, absent checkout is still gone"
+    );
+}
+
+/// **A live session pins every checkout that contains it**, not only the one it is attributed to.
+///
+/// A worktree can be cut inside another one, and the innermost-owner rule that dates activity gives
+/// such a session to the nested checkout alone — so removing the *outer* one would delete the nested
+/// checkout, and the running agent in it, without the guard noticing.
+#[tokio::test]
+async fn an_enclosing_worktree_is_not_removed_while_a_nested_one_has_a_live_session() {
+    let root = TempDir::new("cadre-wt-nested");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/outer", &answers).await;
+    let outer = h.created_worktree();
+    // A linked worktree cut *inside* another one, which git allows.
+    let nested = Path::new(&outer.path).join("nested");
+    git(
+        root.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/nested",
+            nested.to_str().unwrap(),
+        ],
+    )
+    .await;
+
+    let cwd = nested.join("src").display().to_string();
+    h.manager.on_session_activity(Arc::new(move || {
+        vec![SessionActivity {
+            worktree_id: None,
+            cwd: cwd.clone(),
+            at: "2026-10-01T00:00:00.000Z".into(),
+            live: true,
+        }]
+    }));
+
+    h.remove(&outer.worktree_id, true, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "the enclosing worktree was removed under a nested live session"
+    );
+    assert!(
+        errors[0].0.contains("session is running"),
+        "{}",
+        errors[0].0
+    );
+    assert!(
+        nested.exists(),
+        "the nested checkout's directory was deleted"
+    );
+}

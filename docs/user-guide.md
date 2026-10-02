@@ -353,8 +353,15 @@ others are cut from — and it cannot be removed from here.
   off by default — a deleted branch is gone unless it had been merged or pushed. A worktree that a
   chat is running in cannot be removed until you stop the chat.
 
-A checkout whose folder was deleted outside CADRE is shown as **missing on disk**. Nothing can run in
-it, so it offers only its removal, which clears the record git still keeps.
+A checkout whose folder was deleted outside CADRE — including one that is **locked**, which git keeps
+so a temporarily-away checkout (a removable drive) can come back — is shown as **missing on disk**.
+Nothing can run in it, so it offers only its removal, which clears the record git still keeps. A
+missing checkout is not readable through CADRE's file browser either, so whatever is later put at that
+path is not exposed.
+
+Removing a worktree is refused while a chat is running **in it or in any folder inside it**: a
+worktree can be cut inside another one, and deleting the outer one would take the running agent's
+checkout with it.
 
 Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
 can see the list. On a shared machine, the actions are simply not shown to a reader who could not

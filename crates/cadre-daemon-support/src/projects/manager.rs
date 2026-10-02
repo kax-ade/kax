@@ -288,7 +288,14 @@ impl ProjectManager {
         self.registry.list()
     }
 
-    /// Every worktree this daemon has seen, synchronously.
+    /// Every worktree this daemon has seen, **that still exists on disk**, synchronously.
+    ///
+    /// *"That still exists"* is part of the answer and not a filter a caller could do instead: the
+    /// consumer is a *filesystem grant list* (see below), and a path granted because of a directory
+    /// that is gone is a grant for whatever is put at that path next — a worktree removed outside
+    /// CADRE, its directory recreated by something else, and every principal on this machine can read
+    /// it. The `missing` rows stay in the registry (a reader has to be able to see and clear them),
+    /// and they are not roots. (Raised by an independent review.)
     ///
     /// The companion to [`ProjectManager::list_projects`], and it exists for the same consumer:
     /// D2 grants a *worktree* as a root in its own right, and a sidecar worktree lives outside its
@@ -304,6 +311,7 @@ impl ProjectManager {
             .lock()
             .expect("worktrees")
             .values()
+            .filter(|worktree| worktree.missing != Some(true))
             .cloned()
             .collect()
     }

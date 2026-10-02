@@ -4083,3 +4083,43 @@ describe("machines with a session list outstanding", () => {
     expect(createSessionStore().getState().awaitingSessionList.size).toBe(0);
   });
 });
+
+  /*
+    **An uncorrelated VCS error must not settle a worktree write** (#1138, raised by an independent
+    review).
+
+    `session.event{sessionId: "vcs"}` is how *every* project and worktree failure is reported, and only
+    `worktree.create` and `worktree.remove` carry a `requestId`. So an error with no id is a failed
+    merge, a failed list, a failed `project.add` - anything - and rejecting the whole pending map for
+    one would report an ongoing creation as failed while the command went on to succeed, leaving the
+    caller with a promise it cannot recover. The 30-second deadline is the honest answer instead.
+  */
+  it("leaves a worktree write pending when an uncorrelated VCS error arrives", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const mine = controller.createWorktree("p-1", "feat/mine");
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: "2026-10-01T00:00:00.000Z",
+      event: { kind: "error", data: { message: "git worktree add failed: fatal: something else went wrong" } },
+    });
+
+    let settled = false;
+    void mine.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    // And it still settles on its own answer afterwards.
+    const sent = engine.sent.find((c) => c.type === "worktree.create") as { requestId: string };
+    engine.fire({
+      type: "worktree.lifecycle",
+      change: "created",
+      requestId: sent.requestId,
+      worktree: { worktreeId: "w-1", projectId: "p-1", ref: "feat/mine", path: "/w", isPrimary: false, status: { state: "clean", changedFiles: 0 } },
+    });
+    await expect(mine).resolves.toMatchObject({ worktreeId: "w-1" });
+  });
