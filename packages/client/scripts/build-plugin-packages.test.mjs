@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles, serviceInstallSettings } from "./build-plugin-packages.mjs";
+import {
+  FRAMES,
+  buildPackage,
+  listPackages,
+  frameOutputs,
+  inferredHostTriple,
+  missingFrameOutputs,
+  packageIconFile,
+  pluginPackageReuseProblems,
+  pnpmArchitecture,
+  requiredServiceFiles,
+  serviceInstallSettings,
+} from "./build-plugin-packages.mjs";
 
 test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
@@ -94,4 +106,84 @@ test("a service's install settings name the target, not the host, and tolerate s
   const settings = serviceInstallSettings(pnpmArchitecture("x86_64-pc-windows-msvc"));
   assert.match(settings, /^supportedArchitectures:\n {2}os: \[win32\]\n {2}cpu: \[x64\]\n/);
   assert.match(settings, /^strictDepBuilds: false$/m);
+});
+
+test("missingFrameOutputs names the frame a manifest declares but the package does not carry", () => {
+  // The shape a concurrent build leaves: `<dir>/dist/manifest.json` present (written last) while a
+  // peer's `rmSync(dist)` deleted a frame the manifest names.
+  const manifest = { id: "a", contributions: [
+    { kind: "editor", id: "a.editor", entry: "frame/a.editor.html" },
+    { kind: "widget", id: "a.widget", entry: "frame/a.widget.html" },
+    { kind: "service", id: "a.service", runtime: "node", entry: "service/service.mjs" },
+    { kind: "theme", id: "a.theme" },
+  ] };
+  const dist = mkdtempSync(join(tmpdir(), "cadre-pkg-frames-"));
+  mkdirSync(join(dist, "frame"), { recursive: true });
+  writeFileSync(join(dist, "frame", "a.editor.html"), "<html/>");
+  assert.deepEqual(missingFrameOutputs(manifest, dist), ["frame/a.widget.html"], "the theme and the service entry are not frames");
+  writeFileSync(join(dist, "frame", "a.widget.html"), "<html/>");
+  assert.deepEqual(missingFrameOutputs(manifest, dist), [], "both frames are there");
+});
+
+test("the reuse check reads the built manifest, not source, so stale output is not falsely refused", () => {
+  // Reuse explicitly permits *stale* output, and source and the built manifest can disagree -- source
+  // renamed a frame, say, after the last build. The built manifest is what the daemon reads, so it is
+  // the one whose frames must exist: checking source would refuse a perfectly good package, and would
+  // never check an entry the built manifest still names.
+  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-stale-"));
+  const dir = join(root, "a");
+  mkdirSync(join(dir, "dist", "frame"), { recursive: true });
+  const pluginDist = join(root, "dist-plugin");
+  mkdirSync(pluginDist, { recursive: true });
+  const loader = Object.entries(FRAMES).find(([, spec]) => spec.loader === true)?.[0];
+  writeFileSync(join(pluginDist, `${loader}.html`), "<html/>");
+
+  // Source names `frame/new.html`; the built package (older, and allowed to be) has `frame/old.html`.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id: "a", contributions: [{ kind: "editor", id: "a.editor", entry: "frame/new.html" }] }));
+  const built = { id: "a", contributions: [{ kind: "editor", id: "a.editor", entry: "frame/old.html" }] };
+  writeFileSync(join(dir, "dist", "manifest.json"), JSON.stringify(built));
+  writeFileSync(join(dir, "dist", "frame", "old.html"), "<html/>");
+  assert.deepEqual(pluginPackageReuseProblems(root, pluginDist), [], "the built package is whole; source's rename is irrelevant to reuse");
+
+  // The reverse: the built manifest names a frame that is not there. It must be caught even though
+  // source no longer mentions it at all.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id: "a", contributions: [] }));
+  writeFileSync(join(dir, "dist", "manifest.json"), JSON.stringify({ id: "a", contributions: [{ kind: "editor", id: "a.editor", entry: "frame/gone.html" }] }));
+  assert.deepEqual(pluginPackageReuseProblems(root, pluginDist), ["a names a frame it did not build: frame/gone.html"]);
+
+  // An unparseable built manifest is a package nothing can consume, so it must be rebuilt rather
+  // than waved through by an existence check.
+  writeFileSync(join(dir, "dist", "manifest.json"), "{ not json");
+  const problems = pluginPackageReuseProblems(root, pluginDist);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^a has an unreadable manifest: /);
+
+  // Valid JSON of the wrong **shape** must land the same way, not throw out of the call. `null`,
+  // `{}` and `{"contributions":null}` all parse and all break `missingFrameOutputs` on
+  // `manifest.contributions`, and this function runs in the test global setup *before* its build
+  // fallback -- so a throw here would abort the whole suite on a manifest the build would replace.
+  for (const shape of ["null", "{}", '{"contributions":null}', '{"contributions":"x"}']) {
+    writeFileSync(join(dir, "dist", "manifest.json"), shape);
+    const shapeProblems = pluginPackageReuseProblems(root, pluginDist);
+    assert.equal(shapeProblems.length, 1, `${shape} must be one reuse problem, not a throw`);
+    assert.match(shapeProblems[0], /^a has an unreadable manifest: /, `${shape} is reported as unreadable`);
+  }
+});
+
+test("a build killed mid-run leaves a dist/ with no manifest, which the reuse check refuses", () => {
+  // The crash half of "a half-written dist", and not a race: `manifest.json` is written last, so a
+  // build killed between frames leaves a `dist/` with content and no manifest. `listPackages` (and
+  // `pack-sidecar.mjs`, and the daemon) treat that as not a package at all -- the same rule the
+  // concurrency fix leans on, checked here so it cannot regress without a test noticing.
+  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-crashed-"));
+  const dir = join(root, "b");
+  mkdirSync(join(dir, "dist", "frame"), { recursive: true });
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id: "b", contributions: [] }));
+  writeFileSync(join(dir, "dist", "frame", "b.editor.html"), "<html/>"); // frames written, manifest not
+  const pluginDist = join(root, "dist-plugin");
+  mkdirSync(pluginDist, { recursive: true });
+  writeFileSync(join(pluginDist, "plugin-frame-loader.html"), "<html/>");
+
+  assert.ok(!existsSync(join(dir, "dist", "manifest.json")), "the manifest was never written");
+  assert.deepEqual(pluginPackageReuseProblems(root, pluginDist), ["b is not built"], "so it is not a package to reuse");
 });
