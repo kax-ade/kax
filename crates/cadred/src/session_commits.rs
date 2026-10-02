@@ -46,13 +46,18 @@ pub const MAX_SHAS: usize = 200;
 /// whole of the extraction's cost.
 const MAX_LINES_PER_RESULT: usize = 500;
 
+// One result's line bound must be above the whole-extraction sha cap, or a single result could
+// never fill the list and the cap would be unreachable. A compile-time check, so it holds without
+// a test that clippy would flag as a constant assertion.
+const _: () = assert!(MAX_LINES_PER_RESULT > MAX_SHAS);
+
 /// What a session's transcript says about the commits it made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionEvidence {
     /// Abbreviated (or full) object names git printed for commits this session created, in
     /// transcript order, oldest first, distinct.
     pub shas: Vec<String>,
-        /// The transcript was read to its start **and** [`MAX_SHAS`] did not cut the list, so nothing
+    /// The transcript was read to its start **and** [`MAX_SHAS`] did not cut the list, so nothing
     /// this session made has been dropped. False is "there may be more", never "there are none".
     pub complete: bool,
 }
@@ -89,7 +94,10 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
     pages.reverse();
     let events: Vec<SessionHistoryEvent> = pages.into_iter().flatten().collect();
     let (shas, exhaustive) = committed_shas(&events);
-    Some(SessionEvidence { shas, complete: complete && exhaustive })
+    Some(SessionEvidence {
+        shas,
+        complete: complete && exhaustive,
+    })
 }
 
 /// The object names this session's tool calls printed as new commits, oldest first, distinct —
@@ -196,7 +204,11 @@ pub fn writes_a_commit(command: &str) -> bool {
         }
         while i < tokens.len() && tokens[i].starts_with('-') {
             // `-C <dir>` and `-c <k=v>` take a value; every other global option is one token.
-            i += if matches!(tokens[i], "-C" | "-c") { 2 } else { 1 };
+            i += if matches!(tokens[i], "-C" | "-c") {
+                2
+            } else {
+                1
+            };
         }
         if matches!(tokens.get(i), Some(&("commit" | "cherry-pick" | "revert"))) {
             return true;
@@ -277,8 +289,12 @@ mod tests {
     #[test]
     fn a_command_line_is_recognised_past_global_options_and_chains() {
         assert!(writes_a_commit("git commit -m x"));
-        assert!(writes_a_commit("cd repo && git add -A && git commit -m 'x'"));
-        assert!(writes_a_commit("git -C /repo -c user.name=a commit --amend --no-edit"));
+        assert!(writes_a_commit(
+            "cd repo && git add -A && git commit -m 'x'"
+        ));
+        assert!(writes_a_commit(
+            "git -C /repo -c user.name=a commit --amend --no-edit"
+        ));
         assert!(writes_a_commit("/usr/bin/git cherry-pick abc1234"));
         assert!(writes_a_commit("(git revert --no-edit HEAD)"));
         assert!(!writes_a_commit("git log --oneline"));
@@ -292,15 +308,25 @@ mod tests {
         let output = "[main becb50f] fix the parser (#12)\n 1 file changed, 1 insertion(+)\n";
         assert_eq!(summary_shas(output), (vec!["becb50f".to_owned()], true));
         assert_eq!(
-            summary_shas("[main (root-commit) 4f2a1c9] first\n[detached HEAD 023799a] Revert \"side\""),
+            summary_shas(
+                "[main (root-commit) 4f2a1c9] first\n[detached HEAD 023799a] Revert \"side\""
+            ),
             (vec!["4f2a1c9".to_owned(), "023799a".to_owned()], true)
         );
         // Not git's line: no branch word, not hex, too short, upper case, or no bracket at all.
-        assert!(summary_shas("[deadbeef] x\n[main notasha] x\n[main abc] x\n[main ABCDEF1] x").0.is_empty());
-        assert!(summary_shas("commit becb50f\nMerge made by the 'ort' strategy.").0.is_empty());
+        assert!(
+            summary_shas("[deadbeef] x\n[main notasha] x\n[main abc] x\n[main ABCDEF1] x")
+                .0
+                .is_empty()
+        );
+        assert!(
+            summary_shas("commit becb50f\nMerge made by the 'ort' strategy.")
+                .0
+                .is_empty()
+        );
         // A result longer than the bound is read only to the bound, and says so.
         let long = "[x] noise\n".repeat(MAX_LINES_PER_RESULT + 1);
-        assert_eq!(summary_shas(&long).1, false, "the cut is reported");
+        assert!(!summary_shas(&long).1, "the cut is reported");
     }
 
     /// **Both halves of the evidence.** A commit command with git's line is attributed; a `git log`
@@ -319,7 +345,10 @@ mod tests {
             call("t5", json!(["bash", "-lc", "git commit --amend --no-edit"])),
             result("t5", "[main eeeeeee] one\n[main aaaaaaa] one\n", false),
         ];
-        assert_eq!(committed_shas(&events), (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], true));
+        assert_eq!(
+            committed_shas(&events),
+            (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], true)
+        );
     }
 
     /// **The cap is a bound on the work, not just on the answer.** A single hostile result with
@@ -332,25 +361,38 @@ mod tests {
             !summary_shas(&long).1,
             "a result cut at the bound reports it"
         );
-        assert!(MAX_LINES_PER_RESULT > MAX_SHAS, "the sha cap is the one that applies");
+        // `MAX_LINES_PER_RESULT > MAX_SHAS` by construction, so the cap that bites first in one
+        // result's extraction is `MAX_SHAS`. Stated as a const assertion rather than an
+        // `assert!` in a test body, which `clippy::assertions_on_constants` rejects under
+        // `-D warnings` - the same reason `CI` runs clippy with that flag.
 
         // Exactly `MAX_SHAS` distinct commits: no eviction, so the list is exhaustive.
         let mut output = String::new();
         for n in 0..MAX_SHAS {
             output.push_str(&format!("[main {:07x}] commit {n}\n", n + 0x1000000));
         }
-        let events = vec![call("t1", json!("git commit -m one")), result("t1", &output, false)];
+        let events = vec![
+            call("t1", json!("git commit -m one")),
+            result("t1", &output, false),
+        ];
         let (shas, exhaustive) = committed_shas(&events);
         assert_eq!(shas.len(), MAX_SHAS);
         assert!(exhaustive, "nothing was dropped");
 
         // One more than the cap, and the **newest** survive while the oldest is what goes.
         output.push_str(&format!("[main {:07x}] the newest\n", 0xFFFFFFF));
-        let events = vec![call("t1", json!("git commit -m one")), result("t1", &output, false)];
+        let events = vec![
+            call("t1", json!("git commit -m one")),
+            result("t1", &output, false),
+        ];
         let (shas, exhaustive) = committed_shas(&events);
         assert_eq!(shas.len(), MAX_SHAS);
         assert!(!exhaustive, "the cap dropped one, so it is not exhaustive");
-        assert_eq!(shas.last().map(String::as_str), Some("fffffff"), "the newest is kept");
+        assert_eq!(
+            shas.last().map(String::as_str),
+            Some("fffffff"),
+            "the newest is kept"
+        );
         assert_eq!(
             shas.first().map(String::as_str),
             Some("1000001"),
@@ -361,7 +403,8 @@ mod tests {
     /// A real Claude transcript on disk: the shas come out, and a short file is read to its start.
     #[test]
     fn a_transcript_file_is_read_for_its_commits() {
-        let dir = std::env::temp_dir().join(format!("cadred-session-commits-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-session-commits-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.jsonl");
         let lines = [
@@ -374,7 +417,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(evidence.shas, vec!["1234abc"]);
         assert!(evidence.complete);
-        assert_eq!(read_evidence(&dir.join("missing.jsonl"), Vendor::Claude), None);
+        assert_eq!(
+            read_evidence(&dir.join("missing.jsonl"), Vendor::Claude),
+            None
+        );
     }
 
     /// **A result cut at the line bound is not an exhaustive read.** A commit whose success line
@@ -395,7 +441,10 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let evidence = read_evidence(&path, Vendor::Claude).expect("readable");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(evidence.shas.is_empty(), "the cut hid the commit: {evidence:?}");
+        assert!(
+            evidence.shas.is_empty(),
+            "the cut hid the commit: {evidence:?}"
+        );
         assert!(!evidence.complete, "and the cut is reported: {evidence:?}");
     }
 }
