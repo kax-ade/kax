@@ -24,6 +24,7 @@ import type {
   MachinePluginStateMsg,
   PluginCatalogEntryMsg,
   PluginInstallRequestMsg,
+  PluginPermission,
   PluginSettingFieldMsg,
   PluginUnreadableReasonMsg,
 } from "@cadre/protocol";
@@ -58,7 +59,7 @@ import {
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
 import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
-import { PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
+import { PERMISSION_KEYS, PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
 import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
 import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
 import { pickPluginArchive } from "../../tauri/pluginArchive.js";
@@ -70,6 +71,13 @@ import { BUILD_VERSION } from "../../platform/buildVersion.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 
 type PluginState = MachinePluginStateMsg;
+/** Two permission lists as sets: order and duplicates are not a difference (the daemon's rule too). */
+function sameSet(a: readonly string[], b: readonly string[] | undefined): boolean {
+  if (b === undefined) return false;
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((value) => right.has(value));
+}
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
 const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manifest) => ({ manifest, enabled: false })).filter(appOnly);
 type PluginAction = "install" | "uninstall" | "enable" | "disable";
@@ -104,15 +112,6 @@ const REFUSAL_KEYS = {
   "daemon-too-old": "workspace.pluginStore.refusedOutdated",
 } as const satisfies Record<PluginUnavailableReason, MessageKey>;
 
-const PERMISSION_KEYS = {
-  network: "workspace.pluginStore.permissionNetwork",
-  storage: "workspace.pluginStore.permissionStorage",
-  downloads: "workspace.pluginStore.permissionDownloads",
-  panel: "workspace.pluginStore.permissionPanel",
-  "data:sessions": "workspace.pluginStore.permissionDataSessions",
-  "data:git": "workspace.pluginStore.permissionDataGit",
-  "data:files": "workspace.pluginStore.permissionDataFiles",
-} as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
 
 /**
  * Why a package could not be read, in the reader's words.
@@ -678,6 +677,36 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * another plugin's source line would be the one thing this dialog must never do.
    */
   const [pendingDetails, setPendingDetails] = useState<PluginInstallDetails>();
+  /**
+   * The **widening re-confirmation**: present when the daemon has just installed a version whose
+   * declaration is not the one the person agreed to, and the plugin is on the machine **disabled**
+   * until this dialog is answered (spec 2026-09-30 §5.3).
+   *
+   * A second dialog rather than a richer first one, and the ordering is forced: the comparison needs
+   * the previous version's declaration, which only the daemon holds, and by the time it can be made
+   * the package has already been unpacked. So the sequence is add → install → *maybe* this → enable,
+   * and `pendingSource` is cleared before it opens because the install it belonged to has finished.
+   *
+   * `enabled` is what the answer does, and it is the whole reason this dialog has two buttons: the
+   * plugin is disabled on the machine right now, and **Yes** is the state change that turns it back
+   * on while **No** leaves it exactly as it is. A dialog whose cancel also cancelled the install
+   * would be lying about what happened — the files are on disk either way.
+   */
+  const [pendingChange, setPendingChange] = useState<
+    | {
+        pluginId: string;
+        version: string;
+        /** `undefined` when the daemon raised the question without naming a delta — see `addPackage`. */
+        added: readonly PluginPermission[] | undefined;
+        /** Absent on a screen raised from the roster, which is not about a package arriving. */
+        source: PluginInstallRequestMsg | undefined;
+        /** The id the answer echoes, so the daemon can refuse an answer to a replaced question. */
+        question: string | undefined;
+        /** The declaration this screen was raised about, read off the roster the install returned. */
+        declared: readonly PluginPermission[] | undefined;
+      }
+    | undefined
+  >();
   /** The inline URL prompt: `undefined` when closed, the draft (possibly empty) when open. */
   const [urlDraft, setUrlDraft] = useState<string>();
   /** A URL this page refused. Reported beside the box, because it never reached the daemon. */
@@ -708,6 +737,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     setAdding(false);
     setPendingSource(undefined);
     setPendingDetails(undefined);
+    setPendingChange(undefined);
     setPendingDelete(undefined);
     setUrlDraft(undefined);
     setUrlProblem(undefined);
@@ -725,6 +755,43 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     // the command answers nothing, and the card then says nothing about Node either.
     void controller.readMachineNode(machineId).catch(() => undefined);
   }, [controller, machineId, offline, unavailable]);
+
+  /**
+   * **A plugin the daemon is holding re-raises the screen.**
+   *
+   * The dialog is React state and dies with the window, so somebody who closed the Store — or the
+   * app — between the install and the answer would come back to a plugin that is *disabled* with an
+   * Enable button the daemon refuses: the question is still open, and only the answer to it settles
+   * it. The roster is where the daemon publishes that, so this raises the same screen from there.
+   *
+   * It raises, it does not prompt: nothing is installed by it, `no` just leaves the plugin off, and
+   * when several plugins are held the first is shown and the rest follow as this answers.
+   */
+  useEffect(() => {
+    if (pendingChange || machineId === undefined) return;
+    /*
+      Read through `machineRowNow`, which also looks in the local context's rows — and re-run when
+      those change, which is the part that is easy to miss: this roster arrives *after* the first
+      paint, so an effect keyed only on the machine id would run once against an empty row and never
+      again. `activeRows`/`localRows` are the component's own subscriptions to exactly those two
+      maps, so they are the right dependencies rather than a second subscription of my own.
+    */
+    const held = machineRowNow(store.getState(), machineId)?.plugins
+      ?.find((plugin) => plugin.question !== undefined && !plugin.enabled);
+    if (held?.question === undefined) return;
+    setPendingChange({
+      pluginId: held.manifest.id,
+      version: held.manifest.version,
+      // The roster carries no delta, so the screen uses its neutral wording until an install
+      // reports one. It is not a claim that nothing changed; it is the absence of a claim.
+      added: undefined,
+      declared: held.manifest.permissions,
+      question: held.question,
+      // **No source**: this screen is not about a package arriving, it is about one that is already
+      // here. The dialog omits the line rather than naming an empty path.
+      source: undefined,
+    });
+  }, [machineId, pendingChange, store, activeRows, localRows]);
 
   useEffect(() => {
     read();
@@ -874,7 +941,16 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     setBusyIds((current) => new Set(current).add(pluginId));
     setError(undefined);
     try {
-      if (currentPlugin.enabled !== enabled) await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      if (currentPlugin.enabled !== enabled) {
+        /*
+          **An Enable on a plugin the daemon is holding carries the question's id.** The daemon
+          refuses an answer that does not name the open question — an ordinary Enable must not
+          resolve a declaration nobody was shown, which an independent review found — so without
+          this the button a person reaches for on a held plugin would be refused, leaving it off with
+          only a sentence to explain it. The id comes from the roster, where the daemon publishes it.
+        */
+        await controller.setMachinePluginEnabled(machineId, pluginId, enabled, currentPlugin.question);
+      }
       if (generation.current === mine && store.getState().active.contextId === contextId) store.getState().setPluginInstalled(pluginId, true);
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
@@ -916,7 +992,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * An *uninstall* is still the app layer's own verb and is untouched by this: the rule is about
    * what an explicit add means, not about an add outranking a later removal.
    */
-  async function addPackage(source: PluginInstallRequestMsg) {
+  async function addPackage(source: PluginInstallRequestMsg | undefined) {
+    // Only the first dialog calls this, and it always has one; the re-raised screen's confirm is
+    // `answerPermissionChange`. Guarded rather than asserted, because the two dialogs share a
+    // component and a future caller without a source must not install nothing silently.
+    if (source === undefined) return;
     // The context this page chose its machine in, re-read before the send rather than only after the
     // answer: another relay may list a machine under the same id, and a confirmation pressed after
     // the context moved would put a package on a different person's machine. `read` closes an open
@@ -934,10 +1014,129 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       // guess: the roster is the whole machine's, and the wrong id recorded here offers a plugin the
       // person did not add.
       if (snapshot.installed) store.getState().setPluginInstalled(snapshot.installed.pluginId, true);
+      /*
+        **The widening re-confirmation: the second half of the add, and the half the ruling in §5.3
+        is about.**
+
+        The daemon has already compared the two declarations and has already recorded the package
+        **disabled on the machine**. All that is left is to ask, and to turn it on if the answer is
+        yes — which is why this is not a second install and must not be written as one. Re-sending
+        the install to "confirm" would fetch and unpack the package a second time, and the screen
+        would be a prompt rather than the confirmation §5.3 says it is.
+
+        `snapshot.installed.permissionsChanged` is `?: boolean` and both absences mean the same
+        thing: a result that is not an install's reply at all, and a daemon that predates the rule.
+        Neither may raise this screen — a client does not invent a security question its daemon did
+        not ask.
+
+        The app-wide record above still stands, deliberately. The package *is* installed and the
+        person did ask for it; what is unresolved is whether it may run. Recording it installed and
+        leaving the machine bit off is exactly the "installed but off" state the Store already draws
+        for a plugin somebody switched off, so this needs no fourth layer to represent it.
+      */
+      const installed = snapshot.installed;
+      if (installed?.permissionsChanged) {
+        setPendingChange({
+          pluginId: installed.pluginId,
+          version: installed.version,
+          /*
+            **`undefined` is kept as `undefined`, and not collapsed to `[]`.**
+
+            The two are different facts and the screen says different things about them. `[]` is the
+            daemon telling us the set changed with *nothing added* — a withdrawal, and the dialog says
+            so in as many words. `undefined` is a daemon that raised the question without supplying a
+            delta, which establishes nothing about the direction: `permissionsChanged: true` with no
+            list is not a removal, and a screen that called it one would be asserting a fact nobody
+            sent. Raised by an independent review.
+          */
+          added: installed.addedPermissions,
+          source,
+          question: installed.question,
+          declared: snapshot.plugins.find((plugin) => plugin.manifest.id === installed.pluginId)?.manifest.permissions,
+        });
+      }
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) setAdding(false);
+    }
+  }
+
+  /**
+   * Answer the widening re-confirmation (§5.3).
+   *
+   * **Yes** turns the plugin on, which is the only thing that changes: the package is on disk either
+   * way, and the daemon left the machine bit off pending this answer. **No** closes the dialog and
+   * does nothing — the plugin stays disabled on this machine, which is the same state a person
+   * reaches by switching any plugin off, and the same state that makes it offer no contribution.
+   *
+   * That asymmetry is why this is not `addPackage` with a flag: `cancel` here must not read like a
+   * cancelled install, because it is not one.
+   */
+  async function answerPermissionChange(accept: boolean) {
+    const pending = pendingChange;
+    if (!pending || !machineId) return;
+    /*
+      **Both answers are *sent*, and the difference between them is the boolean.**
+
+      "No" used to return early here, on the reading that leaving the plugin disabled needed no
+      command -- it is already off. That is true of the *bit* and false of the **answer**: the daemon
+      records that a question is outstanding, and only the answer clears it. An unanswered "no" left
+      the daemon waiting, so every later install of that package re-raised a screen the person had
+      already dealt with. Found by an independent review of this change.
+
+      So the two buttons send the same command with different arguments, which is what they are: one
+      state change, in either direction, and the machine's own record of the answer.
+    */
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(pending.pluginId));
+    setError(undefined);
+    try {
+      /*
+        **The answer names the question it answers.** Another window can install again while this
+        screen is up, and an answer carrying only "turn it on" would enable that declaration, whose
+        additions nobody displayed. The daemon refuses an id that is no longer the open question.
+      */
+      await controller.setMachinePluginEnabled(machineId, pending.pluginId, accept, pending.question);
+      // Closed only once the answer landed: see the catch.
+      if (generation.current === mine) setPendingChange(undefined);
+    } catch (reason) {
+      if (generation.current !== mine) return;
+      setError(reason instanceof Error ? reason.message : String(reason));
+      /*
+        **The screen survives a failure only while its question is still the open one.**
+
+        A transport failure leaves the question open, so the dialog stays and the answer can be given
+        again. A *stale* answer is different: the daemon refused it because the package changed, and
+        every button on this dialog would send the same dead id — a screen with no way out, which an
+        independent review found. So the roster is re-read, and if this plugin's version is no longer
+        the one this screen describes the dialog is closed; the message above says why, and the
+        plugin's row (off, with Enable) is where the person goes next.
+      */
+      try {
+        const now = await controller.readMachinePlugins(machineId);
+        const current = now.plugins.find((plugin) => plugin.manifest.id === pending.pluginId);
+        /*
+          "Still the same question" is judged from the roster, not from the refusal's wording (which
+          is the daemon's English and is not a contract): the plugin must still be installed, at the
+          version this screen describes, **with the declaration it was raised about**. A substitute
+          archive can reuse the version, so the version alone would keep a dead dialog up.
+        */
+        const sameQuestion = current !== undefined
+          && current.manifest.version === pending.version
+          && sameSet(current.manifest.permissions, pending.declared);
+        if (generation.current === mine && !sameQuestion) setPendingChange(undefined);
+      } catch {
+        // Could not re-read either: keep the dialog, the answer may yet go through.
+      }
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(pending.pluginId);
+          return next;
+        });
+      }
     }
   }
 
@@ -1781,6 +1980,22 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
           {...(pendingDetails === undefined ? {} : { details: pendingDetails })}
           onConfirm={(source) => void addPackage(source)}
           onCancel={() => { setPendingSource(undefined); setPendingDetails(undefined); }}
+        />
+      ) : null}
+
+      {/*
+        And the **re-raised** screen, when the install that just landed declares more than the one it
+        replaced (spec 2026-09-30 §5.3). A second `<PluginInstallDialog>` rather than a mode on the
+        first, because the two cannot be open at once by construction: this one only exists after an
+        install answered, and the confirmation that started that install is closed by then.
+      */}
+      {pendingChange ? (
+        <PluginInstallDialog
+          source={pendingChange.source}
+          machineName={machineName}
+          change={{ version: pendingChange.version, added: pendingChange.added }}
+          onConfirm={() => void answerPermissionChange(true)}
+          onCancel={() => void answerPermissionChange(false)}
         />
       ) : null}
 

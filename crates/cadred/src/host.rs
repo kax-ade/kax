@@ -1709,6 +1709,7 @@ mod tests {
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.asset-studio".to_string(),
                 enabled: true,
+                answering: None,
                 request_id: Some("write-1".to_string()),
             }),
             &ctx,

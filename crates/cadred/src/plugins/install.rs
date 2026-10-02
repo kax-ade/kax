@@ -124,6 +124,92 @@ pub struct InstallOutcome {
     pub version: String,
     /// The version that was installed before, when this replaced one.
     pub replaced: Option<String>,
+    /// The declaration changed, so the install screen has to be raised again before this plugin
+    /// runs. See [`permissions_wide_enough_to_raise_the_screen`].
+    pub permissions_changed: bool,
+    /// What the incoming declaration **added**, for the screen to list.
+    ///
+    /// Three states, and the screen says something different about each: `Some(nonempty)` names the
+    /// additions; `Some(empty)` is a set that changed by **removal**; `None` is "there is no delta to
+    /// report against what the person was asked about", which is a reinstall of the version that
+    /// raised the question, and a read that could not establish either. The screen cannot tell the
+    /// last two apart from the data alone — which is why `None` exists rather than an empty vector.
+    pub added_permissions: Option<Vec<String>>,
+    /// The id of the question this install raised, present exactly when `permissions_changed` is.
+    /// The answer has to echo it; see `paths::AwaitingAnswer` for why an id.
+    pub question: Option<String>,
+}
+
+/// Whether an install has to re-raise the install screen because the declaration moved.
+///
+/// # The rule
+///
+/// Spec 2026-09-30 §5.3: *"the install screen is shown again, as a confirmation and not a prompt,
+/// whenever the incoming version's `permissions` set is not a subset of the installed version's —
+/// and the plugin is left disabled on the machine until the person answers."*
+///
+/// # The reading, which the spec leaves ambiguous in one case
+///
+/// The section states the rule twice and the two sentences part company on exactly one case. The
+/// rule proper is `A ⊄ B`, under which a **removal** is a subset and does not re-raise. The
+/// section's own paragraph on withdrawal says the opposite in as many words: removing
+/// `data:sessions` "changes the declaration and re-raises the install screen", so that what the
+/// person agreed to is refreshed rather than left standing.
+///
+/// **This implements the second reading — the screen re-raises whenever the set changed**
+/// (`A ≠ B`), which is `A ⊄ B` plus removal — because it is the only one under which both of the
+/// section's sentences are true. The readings agree on everything else: an identical set does not
+/// re-raise (this is the "a subset does not re-raise" case that is uncontroversially a subset), a
+/// reinstall of the same version does not re-raise, and an **addition** — the case the rule was
+/// written for — re-raises under both.
+///
+/// §5.3's justification is that the declaration *is* the disclosure, so the conservative branch is
+/// the right one where the two disagree: re-reading an install screen costs a click, and a
+/// declaration that changed under the person is exactly the defect the rule exists to prevent.
+///
+/// # What it deliberately does not do
+///
+/// **Nothing here revokes a capability.** §5.3 is explicit that no permission is enforced, so a
+/// removal cannot take one away: the plugin is left disabled pending an answer, which is the
+/// control a person already has (disabling it on the machine), and answering restores it. A caller
+/// must not read `changed` as "the old grant was withdrawn".
+///
+/// # Comparison
+///
+/// By the **wire string**, not by a typed set, and case-sensitively. Both sides' permissions are
+/// written by [`permission_wire_name`] or decoded from a manifest that the schema has already held
+/// to the same closed enum, so a value can only differ from another by being a different value.
+/// Comparing by string rather than by the decoded enum is what lets a permission this build does
+/// not know — carried through by a newer daemon, or written into the index by one — participate:
+/// it is a member of the set on both sides, so it neither becomes an "added" entry nor vanishes
+/// into a subset. A typed comparison would have to drop it, which is the one direction that
+/// silently weakens the rule.
+///
+/// # Absence is the caller's question, not this one
+///
+/// This takes the two sets and nothing else. Whether there *is* a previous declaration — and what to
+/// do when there is a package but no record of what it declared — is [`PluginsShared::install`]'s
+/// decision, because those are two different facts that a single `None` would merge. See the note
+/// there: a first install raises nothing, and a package whose declaration cannot be established
+/// raises. Taking the slice keeps this function a pure comparison, which is what makes it testable
+/// on its own.
+#[must_use]
+pub fn permissions_wide_enough_to_raise_the_screen(
+    previous: &[String],
+    incoming: &[String],
+) -> (bool, Vec<String>) {
+    // A set changed if either direction moved. `added` is only the additions, because that is what
+    // the screen lists; a withdrawal re-raises with an empty list, and the screen says "changed"
+    // rather than showing an empty list of additions.
+    let added: Vec<String> = incoming
+        .iter()
+        .filter(|permission| !previous.contains(permission))
+        .cloned()
+        .collect();
+    let withdrawn = previous
+        .iter()
+        .any(|permission| !incoming.contains(permission));
+    (!added.is_empty() || withdrawn, added)
 }
 
 /// Records one installed package in `installed.json`, answering with the version it replaced.
@@ -373,21 +459,139 @@ impl PluginsShared {
             .claim(format!("plugin:{plugin_id}"), Some(plugin_id.clone()))
             .await;
 
+        // **Read the outgoing declaration before `publish` deletes it.** `publish` removes the
+        // version directory it replaces, so this is the last moment the previous manifest exists on
+        // disk -- but the manifest is not what is read here. The index is: it carries the
+        // permissions recorded when that version was installed, which is the only form that
+        // survives a manifest that has since been edited by hand or a record from a build that did
+        // not write a manifest this one can parse. `None` when nothing is recorded, which is a first
+        // install and also an index from before the field existed; the rule treats both as "nothing
+        // to compare" and does not raise.
+        let incoming_permissions: Vec<String> = manifest
+            .permissions
+            .iter()
+            .map(|permission| {
+                cadre_protocol::plugin_roster::permission_wire_name(*permission).to_string()
+            })
+            .collect();
+        /*
+          **The decision, in one place.** Four inputs: whether a package is installed under this id
+          at all, what it declared (when the index recorded it), whether a question about it is still
+          open, and whether that question could be read. Every earlier form of this block that split
+          the decision across several matches produced a combination an independent review could
+          defeat, so it is one table.
+
+          | installed? | declared on file | open question       | changed | delta                    |
+          |------------|------------------|---------------------|---------|--------------------------|
+          | no         | -                | (any; stale, retired)| no     | -                        |
+          | yes        | unrecorded       | -                   | yes     | `None` (cannot tell)     |
+          | yes        | recorded         | none                | A != B  | the additions            |
+          | yes        | recorded         | open, about V       | yes     | additions **vs V**, `None` if V's set is this set |
+          | yes        | -                | unreadable          | yes     | `None` (cannot tell)     |
+
+          - **A first install raises nothing**, and a question left over from an uninstalled package
+            is retired rather than inherited (`retire` below) — the new package was never asked about.
+          - **An unrecorded declaration is "cannot tell", never "nothing"**: an index from a build that
+            predates the field would otherwise let an upgrade add permissions and run unasked.
+          - **An open question is compared against what it was asked about**, not against the
+            declaration on file, which the install that raised it overwrote. Only an addition *relative
+            to that* is reported; a removal is reported as `Some([])` only when the comparison is real.
+          - **Every "cannot tell" is `None`**, which the screen renders neutrally — it never claims a
+            removal or an addition it did not establish.
+        */
+        let previous_package = self.package(&plugin_id);
+        let open_question = self.awaiting_permission_answer(&plugin_id);
+        let mut retire = false;
+        let (permissions_changed, added_permissions) = match &previous_package {
+            None => {
+                // A first install: no question, and **no delta** — `Some([])` on this wire means a
+                // set that changed by removal, which this is not. Found by an independent review.
+                retire = matches!(open_question, Some(Some(_)));
+                (false, None)
+            }
+            Some(package) => {
+                // What to compare against: **the declaration the open question was asked about**,
+                // or — when nothing is open — the one this install is about to replace. The first is
+                // what matters, because the install that raised the question overwrote the record,
+                // so the record no longer describes what the person was shown.
+                let against = open_question
+                    .as_ref()
+                    .and_then(|question| question.as_ref().map(|asked| asked.permissions.clone()))
+                    .or_else(|| package.installed.permissions.clone());
+                match against {
+                    // No open question and nothing recorded: this build cannot tell what it
+                    // replaces, so it does not claim there is nothing to ask.
+                    None => (true, None),
+                    Some(against) => {
+                        let (moved, added) = permissions_wide_enough_to_raise_the_screen(
+                            &against,
+                            &incoming_permissions,
+                        );
+                        // **An open question is re-raised even if nothing moved** — it has not been
+                        // answered. `added_permissions` is `None` when nothing moved, because
+                        // `Some([])` on this wire means a set that changed by removal. Both found
+                        // by independent reviews.
+                        // **`Some(Some(_))`, not `is_some()`**: the outer `Option` is the *file
+                        // read* and `None` inside it is "nothing outstanding for this plugin". The
+                        // first form re-raised on every install on any machine with a readable
+                        // `plugins.json`, which is every machine.
+                        let open = matches!(open_question, Some(Some(_)));
+                        (moved || open, moved.then_some(added))
+                    }
+                }
+            }
+        };
+        if retire {
+            // Best-effort: a failure leaves a stale question, which the table above already ignores
+            // for as long as this id has no package, and which the next answer or install replaces.
+            if let Err(err) = paths::retire_permission_question(self.state_dir(), &plugin_id) {
+                eprintln!("[cadre] a stale permission question for {plugin_id} could not be retired: {err}");
+            }
+        }
+        // A fresh id per raised question: what the answer must echo (see `AwaitingAnswer`).
+        let question = permissions_changed.then(|| uuid::Uuid::new_v4().to_string());
+
         let record = InstalledPluginRecord {
             version: version.clone(),
             source: source_name(&source).to_string(),
             url: fetched_url(&source),
-            sha256,
+            sha256: sha256.clone(),
             installed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             platform: deps.platform.clone(),
+            permissions: Some(incoming_permissions.clone()),
         };
+        // **The enable bit is the third thing the widening rule touches, and it is a parameter
+        // rather than a correction afterwards.** `publish` normally ends by turning the package on --
+        // "a person installing a plugin means to use it" -- and that is right for every install
+        // except this one: a declaration the person has not seen yet must not start running (§5.3),
+        // so the bit is written **false** instead.
+        //
+        // Written, not merely left alone, which is the half that is easy to get wrong and the half
+        // that matters on an *update*: the plugin being replaced was almost certainly enabled, so its
+        // bit is already `true`, and "do not enable it" would leave it running exactly as before. The
+        // rule says the plugin is **left disabled on the machine until the person answers**, which is
+        // a state the daemon has to establish, not one it already happens to be in.
+        let enable = !permissions_changed;
         let replaced = {
             let state_dir = self.state_dir().to_path_buf();
             let from = staging.0.clone();
             let (id, version) = (plugin_id.clone(), version.clone());
             let write_index = Arc::clone(&deps.write_index);
+            let pending = question.clone().map(|id| paths::AwaitingAnswer {
+                id,
+                version: version.clone(),
+                permissions: incoming_permissions.clone(),
+            });
             tokio::task::spawn_blocking(move || {
-                publish(&state_dir, &from, &id, &version, record, &write_index)
+                publish(
+                    &state_dir,
+                    &from,
+                    &id,
+                    &version,
+                    record,
+                    &write_index,
+                    pending,
+                )
             })
             .await
             .map_err(|err| format!("{plugin_id} could not be installed: {err}"))??
@@ -408,6 +612,22 @@ impl PluginsShared {
                 self.replace_service(plugin_id.clone(), router);
             }
         }
+        // **A service this install has just left disabled has to be stopped now, not on its next
+        // call.** The bit written above is read per call, so an already-spawned child would answer
+        // nothing -- but it would still be *running*, out of the package directory this install has
+        // just replaced, which is precisely the state §5.3 forbids: the new declaration has not been
+        // shown to anyone and the plugin is live. `replace_service` settles the router it installs
+        // against the bit, so the ordinary path is already covered; this covers the package that has
+        // a service **and no router in this build** (`node_router` answers `None` for one whose
+        // runtime this binary cannot supervise), where nothing else would read the bit at all.
+        //
+        // Unconditional and cheap in the ordinary case -- `settle_services` re-reads every attached
+        // router's bit and writes back what it already reads -- rather than conditioned on
+        // `permissions_changed`, because a condition here would be a second place that has to stay
+        // in agreement with which installs disable anything.
+        if !enable {
+            self.settle_services();
+        }
         // Released before the broadcast, so the roster every window receives says this install is no
         // longer in flight -- which is what it is, by the time anything can read it.
         drop(by_id);
@@ -417,6 +637,9 @@ impl PluginsShared {
             plugin_id,
             version,
             replaced,
+            permissions_changed,
+            added_permissions,
+            question,
         })
     }
 
@@ -485,6 +708,18 @@ impl PluginsShared {
                 if installed {
                     self.detach_service(plugin_id);
                 }
+                // **The question is retired here, and the ordering is the fix for two findings at
+                // once.** It cannot be cleared *before* the removal (an earlier form did, and an
+                // independent review found the crash window: flag gone, record still there, and the
+                // reinstall enables the unanswered package), and it cannot be left in place either
+                // (a later review found that one: this id may resolve to a **bundled** copy once the
+                // sideloaded package is gone, and the question raised about the sideloaded
+                // declaration would then be answered against the bundled one).
+                //
+                // So it is retired **after** the record is removed, in the same statement that turns
+                // the plugin off. Every interleaving is then safe: a crash before this leaves
+                // (record + flag), which still raises; a crash after leaves neither, which is a first
+                // install; and there is no moment at which a flag outlives its package.
                 paths::set_plugin_enabled(&state_dir, plugin_id, false)
                     .map_err(|err| format!("{plugin_id} could not be turned off: {err}"))?;
                 if installed {
@@ -492,6 +727,9 @@ impl PluginsShared {
                     tokio::task::spawn_blocking(move || remove_installed(&state_dir, &id))
                         .await
                         .map_err(|err| format!("{plugin_id} could not be removed: {err}"))??;
+                    // After the removal, never before: see above.
+                    paths::retire_permission_question(self.state_dir(), plugin_id)
+                        .map_err(|err| format!("{plugin_id} was removed but its open question could not be cleared: {err}"))?;
                 }
             }
             UninstallTarget::Directory(relative) => {
@@ -1021,6 +1259,12 @@ fn copy_tree(from: &Path, into: &Path, cap: u64, written: &mut u64) -> Result<()
 /// failure the person did not cause and did not ask to be resolved that way.
 ///
 /// Returns the version this replaced, when it replaced one.
+///
+/// `enable` is the machine's enable bit to leave behind: `true` for an ordinary install -- a person
+/// installing a plugin means to use it -- and `false` when the declaration changed under them, which
+/// §5.3 requires the plugin to be **left disabled** for. The caller owns the last word on which,
+/// because it is the caller that compares the declarations; this function's job is only to write
+/// the answer it was given rather than the one it assumed.
 fn publish(
     state_dir: &Path,
     from: &Path,
@@ -1028,11 +1272,41 @@ fn publish(
     version: &str,
     record: InstalledPluginRecord,
     write_index: &IndexWriter,
+    question: Option<paths::AwaitingAnswer>,
 ) -> Result<Option<String>, String> {
     let target = paths::plugin_package_dir(state_dir, plugin_id, version);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
+    }
+    /*
+      **The disabled state is written FIRST, before anything is exposed, and a failure aborts.**
+
+      §5.3 says the plugin is *left disabled on the machine until the person answers*, and the whole
+      value of that sentence is that there is no window in which the new declaration is live. Writing
+      the bit at the end instead -- which is where the enable write has always lived -- gets that
+      wrong in two ways an independent review of this change found, and neither is hypothetical on a
+      disk that has been full on this machine more than once:
+
+      - **A failed write left the plugin running.** The package directory, the index and the roster
+        have all moved to the new version by then, so the only trace was a line on the log, and the
+        plugin carried on with a declaration nobody had been shown.
+      - **A crash between the two landed the same way.** The rename and the index write are the
+        install; the enable bit was a trailing step that a restart could simply not reach. The new
+        package was on disk, recorded, and enabled.
+
+      Written here, the failure is on the *safe* side of the rename: nothing has been exposed, `?`
+      returns, and [`Publishing`]'s guard restores the copy it displaced. The cost of a double failure
+      is that the old package comes back **disabled** -- the person's plugin is off, which they can
+      see and undo -- where the cost of the old order was a live plugin with an unseen declaration,
+      which they cannot.
+    */
+    // Whether this install leaves the plugin waiting, read before `question` is consumed below.
+    let awaiting = question.is_some();
+    if let Some(question) = question {
+        paths::mark_awaiting_permission_answer(state_dir, plugin_id, question).map_err(|err| {
+            format!("{plugin_id} could not be recorded as waiting for an answer, so it was not installed: {err}")
+        })?;
     }
     // Everything from here to `commit` is undone by the guard, on a `?`, an early return or a panic.
     let mut publishing = Publishing {
@@ -1077,10 +1351,15 @@ fn publish(
     if let Some(previous) = replaced.as_deref().filter(|previous| *previous != version) {
         let _ = std::fs::remove_dir_all(paths::plugin_package_dir(state_dir, plugin_id, previous));
     }
-    // A person installing a plugin means to use it. Not fatal: the package is installed either way,
-    // and a refusal here would be a lie about what happened.
-    if let Err(err) = paths::set_plugin_enabled(state_dir, plugin_id, true) {
-        eprintln!("[cadre] {plugin_id} was installed but could not be enabled: {err}");
+    // A person installing a plugin means to use it -- **unless the declaration moved under them**,
+    // which is `enable`. That case was handled *before* the package was exposed, deliberately: see
+    // the note at the top of this function for why the disabled state cannot be a trailing write.
+    // Not fatal: the package is installed either way, and a refusal here would be a lie about what
+    // happened.
+    if !awaiting {
+        if let Err(err) = paths::set_plugin_enabled(state_dir, plugin_id, true) {
+            eprintln!("[cadre] {plugin_id} was installed but could not be enabled: {err}");
+        }
     }
     Ok(replaced)
 }
@@ -1787,7 +2066,10 @@ pub(crate) mod tests {
             InstallOutcome {
                 plugin_id: "hello-frame".into(),
                 version: "1.0.0".into(),
-                replaced: None
+                replaced: None,
+                permissions_changed: false,
+                added_permissions: None,
+                question: None
             }
         );
         // `assert_installed` insists on 1.0.0, so taking the `any` asset (9.9.9) fails here.
@@ -2419,7 +2701,10 @@ pub(crate) mod tests {
             InstallOutcome {
                 plugin_id: "hello-frame".into(),
                 version: "1.0.0".into(),
-                replaced: None
+                replaced: None,
+                permissions_changed: false,
+                added_permissions: None,
+                question: None
             }
         );
         assert_installed(&state, &shared, "path", None);
@@ -2525,6 +2810,984 @@ pub(crate) mod tests {
             "1.1.0"
         );
         assert_eq!(staging_left(&state), Vec::<String>::new());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The widening rule (spec 2026-09-30 §5.3)
+    // ---------------------------------------------------------------------------------------
+
+    /// The comparison on its own, exhaustively -- every case the rule has to get right, before any
+    /// of them is exercised through a real install.
+    ///
+    /// The cases that matter and are easy to get wrong: **case** (a permission is a fixed string,
+    /// and the comparison is a string one, so a value differing only in case is a *different*
+    /// permission rather than the same one); **ordering** (the sets are compared as sets, never as
+    /// sequences, so a manifest that reorders its `permissions` array must not re-raise); **an
+    /// unknown string** (a value a newer daemon wrote into the index, which must participate rather
+    /// than vanish into a subset); and the **downgrade** (the incoming version declares *fewer*,
+    /// which under this reading re-raises -- see the function's doc for why).
+    #[test]
+    fn the_widening_rule_compares_sets_and_not_sequences() {
+        let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // --- A first install: nothing to compare, so nothing to raise. ---
+        assert_eq!(
+            permissions_wide_enough_to_raise_the_screen(&set(&["network"]), &set(&["network"])),
+            (false, Vec::new()),
+            "a first install is the ordinary screen, and this rule adds no second one"
+        );
+
+        // --- The same set, in a different order: not a change. ---
+        // The case a sequence comparison gets wrong.
+        assert_eq!(
+            permissions_wide_enough_to_raise_the_screen(
+                &set(&["network", "data:git"]),
+                &set(&["data:git", "network"])
+            ),
+            (false, Vec::new()),
+            "reordering is not a change"
+        );
+
+        // --- Duplicates on either side must not read as a change. ---
+        assert_eq!(
+            permissions_wide_enough_to_raise_the_screen(
+                &set(&["network", "network"]),
+                &set(&["network"])
+            ),
+            (false, Vec::new()),
+            "a duplicate is not a second permission, either way round"
+        );
+
+        // --- An addition: THE case the rule was written for. ---
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network"]),
+            &set(&["network", "data:sessions"]),
+        );
+        assert!(changed, "an added permission re-raises the screen");
+        assert_eq!(
+            added,
+            set(&["data:sessions"]),
+            "and names exactly the delta"
+        );
+
+        // --- Several additions: the delta is exactly the new ones, not the whole set. ---
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "storage"]),
+            &set(&["network", "storage", "panel", "data:git"]),
+        );
+        assert!(changed);
+        assert_eq!(
+            added,
+            set(&["panel", "data:git"]),
+            "the list is the delta, never the incoming set"
+        );
+
+        // --- A removal: the reading this implements, and the one the spec states twice. ---
+        // §5.3's rule proper (`A ⊄ B`) would not raise here; §5.3's withdrawal paragraph says it
+        // does. This implements the second -- see `permissions_wide_enough_to_raise_the_screen`.
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "data:sessions"]),
+            &set(&["network"]),
+        );
+        assert!(
+            changed,
+            "a withdrawal re-raises: the declaration the person saw is not the one in force"
+        );
+        assert_eq!(
+            added,
+            Vec::<String>::new(),
+            "nothing was added, so the screen lists nothing -- the boolean is what it reads"
+        );
+
+        // --- A swap: one out, one in. The delta is the addition only. ---
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "storage"]),
+            &set(&["network", "data:git"]),
+        );
+        assert!(changed);
+        assert_eq!(added, set(&["data:git"]));
+
+        // --- Case is significant, because a permission is a fixed string and not a word. ---
+        // `"NETWORK"` is not `"network"`: it is a value the enum has no member for, so it reads as
+        // an addition rather than as the same permission spelled differently. That is the safe
+        // direction -- a typo widens and is shown rather than silently matching.
+        let (changed, added) =
+            permissions_wide_enough_to_raise_the_screen(&set(&["network"]), &set(&["NETWORK"]));
+        assert!(changed, "case is not folded");
+        assert_eq!(added, set(&["NETWORK"]));
+
+        // --- An unknown permission already in the index participates in the set. ---
+        // Written by a newer daemon, kept by this one because the index holds strings. It must not
+        // vanish: a subset check that dropped it would report the state as unchanged when the
+        // incoming build has quietly stopped declaring something this one cannot name.
+        assert_eq!(
+            permissions_wide_enough_to_raise_the_screen(
+                &set(&["network", "telemetry"]),
+                &set(&["network", "telemetry"])
+            ),
+            (false, Vec::new()),
+            "an unknown value in both sets is not a change"
+        );
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network"]),
+            &set(&["network", "telemetry"]),
+        );
+        assert!(changed, "an unknown value that is new still re-raises");
+        assert_eq!(added, set(&["telemetry"]));
+        let (changed, _) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "telemetry"]),
+            &set(&["network"]),
+        );
+        assert!(
+            changed,
+            "and one that is dropped is a withdrawal like any other"
+        );
+
+        // --- A downgrade that adds a permission: still an addition. ---
+        // Version numbers are irrelevant to this rule. A "downgrade" is an install like any other;
+        // what matters is the declaration, and this asserts that nothing here reads the version.
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "storage", "panel"]),
+            &set(&["network", "data:files"]),
+        );
+        assert!(changed);
+        assert_eq!(added, set(&["data:files"]));
+
+        // --- A full set replaced by a signed subset: a withdrawal, so it raises. ---
+        let (changed, added) = permissions_wide_enough_to_raise_the_screen(
+            &set(&["network", "storage"]),
+            &set(&["network"]),
+        );
+        assert!(changed);
+        assert_eq!(added, Vec::<String>::new());
+    }
+
+    /// **An update that adds a permission re-raises the screen and leaves the plugin disabled on
+    /// the machine until the person answers.** The headline case of §5.3, end to end through a real
+    /// install.
+    ///
+    /// The enable bit is the half that matters and the half a "do not enable it" implementation
+    /// would pass by accident on a fresh install and fail on an update: this starts from an
+    /// **enabled** v1, so the bit is already `true` when the widening install lands, and the
+    /// assertion is that it was turned *off*.
+    #[tokio::test]
+    async fn an_update_that_adds_a_permission_leaves_the_plugin_disabled_until_it_is_answered() {
+        let (state, shared) = shared_for("install-widening");
+        let dir = scratch("widening");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["network", "data:sessions", "data:git"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        let first = shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        assert!(
+            !first.permissions_changed,
+            "a first install compares against nothing and does not raise"
+        );
+        assert_eq!(first.added_permissions, None, "a first install reports no delta, not an empty set");
+        assert!(
+            crate::plugins::is_enabled(&state, "hello-frame"),
+            "an ordinary install leaves the plugin on"
+        );
+
+        let widened = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
+
+        assert!(
+            widened.permissions_changed,
+            "adding data:sessions and data:git re-raises the screen"
+        );
+        assert_eq!(
+            widened.added_permissions,
+            Some(vec!["data:sessions".to_string(), "data:git".to_string()]),
+            "and the list is exactly what was added, in the order the manifest declares it"
+        );
+        assert_eq!(widened.replaced.as_deref(), Some("1.0.0"));
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "**the plugin is left disabled on the machine until the person answers** -- and the bit \
+             had to be cleared, not merely left unset: v1 was enabled"
+        );
+        // The package itself landed: this is a disabled plugin, not a refused install.
+        assert_eq!(
+            shared.roster().packages["hello-frame"].manifest.version,
+            "1.1.0"
+        );
+
+        // Answering enables it. That is an ordinary `machine.plugins.setEnabled`, and this is the
+        // assertion that the rule left the daemon able to serve one.
+        paths::set_plugin_enabled(&state, "hello-frame", true).unwrap();
+        assert!(
+            crate::plugins::is_enabled(&state, "hello-frame"),
+            "answering turns it on"
+        );
+    }
+
+    /// **An update with the same or fewer permissions does not re-raise it, and leaves the plugin
+    /// running.** The "same" half: a subset that is the whole set.
+    #[tokio::test]
+    async fn an_update_that_does_not_change_the_declaration_is_an_ordinary_install() {
+        let (state, shared) = shared_for("install-no-widening");
+        let dir = scratch("no-widening");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network", "data:sessions", "data:git"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        // Same set, listed in another order -- the sequence-vs-set case, through a real install.
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["data:git", "network", "data:sessions"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        let same = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
+
+        assert!(
+            !same.permissions_changed,
+            "the same set in another order is the same declaration"
+        );
+        assert_eq!(same.added_permissions, None, "nothing moved, so no delta is claimed");
+        assert!(
+            crate::plugins::is_enabled(&state, "hello-frame"),
+            "an upgrade that changed nothing stays on -- no second screen, no disable"
+        );
+    }
+
+    /// A **first** install is unaffected by the rule whatever it declares: there is no installed
+    /// version to compare against, so the ordinary install screen is the whole answer.
+    #[tokio::test]
+    async fn a_first_install_raises_nothing_whatever_it_declares() {
+        let (state, shared) = shared_for("install-first");
+        let dir = scratch("first");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network", "data:sessions", "data:files"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        let first = shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+
+        assert!(!first.permissions_changed);
+        assert_eq!(first.added_permissions, None, "a first install reports no delta, not an empty set");
+        assert!(
+            crate::plugins::is_enabled(&state, "hello-frame"),
+            "a first install is enabled the way it always was"
+        );
+    }
+
+    /// **The declaration is recorded in the index**, which is what makes the *next* install able to
+    /// compare at all -- the version directory it would otherwise have read has been deleted.
+    #[tokio::test]
+    async fn an_install_records_the_declaration_it_installed() {
+        let (state, shared) = shared_for("install-records-permissions");
+        let dir = scratch("records-permissions");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network", "data:git"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("installed");
+
+        let record = paths::read_installed_plugins(&state)
+            .plugins
+            .remove("hello-frame")
+            .unwrap();
+        assert_eq!(
+            record.permissions,
+            Some(vec!["network".to_string(), "data:git".to_string()]),
+            "the declaration is recorded as the wire strings a manifest uses"
+        );
+    }
+
+    /// A **withdrawal** re-raises and leaves the plugin disabled -- and, because nothing enforces a
+    /// permission, takes nothing away.
+    ///
+    /// The second half is worth a test rather than only a paragraph: an install that drops
+    /// `data:sessions` must leave the daemon able to serve that plugin a session read the moment it
+    /// is re-enabled, because §5.3 is explicit that the declaration is a disclosure and not a gate.
+    /// What the removal costs is a re-confirmation, not a capability.
+    #[tokio::test]
+    async fn a_withdrawal_re_raises_the_screen_and_revokes_nothing() {
+        let (state, shared) = shared_for("install-withdrawal");
+        let dir = scratch("withdrawal");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network", "data:sessions"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["network"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        let withdrawn = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
+
+        assert!(
+            withdrawn.permissions_changed,
+            "the declaration changed, so the screen is raised so the person re-reads it"
+        );
+        assert_eq!(
+            withdrawn.added_permissions,
+            Some(Vec::<String>::new()),
+            "nothing was added, and the reply says so rather than inventing a delta"
+        );
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "and the plugin is left disabled until the person answers"
+        );
+
+        // Nothing was revoked: the package is on disk, loads, and the roster reports its *new*
+        // declaration. A re-enable is all that stands between it and running again.
+        assert_eq!(
+            shared.roster().packages["hello-frame"]
+                .manifest
+                .permissions
+                .len(),
+            1
+        );
+        paths::set_plugin_enabled(&state, "hello-frame", true).unwrap();
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **A reinstall of the version that raised the question does not answer it.**
+    ///
+    /// Found by an independent review of this change, and demonstrated before it was fixed: the
+    /// comparison alone compares the *recorded* declaration against the incoming one, and a widening
+    /// install records the incoming declaration the moment it lands. So reinstalling that same
+    /// version compared two identical sets, computed "nothing changed", and enabled the plugin --
+    /// answering, for the person, the question the first install had just asked. The plugin was live
+    /// with permissions nobody had been shown.
+    ///
+    /// The fix is the recorded pending flag, and this is the case that fails without it. Falsify:
+    /// drop the `|| awaiting` in `PluginsShared::install` and this goes red.
+    #[tokio::test]
+    async fn a_reinstall_of_the_widened_version_does_not_answer_the_question() {
+        let (state, shared) = shared_for("install-reinstall-no-answer");
+        let dir = scratch("reinstall-no-answer");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["network", "data:sessions"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        let widened = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
+        assert!(widened.permissions_changed);
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"));
+
+        // **Nobody answered.** Reinstall the very same widened version.
+        let again = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0 again");
+
+        assert!(
+            again.permissions_changed,
+            "the question is still open, so the screen is raised again"
+        );
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "**and the plugin is still off** -- a reinstall is not an answer"
+        );
+        assert_eq!(
+            again.added_permissions,
+            None,
+            "there is no new delta against the version that raised the question, and the boolean is \
+             what the screen reads"
+        );
+    }
+
+    /// **Answering is what clears the pending state**, in either direction -- and once answered, the
+    /// same install is an ordinary one again.
+    ///
+    /// This is the other half of the fix: without `answer_plugin_permission` the flag would stay set
+    /// forever, and every later reinstall of that package would raise a screen for a question the
+    /// person had already dealt with.
+    ///
+    /// Both answers are exercised, because §5.3 leaves both available: "turn it on" enables the
+    /// plugin, and "leave it off" leaves it off -- and *both* end the waiting, which is the part a
+    /// naive implementation gets wrong by only clearing the flag when the answer is yes.
+    #[tokio::test]
+    async fn answering_clears_the_pending_state_either_way() {
+        for (accept, expected_enabled) in [(true, true), (false, false)] {
+            let (state, shared) = shared_for(&format!("install-answer-{accept}"));
+            let dir = scratch(&format!("answer-{accept}"));
+            let mut v1 = fixture_manifest();
+            v1["permissions"] = serde_json::json!(["network"]);
+            std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+            let mut v11 = fixture_manifest();
+            v11["version"] = serde_json::json!("1.1.0");
+            v11["permissions"] = serde_json::json!(["network", "data:sessions"]);
+            std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+            let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+            shared
+                .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+                .await
+                .expect("1.0.0");
+            shared
+                .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+                .await
+                .expect("1.1.0");
+            assert!(shared.permission_answer_outstanding("hello-frame"));
+
+            // The person answers. **A bare toggle is refused while a question is open** -- that is
+            // the finding-1 rule: an ordinary Enable from a stale window must not resolve a
+            // declaration it never showed -- so the answer names the question the install reported.
+            let question = shared
+                .awaiting_permission_answer("hello-frame")
+                .flatten()
+                .expect("a question is open");
+            let store = crate::plugins::PluginsStore::already_migrated(shared.roots().clone());
+            store
+                .set_enabled_answering("hello-frame", accept, Some(&question.id))
+                .unwrap_or_else(|err| panic!("answer {accept}: {err}"));
+
+            assert!(
+                !shared.permission_answer_outstanding("hello-frame"),
+                "answer {accept}: the question is settled"
+            );
+            assert_eq!(
+                crate::plugins::is_enabled(&state, "hello-frame"),
+                expected_enabled,
+                "answer {accept}: the bit is what the person chose"
+            );
+
+            // And a reinstall of the same declaration is now an ordinary install.
+            let after = shared
+                .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+                .await
+                .expect("1.1.0 again");
+            assert!(
+                !after.permissions_changed,
+                "answer {accept}: nothing changed and nothing is pending, so no screen"
+            );
+        }
+    }
+
+    /// **A disabled plugin survives a *failed* answer write as disabled**, which is the direction
+    /// §5.3 requires when the write cannot go through.
+    ///
+    /// Found by an independent review of an earlier form of this change, where the disable was a
+    /// trailing best-effort write: it ran after the package directory, the index and the roster had
+    /// all moved, so a failure (or a crash before it) left the **new** declaration live with only a
+    /// line on the log to show for it. The write moved ahead of the rename, where `?` aborts with
+    /// nothing exposed and the `Publishing` guard puts the displaced copy back.
+    ///
+    /// Falsify: move the `mark_awaiting_permission_answer` call back below the index write and let it
+    /// fail -- the package then lands and the plugin is on.
+    #[tokio::test]
+    async fn a_failed_disable_write_installs_nothing_rather_than_installing_it_enabled() {
+        let (state, shared) = shared_for("install-disable-refused");
+        let dir = scratch("disable-refused");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["network", "data:sessions"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+
+        // Make the state directory unwritable to the *pending* write alone. The cleanest seam is the
+        // file itself: a directory where `plugins.json` should be makes every read-modify-write fail,
+        // and `mark_awaiting_permission_answer` is the first one this install attempts.
+        let plugins_json = paths::plugins_path(&state);
+        std::fs::remove_file(&plugins_json).unwrap();
+        std::fs::create_dir(&plugins_json).unwrap();
+
+        let refused = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await;
+        std::fs::remove_dir(&plugins_json).unwrap();
+
+        assert!(
+            refused.is_err(),
+            "the install is refused rather than landing with the new declaration live"
+        );
+        assert_eq!(
+            versions_on_disk(&state, "hello-frame"),
+            ["1.0.0"],
+            "and nothing of the new version was exposed"
+        );
+    }
+
+    /// Install `manifest` from a fresh archive in `dir`, named `name`.
+    async fn install_manifest(
+        shared: &Arc<PluginsShared>,
+        deps: &InstallDeps,
+        dir: &Path,
+        name: &str,
+        manifest: &serde_json::Value,
+    ) -> InstallOutcome {
+        let archive = dir.join(format!("{name}.tgz"));
+        std::fs::write(&archive, tar_gz(&files(Some(manifest), &[]))).unwrap();
+        shared
+            .install(InstallSource::Path(archive), deps)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"))
+    }
+
+    fn manifest_with(version: &str, permissions: &[&str]) -> serde_json::Value {
+        let mut manifest = fixture_manifest();
+        manifest["version"] = serde_json::json!(version);
+        manifest["permissions"] = serde_json::json!(permissions);
+        manifest
+    }
+
+    /// **An answer to a question that has since been replaced is refused, not honoured.**
+    ///
+    /// An install can land while the re-raised screen is up, and the answer must not enable a
+    /// declaration the person never saw. The answer echoes the id the install reported; any later
+    /// install that raises a question mints a new one, so the old id no longer names the open
+    /// question. The refusal is a sentence rather than a silent drop.
+    #[tokio::test]
+    async fn an_answer_to_a_replaced_question_is_refused() {
+        let (state, shared) = shared_for("install-stale-answer");
+        let dir = scratch("stale-answer");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        let shown = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2",
+            &manifest_with("2.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+        let shown_question = shown
+            .question
+            .expect("the widening install raised a question");
+        // Another window installs again before the first answer arrives.
+        let newer = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v3",
+            &manifest_with("3.0.0", &["network", "data:sessions", "data:git"]),
+        )
+        .await;
+        assert_ne!(newer.question.as_deref(), Some(shown_question.as_str()));
+
+        let store = crate::plugins::PluginsStore::already_migrated(shared.roots().clone());
+        let refused = store
+            .set_enabled_answering("hello-frame", true, Some(&shown_question))
+            .expect_err("an answer to a replaced question is refused");
+        assert!(
+            refused
+                .to_string()
+                .contains("has changed since that screen was shown"),
+            "{refused}"
+        );
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "nothing was enabled by it"
+        );
+        assert!(
+            shared.permission_answer_outstanding("hello-frame"),
+            "and the open question was not settled either"
+        );
+
+        // The answer to the question on file goes through.
+        store
+            .set_enabled_answering("hello-frame", true, newer.question.as_deref())
+            .expect("the current question's answer is accepted");
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+        assert!(!shared.permission_answer_outstanding("hello-frame"));
+    }
+
+    /// **The version round trip an independent review constructed does not let an old answer through.**
+    ///
+    /// Show a question for v2 declaring A; install v3 declaring B; install a *different* v2 declaring
+    /// C. Every version- or declaration-based check defeats itself here: the version matches again,
+    /// and the record the answer would be compared against was rewritten by the last install. The
+    /// question id does not come back.
+    #[tokio::test]
+    async fn a_version_round_trip_does_not_revive_an_old_answer() {
+        let (state, shared) = shared_for("install-round-trip");
+        let dir = scratch("round-trip");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        let shown = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2-a",
+            &manifest_with("2.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v3-b",
+            &manifest_with("3.0.0", &["network", "data:git"]),
+        )
+        .await;
+        let back = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2-c",
+            &manifest_with("2.0.0", &["network", "data:files"]),
+        )
+        .await;
+        assert!(back.permissions_changed);
+
+        let store = crate::plugins::PluginsStore::already_migrated(shared.roots().clone());
+        store
+            .set_enabled_answering("hello-frame", true, shown.question.as_deref())
+            .expect_err("the v2/A answer does not apply to v2/C");
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **A substitute archive reusing the version is installable, and raises its own question.**
+    ///
+    /// The earlier fix refused it outright while a question was open, which an independent review
+    /// noted could wedge a person behind a question they no longer cared about. With question ids it
+    /// does not need to: the substitute installs, mints a new question, and the old answer is spent on
+    /// nothing. The delta is reported against what the person was *asked about*, so it names exactly
+    /// the permission they have not seen.
+    #[tokio::test]
+    async fn the_same_version_with_a_different_declaration_raises_its_own_question() {
+        let (state, shared) = shared_for("install-same-version-different-decl");
+        let dir = scratch("same-version-different-decl");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        let shown = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "wide",
+            &manifest_with("1.1.0", &["network", "data:sessions"]),
+        )
+        .await;
+        let swapped = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "swapped",
+            &manifest_with("1.1.0", &["network", "data:files"]),
+        )
+        .await;
+
+        assert!(swapped.permissions_changed);
+        assert_eq!(
+            swapped.added_permissions,
+            Some(vec!["data:files".to_string()]),
+            "the delta is against the question, not the record"
+        );
+        assert_ne!(
+            swapped.question, shown.question,
+            "a new question, so the old answer cannot apply"
+        );
+        let store = crate::plugins::PluginsStore::already_migrated(shared.roots().clone());
+        store
+            .set_enabled_answering("hello-frame", true, shown.question.as_deref())
+            .expect_err("the answer about data:sessions is not an answer about data:files");
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **A different pending version with the same permissions is not a removal.** The delta is
+    /// computed against what was asked, and nothing moved, so the screen gets `None` (neutral), not
+    /// `Some([])` (removal) — found by an independent review.
+    #[tokio::test]
+    async fn an_unchanged_declaration_under_a_new_version_is_not_a_removal() {
+        let (state, shared) = shared_for("install-same-perms-new-version");
+        let dir = scratch("same-perms-new-version");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2",
+            &manifest_with("2.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+        let v3 = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v3",
+            &manifest_with("3.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+
+        assert!(v3.permissions_changed, "the question is still open");
+        assert_eq!(
+            v3.added_permissions, None,
+            "and nothing moved relative to it, so no direction is claimed"
+        );
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **An unrecorded declaration is "cannot tell", reported as `None`**, never `Some([])` — which
+    /// would claim a removal of permissions nobody knows the previous set of. Found by an independent
+    /// review.
+    #[tokio::test]
+    async fn an_unrecorded_declaration_reports_no_direction() {
+        let (state, shared) = shared_for("install-unrecorded-no-direction");
+        let dir = scratch("unrecorded-no-direction");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        paths::update_installed_plugins(&state, |index| {
+            index.plugins.get_mut("hello-frame").unwrap().permissions = None;
+            true
+        })
+        .unwrap();
+        let upgraded = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2",
+            &manifest_with("2.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+
+        assert!(upgraded.permissions_changed);
+        assert_eq!(upgraded.added_permissions, None);
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **An ordinary install on a machine whose `plugins.json` is readable does not raise a screen.**
+    ///
+    /// The regression this guards is the shape of `awaiting_permission_answer`'s return: an
+    /// `Option<Option<AwaitingAnswer>>` where the *outer* `None` is "the file could not be read" and
+    /// the inner is "nothing outstanding for this plugin". Reading the whole thing with `is_some()`
+    /// made every install on every machine raise — the state file is readable everywhere — and the
+    /// wider tests did not catch it because they all asserted the *raising* cases. Found by an
+    /// independent review pointing at a sequence, and reproduced here as the plainest case there is.
+    #[tokio::test]
+    async fn an_ordinary_install_raises_nothing_on_a_machine_with_a_readable_state_file() {
+        let (state, shared) = shared_for("install-ordinary-no-raise");
+        let dir = scratch("ordinary-no-raise");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(&shared, &deps, &dir, "v1", &manifest_with("1.0.0", &["network"])).await;
+        // The state file now exists (the install wrote the enable bit), and nothing is outstanding.
+        assert!(paths::plugins_path(&state).is_file());
+        let second = install_manifest(&shared, &deps, &dir, "v1b", &manifest_with("1.1.0", &["network"])).await;
+
+        assert!(
+            !second.permissions_changed,
+            "the declaration is the same, so no screen and no question"
+        );
+        assert_eq!(second.question, None);
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **A question left by an uninstalled package is retired, not inherited.** After the uninstall,
+    /// a different package under the same id installs as a first install (no screen, enabled), and
+    /// its *next* reinstall is an ordinary one — the stale question does not reattach. Found by an
+    /// independent review: the earlier form left the stale flag in place for the new package.
+    #[tokio::test]
+    async fn a_question_from_an_uninstalled_package_is_not_inherited() {
+        let (state, shared) = shared_for("install-orphan-question");
+        let dir = scratch("orphan-question");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v1",
+            &manifest_with("1.0.0", &["network"]),
+        )
+        .await;
+        install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "v2",
+            &manifest_with("2.0.0", &["network", "data:sessions"]),
+        )
+        .await;
+        shared
+            .uninstall(UninstallTarget::Id("hello-frame".into()))
+            .await
+            .expect("uninstalled");
+
+        let fresh = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "other-v2",
+            &manifest_with("2.0.0", &["network", "data:git"]),
+        )
+        .await;
+        assert!(!fresh.permissions_changed, "a first install of the id");
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+        let again = install_manifest(
+            &shared,
+            &deps,
+            &dir,
+            "other-v2-again",
+            &manifest_with("2.0.0", &["network", "data:git"]),
+        )
+        .await;
+        assert!(
+            !again.permissions_changed,
+            "and the old question did not reattach to it"
+        );
+        assert!(crate::plugins::is_enabled(&state, "hello-frame"));
+    }
+
+    /// **A package whose declaration this build cannot establish raises the screen** — the fix for
+    /// a bypass an independent review found in the first version of this test.
+    ///
+    /// The original read `previous == None` as "a first install, nothing to compare", and asserted
+    /// that such an install enables the plugin. That is right for a *genuinely absent* package and
+    /// wrong for a **present** one whose record predates the field: an upgrade could add
+    /// `data:sessions` and the plugin would run with it, unasked. The two cases are now told apart by
+    /// asking the package's presence separately from its declaration.
+    ///
+    /// The side effect is deliberate and worth naming: a machine that upgrades from a build which
+    /// never wrote declarations re-raises the screen **once** for every package it updates, and
+    /// answering records the declaration, after which its upgrades are ordinary again.
+    #[tokio::test]
+    async fn a_present_package_with_no_recorded_declaration_raises_the_screen() {
+        let (state, shared) = shared_for("install-unrecorded");
+        let dir = scratch("unrecorded");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let mut v11 = fixture_manifest();
+        v11["version"] = serde_json::json!("1.1.0");
+        v11["permissions"] = serde_json::json!(["network", "data:sessions"]);
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&files(Some(&v11), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+        // Rewrite the index the way an older daemon would have: the record is there, the declaration
+        // is not.
+        paths::update_installed_plugins(&state, |index| {
+            index.plugins.get_mut("hello-frame").unwrap().permissions = None;
+            true
+        })
+        .unwrap();
+
+        let upgraded = shared
+            .install(InstallSource::Path(dir.join("v11.tgz")), &deps)
+            .await
+            .expect("1.1.0");
+
+        assert!(
+            upgraded.permissions_changed,
+            "a present package whose declaration cannot be established is a change, not a first install"
+        );
+        assert!(
+            !crate::plugins::is_enabled(&state, "hello-frame"),
+            "so the plugin is left off until somebody answers -- the bypass this test used to assert"
+        );
+    }
+
+    /// A **genuinely first** install still raises nothing, which is the case the test above is easy
+    /// to over-correct into. No package, nothing to compare, so the ordinary install screen is the
+    /// whole exchange.
+    #[tokio::test]
+    async fn a_first_install_is_still_ordinary() {
+        let (state, shared) = shared_for("install-first-ordinary");
+        let dir = scratch("first-ordinary");
+        let mut v1 = fixture_manifest();
+        v1["permissions"] = serde_json::json!(["network", "data:sessions"]);
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(Some(&v1), &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        let first = shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &deps)
+            .await
+            .expect("1.0.0");
+
+        assert!(!first.permissions_changed, "nothing to compare against");
+        assert!(
+            crate::plugins::is_enabled(&state, "hello-frame"),
+            "and no second screen for a package that was not there"
+        );
     }
 
     /// A `node` service is routable the moment it is installed, and an **upgrade swaps the router**.

@@ -174,6 +174,14 @@ impl PluginsStore {
     #[must_use]
     pub fn list(&self) -> RosterView {
         let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        // Read once for the whole roster: a plugin held for an answer is reported with the question's
+        // id, which is what a client needs to answer it (see `MachinePluginState.question`). An
+        // unreadable file reports **no** question rather than an invented one -- the install path is
+        // where "cannot tell" has to be conservative, because it is deciding whether to *enable*
+        // something; here the worst a missing id does is leave an Enable refused with its reason on
+        // screen, and the next install or answer settles it.
+        let pending = crate::paths::read_awaiting_permission_answer(&self.roots.state_dir)
+            .unwrap_or_default();
         let roster = self.roster();
         let plugins = roster
             .packages
@@ -193,6 +201,7 @@ impl PluginsStore {
                         installed_at: installed.installed_at,
                         platform: installed.platform,
                     }),
+                    question: pending.get(&package.manifest.id).map(|q| q.id.clone()),
                     shadowed: package.shadowed.map(|version| PluginShadowed { version }),
                     // What the loader saw at the package root, never what the manifest claimed:
                     // the client draws it only when it is here, so a package with no file falls
@@ -218,14 +227,61 @@ impl PluginsStore {
     /// the toggle silently accepted and then never show up. Otherwise whatever
     /// `crate::paths::set_plugin_enabled` reports.
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> std::io::Result<()> {
+        self.set_enabled_answering(plugin_id, enabled, None)
+    }
+
+    /// [`Self::set_enabled`], answering §5.3's re-raised screen.
+    ///
+    /// `answering` is the id the install reported as `installed.question`. **A mismatch is refused,
+    /// and the refusal is the point**: an install can land while the screen is up, and an answer about
+    /// a question that has since been replaced must not enable a declaration the person never saw.
+    /// Refused rather than ignored, because silently dropping an answer would leave the plugin off with
+    /// no explanation — the caller is told what happened, and re-reading the roster shows what is
+    /// there now.
+    ///
+    /// An id rather than the version or the declaration: see [`crate::paths::AwaitingAnswer`] for
+    /// the sequences that defeat each of those. `None` is an ordinary Enable/Disable with no question
+    /// behind it, and is never checked.
+    ///
+    /// # Errors
+    ///
+    /// [`StalePermissionAnswer`] when `answering` names a question that is no longer the open one —
+    /// including when no question is open, or the state file cannot be read ("cannot tell" refuses).
+    /// Otherwise as [`Self::set_enabled`].
+    pub fn set_enabled_answering(
+        &self,
+        plugin_id: &str,
+        enabled: bool,
+        answering: Option<&str>,
+    ) -> std::io::Result<()> {
         if self.package(plugin_id).is_none() {
             return Err(std::io::Error::other(UnknownPlugin(plugin_id.to_string())));
         }
-        crate::paths::set_plugin_enabled(&self.roots.state_dir, plugin_id, enabled)?;
+        /*
+          **An install that raised a question can only be resolved by the answer to it.**
+
+          The check is not "does the id match, when one was supplied" — that lets a plain *Enable*
+          from a stale window resolve the question for a declaration it never showed, which an
+          independent review found. So when a question is open and the command does not name it, the
+          command is refused: the two things that clear a question are an answer naming it, or an
+          uninstall. `answering` present but stale is refused for the same reason.
+        */
+        let open = crate::paths::read_awaiting_permission_answer(&self.roots.state_dir)
+            .and_then(|pending| pending.get(plugin_id).map(|question| question.id.clone()));
+        if open.is_some() && open.as_deref() != answering {
+            return Err(std::io::Error::other(StalePermissionAnswer {
+                plugin_id: plugin_id.to_string(),
+            }));
+        }
+        // **`answer_plugin_permission`, not `set_plugin_enabled`.** A toggle is the person answering
+        // — "turn it on" and "leave it off" are the two choices the screen offers, and this is the
+        // command both go through — so it clears the open question in the same write that sets the
+        // bit. Routing it through the plain setter would leave the question open after it was
+        // answered, and every later install would raise it again.
+        crate::paths::answer_plugin_permission(&self.roots.state_dir, plugin_id, enabled)?;
         Ok(())
     }
 
-    /// The settings `plugin_id`'s manifest declares, or the unknown-plugin error.
     fn settings_of(&self, plugin_id: &str) -> std::io::Result<Vec<PluginSettingField>> {
         self.package(plugin_id)
             .map(|package| package.manifest.settings.unwrap_or_default())
@@ -389,6 +445,28 @@ pub fn is_enabled(state_dir: &Path, plugin_id: &str) -> bool {
 #[derive(Debug)]
 pub struct UnknownPlugin(pub String);
 
+/// The refusal [`PluginsStore::set_enabled_answering`] makes for an answer to a question about a
+/// version that is no longer installed.
+///
+/// A payload rather than an `ErrorKind`, for [`UnknownPlugin`]'s reason: a caller can act on this
+/// (re-read the roster, ask again), and folding it into a generic "could not save" would erase that.
+#[derive(Debug)]
+pub struct StalePermissionAnswer {
+    pub plugin_id: String,
+}
+
+impl std::error::Error for StalePermissionAnswer {}
+
+impl std::fmt::Display for StalePermissionAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} has changed since that screen was shown, so the answer was not applied. Reopen the Plugin Store to see what it asks for now.",
+            self.plugin_id
+        )
+    }
+}
+
 impl std::fmt::Display for UnknownPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "\"{}\" is not a plugin this machine has", self.0)
@@ -402,6 +480,14 @@ impl std::error::Error for UnknownPlugin {}
 pub fn is_unknown_plugin(err: &std::io::Error) -> bool {
     err.get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<UnknownPlugin>)
+}
+
+/// Whether this is [`StalePermissionAnswer`] — an answer about a version that is no longer
+/// installed. The caller is told, rather than having the answer silently dropped.
+#[must_use]
+pub fn is_stale_permission_answer(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StalePermissionAnswer>)
 }
 
 /// The answer to one `machine.plugins.*` command, or `None` when it is not one of them.
@@ -470,7 +556,8 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set_enabled(&cmd.plugin_id, cmd.enabled) {
+            match store.set_enabled_answering(&cmd.plugin_id, cmd.enabled, cmd.answering.as_deref())
+            {
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has -- the same guarantee `machine.models.result` gives after a write.
                 Ok(()) => Some(result(
@@ -478,7 +565,11 @@ pub fn answer(
                     Some(cmd.machine_id.clone()),
                     cmd.request_id.clone(),
                 )),
-                Err(err) if is_unknown_plugin(&err) => {
+                // Both refusals a caller can act on: an id this machine has no package for, and an
+                // answer about a version that has since been replaced. Each carries its own sentence
+                // -- `Display` on the payload -- so the reader is told which one happened rather than
+                // being handed a generic failure.
+                Err(err) if is_unknown_plugin(&err) || is_stale_permission_answer(&err) => {
                     Some(error(&err.to_string(), cmd.request_id.clone(), now))
                 }
                 Err(err) => Some(error(
@@ -1070,6 +1161,34 @@ impl PluginsShared {
         is_enabled(&self.roots.state_dir, plugin_id)
     }
 
+    /// Whether `plugin_id` is waiting for an answer to §5.3's re-raised permission screen.
+    ///
+    /// Read per call, as [`Self::plugin_enabled`] is and for its reason: an answer must land on the
+    /// next install rather than on the next daemon.
+    /// `None` when the state file could not be read — "cannot tell", which a caller deciding whether
+    /// to enable something must treat as "yes, there may be a question outstanding". See
+    /// [`crate::paths::read_awaiting_permission_answer`].
+    #[must_use]
+    pub fn awaiting_permission_answer(
+        &self,
+        plugin_id: &str,
+    ) -> Option<Option<crate::paths::AwaitingAnswer>> {
+        crate::paths::read_awaiting_permission_answer(&self.roots.state_dir)
+            .map(|pending| pending.get(plugin_id).cloned())
+    }
+
+    /// Whether `plugin_id` is waiting for an answer, counting "cannot tell" as **yes**.
+    ///
+    /// The predicate for a caller that is about to *do* something with the answer — an install
+    /// deciding whether it may enable a plugin. The tri-state is the honest reading and
+    /// [`Self::awaiting_permission_answer`] is what a caller that has to say *which* version asked
+    /// uses; this is the same fact collapsed the safe way, so nobody has to remember which way that
+    /// is at the call site.
+    #[must_use]
+    pub fn permission_answer_outstanding(&self, plugin_id: &str) -> bool {
+        !matches!(self.awaiting_permission_answer(plugin_id), Some(None))
+    }
+
     /// Apply the roster's enable bit to every attached service: a disable revokes that plugin's live
     /// capabilities and stops its child now, not on the next call.
     pub fn settle_services(&self) {
@@ -1402,6 +1521,29 @@ impl PluginsShared {
                 plugin_id: outcome.plugin_id,
                 version: outcome.version,
                 replaced: outcome.replaced,
+                permissions_changed: Some(outcome.permissions_changed),
+                // An unknown permission is **dropped here rather than failing the reply**, which is
+                // the one thing this conversion can get wrong. The comparison behind
+                // `permissions_changed` runs on strings precisely so a value this build has no word
+                // for still counts (see `permissions_wide_enough_to_raise_the_screen`); the wire
+                // type is the closed enum, so the *list* cannot carry it. Dropping it costs a row on
+                // the screen for a permission this build could not name anyway, and the boolean
+                // beside it still re-raises the screen, which is the part that matters. Failing the
+                // map would refuse the whole reply over a word in a list.
+                // `None` stays `None` — that is the neutral case the screen renders rather than
+                // asserting a removal. An unknown permission is dropped here rather than failing the
+                // reply: the comparison behind `permissions_changed` runs on strings precisely so a
+                // value this build has no word for still counts, and the wire type is the closed
+                // enum. Dropping one costs a row for a permission this build could not name anyway.
+                question: outcome.question.clone(),
+                added_permissions: outcome.added_permissions.as_ref().map(|added| {
+                    added
+                        .iter()
+                        .filter_map(|name| {
+                            cadre_protocol::plugin_roster::permission_from_wire_name(name)
+                        })
+                        .collect::<Vec<_>>()
+                }),
             });
         }
         event
@@ -1916,6 +2058,7 @@ mod tests {
                 machine_id: machine_id.to_string(),
                 plugin_id: plugin_id.to_string(),
                 enabled,
+                answering: None,
                 request_id: Some("r-1".to_string()),
             },
         )
@@ -2682,6 +2825,7 @@ mod tests {
                     sha256: None,
                     installed_at: "2026-09-08T00:00:00Z".into(),
                     platform: "any".into(),
+                    permissions: None,
                 },
             );
             true
@@ -3000,6 +3144,7 @@ mod tests {
                 machine_id: "m-1".to_string(),
                 plugin_id: plugin_id.to_string(),
                 enabled,
+                answering: None,
                 request_id: Some(request_id.to_string()),
             },
         )
@@ -4257,6 +4402,9 @@ mod tests {
                 plugin_id: "hello-frame".into(),
                 version: "1.0.0".into(),
                 replaced: None,
+                permissions_changed: Some(false),
+                added_permissions: None,
+                question: None,
             }),
             "the reply names the package it installed"
         );
@@ -4311,6 +4459,9 @@ mod tests {
                 plugin_id: "hello-frame".into(),
                 version: "1.1.0".into(),
                 replaced: Some("1.0.0".into()),
+                permissions_changed: Some(false),
+                added_permissions: None,
+                question: None,
             }),
             "an upgrade names both versions"
         );
@@ -4329,6 +4480,9 @@ mod tests {
                 plugin_id: "hello-frame".into(),
                 version: "1.1.0".into(),
                 replaced: Some("1.1.0".into()),
+                permissions_changed: Some(false),
+                added_permissions: None,
+                question: None,
             })
         );
 

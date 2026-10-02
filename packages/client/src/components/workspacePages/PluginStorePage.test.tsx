@@ -439,7 +439,7 @@ describe("PluginStorePage", () => {
     const install = await screen.findByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement;
 
     await user.click(install);
-    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
     expect(install.disabled).toBe(true);
     expect(install.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("status").textContent).toBe("Installing Asset Studio…");
@@ -913,7 +913,7 @@ describe("PluginStorePage", () => {
     expect(store.getState().active.contextId).toBe(SERVER.serverId);
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
     expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("remote");
-    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
 
     // Two machines in reach, so the page offers the choice it used to hide -- and defaults to this
     // box, because no route and no chat named one.
@@ -997,7 +997,7 @@ describe("PluginStorePage", () => {
 
     // `manage` on the relay's row is what the daemon's owner-only write gate maps to.
     await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
-    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
   });
 
   /**
@@ -1196,7 +1196,7 @@ describe("PluginStorePage", () => {
   describe("packages", () => {
     /** The confirmation's own wording, checked here as well as in the dialog's test: the page must route through it. */
     const PERMISSION_SENTENCE =
-      "This release grants every permission a plugin declares — including session and git data — and does not yet enforce them: a plugin that declares nothing can still read them. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon.";
+      "This release grants every permission a plugin declares — including session and git data — and mostly does not enforce them: it does not check which data permissions a plugin declared, so one declaring session data can still read git data. It does refuse every data method to a plugin declaring no data permission at all. A plugin's actions on a chat go through a confirmation you see first, and you can turn those confirmations off in Settings. Neither covers a plugin that runs a background service: it runs with the same access as the daemon. Every turn a plugin sends into a chat is labelled as coming from that plugin — including when the confirmations above are turned off; the label records who acted, so the bypass skips the question and not the record.";
 
     /**
      * A roster the daemon would answer an install with: the plugin that was already there, plus the
@@ -1261,6 +1261,267 @@ describe("PluginStorePage", () => {
       await waitFor(() => expect(store.getState().installedPlugins).toContain("hello-frame"));
       // And only the new one: a plugin the person had deliberately not installed app-wide stays out.
       expect(store.getState().installedPlugins).toEqual(["hello-frame"]);
+    });
+
+    /**
+     * **The widening re-confirmation (spec 2026-09-30 §5.3).**
+     *
+     * The daemon compares the two declarations and answers with `permissionsChanged`; this page's job
+     * is the second screen and the enable that answers it. Every case here is one the rule turns on:
+     * an addition re-raises and the plugin stays off until it is answered; answering **Yes** turns it
+     * on; answering **No** leaves it off and does not undo the install; an unchanged declaration is
+     * an ordinary add with no second screen at all.
+     */
+    describe("a declaration that changed", () => {
+      /**
+       * What the daemon answers a widening install with: the package **at the new version, with the
+       * new declaration, switched off**. Kept consistent with `installed` on purpose — a roster that
+       * disagreed with its own `installed` field would be testing a daemon that does not exist.
+       */
+      const WIDENED: MachinePluginStateMsg = {
+        ...SIDELOADED,
+        manifest: { ...SIDELOADED.manifest, version: "1.1.0", permissions: ["data:sessions", "data:git"] },
+        enabled: false,
+      };
+      const CHANGED: MachinePluginsSnapshot = {
+        plugins: [PLUGIN, WIDENED],
+        broken: [],
+        unreadable: [],
+        installing: [],
+        installed: {
+          pluginId: "hello-frame",
+          version: "1.1.0",
+          replaced: "1.0.0",
+          permissionsChanged: true,
+          addedPermissions: ["data:sessions", "data:git"] as const,
+          question: "q-1",
+        },
+      };
+
+      /** Pick an archive and press Add, leaving the install's own confirmation behind. */
+      async function addThroughTheFirstDialog(
+        store: ReturnType<typeof seed>,
+        install: Controller["installMachinePlugin"] = vi.fn(async () => CHANGED),
+      ) {
+        withTauriBridge();
+        archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\hello-frame-1.1.0.tgz");
+        const setEnabled = vi.fn(async () => ({ plugins: CHANGED.plugins, broken: [], unreadable: [], installing: [] }));
+        mount(store, controller({ installMachinePlugin: install, setMachinePluginEnabled: setEnabled }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+        await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
+        return { user, setEnabled, install };
+      }
+
+      it("shows the added permissions and leaves the plugin off until it is answered", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const { setEnabled } = await addThroughTheFirstDialog(store);
+
+        const raised = await screen.findByRole("dialog");
+        expect(within(raised).getByText("This update changes what the plugin may do")).toBeDefined();
+        // **The delta, and only the delta** -- the labels the Store's own card uses.
+        const added = within(raised).getByTestId("plugin-install-added");
+        expect(added.textContent).toBe("Session dataGit data");
+        // The package is on the machine, so the app-wide record still landed -- the unresolved
+        // question is whether it may *run*, which is the machine bit.
+        expect(store.getState().installedPlugins).toContain("hello-frame");
+        // Nothing has been enabled: the dialog is the answer, not a progress report.
+        expect(setEnabled).not.toHaveBeenCalled();
+      });
+
+      it("enables the plugin when the person answers yes", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const { user, setEnabled } = await addThroughTheFirstDialog(store);
+
+        const raised = await screen.findByRole("dialog");
+        await user.click(within(raised).getByRole("button", { name: "Turn it on" }));
+
+        // **Bound to the question the screen was raised for.** Another window can install again while
+        // this dialog is up, and an answer carrying only the plugin id would enable that declaration —
+        // so the question id travels with the answer and the daemon refuses one that is no longer open.
+        await waitFor(() => expect(setEnabled).toHaveBeenCalledWith("m-1", "hello-frame", true, "q-1"));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
+
+      it("leaves the plugin off when the person answers no, and undoes nothing", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const { user, setEnabled } = await addThroughTheFirstDialog(store);
+
+        const raised = await screen.findByRole("dialog");
+        await user.click(within(raised).getByRole("button", { name: "Leave it off" }));
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        /*
+          **And the "no" is *sent*.** The plugin is already off, so no state change is needed -- but
+          the daemon is holding the question open until it hears an answer, and an early return left
+          it open forever: every later install of that package re-raised a screen the person had
+          already dealt with. Asserted as a call rather than as the absence of one, because the
+          absence is the bug this case used to enshrine.
+        */
+        await waitFor(() => expect(setEnabled).toHaveBeenCalledWith("m-1", "hello-frame", false, "q-1"));
+        // And the package is still recorded app-wide: declining is not an uninstall, which is the
+        // distinction the button's wording exists to make.
+        expect(store.getState().installedPlugins).toContain("hello-frame");
+      });
+
+      /**
+       * **A failed answer leaves the screen up**, so the person has something to answer with.
+       *
+       * Closing it first and reporting the failure afterwards would leave the daemon still holding
+       * the question with no dialog on screen — the person is told something went wrong and given
+       * nothing to retry. Found by an independent review.
+       */
+      it("keeps the screen up when the answer fails, so it can be given again", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const failing = vi.fn(async () => {
+          throw new Error("no connection to m-1 yet");
+        });
+        withTauriBridge();
+        archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\hello-frame-1.1.0.tgz");
+        mount(store, controller({
+          installMachinePlugin: vi.fn(async () => CHANGED),
+          setMachinePluginEnabled: failing,
+          // The re-read after the failure still shows the plugin as the screen describes it.
+          readMachinePlugins: vi.fn(async () => CHANGED),
+        }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+        await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
+
+        const raised = await screen.findByRole("dialog");
+        await user.click(within(raised).getByRole("button", { name: "Turn it on" }));
+
+        // Still open, and the reason is on the page beside it.
+        await waitFor(() => expect(screen.getByRole("dialog")).toBeDefined());
+        expect(screen.getByRole("dialog").textContent).toContain("This update changes what the plugin may do");
+        await waitFor(() => expect(screen.getByText(/no connection to m-1 yet/)).toBeDefined());
+      });
+
+      /**
+       * **A stale answer closes the dialog instead of trapping the person in it.** Another window
+       * replaced the package, so the daemon refuses the answer — and every button would resend the
+       * same dead question. The roster is re-read, the plugin is no longer what this screen
+       * describes, and the screen goes; the refusal stays on the page saying why. Found by an
+       * independent review.
+       */
+      it("closes the screen when the answer is refused because the package changed", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const replaced = { ...SIDELOADED, manifest: { ...SIDELOADED.manifest, version: "1.2.0" } };
+        withTauriBridge();
+        archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\hello-frame-1.1.0.tgz");
+        mount(store, controller({
+          installMachinePlugin: vi.fn(async () => CHANGED),
+          setMachinePluginEnabled: vi.fn(async () => {
+            throw new Error("hello-frame has changed since that screen was shown, so the answer was not applied.");
+          }),
+          readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN, replaced], broken: [], unreadable: [], installing: [] })),
+        }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+        await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
+        await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Turn it on" }));
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(screen.getByText(/has changed since that screen was shown/)).toBeDefined();
+      });
+
+      /**
+       * **A plugin the daemon is holding re-raises the screen when the Store is opened.**
+       *
+       * The dialog is React state and dies with the window. Without this, somebody who closed the
+       * Store between the install and the answer would come back to a plugin that is disabled, with
+       * an Enable button the daemon refuses (the answer must name the open question) and nothing on
+       * screen to explain it. The roster is where the daemon publishes the question.
+       */
+      it("re-raises the screen for a plugin the roster reports as held", async () => {
+        const held = { ...WIDENED, question: "q-held" };
+        const store = seed({ plugins: [PLUGIN, held], broken: [], unreadable: [], installing: [] });
+        // The store's own machine row carries the held plugin; the effect reads the roster from there.
+        mount(store, controller({
+          readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN, held], broken: [], unreadable: [], installing: [] })),
+        }));
+        store.getState().setMachinePlugins("m-1", [PLUGIN, held]);
+
+        const raised = await screen.findByRole("dialog");
+        expect(within(raised).getByText("This update changes what the plugin may do")).toBeDefined();
+        // No source line: this screen is about a package already on the machine.
+        expect(within(raised).queryByText("Source")).toBeNull();
+      });
+
+      it("answers a held plugin's question with the id the roster reports", async () => {
+        const held = { ...WIDENED, question: "q-held" };
+        const store = seed({ plugins: [PLUGIN, held], broken: [], unreadable: [], installing: [] });
+        const setEnabled = vi.fn(async () => ({ plugins: [PLUGIN, held], broken: [], unreadable: [], installing: [] }));
+        mount(store, controller({
+          readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN, held], broken: [], unreadable: [], installing: [] })),
+          setMachinePluginEnabled: setEnabled,
+        }));
+        store.getState().setMachinePlugins("m-1", [PLUGIN, held]);
+        const user = userEvent.setup();
+        await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Turn it on" }));
+
+        await waitFor(() => expect(setEnabled).toHaveBeenCalledWith("m-1", "hello-frame", true, "q-held"));
+      });
+
+      it("raises no second screen for an install whose declaration did not change", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        // The daemon said the set is unchanged, so the first dialog is the whole exchange.
+        const { install, setEnabled } = await addThroughTheFirstDialog(
+          store,
+          vi.fn(async (): Promise<MachinePluginsSnapshot> => ({ ...afterInstall, installed: { ...afterInstall.installed, permissionsChanged: false } })),
+        );
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(setEnabled).not.toHaveBeenCalled();
+      });
+
+      it("raises no second screen against a daemon that does not report the comparison", async () => {
+        // `permissionsChanged` absent is a daemon from before the rule. A client does not invent a
+        // security question its daemon did not ask.
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        await addThroughTheFirstDialog(store, vi.fn(async () => afterInstall));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
+
+      it("says 'no longer asks' and lists nothing when the declaration shrank", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        const { user } = await addThroughTheFirstDialog(
+          store,
+          vi.fn(async (): Promise<MachinePluginsSnapshot> => ({
+            ...CHANGED,
+            installed: {
+              pluginId: CHANGED.installed!.pluginId,
+              version: CHANGED.installed!.version,
+              replaced: CHANGED.installed!.replaced,
+              permissionsChanged: true,
+              addedPermissions: [] as [],
+            },
+          })),
+        );
+        const raised = await screen.findByRole("dialog");
+        // A removal raises on the same rule, so the screen is up...
+        expect(within(raised).getByText(/no longer asks/)).toBeDefined();
+        // ...and there is no list of additions, because nothing was added.
+        expect(within(raised).queryByTestId("plugin-install-added")).toBeNull();
+        await user.click(within(raised).getByRole("button", { name: "Leave it off" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
+
+      it("closes the second screen when the page's machine changes under it", async () => {
+        const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
+        await addThroughTheFirstDialog(store);
+        await screen.findByRole("dialog");
+        // The answer sends to whichever machine the page shows now, so a machine change must close it
+        // -- the same reason the first dialog closes (`read`). The machine here is a *different* one
+        // the relay listed, which is the case `read`'s generation covers.
+        act(() => {
+          store.getState().setMachines([{
+            machineId: "m-2", name: "Laptop", online: true, capabilities: [],
+            lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN],
+          }]);
+        });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
     });
 
     /**
@@ -1623,7 +1884,7 @@ describe("PluginStorePage", () => {
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Install Asset Studio" }));
-      expect(setEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+      expect(setEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
       await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
 
       await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
@@ -2003,13 +2264,13 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
   mount(store, controller({ setMachinePluginEnabled: write }));
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Disable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false);
+  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false, undefined);
   expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("Asset Studio disabled");
   await user.click(screen.getByRole("button", { name: /Installed.*1/ }));
   expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Enable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", true);
+  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", true, undefined);
   await user.click(screen.getByRole("button", { name: "Disable Asset Studio" }));
   await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
   expect(store.getState().installedPlugins).not.toContain("cadre.asset-studio");
@@ -2065,7 +2326,7 @@ it("reads and writes the machine the reader picks", async () => {
 
   // The write follows the picked machine too, not the one the page opened on.
   await user.click(screen.getByRole("button", { name: "Install Asset Studio" }));
-  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-2", "cadre.asset-studio", true);
+  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-2", "cadre.asset-studio", true, undefined);
 });
 
 /**
@@ -2101,7 +2362,7 @@ it("manages this box from a shared workspace even when the relay says it is down
   // An enabled control that does nothing is the failure worth pinning: the click has to reach the
   // local connection, not stop at the relay's presence record.
   await userEvent.setup().click(install);
-  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
   // The relay's verdict still governs the one action that travels over it.
   expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
 });
