@@ -18,6 +18,7 @@
 
 import type { MachinePluginStateMsg, PluginInstalledMsg, PluginManifestMsg } from "@cadre/protocol";
 import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
+import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
 import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
@@ -26,6 +27,7 @@ import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" wit
 import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
+import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
 
 /** One bundled package's provenance, as the daemon's loader stamps it. */
 function bundled(version: string): PluginInstalledMsg {
@@ -44,10 +46,12 @@ function entry(manifest: unknown): MachinePluginStateMsg {
 export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   threeDPreviewerManifest,
   assetStudioManifest,
+  coreManifest,
   desktopPetManifest,
   gearZeroAssetsManifest,
   gearZeroHelpManifest,
   gearZeroSyncManifest,
+  gitPanelManifest,
   godotPlayManifest,
   uiStudioManifest,
   zeroThemeManifest,

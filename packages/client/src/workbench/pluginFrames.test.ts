@@ -111,12 +111,13 @@ describe("the bundled packages and the data family (#1113)", () => {
     expect(declaresDataPermission(manifest!.permissions)).toBe(true);
   });
 
-  it("refuses the family to every bundled package but the reference consumer, by name", () => {
+  it("refuses the family to every bundled package that does not declare one, by name", () => {
     /*
       The other direction, over the whole roster rather than one plugin: a bundled package is not
       exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
-      refused until its manifest declares one. `cadre.git-panel` is the **only** bundled package
-      that declares a `data:*` at all, and it is the one plugin here that reads through the family.
+      refused until its manifest declares one. Two bundled packages declare a `data:*` today —
+      `cadre.git-panel`, which reads `vcs.*` and the session's events, and `cadre.core`, which reads
+      the session's subagents and its transcript — and everything else here reads nothing.
 
       **The lists are written out rather than derived from the predicate they assert.** Selecting the
       manifests with `!declaresDataPermission(...)` and then asserting that predicate is false would
@@ -129,7 +130,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets",
       "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
     ];
-    const admitted = ["cadre.git-panel"];
+    const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {
       const manifest = bundledPluginManifest(id);
       expect(manifest, `${id} is bundled by this build`).toBeDefined();

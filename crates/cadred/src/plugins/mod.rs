@@ -2561,7 +2561,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 10, "cadre.asset-studio, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets and cadre.git-panel");
+        assert_eq!(store.list().plugins.len(), 11, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets and cadre.git-panel");
         let zero = store
             .list()
             .plugins
@@ -2783,7 +2783,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 10);
+        assert_eq!(result.plugins.len(), 11);
     }
 
     #[test]

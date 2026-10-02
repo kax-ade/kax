@@ -56,5 +56,10 @@
     "plugin": "cadre.git-panel",
     "entry": "git-panel.html",
     "package": "@cadre/git-panel-plugin"
+  },
+  "cadre.core.summary": {
+    "plugin": "cadre.core",
+    "entry": "core.html",
+    "package": "@cadre/core-plugin"
   }
 }

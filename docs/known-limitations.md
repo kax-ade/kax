@@ -220,6 +220,18 @@ reading in full rather than skimming:
     declares it parses with `frame` **stripped**, exactly as any unknown key is: an installed package
     keeps loading, and the section is an iframe. A `panelView` and an editor do still honour
     `native`.
+  - **A section's frame is a fixed 150 px tall, so a section taller than that is clipped.** A
+    section's body is `<div class="min-h-16" style="height:100%">` holding an `<iframe
+    style="height:100%">`, and nothing above either has a definite height — so the percentage
+    resolves to `auto` and the frame falls back to the browser's **default replaced-element height
+    of 150 px**. A frame whose content is taller is **cut off**, not scrolled: `overflow` is
+    `visible`, so the last rows are unreachable and there is no scrollbar to reveal them.
+    `cadre.core`'s section is 179 px with three subagents and a five-entry plan, so its final plan
+    rows are invisible — and any section with more than a handful of rows will be. There is no
+    bridge message by which a frame reports its own height, so this needs a host-side answer (a
+    definite height from the section's `sizeHint`, or a frame→host size report) rather than a
+    plugin-side one. Found while building the second real `panelSection` consumer; the git panel did
+    not surface it because it draws nothing at all in the scenarios.
   - **A panel view cannot carry an input, and a frame cannot ask the host to open another one.** The
     arm's documentation used to promise that a view "carries an opaque, plugin-defined input string
     the frame may change by asking the host to open another instance of it". Neither is implemented:

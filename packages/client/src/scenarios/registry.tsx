@@ -36,6 +36,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../workbench/pluginFrameLoader.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
+import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
@@ -3848,6 +3849,16 @@ function workbenchScenario(
      * `plugins/` is a submodule and the host half of those kinds is what it exists to test.
      */
     panelFixtureEnabled?: boolean;
+    /**
+     * With `pluginEnabled`, turn `cadre.core` on too, and install the `plugin.data.*` seam over this
+     * scenario's store.
+     *
+     * Two halves, because a section that reads real data needs both: the plugin must be enabled on
+     * the machine (or the family is refused), and the harness must answer the family at all -- which
+     * no scenario did until this one, which is why the git panel shipped without a rendering ever
+     * being seen (#1103).
+     */
+    corePluginEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
@@ -3922,7 +3933,8 @@ function workbenchScenario(
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
-        || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID),
+        || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID)
+        || (options.corePluginEnabled === true && plugin.manifest.id === "cadre.core"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -3935,6 +3947,10 @@ function workbenchScenario(
     // strip. Installed here rather than lazily: a pane is built from a header click or from the
     // editor part's own restore, both of which are later than this render.
     installAssetStudioFixture();
+    // The data family, over this scenario's store. Installed **after** the other fixtures so it
+    // layers onto their runtime rather than being replaced by it, and only when a scenario asks:
+    // a section reading real data is the thing this exists to make visible.
+    if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
@@ -14740,6 +14756,51 @@ export const SCENARIOS: Scenario[] = [
         pluginEnabled: true,
         remoteMachine: true,
       });
+    },
+  },
+  /*
+    The `cadre.core` section. **One scenario, themed by the `mode` query**, which is the shape
+    `buddy-git-summary` uses: the screenshot block renders it twice rather than the roster carrying a
+    second id, so the two shots cannot drift apart in anything but the palette.
+
+    A **wide** chat with the card pinned, neither a buddy workbench nor a fixture: the section's data
+    is the session's own — its subagents and its plan — and `summaryCardTranscript` carries both. The
+    built-in Subagents and Goals sections draw from the same script, which is the duplication a
+    reader comparing the plugin against the built-in needs to see.
+  */
+  {
+    id: "session-core-summary",
+    title: "Session - the Summary card's Core section",
+    description:
+      "The `cadre.core` display plugin's section, rendering the harness's own surfaces from the real "
+      + "`plugin.data.*` family: the session's subagents (three delegations, one still running) and "
+      + "its plan (two of five entries through, the current one highlighted and the finished ones "
+      + "struck through). The section is a sandboxed frame in host-drawn chrome, and it carries none "
+      + "of its own palette or strings — `followHostTheme` writes the host's tokens onto the frame's "
+      + "document and the host pushes its locale, which is what lets one frame render correctly in "
+      + "both themes and both languages.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      // The data family over this store, before the frame opens: `installPluginDataFixture` is the
+      // harness `#1103` named as missing, and this section is its first real consumer.
+      installPluginDataFixture(store);
+      const [sessionId] = seedSummaryChats(store, false, mock);
+      // `cadre.core` **enabled** on the session's machine, which is half of what a data read needs:
+      // the family is refused to a plugin the machine has not enabled, exactly as in the app. Seeded
+      // after `seedSummaryChats`, because that is what puts the session and its machine row in the
+      // store for the enable bit to be about.
+      const roster = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.core" }));
+      seedPluginRoster(store, "machine-studio", roster, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
+      mirrorMachinePlugins("machine-studio", roster);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioOpenSummary>
+          <div className="h-screen w-[760px] border-r border-divider">
+            <SessionPanel sessionId={sessionId} />
+          </div>
+        </ScenarioOpenSummary>,
+      );
     },
   },
   {
