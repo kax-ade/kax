@@ -45,7 +45,7 @@ export const summary = {
     failed: "无法获取 git 状态：{{reason}}",
     detached: "游离于 {{sha}}",
     worktreeOf: "{{repo}} 的工作树",
-    aheadBehind: "↑{{ahead}} ↓{{behind}}",
+    aheadBehindAgainst: "相对 {{upstream}}：领先 {{ahead}} 个，落后 {{behind}} 个",
     aheadBehindAria: "比 {{upstream}} 领先 {{ahead}} 个，落后 {{behind}} 个",
     noUpstream: "无上游分支",
     refresh: "刷新 git 状态",

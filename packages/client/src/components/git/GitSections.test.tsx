@@ -174,3 +174,29 @@ describe("the Issues section", () => {
     expect(screen.getByTestId("summary-git-issue").tagName).toBe("LI");
   });
 });
+
+describe("the Branch section", () => {
+  /**
+   * **The owner's "0 up 62 down" (#1155).** The number is right; what was missing is what it is a
+   * number *about*. `↓62` against an unnamed comparand reads as a wrong figure on a checkout the
+   * reader believes is current; against `origin/main` it reads as a fact they can act on.
+   */
+  it("names what ahead/behind is measured against", async () => {
+    renderGit({ upstream: "origin/main", ahead: 0, behind: 62 });
+    await waitFor(() => expect(screen.getByTestId("summary-git-divergence")).toBeTruthy());
+    const divergence = screen.getByTestId("summary-git-divergence");
+    expect(divergence.textContent).toContain("62");
+    expect(divergence.textContent).toContain("origin/main");
+    // The tooltip names it in full even when the row truncates.
+    expect(divergence.getAttribute("title")).toBe("origin/main");
+  });
+
+  /** No upstream is an answer, not a divergence against a default branch the checkout may not share. */
+  it("says `no upstream` and draws no divergence when the branch tracks nothing", async () => {
+    renderGit({ branch: "feature/x", upstream: undefined, ahead: undefined, behind: undefined });
+    await waitFor(() => expect(screen.getByTestId("summary-git-branch")).toBeTruthy());
+    expect(screen.queryByTestId("summary-git-divergence")).toBeNull();
+    // The sentence survives for a screen reader on the row itself rather than being dropped.
+    expect(screen.getByTestId("summary-git-branch").getAttribute("aria-label")).toContain("no upstream");
+  });
+});
