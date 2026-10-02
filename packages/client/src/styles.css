@@ -37,7 +37,7 @@
     **The chat's text column: one declaration, so the transcript and the composer cannot disagree
     about where it is.**
 
-    `--chat-measure` wide at most (`46rem`), **centred in the pane**. `1rem` is the floor, which is
+    `--chat-measure` wide at most (`50rem`), **centred in the pane**. `1rem` is the floor, which is
     what a narrow pane gets; the `> *` cap is what keeps a line inside the measure when the floor
     applies and the box is wider than the measure.
 
@@ -124,7 +124,7 @@
     /* The chat's text column (#1063): the widest a transcript line runs, centred in the pane. In rem so
        it follows the type size. The Summary card's gutter is reserved outside it, so opening or
        closing the card never changes this width. */
-    --chat-measure: 46rem;
+    --chat-measure: 50rem;
     --row-py: 0.45rem;
     /* Flat by default: no border and Tailwind's own "no shadow". A theme with a `surface` block
        (the Zero theme) overrides both at runtime; see `resolveSurface` in theme/resolve.ts. */

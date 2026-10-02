@@ -27,7 +27,7 @@ const matrix = [
 
     **The pinned cases are 2000, not 1600.** In these two layouts the chat shares the window with the
     sidebar, an editor tab or the previewer, so the pane is much narrower than the viewport: measured,
-    1228px of a 1600 window and 1628px of a 2000 one. The card pins at 1384 (see the header), so 1600
+    1228px of a 1600 window and 1628px of a 2000 one. The card pins at 1448 (see the header), so 1600
     puts these panes below it and they are popovers - which is what the matrix used to get away with
     only because the old 1100 was low enough to catch a 1228px pane.
   */
@@ -39,7 +39,7 @@ const matrix = [
   /*
     The bare panel: pinned, popover, two panes (each checked), and a narrow pane on the 1rem floor.
 
-    The pinned case is 1600 because the breakpoint is now **1384** - where the margin the centred
+    The pinned case is 1600 because the breakpoint is now **1448** - where the margin the centred
     column leaves beside it first holds the card (288px) plus its inset and some air. The 1200 that
     used to sit here as a second pinned case is below that and is a popover now, so keeping it would
     have been a case whose `mode` label lied about what it was testing.

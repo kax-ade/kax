@@ -18,7 +18,7 @@ const toggle = "[data-testid='summary-toggle']";
 
 test.describe.serial("the card's sections", () => {
   test("keeps a fold through the card closing and reopening", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     await expect(page.locator(card)).toBeVisible();
 
@@ -39,7 +39,7 @@ test.describe.serial("the card's sections", () => {
   });
 
   test("keeps a fold through a real reload, and writes it only when pressed", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     const outputs = `${card} [data-summary-section='outputs']`;
     await page.locator(`${outputs} [data-testid='summary-section-toggle']`).click();
@@ -65,7 +65,7 @@ test.describe.serial("the Subagents section's three states", () => {
   const rows = (page: import("@playwright/test").Page) => page.locator("[data-testid='summary-subagent']");
 
   test("pages five running agents, then all of them, then every agent the session ran", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-subagents-three-states");
     await expect(page.locator(card)).toBeVisible();
 
@@ -93,7 +93,7 @@ test.describe.serial("the Subagents section's three states", () => {
   });
 
   test("keeps the state through a reload", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-subagents-three-states");
     await page.getByTestId("summary-subagents-more-running").click();
     await expect(rows(page)).toHaveCount(12);
