@@ -1,0 +1,344 @@
+/**
+ * One Claude session: the SDK `query()`, the permission map, and the control correlation.
+ *
+ * # Streaming input, not one-shot
+ *
+ * `query()` takes either a string prompt or an `AsyncIterable<SDKUserMessage>`. CADRE needs the
+ * iterable: a session is many turns, and the one-shot form ends after the first. So this module
+ * holds an async queue that `host/input` pushes onto and the SDK drains.
+ *
+ * # The permission map is keyed by `toolUseId`, and nothing here has a deadline
+ *
+ * `canUseTool` stores its `resolve` and returns the promise unresolved. Whoever holds
+ * `host/answer` settles it — possibly a different person on a different machine, minutes later.
+ * **There is no timeout, deliberately.** The Rust crate this replaces has a test asserting exactly
+ * that (`cadre-claude-sdk/src/session.rs`, a `start_paused` clock advanced ten minutes), and a host
+ * that expired a pending approval would break CADRE's multi-human approval model: the model would
+ * proceed on a decision nobody made.
+ *
+ * # `settingSources: []` is a security boundary, not a preference
+ *
+ * An ambient `~/.claude/settings.json` can carry `defaultMode: "bypassPermissions"`, which turns
+ * off the approval gate the entire product is built on. Passing `[]` means the SDK loads no user,
+ * project or local settings file. This is what `cadre-claude-sdk`'s `ClaudeOptions` defaults to
+ * (`Some(vec![])`) and the reason is recorded there; it is repeated here because it is exactly the
+ * kind of property that is silently dropped when a boundary is re-implemented in another language.
+ *
+ * What `[]` does **not** do, stated rather than implied: endpoint-managed policy still loads, and
+ * server-managed settings still load when the session authenticates with an organization
+ * credential. The Rust side's protection was never total either. `settingSources` also does not
+ * govern every input the SDK reads — see the SDK's "What settingSources does not control" page.
+ */
+
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { METHOD, notification, request } from "./frames.mjs";
+
+/**
+ * A queue an `AsyncIterable` can drain while a producer pushes.
+ *
+ * The SDK takes an async iterable of user messages. This is the smallest thing that satisfies it:
+ * `push` never blocks, `end` releases a waiting consumer, and the generator form lets `query()`
+ * pull at its own pace rather than the host guessing when the SDK is ready.
+ */
+class TurnQueue {
+  #pending = [];
+  #waiting = undefined;
+  #ended = false;
+
+  push(value) {
+    if (this.#ended) return;
+    if (this.#waiting !== undefined) {
+      const resolve = this.#waiting;
+      this.#waiting = undefined;
+      resolve({ value, done: false });
+      return;
+    }
+    this.#pending.push(value);
+  }
+
+  end() {
+    this.#ended = true;
+    if (this.#waiting !== undefined) {
+      const resolve = this.#waiting;
+      this.#waiting = undefined;
+      resolve({ value: undefined, done: true });
+    }
+  }
+
+  async *[Symbol.asyncIterator]() {
+    for (;;) {
+      if (this.#pending.length > 0) {
+        yield this.#pending.shift();
+        continue;
+      }
+      if (this.#ended) return;
+      const next = await new Promise((resolve) => {
+        this.#waiting = resolve;
+      });
+      if (next.done) return;
+      yield next.value;
+    }
+  }
+}
+
+export class Session {
+  #emit;
+  #queryFn;
+  #turns = new TurnQueue();
+  #query;
+  #pending = new Map();
+  #nextRequestId = 1;
+  #closed = false;
+  #started;
+  /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
+  lastOptions;
+
+  /**
+   * @param emit Called with one frame head per event. The host owns the stream; this owns the
+   *   session, so the two can be tested apart.
+   * @param queryFn The SDK's `query`, injected. A default parameter would make this untestable
+   *   without a real `claude` on the machine, and the properties worth testing here — a pending
+   *   permission that never expires, `settingSources` — are exactly the ones a live session makes
+   *   slow and non-deterministic. Same seam the Rust side gets from its `Transport` trait.
+   */
+  constructor(emit, queryFn = query) {
+    this.#emit = emit;
+    this.#queryFn = queryFn;
+  }
+
+  /**
+   * Open the session.
+   *
+   * `executable` is the **machine's** `claude`, resolved by the Rust side and passed in. The host
+   * never searches: the SDK's own binary resolution is disabled by `--omit=optional`, and the SDK
+   * has no `PATH` fallback (its own error says so), so "which claude" must have exactly one answer
+   * and it is CADRE's resolver.
+   */
+  async start({ executable, cwd, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings, mcpServers }) {
+    if (this.#closed) throw new Error("this session has already closed");
+    if (executable === undefined || executable === "") {
+      throw new Error("no claude executable was supplied; the host never searches for one");
+    }
+    if (this.#started !== undefined) throw new Error("this session has already started");
+
+    /*
+      The options are recorded before the call, not after: a test asserting `settingSources: []`
+      must be able to read what was passed even when the query function throws, and that is exactly
+      the case where the boundary matters most.
+    */
+    const options = {
+      pathToClaudeCodeExecutable: executable,
+      // The security boundary. See the module header.
+      settingSources: [],
+      /*
+        **`cwd` is deliberately NOT passed.** The Rust side already spawned this process with
+        `.current_dir(&opts.cwd)`, and the SDK resolves a relative `cwd` against the process's. For
+        an absolute session path the two agree and passing it changes nothing; for a relative one
+        the SDK would resolve `project` inside `/repo/project` and target `/repo/project/project`.
+        Keeping the process's own directory is the single application of it. (Raised by an
+        independent review.)
+      */
+      ...(env === undefined ? {} : { env }),
+      ...(model === undefined ? {} : { model }),
+      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(resume === undefined ? {} : { resume }),
+      ...(forkSession === undefined ? {} : { forkSession }),
+      ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+      ...(settings === undefined ? {} : { settings }),
+      /*
+        **The MCP roster, or nothing.** This was missing from the first cut, and the Rust side's
+        fix for it looked complete because it only repaired the merge *helper* — the value was then
+        dropped here, one layer down, so no server ever reached the SDK. Both halves are needed and
+        only an end-to-end assertion catches the second.
+      */
+      ...(mcpServers === undefined || mcpServers === null ? {} : { mcpServers }),
+      canUseTool: (toolName, input, options) => this.#onPermission(toolName, input, options),
+    };
+    this.lastOptions = options;
+    this.#started = this.#queryFn({ prompt: this.#turns, options });
+
+    /*
+      **Await the handshake, so a bad `claude` is a refusal to start rather than a session that
+      silently dies.** Found by the live test: without this, `start` answered `{ok: true}` for a
+      path that does not exist, and the failure arrived later as `closed` — which the Rust side
+      reports as an error *on a session*, reading as a broken conversation rather than a broken
+      spawn. The binary is resolved and the control channel opened inside this call, so it is the
+      earliest point the host can know the executable was real.
+
+      The result is **returned**, not discarded: the model list lives in it, and the Rust side files
+      it on the same round trip. `cadre-claude-sdk` read the list off the handshake for the same
+      reason — one spawn, one answer.
+    */
+    const init = await this.#started.initializationResult();
+
+    // The pump starts only once the handshake succeeded, so a refused start leaves nothing running
+    // that the caller has no handle on. Deliberately not awaited: messages arrive as frames from
+    // here on.
+    void this.#pump();
+    return init;
+  }
+
+  async #pump() {
+    try {
+      for await (const message of this.#started) {
+        this.#emit(notification(METHOD.EVENT, { message }));
+      }
+      this.#emit(notification(METHOD.CLOSED, { reason: "the session ended" }));
+    } catch (err) {
+      /*
+        A thrown iterator is reported as `closed` with the reason rather than swallowed: the Rust
+        side turns it into a `session.event` the reader can see. Reporting nothing would leave a
+        pane waiting for a turn that will never come.
+      */
+      this.#emit(notification(METHOD.CLOSED, { reason: String(err?.message ?? err) }));
+    } finally {
+      this.#closed = true;
+      // Release anyone still holding a permission: their session is gone, so the promise can never
+      // be settled by an answer. Resolving `null` is the SDK's own "no decision" (it proceeds on
+      // the CLI's configured mode), which is what an unreachable approver means.
+      for (const { resolve } of this.#pending.values()) resolve(null);
+      this.#pending.clear();
+    }
+  }
+
+  /**
+   * The approval interception point.
+   *
+   * Returns a promise it does not resolve here. **The request goes out as a JSON-RPC request**, and
+   * the answer comes back as a JSON-RPC *response on the same id* — which is the whole reason the
+   * protocol is JSON-RPC rather than a bespoke `{op, id}` pair: the Rust side already owns a tested
+   * correlator for exactly this shape (`crates/cadre-adapter/src/jsonrpc/`), including what happens
+   * to a pending request when the transport ends.
+   *
+   * This is the same shape the TypeScript adapter had before the Rust port, and the shape the
+   * evaluation's §4.6 correction is about: an async request/response keyed by a correlation id is
+   * exactly what bridges over a pipe.
+   */
+  #onPermission(toolName, input, options) {
+    const id = `perm-${this.#nextRequestId++}`;
+    return new Promise((resolve) => {
+      /*
+        The resolver **and the CLI's own suggestions**, held together. Storing only the resolver
+        meant a `scope: "session"` answer had no rules to remember — the suggestions are the CLI's,
+        they arrive with the *request*, and the answer does not carry them back. Keeping them here
+        is what makes "allow, and stop asking" mean anything.
+      */
+      this.#pending.set(id, { resolve, suggestions: options?.suggestions });
+      this.#emit(
+        request(id, METHOD.PERMISSION, {
+          toolUseId: options?.toolUseID,
+          tool: toolName,
+          input,
+          // The paths that made the CLI ask, when it says. A reader deciding on a Write wants to
+          // know which file, and the SDK hands it over rather than making CADRE guess from `input`.
+          ...(options?.blockedPath === undefined ? {} : { blockedPath: options.blockedPath }),
+          ...(options?.decisionReason === undefined ? {} : { decisionReason: options.decisionReason }),
+          /*
+            The CLI's own "don't ask again" suggestions, forwarded so the daemon can offer them. The
+            host does not invent a rule: a remembered decision has to be the CLI's, or it will not
+            match the tool it was meant to cover.
+          */
+          ...(options?.suggestions === undefined ? {} : { suggestions: options.suggestions }),
+        }),
+      );
+    });
+  }
+
+  /**
+   * Settle a pending approval.
+   *
+   * `allow` / `deny` come from CADRE's model; `scope` decides whether the decision is remembered
+   * for the session; `updatedInput` carries an answered question's replacement input.
+   *
+   * CADRE's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
+   * `updatedPermissions` with a destination. The rules are the CLI's own — they arrive with the
+   * *request*, held in this map — because a remembered decision has to match the tool it was meant
+   * to cover, and a rule CADRE invented would not.
+   *
+   * **They are read from the map, not from the answer.** An earlier cut required the caller to send
+   * them back, and the Rust side never did: `updatedPermissions` was therefore never produced on the
+   * real path, and "remember this" silently behaved as "once". The unit test masked it by passing
+   * suggestions into `answer` directly. (Raised by an independent review.)
+   */
+  answer(requestId, { allow, scope, message, updatedInput }) {
+    const pending = this.#pending.get(requestId);
+    if (pending === undefined) {
+      return { settled: false, reason: "no such pending request" };
+    }
+    this.#pending.delete(requestId);
+    if (allow) {
+      const remembered =
+        scope === "session" && Array.isArray(pending.suggestions)
+          ? { updatedPermissions: pending.suggestions }
+          : {};
+      pending.resolve({
+        behavior: "allow",
+        ...remembered,
+        ...(updatedInput === undefined ? {} : { updatedInput }),
+      });
+    } else {
+      pending.resolve({ behavior: "deny", message: message ?? "denied by the operator" });
+    }
+    return { settled: true };
+  }
+
+  /**
+   * A user turn.
+   *
+   * **Refused once the session has ended.** Without the check the turn is pushed onto a queue
+   * nobody drains — the SDK's iterator is finished — and the caller gets `{accepted: true}` for a
+   * message no model will ever see. That is the worst shape a failure can take here: the composer
+   * clears and the reader waits for a reply that is not coming. (Raised by an independent review.)
+   */
+  input(text) {
+    if (this.#closed) {
+      return { accepted: false, reason: "the session has ended" };
+    }
+    this.#turns.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+    });
+    return { accepted: true };
+  }
+
+  /** `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim. */
+  async control(op, value) {
+    switch (op) {
+      case "setModel":
+        await this.#started.setModel(value ?? undefined);
+        return { ok: true };
+      case "interrupt":
+        await this.#started.interrupt();
+        return { ok: true };
+      case "setPermissionMode":
+        await this.#started.setPermissionMode(value);
+        return { ok: true };
+      default:
+        /*
+          **An unknown control is a refusal, not a failure.** The Rust side distinguishes
+          "unsupported" from "broken" (`cadre-claude-sdk/src/error.rs`) so an older `claude`
+          degrades instead of erroring, and this side keeps that: an op it does not know is
+          reported as unsupported and the session carries on.
+        */
+        return { ok: false, unsupported: true, reason: `unsupported control: ${op}` };
+    }
+  }
+
+  /** The model list, for the standalone harvest. Does not need a turn. */
+  async models() {
+    const list = await this.#started.supportedModels();
+    return Array.isArray(list) ? list : [];
+  }
+
+  async close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#turns.end();
+    try {
+      await this.#started?.return?.(undefined);
+    } catch {
+      // A query already finished has nothing to return; the caller asked to close either way.
+    }
+  }
+}

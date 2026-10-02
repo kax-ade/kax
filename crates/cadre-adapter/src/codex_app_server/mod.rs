@@ -20,15 +20,21 @@
 //! `cadre-claude-sdk`'s `wire` module argues for at greater length.
 
 pub mod adapter;
-pub mod client;
 pub mod contract;
 pub mod mcp;
 pub mod normalize;
-pub mod protocol;
 pub mod subagents;
 
 pub use adapter::CodexAppServerAdapter;
-pub use client::{JsonRpcClient, Transport};
 pub use contract::{Finding, FindingCode, MethodSpec, CONTRACT, KNOWN_DIVERGENCES};
 pub use normalize::normalize_app_server_notification;
-pub use protocol::{is_approval_method, JsonRpcMessage, APPROVAL_METHODS};
+
+/*
+  `client` and `protocol` moved to [`crate::jsonrpc`] when the Claude host needed the same
+  correlation layer (migration plan Task 4). They are re-exported here rather than removed so the
+  Codex module keeps its own surface and its callers do not have to know where the generic half
+  lives — the move was about ownership, not about changing what this module offers.
+*/
+pub use crate::jsonrpc::{
+    is_approval_method, JsonRpcClient, JsonRpcMessage, Transport, APPROVAL_METHODS,
+};

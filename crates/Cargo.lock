@@ -485,6 +485,7 @@ version = "0.2.19"
 dependencies = [
  "async-trait",
  "cadre-claude-sdk",
+ "cadre-plugin-ipc",
  "cadre-protocol",
  "chrono",
  "futures",
