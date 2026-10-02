@@ -18,7 +18,7 @@
 
 - **The SDK's bundled `claude` must not ship.** `@anthropic-ai/claude-agent-sdk@0.3.287` declares eight platform `optionalDependencies`, each a large native binary — **227.8 MB** unpacked for `darwin-arm64`, measured 2026-10-02. (`crates/cadre-adapter/src/claude/executable.rs` records "272 MiB" for the Windows `claude.exe` at an earlier version; the figures differ by platform and SDK release, and both are the same order.) `npm install --omit=optional` is the mechanism.
 - **The machine's `claude` is what runs.** `pathToClaudeCodeExecutable` overrides the SDK's choice.
-- **One day.** §Task 7 names exactly what would break that, so it is a decision and not a discovery.
+- **One day.** §"What could break the one-day estimate" (Notes) names what could move that, and three of the four were checked against the SDK's shipped types. The estimate is a decision, not a discovery.
 
 ---
 
@@ -75,7 +75,7 @@
 - [ ] SDK `canUseTool` pushes `{ requestId, tool, input }` and **returns a promise it does not await internally** — the resolve is stored in a map keyed by `toolUseId`, exactly as the TS adapter did before the Rust port (`docs/superpowers/specs/2026-08-06-rust-engine-port-evaluation.md` §4.6 quotes the old `canUseTool`).
 - [ ] **No deadline on a pending permission.** An approval may arrive minutes later from another person on another machine; the Rust crate has a test asserting this (`#[tokio::test(start_paused = true)]`, a ten-minute advance). Port the test, not just the behaviour.
 - [ ] `host/answer` settles the stored resolve.
-- [ ] CADRE's model is `allow`/`deny` × `once`/`session`; map onto the SDK's `PermissionResult`. If the richer shape is needed for parity, **stop and report** — this is Task 7's second risk.
+- [ ] CADRE's model is `allow`/`deny` × `once`/`session`; map onto the SDK's `PermissionResult`. **Checked, and it maps cleanly**: `PermissionResult` is `{behavior: 'allow' | 'deny', …}` with `updatedInput`/`updatedPermissions`/`toolUseID`, and `PermissionUpdateDestination` includes `'session'`, so `ApprovalScope::Once | Session` (`crates/cadre-adapter/src/types.rs:301`) lands on `updatedPermissions` with a destination. No information is lost. See §"What could break the one-day estimate" (Notes).
 
 **Done when:** an approval round-trips against a scripted child, and a test asserts a pending request survives a wait longer than any host timeout.
 
@@ -167,16 +167,47 @@ It also gives Task 2's test its harness for free: `Transport` exists precisely s
 - **`jetbrains-cc-gui`** loads the SDK on demand from `~/.codemoss/dependencies/`, defaults to the SDK's bundled CLI, and exposes `pathToClaudeCodeExecutable` from a `CLAUDE_CODE_PATH` the daemon sets. It also has an error matcher for `Native CLI binary for claude-agent-sdk not found` — the same bug CADRE hit and documented in `crates/cadre-adapter/src/claude/executable.rs`. It does **no** Claude version check; for Codex it uses a minimum-version gate.
 - **CADRE already solved the hard part.** `crates/cadre-adapter/src/claude/executable.rs` records that the SDK "has **no `PATH` fallback**", that the packaged engine died on exactly that, and that the platform binary is **272 MiB, three times the bundled `node.exe`**. The resolver it built is what this plan keeps.
 
-### What would break the one-day estimate
+### What could break the one-day estimate
 
-Named so it is a decision, not a discovery:
+Named so it is a decision, not a discovery. **Three of the four were then checked against the SDK's
+shipped type definitions (`@anthropic-ai/claude-agent-sdk@0.3.287`, `sdk.d.ts`) and all three
+resolve** — so the one-day estimate is not resting on an assumption about the vendor's surface.
+Each entry says what was found and what is still unproven.
 
-1. **Session resume on takeover.** `--resume` / `--fork-session` / `--resume-session-at` are modelled in the Rust options and drive mirror/takeover (`crates/cadre-adapter/src/claude/adapter.rs:1306`). If the SDK cannot express them, this is a design question, not a port.
-2. **`canUseTool` parity.** See Task 3.
-3. **The model harvest.** `refresh_models` runs a `claude` for its handshake alone, with no session around it. The host must expose that path.
-4. **Packaging.** The host must ship in the Tauri bundle and be found the way `plugins/*/dist` is. `packages/client/scripts/build-plugin-packages.mjs` is the precedent — plumbing, but plumbing that has bitten before.
+1. **Session resume on takeover — RESOLVED.** The Rust options drive mirror/takeover with
+   `--resume` / `--fork-session` / `--resume-session-at`
+   (`crates/cadre-adapter/src/claude/adapter.rs:1306`), and the SDK exposes all three as first-class
+   options: `resume?: string`, `forkSession?: boolean`, `resumeSessionAt?: string`. This was the
+   risk most likely to turn the work into a design question, and it is a mapping.
+   *Still unproven:* that they behave identically across a fork mid-transcript — the types say the
+   options exist, not that the semantics match.
+2. **`canUseTool` parity — RESOLVED, and richer than needed.** `CanUseTool` is
+   `(toolName, input, options) => Promise<PermissionResult | null>` — the same async
+   request/response-by-correlation-id shape the Rust crate implements, which is exactly why the
+   boundary is bridgeable at all (`2026-08-06-rust-engine-port-evaluation.md` §4.6 corrected this
+   point). `PermissionResult` is `{behavior: 'allow' | 'deny', …}` with `updatedInput`,
+   `updatedPermissions`, `toolUseID` and `decisionClassification`. CADRE's `ApprovalScope` is
+   `Once | Session` (`crates/cadre-adapter/src/types.rs:301`), and the SDK's
+   `PermissionUpdateDestination` includes `'session'` — so `once`/`session` maps onto
+   `updatedPermissions` with a destination, and **no information is lost in the port**.
+3. **The model harvest — RESOLVED.** `refresh_models` runs a `claude` for its handshake alone
+   (`AgentAdapter::refresh_models`). The SDK has `supportedModels(): Promise<ModelInfo[]>` and
+   `initializationResult(): Promise<SDKControlInitializeResponse>`, both on the `Query` object, so
+   the standalone path exists without inventing anything.
+4. **Packaging — NOT checked, and it is now the largest remaining unknown.** The host must ship in
+   the Tauri bundle and be found the way `plugins/*/dist` is.
+   `packages/client/scripts/build-plugin-packages.mjs` is the precedent — plumbing, but plumbing
+   that has bitten before (the `plugins/` submodule's missing `dist`, and the "no package on this
+   machine provides…" failure mode that reads like a routing bug).
 
-If 1–3 land, ship Tasks 1–6 with that piece stubbed and **reported**, rather than absorbing it into "one day".
+**What the verification does and does not prove.** It proves the SDK's *surface* covers what CADRE
+needs: the option names exist, the shapes map, nothing is missing a method. It does **not** prove
+runtime behaviour — no host was written and no session was run. That is Task 1's job, and the
+distinction is the same one `cadre-claude-sdk`'s own docs draw between a green `cargo test` and
+`tests/live.rs`.
+
+So the honest position: the estimate is better grounded than when this plan was first written, and
+the one item that could still move it is packaging (§4), not the protocol.
 
 ### Not in scope
 
