@@ -97,7 +97,7 @@ export function Section({
 }
 
 /**
- * A titled wrapper that folds a run of sections away together (#1155).
+ * A titled wrapper that folds a run of sections away together (#1157).
  *
  * The owner: "branch + commits + changes should all belong to the 'Git' section ... and can be
  * collapsed together." Before this they were three top-level sections of the card, each folded on
