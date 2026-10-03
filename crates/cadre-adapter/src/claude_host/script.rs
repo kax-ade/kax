@@ -287,4 +287,37 @@ mod tests {
         let exe = tmp.path().join("bin/cadre");
         assert_eq!(discover(Some(&script), &exe, tmp.path()), Some(script));
     }
+
+    /// **An explicit `CADRE_CLAUDE_HOST` naming the host's own directory.**
+    ///
+    /// This is the form the desktop shell actually passes — `<resources>/claude-host` — and the one
+    /// the first version of this function could not resolve, because it tried only root-relative
+    /// paths and so looked for `<dir>/claude-host/host.mjs` inside a directory already named
+    /// `claude-host`. An installed app would then have ignored the path it was handed.
+    ///
+    /// The case exists because the defect had **no test**: the only explicit-path case used a *file*,
+    /// so both the code and its coverage agreed on a shape the shell never sends. (Raised by an
+    /// independent review of the change that introduced the bug.)
+    #[test]
+    fn an_explicit_host_directory_resolves_to_its_own_script() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("claude-host");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let script = dir.join("host.mjs");
+        write(&script);
+        let exe = tmp.path().join("bin/cadre");
+        assert_eq!(discover(Some(&dir), &exe, tmp.path()), Some(script));
+    }
+
+    /// The source tree's own shape still resolves from an explicit repository root.
+    #[test]
+    fn an_explicit_checkout_root_resolves_to_the_package_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write(&tmp.path().join("pnpm-workspace.yaml"));
+        write(&tmp.path().join("crates/cadre-adapter/Cargo.toml"));
+        let script = tmp.path().join(RELATIVE);
+        write(&script);
+        let exe = tmp.path().join("bin/cadre");
+        assert_eq!(discover(Some(tmp.path()), &exe, tmp.path()), Some(script));
+    }
 }
