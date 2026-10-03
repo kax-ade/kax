@@ -15,7 +15,7 @@ import { gotoScenario } from "./_ready";
  */
 
 /**
- * The route: the project heading's menu, then the second page of the modal.
+ * The route: the project heading's menu, then the second page of the edit-project panel.
  *
  * The heading is the one door to a project's settings, which is where this page has to be reachable
  * from — a worktrees page nobody can find is the gap this issue is about, one level up.
@@ -24,7 +24,8 @@ async function openWorktrees(page: import("@playwright/test").Page): Promise<imp
   await page.getByRole("heading", { level: 3 }).filter({ hasText: "cadre" }).first()
     .getByLabel("actions for cadre").click();
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const dialog = page.getByRole("dialog", { name: "Project settings" });
+  // A panel in the editor area since the dialog was retired; the variable keeps its old name below.
+  const dialog = page.getByRole("region", { name: "Edit cadre" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("navigation", { name: "project settings sections" })
     .getByRole("button", { name: "Worktrees" }).click();

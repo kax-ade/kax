@@ -42,6 +42,7 @@ import { useSessionState } from "../../react/context.js";
 import {
   closeWorkspacePage,
   openWorkspacePage,
+  takeProjectPanelOpener,
   useWorkspaceRoute,
   type PlainWorkspacePageId,
   type WorkspaceRoute,
@@ -54,6 +55,8 @@ import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+import { NewProjectPage } from "../project/NewProjectPage.js";
+import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
@@ -136,9 +139,84 @@ export function WorkspacePageHost({
    */
   const region = useRef<HTMLDivElement>(null);
   const page = route?.page;
+  const routeNonce = route?.nonce;
+  /** The opener a closing project panel just gave the keyboard back to. See the effect below. */
+  const restored = useRef<HTMLElement | undefined>(undefined);
+  /** An opener that was on a page the panel replaced, to be found again once that page is back. */
+  const returnInPage = useRef<{ page: string; label: string } | undefined>(undefined);
   useEffect(() => {
     if (page === undefined || page === "search") return;
+    const wanted = returnInPage.current;
+    returnInPage.current = undefined;
+    const find = (label: string) =>
+      [...(region.current?.querySelectorAll<HTMLElement>("button, a[href], [role='button']") ?? [])]
+        .find((element) => (element.getAttribute("aria-label") ?? element.textContent?.trim()) === label);
+    if (wanted !== undefined && wanted.page === page) {
+      const target = find(wanted.label);
+      if (target !== undefined) {
+        target.focus();
+        return;
+      }
+      /*
+        Not drawn yet: the local home page renders its steps once the machine's providers have been
+        read. Looked for again for a short while, and only taken while nobody has put the caret
+        anywhere else -- the region itself, where the line below leaves it, counts as nowhere.
+      */
+      let frames = 0;
+      let handle = 0;
+      const retry = () => {
+        const active = document.activeElement;
+        if (active !== region.current && active !== document.body) return;
+        const late = find(wanted.label);
+        if (late !== undefined) {
+          late.focus();
+          return;
+        }
+        frames += 1;
+        if (frames < 120) handle = requestAnimationFrame(retry);
+      };
+      region.current?.focus?.();
+      handle = requestAnimationFrame(retry);
+      return () => cancelAnimationFrame(handle);
+    }
+    /*
+      Home is opened by a *condition* -- the editor area emptied -- so it reappears the moment a project
+      panel closes in a local workspace with nothing else open. Pulling the caret into it then would
+      undo the hand-back to the `+` that the close just made.
+    */
+    const handedBack = restored.current;
+    restored.current = undefined;
+    if (page === "home" && handedBack !== undefined && document.activeElement === handedBack) return;
+    /*
+      A page whose own control already took the caret on mount (an `autoFocus` field) keeps it: a
+      child's commit runs before this effect, so focusing the region here would take the caret back
+      off the field that was just given it -- the reason Search is excluded above.
+    */
+    if (region.current?.contains(document.activeElement) && document.activeElement !== region.current) return;
     region.current?.focus?.();
+  }, [page, routeNonce]);
+  /*
+    Closing a **project panel** puts the keyboard back on the control that opened it, as the dialogs
+    those panels replaced did (`takeProjectPanelOpener`). Only when the close left the caret nowhere: a
+    reader who clicked somewhere else on the way out put it where they wanted it.
+  */
+  const lastPage = useRef(page);
+  useEffect(() => {
+    const previous = lastPage.current;
+    lastPage.current = page;
+    if (previous === page || (previous !== "newProject" && previous !== "project")) return;
+    if (page === "newProject" || page === "project") return;
+    const { element: held, inPage } = takeProjectPanelOpener();
+    const active = document.activeElement;
+    const nowhere = active === null || active === document.body;
+    // Opened from a page the panel replaced: that page comes back (home reappears by itself), and the
+    // control is found again in it by the effect above.
+    if (inPage !== undefined && nowhere) returnInPage.current = inPage;
+    if (page !== undefined || held === undefined || !held.isConnected) return;
+    if (nowhere) {
+      held.focus();
+      restored.current = held;
+    }
   }, [page]);
 
   useEffect(() => {
@@ -229,6 +307,12 @@ export function WorkspacePageHost({
           between three agent pages inside one group -- keying on either would ask the machine again
           on every rail click, which is the regression its "asks the machine once" test fences.
         */}
+        {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
+            from an abandoned one has nothing left to close. */}
+        {route.page === "newProject" ? <NewProjectPage key={route.nonce} route={route} /> : null}
+        {/* Keyed on the project, not the nonce: the rail re-opens the route to change section, and a
+            remount there would throw away a half-typed name. */}
+        {route.page === "project" ? <ProjectSettingsPage key={route.entryKey} route={route} /> : null}
         {route.page === "machine" ? (
           <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
         ) : null}
@@ -246,9 +330,10 @@ export function WorkspacePageHost({
  * name off the only chrome that is always visible while its sections scroll.
  */
 function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
-  return route.page === "machine"
-    ? t("machine.settings.pageTitle", { machine: route.machineName })
-    : t(TITLES[route.page]);
+  if (route.page === "machine") return t("machine.settings.pageTitle", { machine: route.machineName });
+  if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
+  if (route.page === "newProject") return t("project.panel.newTitle");
+  return t(TITLES[route.page]);
 }
 
 /**

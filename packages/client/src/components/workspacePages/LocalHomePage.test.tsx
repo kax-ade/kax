@@ -536,8 +536,9 @@ describe("LocalHomePage", () => {
     expect(screen.queryByTestId("start-import-local-button")).toBeNull();
 
     await userEvent.setup().click(screen.getByLabelText("create a project on this machine"));
-    // The switcher's own local dialog: pick the machine, pick the directory.
-    expect(await screen.findByText("Add project")).toBeDefined();
+    // The new-project panel the PROJECTS `+` opens, for this machine's workspace -- a page in the
+    // editor area now, so the route is what changes, not a dialog over this page.
+    expect(getWorkspaceRoute()).toMatchObject({ page: "newProject", target: { kind: "local" } });
   });
 
   it("routes into this machine's settings from the hub", async () => {

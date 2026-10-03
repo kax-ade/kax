@@ -43,7 +43,15 @@ test("a shared workspace's empty editor is a start page with create project and 
   await expect(start.getByTestId("start-import-local")).toHaveCount(0);
 
   await start.getByRole("button", { name: "create a project in this workspace" }).click();
-  await expect(page.getByRole("dialog").getByLabel("project name")).toBeVisible();
+  // The new-project panel takes the start page's place in the editor area, name first.
+  const panel = page.locator("[data-cadre-workspace-page='newProject']");
+  await expect(panel.getByLabel("project name")).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Escape puts the start page back, with the keyboard on the button that opened the panel.
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(start.getByRole("button", { name: "create a project in this workspace" })).toBeFocused();
 });
 
 test("the start page gives way to a file opened with no chat", async ({ page }) => {
@@ -51,3 +59,4 @@ test("the start page gives way to a file opened with no chat", async ({ page }) 
   await expect(page.locator("[data-cadre-workspace-page='home']")).toHaveCount(0);
   await expect(page.locator(".monaco-editor").first()).toBeVisible();
 });
+

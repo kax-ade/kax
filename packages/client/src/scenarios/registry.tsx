@@ -56,7 +56,9 @@ import type { MachineSettingsRoute, MachineSettingsSection } from "../components
 import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
-import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
+import { ProjectEditPanel } from "../components/project/ProjectSettingsPage.js";
+import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHost.js";
+import { openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
 import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
@@ -4966,6 +4968,30 @@ function seedManagedWorkspace(store: StoreApi<SessionState>, role: WorkspaceRole
 }
 
 /**
+ * The edit-project panel on its own, with a rail that works: the shots render the panel body the way
+ * the machine-settings shots render theirs, without the page frame every page shares.
+ */
+function ProjectPanelShot({ entry, section = "general", machineId, machineName }: {
+  entry: ProjectEntry;
+  section?: ProjectSettingsSection;
+  machineId?: string;
+  machineName?: string;
+}) {
+  const [current, setCurrent] = useState<ProjectSettingsSection>(section);
+  return (
+    <div className="h-[560px] w-[860px] bg-card">
+      <ProjectEditPanel
+        entry={entry}
+        machineId={machineId ?? entry.checkouts[0]?.project.machineId}
+        machineName={machineName}
+        section={current}
+        onSection={setCurrent}
+      />
+    </div>
+  );
+}
+
+/**
  * The project the project-settings shots configure: one workspace project, checked out nowhere.
  *
  * A checkout would add nothing -- the page holds the name and nothing else -- and leaving it out is
@@ -5906,6 +5932,15 @@ function sidebarFrame(): ReactNode {
     <div className="flex h-full">
       <WorkspaceRail onOpenSettings={() => {}} />
       <SidebarPanes />
+      {/*
+        The editor area, holding only what `AppShell` overlays there: the workspace pages. It renders
+        nothing until a route is open, so every sidebar shot is unchanged -- but a sidebar control that
+        opens a page (Add project, Edit project) now opens one a reader can see and a spec can drive,
+        instead of setting a route nothing paints.
+      */}
+      <div className="relative min-w-0 flex-1">
+        <WorkspacePageHost />
+      </div>
     </div>
   );
 }
@@ -11762,7 +11797,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={settingsProjectEntry()} onClose={() => {}} />,
+        <ProjectPanelShot entry={settingsProjectEntry()} />,
       );
     },
   },
@@ -11776,7 +11811,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={settingsProjectEntry()} onClose={() => {}} />,
+        <ProjectPanelShot entry={settingsProjectEntry()} />,
       );
     },
   },
@@ -11790,8 +11825,98 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={settingsFolderEntry()} onClose={() => {}} />,
+        <ProjectPanelShot entry={settingsFolderEntry()} />,
       );
+    },
+  },
+  /*
+    The project panels (the new-project and edit-project pages that replaced the two dialogs), in the
+    whole sidebar frame so the page sits where it does in the app: beside the list, in the editor area.
+
+    Four shots. The empty create panel; the same panel with several folders staged, which is the
+    multi-folder project a local workspace could previously only build one "Add folder…" at a time; a
+    workspace project's create, whose folders span machines; and the edit panel on a project checked out
+    on two machines, which has to say where *all* of it is -- this machine's folders above, the other
+    machine's below.
+  */
+  {
+    id: "project-new-local",
+    title: "New project — local",
+    description: "The + beside PROJECTS opens a panel in the editor area: the machine, a folder field with Browse, and detected folders to pick from.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      openNewProject({ kind: "local" });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "project-new-multi-folder",
+    title: "New project — several folders",
+    description: "Three folders staged before Create: the first names the project, the others are filed under it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      openNewProject({ kind: "local" }, [
+        { path: "C:/work/ledger" },
+        { path: "C:/work/ledger-docs" },
+        { path: "C:/work/ledger-infra/terraform" },
+      ]);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "project-new-org",
+    title: "New project — workspace",
+    description: "A workspace project: a name, and checkouts on two machines staged with it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedOrgSpannedProject(store);
+      const workspace = store.getState().org!.workspaces[0]!;
+      openNewProject({ kind: "org", workspace }, [
+        { machineId: "machine-studio", path: "C:/work/ledger" },
+        { machineId: "machine-laptop", path: "D:/work/ledger" },
+      ]);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "project-edit-other-machines",
+    title: "Edit project — folders on other machines",
+    description: "Edit project as a panel: the name, this machine's folder with Add and Remove, and the other machine's folder listed below it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgSpannedProject(store);
+      openProjectSettings({
+        entryKey: "org:org-project-cadre",
+        projectName: "cadre",
+        machineId: "machine-studio",
+        machineName: "Studio Workstation",
+      });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "project-edit-local-folders",
+    title: "Edit project — a local project with several folders",
+    description: "A local project's root folder and the folder filed under it, each removable, with the add field below.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedSidebar(store);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [
+          SIDEBAR_PROJECT,
+          { ...SIDEBAR_PROJECT, projectId: "project-cadre-docs", name: "cadre-docs", path: "C:/work/cadre-docs", parentProjectId: "project-cadre" },
+        ],
+      });
+      openProjectSettings({
+        entryKey: "project-cadre",
+        projectName: "cadre",
+        machineId: "machine-studio",
+        machineName: "Studio Workstation",
+      });
+      return renderComponent(store, controller, sidebarFrame());
     },
   },
   /*
@@ -11827,7 +11952,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
       );
     },
   },
@@ -11841,7 +11966,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
       );
     },
   },
@@ -11855,7 +11980,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
       );
     },
   },
@@ -11869,7 +11994,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
       );
     },
   },
@@ -11883,7 +12008,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectSettingsModal open entry={worktreeProjectEntry()} onClose={() => {}} initialSection="worktrees" />,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
       );
     },
   },

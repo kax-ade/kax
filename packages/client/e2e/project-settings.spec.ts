@@ -2,9 +2,9 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **Project settings**, driven in a real browser.
+ * **Edit project** (the panel that replaced the project-settings dialog), driven in a real browser.
  *
- * `ProjectSettingsModal.test.tsx` mounts the modal directly and asserts what it sends, what it
+ * `ProjectSettingsPage.test.tsx` mounts the panel directly and asserts what it sends, what it
  * refuses to send and what it does with a refusal. What it cannot assert is the part that makes this
  * a feature rather than a component: that a user who has only the window in front of them can *reach*
  * it, and that the page they land on is about the project they were looking at rather than some other
@@ -22,7 +22,7 @@ import { gotoScenario } from "./_ready";
  * Since the inversion the scope control names a machine and the project is a heading in the list,
  * so the actions moved onto the thing they act on -- which is also what lets a reader act on a
  * project other than the one the editor happens to be in. The item is `Edit project` now rather
- * than `Project settings…`: it opens the same dialog, and the card above it uses the same words.
+ * than `Project settings…`, and it opens a panel in the editor area rather than a dialog.
  */
 async function openProjectMenu(page: import("@playwright/test").Page): Promise<void> {
   await page.getByRole("heading", { level: 3 }).filter({ hasText: "cadre" }).first()
@@ -36,16 +36,17 @@ async function openProjectMenu(page: import("@playwright/test").Page): Promise<v
  *
  * Naming is still the assertion that matters, for a sharper reason than before: the menu now hangs
  * off one heading among several, so "did I open the right project's settings" is a question the
- * reader can get wrong by one row. The dialog's own heading is the answer.
+ * reader can get wrong by one row. The panel's own title is the answer.
  */
-test("Project settings opens on the active project and names it", async ({ page }) => {
+test("Edit project opens a panel on the project it was pressed on, and names it", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
 
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Project settings" });
+  const dialog = page.getByRole("region", { name: "Edit cadre" });
   await expect(dialog).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const nav = dialog.getByRole("navigation", { name: "project settings sections" });
   await expect(nav.getByText("cadre")).toBeVisible();
   // Named rather than counted, so a third section arriving is a deliberate edit to this line instead
@@ -68,7 +69,7 @@ test("an owner can edit the name, and Rename waits for a real change", async ({ 
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Project settings" });
+  const dialog = page.getByRole("region", { name: "Edit cadre" });
   const field = dialog.getByLabel("project name");
   const rename = dialog.getByRole("button", { name: "rename project" });
 
@@ -87,4 +88,40 @@ test("an owner can edit the name, and Rename waits for a real change", async ({ 
   // And neither is the name it already has.
   await field.fill("cadre");
   await expect(rename).toBeDisabled();
+});
+
+/**
+ * **The whole footprint, on one screen**: the project's folder on the machine in the sidebar, and
+ * below it the folder on the other machine it is checked out on, under that machine's name.
+ */
+test("the panel lists this machine's folders, then the other machine's", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+  await openProjectMenu(page);
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
+  const panel = page.getByRole("region", { name: "Edit cadre" });
+
+  const here = panel.getByRole("list", { name: "folders on this machine" });
+  await expect(here.getByText("C:/work/cadre")).toBeVisible();
+  await expect(here.getByRole("button", { name: "remove C:/work/cadre" })).toBeVisible();
+
+  const laptop = panel.getByRole("group", { name: "folders on Travel Laptop" });
+  await expect(laptop.getByText("D:/work/cadre")).toBeVisible();
+  // Read-only: a folder is changed from the machine it is on.
+  await expect(laptop.getByRole("button")).toHaveCount(0);
+});
+
+/** Escape is the panel's way back, and the keyboard lands on the heading the action belonged to. */
+test("Escape closes the panel and puts the keyboard back on the project heading", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+  await openProjectMenu(page);
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
+  const panel = page.getByRole("region", { name: "Edit cadre" });
+  await expect(panel).toBeVisible();
+  // The caret went into the panel with the eye.
+  await expect.poll(() => panel.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+
+  await page.keyboard.press("Escape");
+
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "details for cadre" })).toBeFocused();
 });
