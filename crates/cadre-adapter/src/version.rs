@@ -635,9 +635,13 @@ pub fn version_probe() -> &'static VersionProbe {
     PROBE.get_or_init(VersionProbe::new)
 }
 
-/// The build `cadre-claude-sdk`'s wire contract was recorded against, re-exported so the two
-/// vendors read the same way at the call sites.
-pub const CLAUDE_RECORDED_AGAINST: &str = cadre_claude_sdk::wire::RECORDED_AGAINST;
+/// The build the Claude wire contract was recorded against, re-exported so the two vendors read the
+/// same way at the call sites.
+///
+/// Points at [`crate::claude::wire`] now rather than through `cadre_claude_sdk`: the vocabulary
+/// moved into this crate when the Rust control-protocol driver was replaced by the Node host, and a
+/// re-export of a re-export is how a constant ends up with two homes.
+pub const CLAUDE_RECORDED_AGAINST: &str = crate::claude::wire::RECORDED_AGAINST;
 
 /// `claude --version`, compared against the recording.
 pub async fn claude_version(executable: &str) -> VersionReport {

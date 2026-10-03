@@ -221,7 +221,12 @@ fn store_with(dir: &std::path::Path, base_url: &str, token: &str) -> Arc<Provide
 }
 
 fn claude_adapter() -> Arc<dyn ad::AgentAdapter> {
-    Arc::new(ad::claude::ClaudeAdapter::new())
+    // The host driver. This test is about what the *daemon* injects into the child's environment,
+    // which the driver forwards either way — so which driver it is does not change the assertion.
+    Arc::new(ad::claude_host::ClaudeHostAdapter::new(
+        std::path::PathBuf::from("/nonexistent/host.mjs"),
+        ad::claude_host::fallback_node_resolver(),
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread")]

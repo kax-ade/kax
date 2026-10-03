@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 
-use cadre_claude_sdk::{ContentBlock, Message, SystemMessage};
+use crate::claude::wire::{ContentBlock, Message, SystemMessage};
 use cadre_protocol::generated::{EventKind, SubagentData, SubagentStatus};
 use cadre_protocol::lifecycle::{truncate_subagent_prompt, SUBAGENT_ID_KEY};
 use serde_json::{json, Value};
@@ -282,7 +282,7 @@ fn bool_at(extra: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use crate::claude::normalize::normalize_sdk_message;
-    use cadre_claude_sdk::Inbound;
+    use crate::claude::wire::Inbound;
 
     fn message(frame: Value) -> Message {
         match Inbound::from_value(frame) {

@@ -372,7 +372,7 @@ fn user_block(block: &Value) -> Vec<NormalizedEvent> {
 ///
 /// Two functions rather than one because the two inputs are genuinely different objects, and
 /// converting between them would be the worse choice in both directions. Re-serializing a
-/// [`cadre_claude_sdk::Message`] back to a `Value` just to run [`normalize_claude`] on it would
+/// [`crate::claude::wire::Message`] back to a `Value` just to run [`normalize_claude`] on it would
 /// allocate a JSON document per token of assistant output; parsing a transcript line into the
 /// typed enum would make the *mirror* fail on any record shape the control protocol does not model,
 /// and a transcript file is full of those (`attachment`, `file-history-delta`, …).
@@ -380,8 +380,11 @@ fn user_block(block: &Value) -> Vec<NormalizedEvent> {
 /// What keeps them in step is that they are asserted against each other:
 /// `the_two_normalizers_agree_on_a_message_both_can_read` runs one input through both.
 #[must_use]
-pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedEvent> {
-    use cadre_claude_sdk::{ContentBlock, Message};
+pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<NormalizedEvent> {
+    // `crate::claude::wire`'s own types: this function takes the vocabulary CADRE owns, and the
+    // shadowing `use cadre_claude_sdk::…` that used to be here named the *crate's* copies — which
+    // stopped compiling the moment the vocabulary moved and the driver went.
+    use crate::claude::wire::{ContentBlock, Message};
     match msg {
         Message::Assistant(m) => m
             .message
@@ -482,9 +485,9 @@ mod tests {
         })
     }
 
-    fn typed(raw: &Value) -> cadre_claude_sdk::Message {
-        let cadre_claude_sdk::Inbound::Message(typed) =
-            cadre_claude_sdk::Inbound::from_value(raw.clone())
+    fn typed(raw: &Value) -> crate::claude::wire::Message {
+        let crate::claude::wire::Inbound::Message(typed) =
+            crate::claude::wire::Inbound::from_value(raw.clone())
         else {
             panic!("the SDK wire router did not read this as a message");
         };
@@ -547,8 +550,8 @@ mod tests {
         });
         // Built through the crate's own router rather than a `Deserialize` impl, because that is
         // the only way a `Message` is ever produced — `Inbound::from_value` is the routing point.
-        let cadre_claude_sdk::Inbound::Message(typed) =
-            cadre_claude_sdk::Inbound::from_value(raw.clone())
+        let crate::claude::wire::Inbound::Message(typed) =
+            crate::claude::wire::Inbound::from_value(raw.clone())
         else {
             panic!("the SDK wire router did not read this as a message");
         };
@@ -557,8 +560,8 @@ mod tests {
         // The `system/init` frame, whose MCP fields both normalizers now read. Held in the same
         // fence for the same reason as `thinking` above.
         let init = init_frame();
-        let cadre_claude_sdk::Inbound::Message(typed_init) =
-            cadre_claude_sdk::Inbound::from_value(init.clone())
+        let crate::claude::wire::Inbound::Message(typed_init) =
+            crate::claude::wire::Inbound::from_value(init.clone())
         else {
             panic!("the SDK wire router did not read the init frame as a message");
         };
@@ -823,8 +826,8 @@ mod tests {
                 { "type": "thinking", "thinking": "The ack lands before the flush." },
             ] },
         });
-        let cadre_claude_sdk::Inbound::Message(typed) =
-            cadre_claude_sdk::Inbound::from_value(raw.clone())
+        let crate::claude::wire::Inbound::Message(typed) =
+            crate::claude::wire::Inbound::from_value(raw.clone())
         else {
             panic!("the SDK wire router did not read this as a message");
         };
@@ -879,7 +882,7 @@ mod tests {
                 { "type": "redacted_thinking", "data": "AAAA" },
             ] },
         });
-        let cadre_claude_sdk::Inbound::Message(typed) = cadre_claude_sdk::Inbound::from_value(raw)
+        let crate::claude::wire::Inbound::Message(typed) = crate::claude::wire::Inbound::from_value(raw)
         else {
             panic!("the SDK wire router did not read this as a message");
         };
