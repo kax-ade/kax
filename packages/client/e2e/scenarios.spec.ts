@@ -241,22 +241,25 @@ test("the rail carries no section toggles", async ({ page }) => {
 });
 
 // One entry point for adding a project, plus a pointer to it. An empty sidebar that says nothing
-// leaves a first-run user with no way to guess where projects come from; a second button would
-// undo the correction that moved the action into the menu. The pointer moved to the chat list when
-// the Projects pane that used to carry it was retired.
-test("an empty sidebar points at the machine menu rather than offering a second control", async ({ page }) => {
+// leaves a first-run user with no way to guess where projects come from; a second button inside the
+// list would be a second home. The one home is the `+` in the PROJECTS title bar, after the Codex
+// app -- it was an item in the machine menu, where nobody found it -- and the sentence points there.
+test("an empty sidebar points at the + in the Projects header rather than offering a second control", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toContainText("No projects yet");
-  await expect(chats).toContainText("machine menu");
+  await expect(chats).toContainText("+ beside Projects");
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
-  // The entry point it names is really there. It is the machine switcher's menu now - a project is
-  // added *to a machine*, so the action came here when `ProjectSwitcher` was retired - and the
-  // sentence above still has to lead somewhere, which is the whole of this assertion.
+  // The entry point it names is really there, in the section's own title bar...
+  const title = page.locator(".part.sidebar .composite.title");
+  await expect(title.locator(".title-label h2")).toHaveText("Projects");
+  await expect(title.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
+  // ...and it is the only one: the machine menu no longer carries it.
   await page.getByLabel("Switch machine").click();
-  await expect(page.getByRole("menuitem", { name: "add project" })).toBeVisible();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "add project" })).toHaveCount(0);
 });
 
 /**

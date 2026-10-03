@@ -42,12 +42,14 @@
  * nothing to show or hide.
  */
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
+import { registerProjectsViewActions } from "./projectsViewActions.js";
+import { i18next, t, useLocale } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import {
   CHAT_VIEW_ID,
@@ -165,6 +167,18 @@ async function unhideChats(): Promise<void> {
 function ChatsView() {
   const controller = useController();
   /*
+    The pane's title, in the current language, from inside the pane. The `languageChanged` hook in
+    `registerSidebarViews` retitles a pane that exists; this covers the one that did not yet -- a
+    sidebar first shown after the locale moved (or after a late catalog landed) would otherwise be
+    created with the registration-time title and never hear another event.
+  */
+  const locale = useLocale();
+  useEffect(() => {
+    void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
+      console.warn("[cadre] could not retitle the projects pane", error);
+    });
+  }, [locale]);
+  /*
     Stable, because `SessionRow` is `memo`ised and this is one of its props: an inline arrow is a new
     identity on every render of this component, which would make every row's shallow compare fail
     and undo the memo. It happens to be safe today -- this component does not subscribe to session
@@ -190,15 +204,39 @@ function ChatsView() {
   return (
     <ChatList
       /*
-        The pane draws its own "CHATS", so ours would be a second one. Nothing is contributed to the
-        pane's title bar to make up for it: the `+` that used to sit there inferred which machine to
-        start on, and it is gone from both frames -- a chat starts from the machine row that names
-        its target (design 2026-08-28).
+        The pane draws its own "PROJECTS", so ours would be a second one. The `+` beside it is the
+        pane's Add project action (`projectsViewActions.ts`), which `ChatList` publishes when it is
+        told not to draw a heading: it owns the dialog the button opens. (A different `+` sat there
+        once and inferred which machine to start a chat on; that one is gone for good -- a chat
+        starts from the machine that names its target, design 2026-08-28.)
       */
       heading={false}
       onOpenSession={openSession}
     />
   );
+}
+
+/**
+ * Retitle the lone sidebar pane, whose title bar shows `singleViewPaneContainerTitle`.
+ *
+ * VS Code has no setter for that field: the pane copies it from its construction options and
+ * `ViewPaneContainer.getTitle` reads it back off the pane. So the copy is replaced on the pane
+ * itself, and `updateTitle` fires the title-area change that makes the container re-read it. A pane
+ * that is not open (or a VS Code whose pane has stopped carrying the field) is left alone.
+ */
+async function retitleChatsPane(title: string): Promise<void> {
+  const { getService, IViewsService } = await import("@codingame/monaco-vscode-api");
+  const views = (await getService(IViewsService)) as unknown as { getViewWithId(id: string): unknown };
+  const pane = views.getViewWithId(CHAT_VIEW_ID) as
+    | { _singleViewPaneContainerTitle?: string; updateTitle?: (title: string) => void }
+    | null
+    | undefined;
+  if (!pane || typeof pane.updateTitle !== "function" || !("_singleViewPaneContainerTitle" in pane)) return;
+  // Already right: `updateTitle` relayouts the title area, which shifts whatever the editor area is
+  // measuring (the markdown pane's scroll sync noticed), so a no-op must stay a no-op.
+  if (pane._singleViewPaneContainerTitle === title) return;
+  pane._singleViewPaneContainerTitle = title;
+  pane.updateTitle(title);
 }
 
 let registered: { dispose(): void } | undefined;
@@ -270,13 +308,16 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
     it forever - a patch that outlives the call it was scoped to. Hence
     delete-or-reassign on the way out.
   */
+  // The section's title, "Projects", after the Codex app's sidebar. VS Code takes its copy here;
+  // `retitleChatsPane` below keeps it in step with the locale afterwards.
+  const title = t("session.chatList.heading");
   const patched = viewRegistry as { registerViews: typeof viewRegistry.registerViews };
   const registerViews = patched.registerViews;
   const ownBefore = Object.hasOwn(patched, "registerViews");
   patched.registerViews = (views, target) => {
     for (const view of views) {
       if (view.id !== CHAT_VIEW_ID) continue;
-      (view as { singleViewPaneContainerTitle?: string }).singleViewPaneContainerTitle = "Chats";
+      (view as { singleViewPaneContainerTitle?: string }).singleViewPaneContainerTitle = title;
     }
     registerViews.call(viewRegistry, views, target);
   };
@@ -285,7 +326,7 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   try {
     chatsView = registerCustomView({
       id: CHAT_VIEW_ID,
-      name: "Chats",
+      name: title,
       // Below zero, so chats sit above everything VS Code registers (0 and 1) in
       // the moments before the guard below takes those away.
       order: -2,
@@ -310,6 +351,35 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   }
 
   const disposables = [chatsView];
+
+  /*
+    Keep the title in the reader's language. VS Code copied it at registration, and the locale can
+    change after that: a switch in Settings, or a non-English catalog that landed after this ran (the
+    i18n bootstrap is not awaited before the workbench starts). Without this the title bar would
+    stay "Projects" while the empty-state sentence under it, which names the title, was translated.
+  */
+  const onLanguageChanged = () => {
+    void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
+      console.warn("[cadre] could not retitle the projects pane", error);
+    });
+  };
+  i18next.on("languageChanged", onLanguageChanged);
+  disposables.push({ dispose: () => i18next.off("languageChanged", onLanguageChanged) });
+  if (t("session.chatList.heading") !== title) onLanguageChanged();
+
+  /*
+    The `+` in the pane's title bar: Add project. After the view is registered, so the `when` clause
+    naming it has something to match, and pushed onto the same list so one `dispose()` takes both.
+
+    Caught rather than propagated, like the memento repair above: this contributes one button, and
+    failing it should not cost the reader their sidebar. The machine's home page still offers
+    Create project, so the affordance is degraded rather than gone.
+  */
+  try {
+    disposables.push(await registerProjectsViewActions());
+  } catch (error) {
+    console.warn("[cadre] could not add the Add project action to the projects pane", error);
+  }
 
   /**
    * Drop VS Code's own views from this container, and **keep** dropping them.

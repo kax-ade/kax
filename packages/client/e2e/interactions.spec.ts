@@ -248,53 +248,6 @@ test("choosing a machine re-scopes the chat list and persists the selection", as
   expect(persisted).toEqual({ "local\n": "machine-laptop" });
 });
 
-// Radix restores focus as the dropdown closes, and the item it would restore to is unmounted in
-// the same tick - the documented way to strand focus on <body> behind a modal. Every focus
-// assertion below names the element it expects, and the path is reached by keyboard alone, so
-// nothing here can pass because the test itself clicked into the right place.
-test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
-  await gotoScenario(page, "sidebar-default");
-  // The machine switcher: a project is added *to a machine*, so this is the control that names one.
-  const trigger = page.getByLabel("Switch machine");
-
-  await trigger.click();
-  await page.getByRole("menuitem", { name: "add project" }).click();
-
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("project machine")).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(dialog.getByLabel("project path")).toBeFocused();
-  // `fill`, not `keyboard.type`. Radix's focus scope enforces containment asynchronously, so it can
-  // still bounce focus to the dialog's first focusable *after* the assertion above passes - and
-  // `keyboard.type` sends one key per turn, so the run that failed here put the leading `C:/work/`
-  // into the machine field and left this one holding `new-thing`. Losing a contiguous prefix of
-  // exactly the right length is what that looks like. The guarantee under test is unchanged: this
-  // field is the one Tab reaches, and it takes the value.
-  await dialog.getByLabel("project path").fill("C:/work/new-thing");
-  await expect(dialog.getByLabel("project path")).toHaveValue("C:/work/new-thing");
-
-  // Cancelling puts the user back where they came from, not on <body>.
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(trigger).toBeFocused();
-
-  // ... and so does a successful submit.
-  await trigger.click();
-  await page.getByRole("menuitem", { name: "add project" }).click();
-  await page.getByRole("dialog").getByLabel("project path").fill("C:/work/new-thing");
-  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
-
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(trigger).toBeFocused();
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
-  expect(sent).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ type: "project.add", machineId: "machine-studio", path: "C:/work/new-thing" }),
-    ]),
-  );
-});
-
 /**
  * Connect, in the whole app, in a relay workspace: **which transport it builds**.
  *

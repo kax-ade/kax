@@ -262,12 +262,16 @@ export const session = {
   chatList: {
     sectionAria: "chats",
     /**
-     * Kept for the VS Code pane title, which still needs a word, and **not** rendered above the list
-     * any more. It labelled an undifferentiated machine roster; now that every group carries a
-     * project name it would be a row of pixels saying nothing, and it collided with the `Sessions`
-     * band that sits directly above it.
+     * The sidebar section's title: the VS Code pane title in the workbench, and the `<h2>` where
+     * `ChatList` draws its own header. `Projects`, after the Codex app, because the headings under it
+     * are projects and the `+` beside it adds one.
      */
-    heading: "Chats",
+    heading: "Projects",
+    /** The `+` beside that title: its tooltip, and the toolbar action's title in the workbench. */
+    addProject: "Add project",
+    addProjectAria: "add project",
+    /** Its tooltip while a relay workspace's tree is loading, which is when it cannot be pressed. */
+    addProjectPending: "Loading workspaces…",
     /**
      * The two pinned bands, plugins over sessions.
      *
@@ -350,7 +354,7 @@ export const session = {
     connecting: "Connecting to the daemon - your projects and conversations will appear here.",
     disconnected:
       "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",
-    noProjects: "No projects yet. Open the machine menu at the top of the sidebar and choose \"Add project…\".",
+    noProjects: "No projects yet. Press + beside Projects above to add one.",
     noSessions: "No sessions in this project",
     /**
      * Shown in place of a machine's rows while the daemon is still working out what its
