@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { generateSigningKeyPair } from "@cadre/crypto";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { AccountSettings, type AccountSettingsProps } from "./AccountSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -352,7 +354,8 @@ describe("deleting the account", () => {
     expect(await screen.findByRole("button", { name: "Delete account..." })).toBeTruthy();
   });
 
-  it("says the account was deleted after its row has gone", async () => {
+  /** Renders a signed-in membership and deletes it through the form, labelled in `labels`' language. */
+  async function deleteThroughTheForm(labels: { open: string; password: string; confirm: string }) {
     const store = createSessionStore();
     const joined = server();
     store.getState().addServer(joined);
@@ -369,11 +372,37 @@ describe("deleting the account", () => {
         <AccountSettings statusImpl={statusImpl(true)} deleteImpl={vi.fn(async () => ({ kind: "deleted" as const }))} />
       </AppProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Delete account..." }));
-    fireEvent.change(screen.getByLabelText("Your account password"), { target: { value: "pw-pw-pw-pw" } });
-    fireEvent.click(screen.getByRole("button", { name: "Delete account permanently" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Your account on relay.test was deleted.");
+    fireEvent.click(await screen.findByRole("button", { name: labels.open }));
+    fireEvent.change(screen.getByLabelText(labels.password), { target: { value: "pw-pw-pw-pw" } });
+    fireEvent.click(screen.getByRole("button", { name: labels.confirm }));
+    return { notice: await screen.findByRole("status"), store };
+  }
+
+  it("says the account was deleted after its row has gone", async () => {
+    const { notice, store } = await deleteThroughTheForm({
+      open: "Delete account...",
+      password: "Your account password",
+      confirm: "Delete account permanently",
+    });
+    expect(notice.textContent).toBe("Your account on relay.test was deleted.");
     expect(store.getState().servers).toHaveLength(0);
+  });
+
+  /** #1104: the notice lives in the parent, so translating `DeleteAccount` alone never reached it. */
+  it("says so in Chinese too", async () => {
+    await changeLocale("zh-CN");
+    try {
+      const { notice } = await deleteThroughTheForm({
+        open: "删除账户...",
+        password: "你的账户密码",
+        confirm: "永久删除账户",
+      });
+      expect(notice.textContent).toBe("你在 relay.test 上的账户已删除。");
+    } finally {
+      await act(async () => {
+        await changeLocale(DEFAULT_LOCALE);
+      });
+    }
   });
 
   it("is not offered where this device holds no token for the membership", async () => {

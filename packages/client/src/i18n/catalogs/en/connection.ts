@@ -297,6 +297,20 @@ export const connection = {
     advice429: "Too many requests; wait a moment and retry",
     advice5xx: "The relay is unavailable; try again in a moment",
     requestId: "Request id: {{id}}",
+    /** A relay call that got no answer at all -- almost always the network. */
+    unreachable: "Could not reach the relay. Check your connection and try again.",
+    /** Anything else a relay flow threw. `{{detail}}` is its own message, kept as a diagnostic. */
+    unexpected: "Something went wrong: {{detail}}",
+    /**
+     * The `{{what}}` of `failureHead`, for the calls whose failure is read on a translated screen
+     * (#1104). Every other caller's label stays an English diagnostic; see `relay/errors.ts`.
+     */
+    operation: {
+      deleteAccount: "deleting the account",
+      getRootWrap: "getting a root wrap",
+      storeRootWrap: "storing a root wrap",
+      removeRootWrap: "removing a root wrap",
+    },
   },
 
   /**

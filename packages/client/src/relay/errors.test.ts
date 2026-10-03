@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relayFailure } from "./errors.js";
+import { describeRelayError, reachable, RelayFailure, relayFailure, RelayUnreachable } from "./errors.js";
 
 /**
  * These use real `Response` objects on purpose. The REST wrappers are handed whatever
@@ -83,5 +83,50 @@ describe("relayFailure", () => {
     expect(error.message).toBe(
       "listing guardian recovery shares failed (403): forbidden. Your account does not have permission for this",
     );
+  });
+});
+
+/**
+ * #1104: what a screen shows is decided by **where** a failure happened, not by its type. `fetch`
+ * rejects with a `TypeError`, and so does code reading an answer it did not expect -- the review
+ * reproduced one with a JSON `null` body on `DELETE /auth/account`. Only the first is "unreachable".
+ */
+describe("reachable and describeRelayError", () => {
+  it("tags a fetch that rejected, keeping the browser's error as the cause", async () => {
+    const offline = new TypeError("Failed to fetch");
+    const failing = reachable(async () => {
+      throw offline;
+    });
+
+    const thrown = await failing("https://relay.test/x").catch((err: unknown) => err);
+
+    expect(thrown).toBeInstanceOf(RelayUnreachable);
+    expect((thrown as Error).cause).toBe(offline);
+    expect(describeRelayError(thrown)).toBe("Could not reach the relay. Check your connection and try again.");
+  });
+
+  it("hands an answer through untouched, whatever its status", async () => {
+    const answer = new Response("nope", { status: 500 });
+    await expect(reachable(async () => answer)("https://relay.test/x")).resolves.toBe(answer);
+  });
+
+  it("never calls a TypeError from reading an answer a network failure", () => {
+    let misread: unknown;
+    try {
+      const body = JSON.parse("null") as { error?: unknown };
+      void body.error;
+    } catch (err) {
+      misread = err;
+    }
+
+    expect(misread).toBeInstanceOf(TypeError);
+    expect(describeRelayError(misread)).toMatch(/^Something went wrong: /);
+  });
+
+  it("shows a relay's answered failure as it was written", async () => {
+    const failure = await relayFailure("deleting the account", new Response("", { status: 500 }));
+
+    expect(failure).toBeInstanceOf(RelayFailure);
+    expect(describeRelayError(failure)).toBe(failure.message);
   });
 });

@@ -1,3 +1,7 @@
+import { t } from "../../i18n/index.js";
+import { describeRelayError } from "../../relay/errors.js";
+import { RelayOrgError } from "../../relay/org.js";
+
 /**
  * What to *say* about a refused workspace write.
  *
@@ -11,22 +15,42 @@
  * message must be about permission, never about existence: telling a reader the workspace is gone
  * when they are simply not an admin sends them to look for a deletion that never happened, and
  * telling them the opposite would leak the very thing the concealment protects.
+ *
+ * Every sentence is a key (#1104): these screens are translated, and the reason is the one thing on
+ * them a reader most needs to read. Any other status is described by its number rather than by
+ * passing `org.ts`'s English label through, and an error with no status at all is the network or
+ * something stranger -- see {@link describeRelayError}.
  */
 export function describeWorkspaceWriteError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  const status = /\((\d{3})\)\s*$/.exec(message)?.[1];
+  const status = statusOf(err);
   switch (status) {
     case "401":
-      return "You may not manage this workspace.";
     case "403":
-      return "You may not manage this workspace.";
+      return t("workspace.writeError.notManager");
     // The workspace owner. `owner` is conferred by creating a workspace and is not a role these
     // routes will write or clear, so the reader needs to know the target rather than the verb.
     case "409":
-      return "The workspace owner cannot be changed here.";
+      return t("workspace.writeError.ownerFixed");
     case "400":
-      return "The relay refused that: check the role and try again.";
+      return t("workspace.writeError.badRequest");
+    case undefined:
+      return describeRelayError(err);
     default:
-      return message;
+      return t("workspace.writeError.failed", { status });
   }
+}
+
+/**
+ * The HTTP status a refusal carries, as a string.
+ *
+ * Read from {@link RelayOrgError.status} first. Parsing it out of the message was the only route
+ * before #1104 and it was quietly broken: a refusal whose body carried an `error` sentence -- every
+ * ordinary one -- is spelled `<label> failed (409): <sentence>`, so a status anchored to the end of
+ * the message never matched, and the mapped sentences above were reached only by bodiless refusals.
+ * The message form is kept for anything else shaped like it.
+ */
+function statusOf(err: unknown): string | undefined {
+  if (err instanceof RelayOrgError) return String(err.status);
+  const message = err instanceof Error ? err.message : String(err);
+  return /\((\d{3})\)(?::|\s*$)/.exec(message)?.[1];
 }

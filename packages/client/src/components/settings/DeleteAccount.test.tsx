@@ -154,7 +154,8 @@ describe("DeleteAccount", () => {
   it("shows a failed request rather than a silent nothing", async () => {
     const { store } = setup(new Error("relay unreachable"));
     confirmWith("hunter2-Long-enough");
-    await screen.findByText("relay unreachable");
+    // The thrown message is kept as the diagnostic inside the translated frame (#1104).
+    await screen.findByText(/relay unreachable/);
     expect(store.getState().servers).toHaveLength(1);
   });
 });
@@ -178,6 +179,42 @@ describe("DeleteAccount in zh-CN", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("没有删除任何内容");
     expect(alert.textContent).toContain("Team：其他人在使用它，而你是它唯一的所有者");
+  });
+
+  /*
+   * #1104: the two failure shapes the form can meet. A network failure is the browser's own English
+   * ("Failed to fetch") and is replaced; a relay failure keeps the relay's words (its `detail` is
+   * server data) but everything this client composes around them is in the reader's language.
+   */
+  it("names the failed operation in Chinese when the relay refuses", async () => {
+    await changeLocale("zh-CN");
+    // The real request helper, so the label under test is the one `deleteAccount` actually throws.
+    const fetchImpl = vi.fn(async () => new Response("", { status: 500 }));
+    const refusal = await deleteAccount("https://relay.test", "tok", "pw", fetchImpl as unknown as typeof fetch).catch(
+      (err: unknown) => err as Error,
+    );
+    setup(refusal as Error);
+    fireEvent.click(screen.getByRole("button", { name: "删除账户..." }));
+    fireEvent.change(screen.getByLabelText("你的账户密码"), { target: { value: "hunter2-Long-enough" } });
+    fireEvent.click(screen.getByRole("button", { name: "永久删除账户" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("删除账户 失败（500）: 中继当前不可用；请稍后再试");
+  });
+
+  it("calls a network failure from the real request unreachable, in Chinese", async () => {
+    await changeLocale("zh-CN");
+    const offline = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    const failure = await deleteAccount("https://relay.test", "tok", "pw", offline as unknown as typeof fetch).catch(
+      (err: unknown) => err as Error,
+    );
+    setup(failure as Error);
+    fireEvent.click(screen.getByRole("button", { name: "删除账户..." }));
+    fireEvent.change(screen.getByLabelText("你的账户密码"), { target: { value: "hunter2-Long-enough" } });
+    fireEvent.click(screen.getByRole("button", { name: "永久删除账户" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("无法连接到中继。请检查网络连接后重试。");
   });
 });
 

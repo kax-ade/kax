@@ -191,6 +191,14 @@ export const connection = {
     advice429: "请求过于频繁；请稍候再试",
     advice5xx: "中继当前不可用；请稍后再试",
     requestId: "请求 ID：{{id}}",
+    unreachable: "无法连接到中继。请检查网络连接后重试。",
+    unexpected: "出了点问题：{{detail}}",
+    operation: {
+      deleteAccount: "删除账户",
+      getRootWrap: "读取根密钥封装",
+      storeRootWrap: "保存根密钥封装",
+      removeRootWrap: "移除根密钥封装",
+    },
   },
 
   enrolment: {
