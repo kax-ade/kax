@@ -3000,7 +3000,10 @@ mod tests {
             summary.repo_name, "main checkout",
             "the repository's name comes from the main checkout"
         );
-        assert_eq!(summary.root, linked_str);
+        // As paths, not strings: `root` is git's own `--show-toplevel`, which spells a Windows path
+        // with `/`, while `main_root` comes through `Path::display` with `\`. `Path` equality treats
+        // the two separators alike on Windows and is plain string equality elsewhere.
+        assert_eq!(Path::new(&summary.root), Path::new(&linked_str));
     }
 
     /// A detached HEAD answers `""` for the branch and names the sha instead.
