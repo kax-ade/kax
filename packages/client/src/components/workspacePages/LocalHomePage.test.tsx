@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineProvider, Vendor } from "@cadre/protocol";
+import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@cadre/protocol";
 import { LocalDaemonContext } from "../../daemon/context.js";
 import { INERT_LOCAL_DAEMON, type LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
 import type { DaemonStatus } from "../../platform/localDaemon.js";
@@ -10,7 +10,7 @@ import { emptyCredentialStore } from "../../store/credentials.js";
 import { createLocalConfigStore } from "../../store/configStore.js";
 import type { Platform } from "../../platform/types.js";
 import { AppProvider } from "../../react/context.js";
-import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
+import type { Controller, MachineNodeSnapshot, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore, LOCAL_CONTEXT_ID } from "../../store/store.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
@@ -62,6 +62,27 @@ function signedOut(vendor: Vendor): MachineProvider {
 /** Signed in, and a real turn against it failed — the state the probe exists to expose. */
 function broken(vendor: Vendor, error: string): MachineProvider {
   return { ...signedIn(vendor), probe: { state: "fail", route: "cli", error } } as MachineProvider;
+}
+
+const NODE_OK: NodeRuntimeResolutionMsg = {
+  node: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  configured: null,
+  system: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  systemError: null,
+  managed: null,
+  managedVersion: "22.12.0",
+  minimumMajor: 22,
+};
+
+const NODE_NONE: NodeRuntimeResolutionMsg = {
+  ...NODE_OK,
+  node: null,
+  system: null,
+  systemError: "node was not found on PATH",
+};
+
+function nodeSnapshot(resolution: NodeRuntimeResolutionMsg, installing = false): MachineNodeSnapshot {
+  return { resolution, version: "v1", installing };
 }
 
 function snapshot(providers: MachineProvider[]): MachineProvidersSnapshot {
@@ -142,7 +163,12 @@ function mount(options: {
     async (_machineId: string, _options?: { vendors?: readonly Vendor[]; force?: boolean }) =>
       snapshot(options.providers ?? []),
   );
-  const controller = { readMachineProviders, probeMachineProviders, ...options.controller } as unknown as Controller;
+  /*
+    A located Node by default, so every case about another step sees the Node step done — the same
+    reason the provider reads above answer with the case's own snapshot. The Node cases override it.
+  */
+  const readMachineNode = vi.fn(async (_machineId: string) => nodeSnapshot(NODE_OK));
+  const controller = { readMachineProviders, probeMachineProviders, readMachineNode, ...options.controller } as unknown as Controller;
   render(
     <PlatformProvider value={desktopPlatform()}>
       <AppProvider value={{ store: options.store ?? localStore(), controller }}>
@@ -177,6 +203,159 @@ describe("LocalHomePage", () => {
 
     await userEvent.setup().click(screen.getByLabelText("start the engine on this machine"));
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+    The Node step. Node is required now — the Claude driver runs the Agent SDK in a Node host and
+    refuses a spawn without one — and CADRE ships none, so a machine with no acceptable Node is offered
+    exactly one thing: the download. A signed-in Claude behind it waits.
+  */
+  it("offers a Node download, and only that, when no Node runs", async () => {
+    const installMachineNode = vi.fn(async () => nodeSnapshot(NODE_OK));
+    /*
+      Claude installed and signed **out**, so the agent step is outstanding too — and must wait. (A
+      signed-in one would read `done`: a satisfied step stays done behind an outstanding one, the rule
+      the folder case pins.) The sign-in command is not offered until Node is settled.
+    */
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedOut("claude")],
+      controller: { readMachineNode: vi.fn(async () => nodeSnapshot(NODE_NONE)), installMachineNode },
+    });
+
+    await waitFor(() => expect(offered()).toBe("node"));
+    // The daemon's own sentence about what it found, not a paraphrase.
+    expect(screen.getByText("node was not found on PATH")).toBeDefined();
+    expect(stepButtons()).toEqual(["Download Node.js 22.12.0"]);
+    expect(document.querySelector('li[data-step="agent"]')?.getAttribute("data-state")).toBe("waiting");
+    // The one-action rule covers the whole page, not just the checklist: the "no agent" banner states
+    // its fact, but its Configure would be a second primary control beside the download.
+    const enabled = [...document.querySelectorAll("button")]
+      .filter((node) => !(node as HTMLButtonElement).disabled)
+      .map((node) => node.textContent ?? "");
+    expect(enabled).not.toContain("Configure");
+
+    await userEvent.setup().click(screen.getByLabelText("download Node.js for CADRE on this machine"));
+    expect(installMachineNode).toHaveBeenCalledWith("local");
+    // The download's answer settles the step, and the agent step is the one offered next.
+    await waitFor(() => expect(offered()).toBe("agent"));
+  });
+
+  it("names the daemon's failure and offers the settings route only after a download fails", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedIn("claude")],
+      controller: {
+        readMachineNode: vi.fn(async () => nodeSnapshot(NODE_NONE)),
+        installMachineNode: vi.fn(async () => {
+          throw new Error("download failed: connection refused");
+        }),
+      },
+    });
+    await waitFor(() => expect(offered()).toBe("node"));
+    expect(screen.queryByText("Use my own Node.js instead")).toBeNull();
+
+    await userEvent.setup().click(screen.getByLabelText("download Node.js for CADRE on this machine"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("download failed: connection refused"));
+
+    // Pinned as what it is: Download stays as the retry, and the route is a quiet second control.
+    expect(stepButtons()).toEqual(["Download Node.js 22.12.0", "Use my own Node.js instead"]);
+
+    await userEvent.setup().click(screen.getByText("Use my own Node.js instead"));
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "local", section: "node" });
+  });
+
+  /*
+    The review's P1: a read that fails on a healthy connection — a timeout, or a daemon older than
+    `machine.node.read` — left the step on "Checking…" for ever with no control. It now says so and
+    offers Retry, and the retry settles it.
+  */
+  it("says a failed Node read and lets the reader retry it", async () => {
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockRejectedValueOnce(new Error("machine.node.read timeout"))
+      .mockResolvedValue(nodeSnapshot(NODE_NONE));
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedOut("claude")],
+      controller: { readMachineNode },
+    });
+
+    await waitFor(() => expect(screen.getByText("Could not check Node.js on this machine.")).toBeDefined());
+    expect(stepButtons()).toEqual(["Retry"]);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(stepButtons()).toEqual(["Download Node.js 22.12.0"]));
+    expect(readMachineNode).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+    A reconnect is a new answer. The page used to keep the last connection's resolution and mark the
+    step done before the new daemon had said anything; here the second read never answers, so a
+    `done` step could only have come from the old one.
+  */
+  it("does not carry a Node answer across a reconnect", async () => {
+    const store = localStore({ capabilities: ["claude"], projects: 1 });
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockResolvedValueOnce(nodeSnapshot(NODE_OK))
+      .mockReturnValue(new Promise<MachineNodeSnapshot>(() => {}));
+    mount({ store, providers: [signedIn("claude")], controller: { readMachineNode } });
+    await waitFor(() => expect(screen.getByText("New chat")).toBeDefined());
+
+    act(() => store.getState().setConnection("error"));
+    act(() => store.getState().setConnection("connected"));
+
+    await waitFor(() => expect(offered()).toBe("node"));
+    expect(screen.getByText("Checking this machine for Node.js…")).toBeDefined();
+  });
+
+  /*
+    Another window's download, followed to its end. The first read says one is running; nothing
+    broadcasts a *failed* one, so the page re-reads until the daemon says it has stopped.
+  */
+  it("follows a download started elsewhere until it stops", async () => {
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockResolvedValueOnce(nodeSnapshot(NODE_NONE, true))
+      .mockResolvedValue(nodeSnapshot(NODE_NONE, false));
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedOut("claude")],
+      controller: { readMachineNode },
+    });
+
+    await waitFor(() => expect(screen.getByText("Downloading Node.js…")).toBeDefined());
+    expect(stepButtons()).toEqual([]);
+    // That download failed over there: the button comes back rather than a spinner for ever.
+    await waitFor(() => expect(stepButtons()).toEqual(["Download Node.js 22.12.0"]), { timeout: 6_000 });
+  }, 10_000);
+
+  /*
+    A *broken* agent counts as done and stays done behind an outstanding Node step, so judging the
+    banner's actions on the agent step alone put Configure and Test again beside the download.
+  */
+  it("keeps the banner's actions off while Node is outstanding, even for a broken agent", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+      controller: { readMachineNode: vi.fn(async () => nodeSnapshot(NODE_NONE)) },
+    });
+    await waitFor(() => expect(offered()).toBe("node"));
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    const enabled = [...document.querySelectorAll("button")]
+      .filter((node) => !(node as HTMLButtonElement).disabled)
+      .map((node) => node.textContent ?? "");
+    expect(enabled).not.toContain("Configure");
+    expect(enabled).not.toContain("Test again");
+    expect(enabled).toContain("Download Node.js 22.12.0");
+  });
+
+  it("lists Node.js among the machine's settings in the hub", async () => {
+    mount({ store: localStore({ capabilities: ["claude"], projects: 1 }), providers: [signedIn("claude")] });
+    await waitFor(() => expect(screen.getByText("New chat")).toBeDefined());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Node.js" }));
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", section: "node" });
   });
 
   it("says the engine is starting, and offers nothing while it is", async () => {
@@ -218,7 +397,7 @@ describe("LocalHomePage", () => {
     await waitFor(() => expect(offered()).toBe("folder"));
     expect(stepButtons()).toEqual(["Choose a folder"]);
     // Nothing to import, so no import section -- and the lead does not promise one.
-    expect(screen.getByText("Three things, in order, for new chats.")).toBeDefined();
+    expect(screen.getByText("Four things, in order, for new chats.")).toBeDefined();
     expect(screen.queryByText(/Importing sessions below/)).toBeNull();
   });
 
@@ -420,6 +599,7 @@ describe("LocalHomePage", () => {
               controller: {
                 readMachineProviders: vi.fn(async () => snapshot([])),
                 probeMachineProviders: vi.fn(async () => snapshot([])),
+                readMachineNode: vi.fn(async () => nodeSnapshot(NODE_OK)),
               } as unknown as Controller,
             }}
           >
@@ -484,6 +664,7 @@ describe("LocalHomePage", () => {
           controller: {
             readMachineProviders: vi.fn(() => pending),
             probeMachineProviders: vi.fn(async () => snapshot([])),
+            readMachineNode: vi.fn(async () => nodeSnapshot(NODE_OK)),
           } as unknown as Controller,
         }}>
           <LocalDaemonContext.Provider value={daemonAt("running")}>
@@ -492,9 +673,10 @@ describe("LocalHomePage", () => {
         </AppProvider>
       </PlatformProvider>,
     );
+    // Awaited: the agent step is behind the Node step now, which settles on its own async read.
+    await waitFor(() => expect(screen.getByText("Asking this machine what it can run…")).toBeDefined());
     expect(screen.queryByTestId("agent-warning")).toBeNull();
     expect(screen.queryByLabelText("open the Gemini install instructions")).toBeNull();
-    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
     await act(async () => {
       resolveRead(snapshot([
         { ...signedIn("claude"), probe: { state: "pass", route: "cli" } } as MachineProvider,
@@ -567,6 +749,7 @@ describe("LocalHomePage", () => {
                 // Answers with the same never-settling promise shape is unnecessary here: this case is
                 // about the *read* latch, and a probe that resolves immediately leaves it alone.
                 probeMachineProviders: vi.fn(async () => snapshot([])),
+                readMachineNode: vi.fn(async () => nodeSnapshot(NODE_OK)),
               } as unknown as Controller,
             }}
           >

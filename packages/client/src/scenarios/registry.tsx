@@ -6468,6 +6468,8 @@ function homeScenario(
     projects?: number;
     /** Sessions this machine discovered, for what "Import all local sessions" offers (#944). */
     sessions?: SessionSummary[];
+    /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
+    node?: "located" | "missing";
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -6516,6 +6518,22 @@ function homeScenario(
     // photograph disagree with the description above it.
     async probeMachineProviders() {
       return snapshot();
+    },
+    async readMachineNode() {
+      const located = { path: "/usr/local/bin/node", version: "22.12.0", source: "system" as const };
+      return {
+        resolution: {
+          node: setup.node === "missing" ? null : located,
+          configured: null,
+          system: setup.node === "missing" ? null : located,
+          systemError: setup.node === "missing" ? "node was not found on PATH" : null,
+          managed: null,
+          managedVersion: "22.12.0",
+          minimumMajor: 22,
+        },
+        version: "scenario",
+        installing: false,
+      };
     },
   };
   const daemon = scenarioDaemon(
@@ -16844,6 +16862,23 @@ export const SCENARIOS: Scenario[] = [
       return homeScenario(store, controller, {
         daemonState: "stopped",
         capabilities: [],
+      });
+    },
+  },
+  {
+    id: "local-home-node",
+    title: "Local Home - no Node.js on this machine",
+    description:
+      "The engine is up and nothing on PATH is a usable Node. Claude is installed but signed out, "
+      + "and its step waits: Node comes first, because the Claude host runs on it. One control - "
+      + "the download - with the daemon's own sentence about what it found.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", false)],
+        node: "missing",
       });
     },
   },
