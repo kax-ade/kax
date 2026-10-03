@@ -69,6 +69,17 @@ pnpm test         # pnpm -r --workspace-concurrency=1 test
 pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ```
 
+**A checkout installed before October 2026 needs one clean reinstall.** The Claude Agent SDK lists
+its own ~217 MB native `claude` as a per-platform optional dependency. CADRE never runs it (the
+host always passes the machine's own `claude`), so `pnpm-workspace.yaml` now tells pnpm not to
+install those packages. An ordinary `pnpm install` on an older checkout says "Already up to date"
+and leaves the old directory in place, and
+`packages/claude-host/test/no-bundled-binary.test.mjs` then fails naming it. Fix it once:
+
+```sh
+rm -rf node_modules packages/*/node_modules && pnpm install --frozen-lockfile
+```
+
 The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
 `pnpm test` passes on a machine with no Postgres. To run them, against the dev stack's
 Postgres - `deploy/docker-compose.dev.yml` is what publishes it on `127.0.0.1:15433`; the base
