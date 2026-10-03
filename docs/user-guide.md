@@ -441,6 +441,14 @@ Only the workspace owner and admins can invite people. A workspace has one owner
 never grant ownership. Invites are single-use and expire after 15 minutes by default, so create one
 per person, just before you send it.
 
+### Seeing who is in a workspace
+
+Workspace settings is one page with a list of sections down its left side — **General**, **Invite**,
+**Connection**, **Machines** and **Members**. **Members** lists everyone in the workspace, what their
+role lets them do, and which of your machines they can reach; the owner and admins can change a
+person's role or remove them there. The sidebar's **Members** entry opens the same page with
+**Members** already selected.
+
 ### Sharing a machine
 
 Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:

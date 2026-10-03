@@ -17,9 +17,11 @@ import { pageUnderneathOf, WorkspacePageHost } from "./WorkspacePageHost.js";
 
 vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
 vi.mock("./WorkspaceSettingsPage.js", () => ({
-  WorkspaceSettingsPage: () => <div>settings body</div>,
+  // The section it was handed, on an attribute, so a case can tell Members from the rest of it.
+  WorkspaceSettingsPage: ({ section }: { section?: string }) => (
+    <div data-section={section ?? ""}>settings body</div>
+  ),
 }));
-vi.mock("./MembersPage.js", () => ({ MembersPage: () => <div>members body</div> }));
 vi.mock("./MachineSettingsPage.js", () => ({
   MachineSettingsPage: () => <div>machine body</div>,
 }));
@@ -63,25 +65,27 @@ function mount({ strict = false, underneath, shared = false }: { strict?: boolea
 
 describe("WorkspacePageHost", () => {
   /*
-    An anchor is a Settings-only argument, enforced by the overloads on `openWorkspacePage` rather
+    A section is a Settings-only argument, enforced by the overloads on `openWorkspacePage` rather
     than only by the route union it writes into.
 
     A **type**-level fence, because there is no runtime behaviour to observe: the body already
-    discards a stray anchor, so a test that called it and asserted the route would pass whether or
+    discards a stray section, so a test that called it and asserted the route would pass whether or
     not the signature accepted the call. `@ts-expect-error` fails the typecheck if the error it
     names ever stops occurring, which is exactly the regression -- a signature loosened back to
-    `(id, anchor?)` -- that nothing else here would catch.
+    `(id, section?)` -- that nothing else here would catch.
   */
-  it("takes an anchor only for Settings", () => {
+  it("takes a section only for Settings", () => {
     openWorkspacePage("settings", "machines");
-    // @ts-expect-error -- Search has nothing to scroll to, so it must not accept an anchor.
+    // @ts-expect-error -- Search has no sections, so it must not accept one.
     openWorkspacePage("search", "machines");
+    // @ts-expect-error -- Members is a section of Settings now, not a page of its own.
+    openWorkspacePage("members");
     resetWorkspacePage();
   });
 
   it("renders nothing at all until a page is asked for", () => {
     mount();
-    expect(screen.queryByText("members body")).toBeNull();
+    expect(screen.queryByText("settings body")).toBeNull();
     expect(screen.queryByRole("region")).toBeNull();
   });
 
@@ -89,13 +93,26 @@ describe("WorkspacePageHost", () => {
     ["search", "Search all chats", "search body"],
     ["plugins", "Plugin Store", "plugin store body"],
     ["settings", "Workspace settings", "settings body"],
-    ["members", "Members", "members body"],
   ] as const)("frames the %s page with its own title", (id, title, body) => {
     mount();
     act(() => openWorkspacePage(id));
 
     expect(screen.getByRole("region", { name: title })).toBeDefined();
     expect(screen.getByText(body)).toBeDefined();
+  });
+
+  /*
+    Members was a page with its own title; it is a section of the settings page now. Asked for, it
+    frames the *settings* page and hands it the section to land on - one page, one title, whichever
+    door it was opened from.
+  */
+  it("frames Members as the settings page, opened on its Members section", () => {
+    mount();
+    act(() => openWorkspacePage("settings", "members"));
+
+    expect(screen.getByRole("region", { name: "Workspace settings" })).toBeDefined();
+    expect(screen.getByText("settings body").getAttribute("data-section")).toBe("members");
+    expect(page()).toBe("settings");
   });
 
   /*
@@ -107,9 +124,9 @@ describe("WorkspacePageHost", () => {
   it("goes back to the conversation, and offers no close", async () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("settings", "members"));
 
-    expect(screen.queryByLabelText("close Members")).toBeNull();
+    expect(screen.queryByLabelText("close Workspace settings")).toBeNull();
     await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
 
     expect(page()).toBe("none");
@@ -155,11 +172,11 @@ describe("WorkspacePageHost", () => {
 
   /*
     One machine's settings is the single page reachable *from another page*, so its back goes up to
-    the anchor it came from rather than past it to the chat. The label moves with the destination:
+    the section it came from rather than past it to the chat. The label moves with the destination:
     a `<` that said "back to the conversation" and landed on the settings page would be the one
     failure a shared header invites.
   */
-  it("goes back up to the settings anchor a machine page was opened from", async () => {
+  it("goes back up to the settings section a machine page was opened from", async () => {
     mount();
     act(() =>
       openMachineSettings({
@@ -172,7 +189,7 @@ describe("WorkspacePageHost", () => {
 
     await userEvent.setup().click(screen.getByLabelText("back to workspace settings"));
 
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", anchor: "machines" });
+    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "machines" });
   });
 
   /** And a machine page nobody arrived at from Settings has the chat underneath, like the other three. */
@@ -189,7 +206,7 @@ describe("WorkspacePageHost", () => {
   });
 
   /** Escape is the same gesture, so it takes the same one step - up to Settings, not past it. */
-  it("takes Escape back up to the settings anchor too", () => {
+  it("takes Escape back up to the settings section too", () => {
     mount();
     act(() =>
       openMachineSettings({
@@ -204,7 +221,7 @@ describe("WorkspacePageHost", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
 
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", anchor: "machines" });
+    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "machines" });
   });
 
   it("closes on Escape", () => {
@@ -239,7 +256,7 @@ describe("WorkspacePageHost", () => {
   /** Every route into a conversation goes through the active session, so one rule covers them all. */
   it("closes when the user goes to a conversation", () => {
     const store = mount();
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("settings", "members"));
 
     act(() => store.getState().setActiveSession("s-1"));
 
@@ -255,18 +272,18 @@ describe("WorkspacePageHost", () => {
   it("stays open when the active session merely goes away", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("settings", "members"));
 
     act(() => store.getState().setActiveSession(undefined));
 
-    expect(page()).toBe("members");
+    expect(page()).toBe("settings");
   });
 
   /* And the remembered value still moves, so the *next* real arrival closes it. */
   it("still closes on the next conversation after one went away", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("settings", "members"));
     act(() => store.getState().setActiveSession(undefined));
 
     act(() => store.getState().setActiveSession("s-2"));
@@ -275,7 +292,7 @@ describe("WorkspacePageHost", () => {
   });
 
   /*
-   * Opening Settings or Members puts a page on screen with nothing focused, so the first Tab starts
+   * Opening Settings puts a page on screen with nothing focused, so the first Tab starts
    * from wherever the caret was left - usually the sidebar row that was just pressed - and Escape
    * works only because the listener is on the window. Focusing the region moves the user *into* the
    * page, which is what a keyboard user needs and what a screen reader announces.
@@ -285,7 +302,6 @@ describe("WorkspacePageHost", () => {
    */
   it.each([
     ["settings", true],
-    ["members", true],
     ["plugins", true],
     ["search", false],
   ] as const)("moves focus into the %s page: %s", (id, focused) => {
@@ -300,9 +316,9 @@ describe("WorkspacePageHost", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
 
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("settings", "members"));
 
-    expect(page()).toBe("members");
+    expect(page()).toBe("settings");
   });
 
   /*

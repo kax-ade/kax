@@ -105,6 +105,11 @@ function connectionBar(page: Page): Locator {
 async function openConnectionPage(page: Page): Promise<Locator> {
   await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  // One section at a time since the page grew a rail, so Connection is a row to press.
+  await page
+    .getByRole("navigation", { name: "workspace settings sections" })
+    .getByRole("button", { name: "Connection", exact: true })
+    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toBeVisible();
   return connectionBar(page);
 }

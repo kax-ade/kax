@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,12 @@ import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+import {
+  getWorkspaceRoute,
+  openWorkspacePage,
+  resetWorkspacePage,
+  type WorkspaceSettingsSection,
+} from "./route.js";
 
 const SERVER: JoinedServer = {
   serverId: "http://relay.example#u-me",
@@ -60,7 +66,10 @@ function seed(role: WorkspaceRole | undefined, overrides: Partial<Controller> = 
   return { store, controller: stubs as unknown as Controller, stubs };
 }
 
-function mount(seeded: ReturnType<typeof seed>, props: { anchor?: "invite" } = {}) {
+function mount(
+  seeded: ReturnType<typeof seed>,
+  props: { section?: WorkspaceSettingsSection; nonce?: number } = {},
+) {
   return render(
     <AppProvider value={{ store: seeded.store, controller: seeded.controller }}>
       <WorkspaceSettingsPage {...props} />
@@ -71,20 +80,29 @@ function mount(seeded: ReturnType<typeof seed>, props: { anchor?: "invite" } = {
 const button = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
 /** A Radix select's trigger is a `button`, so `disabled` is read off it exactly as before. */
 const select = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
+/** The rail's rows, by their visible label. */
+const railRows = () =>
+  within(screen.getByRole("navigation"))
+    .getAllByRole("button")
+    .map((row) => row.textContent);
+const rail = (name: string) => within(screen.getByRole("navigation")).getByRole("button", { name });
+/** The label of the row the rail marks as the open section. */
+const marked = () =>
+  within(screen.getByRole("navigation"))
+    .getAllByRole("button")
+    .find((row) => row.getAttribute("aria-current") === "page")?.textContent;
 const sections = () =>
   [...document.querySelectorAll("[data-workspace-section]")].map((node) =>
     node.getAttribute("data-workspace-section"),
   );
 
 /**
- * The shape of the page, which is the whole point of the change: four sections at once, and the
- * roster no longer among them.
+ * The shape of the page: one rail, one section at a time, and the roster - which was a page of its
+ * own - as the rail's last row.
  */
 describe("WorkspaceSettingsPage layout", () => {
-  let restore: (() => void) | undefined;
   afterEach(async () => {
-    restore?.();
-    restore = undefined;
+    resetWorkspacePage();
     // The locale is a module-level singleton, so a case that switched it would otherwise hand the
     // next one a Chinese UI it never asked for. Inside `act` because the tree from the case that
     // just ran is still mounted and re-renders on the way back to English.
@@ -93,95 +111,151 @@ describe("WorkspaceSettingsPage layout", () => {
     });
   });
 
-
-  it("stacks all four sections at once, with no nav to switch between them", () => {
+  it("draws a rail of five sections, Members among them, and shows the first", () => {
     mount(seed("owner"));
 
-    expect(sections()).toEqual(["general", "invite", "connection", "machines"]);
-    expect(screen.getByText("General")).toBeDefined();
-    expect(screen.getByText("Invite")).toBeDefined();
-    // The modal's section nav is gone, not renamed: four visible headings need no control to
-    // choose between them.
-    expect(screen.queryByLabelText("workspace sections")).toBeNull();
+    expect(railRows()).toEqual(["General", "Invite", "Connection", "Machines", "Members"]);
+    expect(marked()).toBe("General");
+    // One section on screen, not four stacked: the rail is what chooses between them.
+    expect(sections()).toEqual(["general"]);
+    expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeDefined();
   });
 
   /*
-   * The headings come from the catalog, not from four string literals in the component.
-   *
-   * The page's *title* was already translated, so a zh-CN reader got "工作区设置" over
-   * "General"/"Invite"/"Connection"/"Machines" - a page that reads as half-finished, and a fault no
-   * English run can see. Asserted in another language for exactly that reason.
+   * The roster arrived from `MembersPage`, and it is *lazy*: nothing asks the relay for members
+   * until the reader goes to them. A settings page that fetched the roster on every open would be a
+   * relay round trip per glance at the workspace's name.
    */
-  it("translates its section headings", async () => {
+  it("switches to Members from the rail, and only then asks the relay for the roster", async () => {
+    const seeded = seed("owner", { listWorkspaceMembers: vi.fn(async () => []) });
+    mount(seeded);
+    expect(seeded.stubs.listWorkspaceMembers).not.toHaveBeenCalled();
+
+    await userEvent.setup().click(rail("Members"));
+
+    expect(marked()).toBe("Members");
+    expect(sections()).toEqual(["members"]);
+    await waitFor(() => expect(seeded.stubs.listWorkspaceMembers).toHaveBeenCalledWith("ws-core"));
+    expect(screen.queryByLabelText("workspace name")).toBeNull();
+  });
+
+  /*
+   * Each section scrolls on its own. One scroller shared across them would carry a long Machines
+   * roster's offset into Members and open it part-way down. jsdom does not lay out, so the claim is
+   * asserted as what guarantees it: a different scrolling element, which starts at the top.
+   */
+  it("gives each section its own scroller, so none inherits another's scroll offset", async () => {
+    mount(seed("owner", { listWorkspaceMembers: vi.fn(async () => []) }));
+    const before = document.querySelector("[data-workspace-section]");
+
+    await userEvent.setup().click(rail("Members"));
+
+    const after = document.querySelector("[data-workspace-section]");
+    expect(after?.getAttribute("data-workspace-section")).toBe("members");
+    expect(after).not.toBe(before);
+  });
+
+  /*
+   * The labels come from the catalog, not from string literals in the component. Asserted in
+   * another language because a fault here is invisible to every English run: a translated page
+   * title over English rail rows.
+   */
+  it("translates its rail and its heading", async () => {
     // Switched *before* the mount, so the first render is the one being read - a locale change
     // landing on a live tree is a state update outside `act` and React says so at length.
     await changeLocale("zh-CN");
     mount(seed("owner"));
 
-    // By heading, now that the section bodies are translated too: "连接" is also the Connect button
-    // and "机器" also the Machines section's own (screen-reader) heading.
-    const heading = (name: string) => screen.getByRole("heading", { level: 2, name });
-    expect(heading("常规")).toBeDefined();
-    expect(heading("邀请")).toBeDefined();
-    expect(heading("连接")).toBeDefined();
-    expect(heading("机器")).toBeDefined();
+    expect(railRows()).toEqual(["常规", "邀请", "连接", "机器", "成员"]);
+    expect(screen.getByRole("navigation", { name: "工作区设置分区" })).toBeDefined();
+    expect(screen.getByRole("heading", { level: 2, name: "常规" })).toBeDefined();
     expect(screen.queryByText("General")).toBeNull();
-    // The Machines section's body (#998), not only its heading. Not `queryByText("Connect")`: the
-    // Connection section's own body is still English, and has a button of that name.
-    expect(screen.getByRole("button", { name: "连接" })).toBeDefined();
-  });
-
-  /*
-   * Members is a page of its own now (`MembersPage`), reached from the same sidebar nav that
-   * reaches this one. Two roads to one roster would be two places to keep it working.
-   */
-  it("no longer contains the members roster", async () => {
-    const seeded = seed("owner", { listWorkspaceMembers: vi.fn(async () => []) });
-    mount(seeded);
-
-    expect(screen.queryByLabelText("workspace members")).toBeNull();
-    expect(screen.queryByLabelText("member to add")).toBeNull();
-    // And it does not merely hide it: nothing here asks the relay for members at all.
-    expect(seeded.stubs.listWorkspaceMembers).not.toHaveBeenCalled();
   });
 
   /*
    * The local (direct-daemon) context has no workspace, so General and Invite are *absent* rather
-   * than disabled - there is no id to rename and nothing to invite anyone to. What remains is the
-   * pair that was never about a workspace.
+   * than disabled - there is no id to rename and nothing to invite anyone to. Members stays, because
+   * the sidebar's Members row still leads here and has to land on something that answers it.
    */
-  it("offers only Connection and Machines when there is no workspace to configure", () => {
+  it("offers Connection, Machines and Members when there is no workspace to configure", () => {
     mount(seed(undefined));
 
-    expect(sections()).toEqual(["connection", "machines"]);
+    expect(railRows()).toEqual(["Connection", "Machines", "Members"]);
+    expect(sections()).toEqual(["connection"]);
     expect(screen.queryByLabelText("workspace name")).toBeNull();
     expect(screen.queryByLabelText("create invite")).toBeNull();
   });
 
   /*
-   * "Invite people…" in the workspace menu is why the page takes an anchor: replacing a modal that
-   * opened directly on a section must not lose the shortcut to it. jsdom has no `scrollIntoView`,
-   * so the stub is both the seam and the assertion.
+   * "Invite people…" in the workspace menu, and the sidebar's Members row, are why the page takes a
+   * section: replacing a page that opened on the roster must not lose the one click to it.
    */
-  it("scrolls to the section the caller asked for", () => {
-    const scrollIntoView = vi.fn();
-    // Restored afterwards: this is a prototype the whole file shares, and jsdom's real answer is
-    // *absence*, which is what the page's `node.scrollIntoView?.()` guard exists to survive. Leaving
-    // a stub on it would silently disarm that guard for every case that ran after this one.
-    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    restore = () => {
-      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
-      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    };
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-      configurable: true,
-      value: scrollIntoView,
-    });
-    mount(seed("owner"), { anchor: "invite" });
+  it.each([
+    ["invite", "Invite"],
+    ["members", "Members"],
+  ] as const)("opens on the %s section the caller asked for", (section, label) => {
+    mount(seed("owner"), { section });
 
-    expect(scrollIntoView).toHaveBeenCalled();
-    const target = scrollIntoView.mock.instances[0] as HTMLElement;
-    expect(target.getAttribute("data-workspace-section")).toBe("invite");
+    expect(marked()).toBe(label);
+    expect(sections()).toEqual([section]);
+  });
+
+  /*
+   * A request for a section this context does not have lands on the first one it does, rather than
+   * on an empty pane under a rail with nothing marked.
+   */
+  it("falls back to the first section when the one asked for is not offered here", () => {
+    mount(seed(undefined), { section: "invite" });
+
+    expect(marked()).toBe("Connection");
+    expect(sections()).toEqual(["connection"]);
+  });
+
+  /*
+   * The rail moves on its own, and a *caller* asking again moves it back: the second "Invite
+   * people…" after a rail click to Members has to mean the same as the first. The nonce is what
+   * carries the second request.
+   */
+  it("goes back to the requested section when a caller asks again", async () => {
+    const seeded = seed("owner", { listWorkspaceMembers: vi.fn(async () => []) });
+    const view = mount(seeded, { section: "invite", nonce: 1 });
+    await userEvent.setup().click(rail("Members"));
+    expect(marked()).toBe("Members");
+
+    view.rerender(
+      <AppProvider value={{ store: seeded.store, controller: seeded.controller }}>
+        <WorkspaceSettingsPage section="invite" nonce={2} />
+      </AppProvider>,
+    );
+
+    expect(marked()).toBe("Invite");
+  });
+
+  /*
+   * The rail writes its position back into the route, which is how the sidebar knows to move its
+   * mark from Settings to Members. Same nonce - this is the page reporting, not a caller asking.
+   */
+  it("reports a rail click to the open route, without bumping its nonce", async () => {
+    const seeded = seed("owner", { listWorkspaceMembers: vi.fn(async () => []) });
+    openWorkspacePage("settings");
+    const before = getWorkspaceRoute();
+    mount(seeded, { nonce: before?.nonce });
+
+    await userEvent.setup().click(rail("Members"));
+
+    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "members", nonce: before?.nonce });
+  });
+
+  /*
+   * And conjures no route when there is none: the page rendered on its own (a scenario, a unit case)
+   * must not open itself in the host by being clicked.
+   */
+  it("opens no route of its own when it is rendered outside the host", async () => {
+    mount(seed("owner", { listWorkspaceMembers: vi.fn(async () => []) }));
+
+    await userEvent.setup().click(rail("Members"));
+
+    expect(getWorkspaceRoute()).toBeUndefined();
   });
 });
 
@@ -193,7 +267,7 @@ describe("WorkspaceSettingsPage layout", () => {
  *
  * Everything is asserted through the *disabled* state rather than through absence, because that is
  * the design: a member who cannot see that renaming and inviting exist has no way to know what to
- * ask for. The Members page beside this one is the answer to "ask whom".
+ * ask for. The Members section of this page is the answer to "ask whom".
  */
 describe("WorkspaceSettingsPage role gate", () => {
   it.each<WorkspaceRole>(["owner", "admin"])("lets a %s rename and invite", async (role) => {
@@ -201,8 +275,11 @@ describe("WorkspaceSettingsPage role gate", () => {
 
     // Renaming needs a change as well as the right role, so the field is typed into first: a Rename
     // button that is live while the name is untouched would submit the name it already has.
-    await userEvent.setup().type(screen.getByLabelText("workspace name"), "!");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("workspace name"), "!");
     expect(button("rename workspace").disabled).toBe(false);
+    // Invite is its own rail row now, so the gate is read on the section a reader would go to.
+    await user.click(rail("Invite"));
     expect(select("invite role").disabled).toBe(false);
     expect(button("create invite").disabled).toBe(false);
   });
@@ -223,6 +300,7 @@ describe("WorkspaceSettingsPage role gate", () => {
       await user.click(rename);
       expect(seeded.stubs.renameWorkspace).not.toHaveBeenCalled();
 
+      await user.click(rail("Invite"));
       const create = button("create invite");
       expect(create.disabled).toBe(true);
       expect(create.title).toBe("Only the workspace owner and admins can invite people.");
@@ -241,7 +319,7 @@ describe("WorkspaceSettingsPage role gate", () => {
 describe("WorkspaceSettingsPage invites", () => {
   it("mints an invite and shows the code, the link and how long it lasts", async () => {
     const seeded = seed("owner");
-    mount(seeded);
+    mount(seeded, { section: "invite" });
     const user = userEvent.setup();
 
     await pickOption(user, select("invite role"), "admin");
@@ -265,7 +343,7 @@ describe("WorkspaceSettingsPage invites", () => {
    * click that does nothing. The instruction has to name the one place the link does work.
    */
   it("tells the inviter the link is pasted into + → Join, never opened", () => {
-    mount(seed("owner"));
+    mount(seed("owner"), { section: "invite" });
 
     const instructions = screen.getByText(/Send them the link or the code/).textContent ?? "";
     expect(instructions).toContain("+ → Join");
@@ -285,7 +363,7 @@ describe("WorkspaceSettingsPage invites", () => {
         throw new Error("create workspace invite failed (401)");
       }),
     });
-    mount(seeded);
+    mount(seeded, { section: "invite" });
 
     await userEvent.setup().click(button("create invite"));
 

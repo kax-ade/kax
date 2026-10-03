@@ -49,10 +49,10 @@ test("the window has no connection header left", async ({ page }) => {
  * the GUI had no button that called it. So the assertion is the route, end to end - the dropdown a
  * user is already in offers Invite people, and choosing it lands on a page that can mint one.
  *
- * The menu item is also the reason the page takes an anchor at all: the modal it replaced opened
- * directly on its Invite section, and a flat page that dumped you at the top would have lost that.
+ * The menu item is also the reason the page takes a section at all: the modal it replaced opened
+ * directly on its Invite section, and a page that dumped you on General would have lost that.
  */
-test("Invite people opens workspace settings scrolled to the invite section", async ({ page }) => {
+test("Invite people opens workspace settings on its invite section", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
   await openMenu(page);
 
@@ -60,8 +60,11 @@ test("Invite people opens workspace settings scrolled to the invite section", as
 
   const settings = settingsPage(page);
   await expect(settings).toBeVisible();
-  // Scrolled to, not switched to: every section is on the page, and this one is the one in view.
-  await expect(settings.locator("[data-workspace-section='invite']")).toBeInViewport();
+  // Selected on the rail, and the one section on screen.
+  await expect(settings.locator("[data-workspace-section='invite']")).toBeVisible();
+  await expect(
+    settings.getByRole("navigation", { name: "workspace settings sections" }).getByRole("button", { name: "Invite" }),
+  ).toHaveAttribute("aria-current", "page");
 
   // The scenario's role is `owner`, so the controls are live. `owner` itself is absent from the role
   // list rather than disabled: the relay answers 400 for it, and a greyed-out entry would read as
@@ -80,29 +83,33 @@ test("Invite people opens workspace settings scrolled to the invite section", as
 
 /**
  * The sections, and the two that came out of the retired header. Named here because a section that
- * silently stops being offered is exactly the kind of loss this restructure could hide: the Connect
- * pair had no other home, so its entry in this list is the evidence it survived.
+ * silently stops being offered is exactly the kind of loss a restructure could hide: the Connect pair
+ * had no other home, so its row in this list is the evidence it survived.
  *
- * Members is deliberately *not* among them any more. It is a page of its own beside this one, which
- * `workspace-nav.spec.ts` reaches, and a roster in both places would be two of everything to keep
- * working.
+ * Members is back among them, as the rail's last row. It was a page of its own beside this one for a
+ * while; one page with a rail is one place to look for everything about the workspace, and the
+ * sidebar keeps a Members row that opens straight onto it (`workspace-nav.spec.ts`).
  */
-test("workspace settings stacks its sections on one page, with Members gone from it", async ({ page }) => {
+test("workspace settings has a rail of its sections, ending in Members", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
   await openMenu(page);
 
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
 
   const settings = settingsPage(page);
-  const order = await settings
-    .locator("[data-workspace-section]")
-    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-workspace-section")));
-  expect(order).toEqual(["general", "invite", "connection", "machines"]);
-  // All four at once, which is what removed the section nav: there is nothing left to choose.
-  await expect(page.getByRole("navigation", { name: "workspace sections" })).toHaveCount(0);
-  await expect(settings.getByLabel("workspace members")).toHaveCount(0);
-  // The workspace is named at the top of the page, so it says which one it is configuring. `first()`
-  // because General's rename field is filled with the same name - that is the field, this is the
-  // heading, and the heading is the claim here.
-  await expect(settings.getByText("Core", { exact: true }).first()).toBeVisible();
+  const rail = settings.getByRole("navigation", { name: "workspace settings sections" });
+  await expect(rail.getByRole("button")).toHaveText(["General", "Invite", "Connection", "Machines", "Members"]);
+  // Lands on the first, and shows only that one: the rail is what chooses.
+  await expect(rail.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
+  await expect(settings.locator("[data-workspace-section]")).toHaveCount(1);
+  await expect(settings.locator("[data-workspace-section='general']")).toBeVisible();
+
+  await rail.getByRole("button", { name: "Members" }).click();
+  await expect(settings.locator("[data-workspace-section='members']")).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Members" })).toHaveAttribute("aria-current", "page");
+  // Still the one page: the header did not change under the reader.
+  await expect(settingsPage(page)).toHaveCount(1);
+
+  // The workspace is named at the top of the rail, so it says which one it is configuring.
+  await expect(rail.getByText("Core", { exact: true })).toBeVisible();
 });
