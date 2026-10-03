@@ -18,7 +18,10 @@
       "import": "./dist/plugin-anchors.js"
     }
   },
-  "files": ["dist", "schema/generated"],
+  "files": [
+    "dist",
+    "schema/generated"
+  ],
   "scripts": {
     "build": "tsup",
     "generate": "tsx schema/generate.ts",
@@ -32,7 +35,7 @@
     "ajv": "^8.20.0",
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^1.6.0",
+    "vitest": "^5.0.3",
     "zod-to-json-schema": "^3.25.2"
   }
 }
