@@ -183,6 +183,8 @@ export const workspace = {
     // 中文无复数变化，但仍需提供 _one/_other：i18next 依据 count 选择键名。
     unreadableMore_one: "另有 1 个条目无法读取。",
     unreadableMore_other: "另有 {{count}} 个条目无法读取。",
+    brokenMore_one: "显示另外 1 个无法加载的插件包",
+    brokenMore_other: "显示另外 {{count}} 个无法加载的插件包",
     filterAria: "按功能类型筛选",
     filterAll: "全部",
     catalogSection: "官方插件",

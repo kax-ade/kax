@@ -1182,6 +1182,24 @@ describe("PluginStorePage", () => {
     expect(within(section).queryByText("Future 20")).toBeNull();
   });
 
+  /**
+   * #1196: `broken` rows each carry a Delete, so the window is an expander rather than a cut -- the
+   * rest are one click away, and every Delete is reachable once they are shown.
+   */
+  it("draws a window of a long broken list, and the expander shows every row and its Delete", async () => {
+    const broken = Array.from({ length: 30 }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "manifest.json could not be read" }));
+    mount(seed({ plugins: [enabled(true)], broken }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).getAllByRole("button", { name: /Delete .*pkg-/ })).toHaveLength(20);
+    const more = within(section).getByTestId("plugin-store-broken-more");
+    expect(more.textContent).toBe("Show 10 more packages that could not be loaded");
+
+    act(() => more.click());
+    expect(within(section).getAllByRole("button", { name: /Delete .*pkg-/ })).toHaveLength(30);
+    expect(within(section).queryByTestId("plugin-store-broken-more")).toBeNull();
+  });
+
   it("draws a short unreadable list whole, with no count line", async () => {
     mount(seed({ plugins: [enabled(true)], unreadable: [{ pluginId: "cadre.a", name: "A", reason: "missing-file" }] }));
     const section = await screen.findByRole("region", { name: "Not loaded" });

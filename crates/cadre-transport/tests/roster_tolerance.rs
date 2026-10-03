@@ -651,6 +651,54 @@ fn the_unreadable_bound_is_exact_and_the_kept_rows_keep_their_order() {
     );
 }
 
+/// **`broken` is bounded exactly, and its kept rows keep their order** (#1196). `BROKEN_MAX` valid
+/// rows are a roster the schema accepts and pass untouched; one more and the first `BROKEN_MAX` are
+/// kept in order, the rest folded into the `unreadable` trace. Mirrored by `envelope.test.ts`.
+#[test]
+fn the_broken_bound_is_exact_and_the_kept_rows_keep_their_order() {
+    let max = cadre_transport::frame::BROKEN_MAX;
+    let rows = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "directory": format!("pkg-{n}/1.0.0"), "reason": "unreadable manifest" }))
+            .collect()
+    };
+    let dirs = |event: &DaemonEvent| -> Vec<String> {
+        broken_of(event).into_iter().map(|(d, _, _)| d).collect()
+    };
+    let expected =
+        |count: usize| -> Vec<String> { (0..count).map(|n| format!("pkg-{n}/1.0.0")).collect() };
+
+    let at_bound = decoded(&roster(vec![], json!({ "broken": rows(max) })));
+    assert_eq!(dirs(&at_bound), expected(max), "at the bound: untouched");
+    assert!(
+        unreadable_of(&at_bound).is_empty(),
+        "nothing dropped, no trace"
+    );
+
+    let past_bound = decoded(&roster(vec![], json!({ "broken": rows(max + 1) })));
+    assert_eq!(dirs(&past_bound), expected(max), "one past: cut, in order");
+    assert_eq!(
+        unreadable_of(&past_bound),
+        [(None, None, PluginUnreadableReason::Other)],
+        "and traced"
+    );
+}
+
+/// The Rust `broken` bound is the schema's, read off the emitted artifact (#1196).
+#[test]
+fn the_broken_bound_is_the_schemas() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/protocol/schema/generated/protocol.schema.json"
+    );
+    let artifact: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the artifact")).expect("json");
+    assert_eq!(
+        artifact["$defs"]["MachinePluginsResult"]["properties"]["broken"]["maxItems"].as_u64(),
+        Some(cadre_transport::frame::BROKEN_MAX as u64)
+    );
+}
+
 /// The Rust bound is the schema's, read off the emitted artifact rather than restated (#1118).
 #[test]
 fn the_unreadable_bound_is_the_schemas() {
