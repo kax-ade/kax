@@ -40,6 +40,11 @@ list. Each Node mutation runs one vitest case; each Rust one runs one `cargo tes
   real host spawn exercises `start`, and no offline Rust test runs Node.
 - `claude_host/adapter.rs` emits the #893 self-approving `cliArgs` report from `start`: the message
   is pinned (`self_approving_cli_args_are_reported`), its emission is not, for the same reason.
+- `claude_host/adapter.rs` hands `start`'s session MCP names to the session, which is what lets the
+  roster stamp `origin: "session"` (#1177 review). The *stamping* is fenced
+  (`a_relayed_roster_says_which_servers_are_the_sessions` builds the session with names); the
+  hand-off in `start` is not, for the same reason as the two above — replacing it with an empty set
+  turns no offline test red. Raised by an independent review of this sweep.
 - `cadred`'s registry construction order, so an injected Node resolver exists when the Claude
   adapter is built (#1177 review): a property of `daemon.rs`, outside this feature's tests.
 
@@ -350,12 +355,16 @@ def main():
                     (ROOT / rel).write_bytes(originals[rel])
             if status == "failed":
                 print(f"[{i:2}] caught    {name}  ({commit})\n            by {label(test)}", flush=True)
-            elif status == "timeout":
+            elif status == "timeout" and test[0] == "rust":
+                # Rust only, as the header says: a Rust hang is the unbounded-wait defect observed. A
+                # vitest timeout has not shown the named case failing, so it is not a catch — an
+                # independent review found the first version counting both.
                 print(f"[{i:2}] caught    {name}  ({commit})\n            by {label(test)} HANGING past the sweep's timeout", flush=True)
             else:
                 why = {"passed": "SURVIVED — the test stayed green; it is not a fence",
                        "missing": "the named test did not run",
-                       "no-compile": "the mutation did not compile"}[status]
+                       "no-compile": "the mutation did not compile",
+                       "timeout": "the vitest run timed out before the named case reported"}[status]
                 print(f"[{i:2}] ESCAPED   {name}: {why}\n            {label(test)}\n{out[-1500:]}", flush=True)
                 problems.append(f"{status}: {name}")
     finally:

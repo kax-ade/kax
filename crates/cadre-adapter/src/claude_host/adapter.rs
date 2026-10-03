@@ -832,7 +832,13 @@ mod tests {
         let mut child = adapter
             .spawn_host(&opts)
             .expect("an empty cwd must not fail the spawn");
-        let _ = child.wait().await;
+        /*
+          **Killed, not awaited.** The spawn succeeding is the whole assertion. `spawn_host` pipes
+          stdout and nothing here reads it, so waiting would deadlock as soon as `--list` outgrew the
+          pipe buffer — about 25 KB today against 64 KB on Linux, and it grows with every test.
+          Raised by an independent review.
+        */
+        let _ = child.kill().await;
     }
 
     /// **A write that fails says why.** The writer used to drop out of its loop silently, so
