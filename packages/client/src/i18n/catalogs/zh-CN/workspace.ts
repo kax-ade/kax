@@ -64,8 +64,8 @@ export const workspace = {
   },
   home: {
     setupTitle: "设置这台机器",
-    setupLead: "为新对话按顺序完成三个步骤。",
-    setupLeadWithImport: "为新对话按顺序完成三个步骤。下方导入会话无需等待。",
+    setupLead: "为新对话按顺序完成四个步骤。",
+    setupLeadWithImport: "为新对话按顺序完成四个步骤。下方导入会话无需等待。",
     readyTitle: "这台机器",
     readyLead: "全部就绪。开始一个对话，或调整这台机器的配置。",
 
@@ -78,10 +78,21 @@ export const workspace = {
     startEngine: "启动引擎",
     startEngineAria: "在这台机器上启动引擎",
 
+    nodeTitle: "Node.js",
+    nodeLead: "Claude 和插件需要 Node.js {{major}} 或更新版本。CADRE 不内置 Node.js：它使用这台机器上的版本，或为 CADRE 单独下载一个。",
+    nodeChecking: "正在检查这台机器上的 Node.js…",
+    nodeReadFailed: "无法检查这台机器上的 Node.js。",
+    nodeDownloading: "正在下载 Node.js…",
+    nodeDone: "Node.js {{version}}。",
+    nodeWaiting: "等待引擎。",
+    nodeDownload: "下载 Node.js {{version}}",
+    nodeDownloadAria: "为 CADRE 在这台机器上下载 Node.js",
+    nodeChooseOwn: "改用自己的 Node.js",
+
     agentTitle: "智能体",
     agentLead: "CADRE 驱动你已安装的智能体，从不代你登录。",
     agentDone: "已就绪。",
-    agentWaiting: "等待引擎。",
+    agentWaiting: "等待 Node.js。",
     agentChecking: "正在询问这台机器能运行什么…",
     agentReadFailed: "无法检查这台机器上的智能体。",
     agentMissing: "{{vendor}} 未安装 — {{reason}}",

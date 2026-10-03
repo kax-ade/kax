@@ -5,7 +5,7 @@
  *
  * The rule this page exists to keep -- *exactly one thing is clickable* -- is a statement about a
  * list, not about a layout, and it is the part worth testing directly. Everything here is derived
- * from four values the window already holds, so the whole ordering is falsifiable in a table
+ * from five values the window already holds, so the whole ordering is falsifiable in a table
  * without a daemon, a machine or a render (design 2026-09-06 §7.1).
  *
  * # Nothing new is asked of any machine
@@ -32,7 +32,7 @@
  * disables the vendor where the choice is actually made — the new-chat picker — and nothing here.
  */
 
-import type { MachineProvider, Vendor, VendorUnavailable } from "@cadre/protocol";
+import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor, VendorUnavailable } from "@cadre/protocol";
 
 /** The agents this page reports on, in the order it lists them. */
 export const SETUP_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
@@ -62,7 +62,7 @@ const READS_A_REFERENCE: Record<Vendor, boolean> = { claude: true, codex: true, 
  */
 export type StepState = "done" | "ready" | "waiting";
 
-export type SetupStepId = "engine" | "agent" | "folder";
+export type SetupStepId = "engine" | "node" | "agent" | "folder";
 
 /** What one agent's row says, and which of the several very different problems it has. */
 export interface AgentStatus {
@@ -127,6 +127,16 @@ export interface SetupInput {
   providers: readonly MachineProvider[] | undefined;
   /** How many folders this machine has registered. */
   projectCount: number;
+  /**
+   * `machine.node.read`'s resolution, or `undefined` while it is in flight.
+   *
+   * **Node is a requirement now, not a plugin detail.** The Claude driver runs the Agent SDK in a
+   * Node host (`packages/claude-host`) and refuses a spawn when no Node resolves, and plugin
+   * services always needed one. CADRE does not ship Node: the daemon takes the machine's own, or
+   * downloads one into its state directory when asked. So a machine with no acceptable Node cannot
+   * start a Claude chat, and this is the step that says so before a spawn does.
+   */
+  node: NodeRuntimeResolutionMsg | undefined;
 }
 
 /**
@@ -291,7 +301,7 @@ export function agentsToWarnAbout(agents: readonly AgentStatus[]): {
 }
 
 /**
- * The three steps, in order, with **at most one** `ready`.
+ * The four steps, in order, with **at most one** `ready`.
  *
  * The invariant is produced rather than asserted: the loop hands out `ready` to the first
  * outstanding step and `waiting` to every one after it, so no arrangement of the inputs can put two
@@ -314,6 +324,16 @@ export function setupSteps(input: SetupInput): SetupStep[] {
   */
   const engineDone = input.connected;
   /*
+    **Done when the daemon would run something**, which is `resolution.node` and nothing weaker. A
+    configured path that does not run, or a system Node older than the minimum, both leave it `null`
+    with the reason beside it, and both are exactly the machine a Claude spawn would refuse on. An
+    unanswered read is not done either: "no answer yet" is not evidence of a working runtime.
+
+    **Before the agent step**, because the agent step's own test turn is a Claude spawn, and that
+    needs the runtime this step provides.
+  */
+  const nodeDone = input.node?.node != null;
+  /*
     **Configured satisfies this, verified is not required, and `broken` counts** — spec §D6, and all
     three halves are decisions rather than oversights.
 
@@ -335,6 +355,7 @@ export function setupSteps(input: SetupInput): SetupStep[] {
 
   const order: { id: SetupStepId; done: boolean }[] = [
     { id: "engine", done: engineDone },
+    { id: "node", done: nodeDone },
     { id: "agent", done: agentDone },
     { id: "folder", done: folderDone },
   ];
