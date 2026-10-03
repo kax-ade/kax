@@ -157,8 +157,8 @@ fn repair_roster(raw: &Value) -> Option<Value> {
     if let Some(carried) = event.get("unreadable").and_then(Value::as_array) {
         for entry in carried {
             match serde_json::from_value::<MachinePluginUnreadable>(entry.clone()) {
-                Ok(parsed) => unreadable.push(parsed),
-                Err(_) => undescribed = true,
+                Ok(parsed) if next_reader_accepts(&parsed) => unreadable.push(parsed),
+                _ => undescribed = true,
             }
         }
     }
@@ -665,11 +665,28 @@ fn identity_of(entry: &Map<String, Value>) -> (Option<String>, Option<String>) {
     let name = manifest
         .get("name")
         .and_then(Value::as_str)
-        // zod's `name` bound, in its own unit: a longer one would pass here and be refused by the
-        // next (TypeScript) reader, which drops the whole carried diagnostic -- the warning lost.
-        .filter(|name| !name.is_empty() && name.encode_utf16().count() <= 200)
+        .filter(|name| is_readable_name(name))
         .map(str::to_string);
     (id, name)
+}
+
+/// zod's `MachinePluginUnreadable.name` bound, in its own unit (UTF-16 code units).
+///
+/// A name outside it would pass the shape-only generated type here and be refused by the next
+/// (TypeScript) reader, which then drops the whole diagnostic -- the warning lost.
+fn is_readable_name(name: &str) -> bool {
+    !name.is_empty() && name.encode_utf16().count() <= 200
+}
+
+/// Whether the next (TypeScript) reader will take a carried row as it stands (#1123 review).
+///
+/// The generated type checks shape only, so without this a row zod refuses -- an empty `name`, an
+/// id outside the grammar -- was kept here and dropped there, and a roster repaired by this reader
+/// and read again by that one came out with two trace rows instead of one. Held to the same bounds,
+/// the two readers drop the same rows and leave the same single trace.
+fn next_reader_accepts(row: &MachinePluginUnreadable) -> bool {
+    row.plugin_id.as_deref().is_none_or(is_plugin_id)
+        && row.name.as_deref().is_none_or(is_readable_name)
 }
 
 /// A [`MachinePluginUnreadable`], or the bare category when even the identity just scraped will not

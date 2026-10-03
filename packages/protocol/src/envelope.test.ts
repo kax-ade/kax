@@ -237,7 +237,38 @@ describe("decodeDaemonEventTolerant", () => {
       broken: new Array(100_000).fill(null),
       unreadable: new Array(100_000).fill(null),
     }));
-    expect(traces(flood)).toBe(1);
+    // The whole answer, not a count of one kind of row: the named diagnostic is kept beside the trace.
+    expect((flood as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(flood)).toEqual([
+      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+      { reason: "other" },
+    ]);
+  });
+
+  it("leaves a trace for a dropped carried row on its own, with no broken list involved", () => {
+    const event = decodeDaemonEventTolerant(roster([], { unreadable: [{ pluginId: "cadre.kept", reason: "missing-file" }, null] }));
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+  });
+
+  /**
+   * **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+   * review). Same input and same complete answer as `roster_tolerance.rs`'s
+   * `a_carried_row_the_next_reader_would_refuse_is_dropped_here_too`; when the Rust reader kept the
+   * empty-`name` row, this reader dropped it on a second pass and added a second trace.
+   */
+  it("drops exactly the carried rows the Rust reader drops", () => {
+    const event = decodeDaemonEventTolerant(roster([], {
+      broken: [null],
+      unreadable: [
+        { name: "", reason: "missing-file" },
+        { pluginId: "Not.A.Plugin", reason: "missing-file" },
+        { pluginId: "cadre.kept", reason: "missing-file" },
+      ],
+    }));
+    expect((event as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+    // And a second reader takes the first one's answer as it stands: one trace, not two.
+    expect(decodeDaemonEventTolerant(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
 
   /**

@@ -534,12 +534,49 @@ fn a_dropped_diagnosis_row_leaves_exactly_one_trace() {
         vec![with_a_future_package()],
         json!({ "broken": vec![Value::Null; 100_000], "unreadable": vec![Value::Null; 100_000] }),
     ));
+    assert!(broken_of(&flood).is_empty());
     assert_eq!(
-        unreadable_of(&flood)
-            .iter()
-            .filter(|row| **row == (None, None, PluginUnreadableReason::Other))
-            .count(),
-        1
+        unreadable_of(&flood),
+        [
+            (
+                Some("cadre.from-the-future".to_string()),
+                Some("F".to_string()),
+                PluginUnreadableReason::UnknownContribution
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ],
+        "the named diagnostic is kept, and the flood is one row"
+    );
+}
+
+/// **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+/// review). The generated type checks shape only, so an empty `name` used to be kept here and
+/// dropped by the TypeScript reader, which then added a second trace. Mirrored, with the same input
+/// and the same complete answer, by `envelope.test.ts`.
+#[test]
+fn a_carried_row_the_next_reader_would_refuse_is_dropped_here_too() {
+    let event = decoded(&roster(
+        vec![],
+        json!({
+            "broken": [null],
+            "unreadable": [
+                { "name": "", "reason": "missing-file" },
+                { "pluginId": "Not.A.Plugin", "reason": "missing-file" },
+                { "pluginId": "cadre.kept", "reason": "missing-file" },
+            ],
+        }),
+    ));
+    assert!(broken_of(&event).is_empty());
+    assert_eq!(
+        unreadable_of(&event),
+        [
+            (
+                Some("cadre.kept".to_string()),
+                None,
+                PluginUnreadableReason::MissingFile
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ]
     );
 }
 
