@@ -1531,6 +1531,16 @@ impl SessionManager {
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
             let has_terminal = self.has_terminal(&session_id);
+            if let Some(refusal) = command
+                .plugin_origin
+                .as_ref()
+                .and_then(plugin_origin_refusal)
+            {
+                self.inner.with_state(|state| {
+                    state.reply_error(ctx, &session_id, refusal, Some(&msg_id));
+                });
+                return;
+            }
             let next = self.inner.with_state(|state| {
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
@@ -4211,6 +4221,44 @@ fn default_id_hint(vendor: Vendor) -> &'static str {
     crate::registry::default_adapter_id(vendor)
 }
 
+/// Why a turn's `pluginOrigin` is refused, or `None` when it is what the schema says it is (#1117).
+///
+/// The generated type carries every field as a bare `String`, because the codegen deliberately
+/// drops `pattern` and `maxLength`; so a multi-megabyte `pluginId` decodes, is copied into the
+/// `user_message`, and is charged against the session's replay ring — one such turn evicts every
+/// other event a late attacher would have been replayed. Held to the Zod schema here, before
+/// anything is logged. The message never repeats the value: it is the attacker's choice of size.
+fn plugin_origin_refusal(
+    origin: &cadre_protocol::generated::PluginTurnOrigin,
+) -> Option<&'static str> {
+    if !cadre_protocol::plugin_roster::is_plugin_id(&origin.plugin_id) {
+        return Some("this message names a plugin whose id is not a plugin id, so it was not sent");
+    }
+    // `PluginContributionId` is `min(1).max(128)` and `name` is `min(1).max(200)`, counted the way
+    // zod counts a string's length: in UTF-16 code units. No unit takes more than three UTF-8 bytes,
+    // so a longer string is refused without walking the megabytes this guard exists for.
+    let within = |text: &str, max: usize| {
+        text.len() <= 3 * max && (1..=max).contains(&text.encode_utf16().count())
+    };
+    if origin
+        .contribution_id
+        .as_deref()
+        .is_some_and(|id| !within(id, 128))
+    {
+        return Some(
+            "this message names a plugin contribution that is too long, so it was not sent",
+        );
+    }
+    if origin
+        .name
+        .as_deref()
+        .is_some_and(|name| !within(name, 200))
+    {
+        return Some("this message names a plugin whose name is too long, so it was not sent");
+    }
+    None
+}
+
 fn mode_name(mode: SessionMode) -> &'static str {
     match mode {
         SessionMode::Sdk => "sdk",
@@ -4231,4 +4279,56 @@ enum StopScope {
     Turn,
     /// The turn and every subagent and workflow: `session.interrupt`.
     Everything,
+}
+
+#[cfg(test)]
+mod plugin_origin_refusal_tests {
+    use super::plugin_origin_refusal;
+    use cadre_protocol::generated::PluginTurnOrigin;
+
+    fn origin(contribution_id: Option<String>, name: Option<String>) -> PluginTurnOrigin {
+        PluginTurnOrigin {
+            plugin_id: "cadre.example".to_string(),
+            contribution_id,
+            name,
+        }
+    }
+
+    /// **The limits are zod's, to the unit** (#1117): `min(1)`, `max(n)`, counted in UTF-16 code
+    /// units. Each field at empty, at its maximum and one past it, spelled three ways — ASCII (one
+    /// unit, one byte), `€` (one unit, three bytes) and `𝄞` (two units, four bytes) — so neither a
+    /// byte count nor a `char` count can pass in place of the real one.
+    #[test]
+    fn each_optional_field_is_held_to_its_exact_schema_bound() {
+        for (max, field) in [(128, "contributionId"), (200, "name")] {
+            let check = |value: String| {
+                let origin = if field == "name" {
+                    origin(None, Some(value))
+                } else {
+                    origin(Some(value), None)
+                };
+                plugin_origin_refusal(&origin).is_none()
+            };
+            assert!(!check(String::new()), "{field}: empty is below min(1)");
+            assert!(
+                check("a".repeat(max)),
+                "{field}: {max} ASCII is the maximum"
+            );
+            assert!(!check("a".repeat(max + 1)), "{field}: one ASCII past it");
+            assert!(
+                check("€".repeat(max)),
+                "{field}: {max} units in three times the bytes"
+            );
+            assert!(!check("€".repeat(max + 1)), "{field}: one `€` past it");
+            assert!(
+                check("𝄞".repeat(max / 2)),
+                "{field}: a surrogate pair counts twice"
+            );
+            assert!(
+                !check(format!("{}a", "𝄞".repeat(max / 2))),
+                "{field}: surrogate pairs at the limit leave no room for one more unit"
+            );
+        }
+        assert!(plugin_origin_refusal(&origin(None, None)).is_none());
+    }
 }
