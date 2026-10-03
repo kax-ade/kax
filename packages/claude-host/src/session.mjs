@@ -85,7 +85,6 @@ export class Session {
   #emit;
   #queryFn;
   #turns = new TurnQueue();
-  #query;
   #pending = new Map();
   #nextRequestId = 1;
   #closed = false;
@@ -114,7 +113,7 @@ export class Session {
    * has no `PATH` fallback (its own error says so), so "which claude" must have exactly one answer
    * and it is CADRE's resolver.
    */
-  async start({ executable, cwd, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings, mcpServers }) {
+  async start({ executable, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings, mcpServers }) {
     if (this.#closed) throw new Error("this session has already closed");
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");

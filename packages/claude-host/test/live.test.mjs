@@ -29,7 +29,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { FrameReader, encodeFrame, notification, request, result } from "../src/frames.mjs";
+import { FrameReader, encodeFrame, request, result } from "../src/frames.mjs";
 
 const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
 const CLAUDE = process.env.CADRE_CLAUDE_PATH;

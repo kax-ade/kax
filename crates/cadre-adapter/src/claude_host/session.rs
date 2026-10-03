@@ -36,7 +36,9 @@ use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
-use crate::claude::adapter::{agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION};
+use crate::claude::adapter::{
+    agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
+};
 use crate::claude::normalize::normalize_claude;
 use crate::claude::subagents::SubagentTracker;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
@@ -86,14 +88,18 @@ fn permission_request_data(tool_use_id: &str, tool: &str, input: Value) -> Value
 /// A frame the typed parse does not model falls back to the plain value path, which is what it
 /// always was: a shape neither side knows produces whatever `normalize_claude` makes of it rather
 /// than producing nothing.
-fn normalize_with_subagents(tracker: &mut SubagentTracker, message: &Value) -> Vec<NormalizedEvent> {
+fn normalize_with_subagents(
+    tracker: &mut SubagentTracker,
+    message: &Value,
+) -> Vec<NormalizedEvent> {
     /*
       `Inbound::from_value`, not `serde_json::from_value`: the crate parses its own frames through a
       discriminating reader (control frames, keep-alives, unmodelled lines), and `Message` is not
       `DeserializeOwned` by design — a bare `from_value` would accept a `control_request` as a
       message. This is the same entry point `subagents.rs`'s own tests use.
     */
-    let cadre_claude_sdk::Inbound::Message(typed) = cadre_claude_sdk::Inbound::from_value(message.clone())
+    let cadre_claude_sdk::Inbound::Message(typed) =
+        cadre_claude_sdk::Inbound::from_value(message.clone())
     else {
         return normalize_claude(message);
     };
@@ -177,9 +183,8 @@ impl ClaudeHostSession {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         for event in normalize_with_subagents(&mut tracker, message) {
-                            event_sink.push(crate::claude::adapter::stamp_mcp_origin(
-                                event, &mcp_names,
-                            ));
+                            event_sink
+                                .push(crate::claude::adapter::stamp_mcp_origin(event, &mcp_names));
                         }
                     }
                 }
@@ -276,7 +281,6 @@ impl ClaudeHostSession {
     pub fn executable(&self) -> &str {
         &self.executable
     }
-
 }
 
 #[async_trait]

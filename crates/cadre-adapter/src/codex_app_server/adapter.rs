@@ -20,7 +20,9 @@ use crate::codex::executable::{
 };
 // The generic half lives in `crate::jsonrpc` since the Claude host needed it too; the Codex module
 // re-exports these, so the path here names where the code actually is.
-use crate::jsonrpc::{is_approval_method, ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
+use crate::jsonrpc::{
+    is_approval_method, ClientHandlers, JsonRpcClient, ScriptedTransport, Transport,
+};
 use crate::path_search::{PathSearchDeps, Platform};
 use crate::queue::{self, Events};
 use crate::types::{

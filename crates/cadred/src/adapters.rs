@@ -943,10 +943,7 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
     async fn start(
         &self,
         _opts: ad::SpawnOptions,
-    ) -> Result<
-        (Box<dyn ad::AgentSession>, ad::Events),
-        ad::AdapterError,
-    > {
+    ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
         Err(ad::AdapterError::Unavailable(format!(
             "the Claude host script was not found; set {} to it",
             ad::claude_host::HOST_ENV
