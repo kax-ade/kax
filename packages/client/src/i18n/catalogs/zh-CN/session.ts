@@ -90,7 +90,10 @@ export const session = {
 
   chatList: {
     sectionAria: "对话",
-    heading: "对话",
+    heading: "项目",
+    addProject: "添加项目",
+    addProjectAria: "添加项目",
+    addProjectPending: "正在加载工作区…",
     pinnedPluginsHeading: "插件",
     pinnedPluginsAria: "已置顶的插件",
     pinnedSessionsHeading: "会话",
@@ -122,7 +125,7 @@ export const session = {
     unavailableAria: "对话不可用",
     connecting: "正在连接守护进程——你的项目和对话将显示在这里。",
     disconnected: "未连接到守护进程，所以此列表为空是因为这个原因，而不是因为没有内容可显示。",
-    noProjects: "还没有项目。打开侧边栏顶部的机器菜单，选择“添加项目…”。",
+    noProjects: "还没有项目。点击上方“项目”旁的 + 添加一个。",
     noSessions: "此项目中没有会话",
     naming: "正在读取对话……",
     machineOnline: "机器在线",

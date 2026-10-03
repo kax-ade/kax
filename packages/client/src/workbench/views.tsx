@@ -48,6 +48,8 @@ import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
+import { registerProjectsViewActions } from "./projectsViewActions.js";
+import { t } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import {
   CHAT_VIEW_ID,
@@ -190,10 +192,11 @@ function ChatsView() {
   return (
     <ChatList
       /*
-        The pane draws its own "CHATS", so ours would be a second one. Nothing is contributed to the
-        pane's title bar to make up for it: the `+` that used to sit there inferred which machine to
-        start on, and it is gone from both frames -- a chat starts from the machine row that names
-        its target (design 2026-08-28).
+        The pane draws its own "PROJECTS", so ours would be a second one. The `+` beside it is the
+        pane's Add project action (`projectsViewActions.ts`), which `ChatList` publishes when it is
+        told not to draw a heading: it owns the dialog the button opens. (A different `+` sat there
+        once and inferred which machine to start a chat on; that one is gone for good -- a chat
+        starts from the machine that names its target, design 2026-08-28.)
       */
       heading={false}
       onOpenSession={openSession}
@@ -270,13 +273,16 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
     it forever - a patch that outlives the call it was scoped to. Hence
     delete-or-reassign on the way out.
   */
+  // The section's title, "Projects", after the Codex app's sidebar. Read once,
+  // at registration: VS Code takes its copy then, so a locale switch retitles it on the next start.
+  const title = t("session.chatList.heading");
   const patched = viewRegistry as { registerViews: typeof viewRegistry.registerViews };
   const registerViews = patched.registerViews;
   const ownBefore = Object.hasOwn(patched, "registerViews");
   patched.registerViews = (views, target) => {
     for (const view of views) {
       if (view.id !== CHAT_VIEW_ID) continue;
-      (view as { singleViewPaneContainerTitle?: string }).singleViewPaneContainerTitle = "Chats";
+      (view as { singleViewPaneContainerTitle?: string }).singleViewPaneContainerTitle = title;
     }
     registerViews.call(viewRegistry, views, target);
   };
@@ -285,7 +291,7 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   try {
     chatsView = registerCustomView({
       id: CHAT_VIEW_ID,
-      name: "Chats",
+      name: title,
       // Below zero, so chats sit above everything VS Code registers (0 and 1) in
       // the moments before the guard below takes those away.
       order: -2,
@@ -310,6 +316,20 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   }
 
   const disposables = [chatsView];
+
+  /*
+    The `+` in the pane's title bar: Add project. After the view is registered, so the `when` clause
+    naming it has something to match, and pushed onto the same list so one `dispose()` takes both.
+
+    Caught rather than propagated, like the memento repair above: this contributes one button, and
+    failing it should not cost the reader their sidebar. The machine's home page still offers
+    Create project, so the affordance is degraded rather than gone.
+  */
+  try {
+    disposables.push(await registerProjectsViewActions());
+  } catch (error) {
+    console.warn("[cadre] could not add the Add project action to the projects pane", error);
+  }
 
   /**
    * Drop VS Code's own views from this container, and **keep** dropping them.

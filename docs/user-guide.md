@@ -293,17 +293,23 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-Your **local workspace** starts with no projects. A conversation CADRE finds on disk (a mirrored
-session) does not create one: it is listed once its folder is in a project. When nothing is open, the
-editor area shows this machine's page, which offers **Create project** and **Import all local
-sessions**. The import adds a project for every folder your local sessions ran in, with a worktree
+The sidebar's **Projects** section lists your conversations under the project each one belongs to.
+To add a project, press the **+** beside the **Projects** heading: in the local workspace it asks for
+a machine and a folder, and in a shared workspace for a name. It is the one place a project is added
+from in the sidebar (it used to be an item in the machine menu at the top).
+
+Your **local workspace** starts with no projects, and the Projects section says so. A conversation
+CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
+project. When nothing is open, the editor area shows this machine's page, which offers **Create
+project** and **Import all local sessions**. The import adds a project for every folder your local sessions ran in, with a worktree
 counted under its repository. A folder that is already in a project stays where it is, so running
 the import again adds nothing. A folder that is a project may publish its conversations to a
 workspace the machine is shared with, which is why none is added until you ask. A chat you start in
 CADRE registers its folder as a project, so it is always listed.
 
 If you used CADRE before this change, your local workspace keeps listing every folder a conversation
-had run in before you updated, including older ones the engine finds after it starts. A folder whose
+had run in before you updated, including older ones the engine finds after it starts. Each is listed
+as a project of its own, so the Projects section does not say there are none. A folder whose
 first conversation comes after the update is not added until you import it or add it.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
@@ -317,7 +323,7 @@ again. If another chat is open in a tab, that one is shown instead of the start 
 closes the window: on macOS, **Window › Close Window** is **Cmd+Shift+W**.
 
 To group folders in the local workspace, open
-a project's **⋯** menu in the chat list and choose **Add folder…**: pick a folder sessions have run
+a project's **⋯** menu in the Projects section and choose **Add folder…**: pick a folder sessions have run
 in, a folder that is in another project, or **Browse…** for any other. A folder is in one project at
 a time, so adding it moves it; a project whose only folder moved away disappears, and a project that
 still has other folders keeps them (CADRE asks before taking a folder out of one).

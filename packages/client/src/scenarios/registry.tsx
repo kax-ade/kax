@@ -16966,6 +16966,29 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /*
+      The same machine on an install that predates #944, which keeps listing the folders it showed
+      before (`localKeptFolders`). They are drawn as projects, one heading each, so the sidebar must
+      not also say "No projects yet" above them -- which it did while the hint was keyed on "nothing
+      is registered" rather than "nothing is listed".
+    */
+    id: "start-page-local-upgraded",
+    title: "Start page - local workspace, upgraded install",
+    description:
+      "The whole window on an install that predates #944, with conversations on disk and no project "
+      + "registered. The folders it already listed stay listed as projects, and the sidebar does not "
+      + "claim there are none.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        noSession: true,
+        noProject: true,
+        mirroredSessions: START_PAGE_SESSIONS("machine-studio"),
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
     id: "start-page-relay-file-open",
     title: "Start page - shared workspace, a file open",
     description:

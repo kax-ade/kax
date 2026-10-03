@@ -1,7 +1,7 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Bot, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -20,6 +20,8 @@ import { useMachineSessionView } from "./useMachineSessionView.js";
 import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
+import { AddProjectDialog, useAddProjectTarget, type AddProjectTarget } from "./AddProjectDialog.js";
+import { setAddProjectAction } from "../workbench/projectsViewActions.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
@@ -71,6 +73,7 @@ export function ChatList({
     would give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
+  const addProject = useAddProjectControl(heading);
   const now = useClock();
   const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
@@ -162,10 +165,29 @@ export function ChatList({
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
       {heading ? (
-        <h2 className={`${EYEBROW} truncate px-3 pb-1 pt-2`}>
-          {t("session.chatList.heading")}
-        </h2>
+        <div className="flex min-w-0 items-center gap-1 px-3 pb-1 pt-2">
+          <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>
+            {t("session.chatList.heading")}
+          </h2>
+          {addProject.offered ? (
+            <button
+              type="button"
+              aria-label={t("session.chatList.addProjectAria")}
+              title={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}
+              aria-disabled={addProject.enabled ? undefined : true}
+              className={cn(
+                "relative flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground aria-disabled:opacity-50",
+                HIT_TARGET_24_POSITIONED,
+                FOCUS_RING,
+              )}
+              onClick={addProject.open}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          ) : null}
+        </div>
       ) : null}
+      {addProject.dialog}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {enrolment.pending ? (
           <AddThisMachineCallout
@@ -198,19 +220,22 @@ export function ChatList({
             <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
           </ul>
         ) : null}
-        {/* Guidance, not a second control. "Add project" has exactly one home - the machine menu -
-            and a sidebar that says nothing at all leaves a first-run user with no way to guess it.
+        {/* Guidance, not a second control. "Add project" has exactly one home - the `+` in this
+            section's own PROJECTS header - and a sidebar that says nothing at all leaves a first-run
+            user with no way to guess it.
 
-            Keyed on "nothing is *registered*", not "there are no entries", because the case that
-            needs the advice most is the one where entries exist anyway: a machine whose sessions
-            were all discovered on disk shows an inferred directory per cwd. */}
+            Keyed on "no project-like entry is *listed*", which since #944 is not the same as
+            "nothing is registered". An upgraded install keeps listing the folders it showed before
+            (`localKeptFolders`), as `inferred` entries with a project heading each; keying on
+            registration put "No projects yet" directly above that list of projects. `none` - the
+            catch-all for sessions with no usable cwd - is not a project and does not count. */}
         {connection !== "connected" && entries.length === 0 ? (
           <p role="status" aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
             {connection === "connecting" || connection === "reconnecting"
               ? t("session.chatList.connecting")
               : t("session.chatList.disconnected")}
           </p>
-        ) : entries.every((entry) => entry.kind !== "registered") ? (
+        ) : entries.every((entry) => entry.kind === "none") ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
@@ -332,6 +357,62 @@ export function ChatList({
       </div>
     </section>
   );
+}
+
+/**
+ * **Add project**: the `+` in the PROJECTS header, and the dialog it opens.
+ *
+ * The header's one action and the sidebar's one place to add a project (it used to be an item in the
+ * machine switcher's menu, where nobody found it). What "add" means is `useAddProjectTarget`'s
+ * verdict, the same one the start pages use: a folder on a machine in the local workspace, a record
+ * in a relay workspace. Not offered where there is nothing this user may add a project to; greyed
+ * while a relay workspace's tree is still on its way.
+ *
+ * Where the button is drawn depends on who draws the header. With `heading` (component tests) it is
+ * ours. In the workbench the view pane draws PROJECTS, so the button is a view-title action and this
+ * publishes what it does (`projectsViewActions.ts`); the dialog is still owned here either way.
+ */
+function useAddProjectControl(heading: boolean): {
+  offered: boolean;
+  enabled: boolean;
+  open: () => void;
+  dialog: ReactNode;
+} {
+  const target = useAddProjectTarget();
+  /*
+    The target is snapshotted when the `+` is pressed, and the opening is keyed. A relay tree can
+    land while the dialog is open: re-reading the target then would re-point a half-typed create at
+    another workspace, or unmount the dialog under the reader's hands when the workspace went
+    read-only. The key makes a second press after a close mount a fresh dialog, so a late create
+    from an abandoned one cannot close its successor.
+  */
+  const [opening, setOpening] = useState<{ id: number; target: AddProjectTarget } | undefined>();
+  const openings = useRef(0);
+  const offered = target.kind !== "none";
+  const enabled = target.kind === "local" || target.kind === "org";
+  // Read through a ref by `open`, so the identity the workbench holds does not change per render.
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const open = useCallback(() => {
+    const current = targetRef.current;
+    if (current.kind !== "local" && current.kind !== "org") return;
+    openings.current += 1;
+    setOpening({ id: openings.current, target: current });
+  }, []);
+
+  useEffect(() => {
+    if (heading) return;
+    return setAddProjectAction({ run: open, offered, enabled });
+  }, [heading, open, offered, enabled]);
+
+  const dialog = opening !== undefined ? (
+    <AddProjectDialog
+      key={opening.id}
+      target={opening.target}
+      onClose={() => setOpening((current) => (current?.id === opening.id ? undefined : current))}
+    />
+  ) : null;
+  return { offered, enabled, open, dialog };
 }
 
 /**

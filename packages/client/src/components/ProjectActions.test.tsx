@@ -503,10 +503,10 @@ describe("health", () => {
 /**
  * The workspace-level items, which went the *other* way from the project-level ones.
  *
- * `Add project…` and `New workspace…` are not about a project -- one creates the first, the other
- * creates the thing projects live in -- so retiring `ProjectSwitcher` sent them up to
- * `MachineSwitcher` rather than down onto a project heading that may not exist yet. A project is
- * added *to a machine*, and that is the control naming the machine.
+ * `New workspace…` is not about a project -- it creates the thing projects live in -- so retiring
+ * `ProjectSwitcher` sent it up to `MachineSwitcher` rather than down onto a project heading that may
+ * not exist yet. `Add project…` went there too at first, and has since left for the `+` in the
+ * PROJECTS header (`ChatList.add-project.test.tsx`), so the menu must no longer carry it.
  */
 describe("org creation", () => {
   it("offers new workspace in a writable relay workspace", async () => {
@@ -544,8 +544,8 @@ describe("org creation", () => {
     await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.queryByLabelText("new workspace")).toBeNull();
-    // "Add project" is the local flow, and it is in this menu now rather than the project one.
-    expect(screen.getByLabelText("add project")).toBeDefined();
+    // Nor "Add project": its one home is the `+` in the PROJECTS header now.
+    expect(screen.queryByLabelText("add project")).toBeNull();
   });
 
   it("opens the new-workspace dialog", async () => {
@@ -581,7 +581,7 @@ describe("org creation", () => {
     await user.click(trigger);
 
     expect(screen.getByLabelText("new workspace")).toBeDefined();
-    // "Add project" genuinely needs a workspace, so it stays absent.
+    // "Add project" is not in this menu at all any more (and genuinely needs a workspace).
     expect(screen.queryByLabelText("add project")).toBeNull();
   });
 });

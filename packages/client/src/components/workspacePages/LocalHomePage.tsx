@@ -822,7 +822,7 @@ export function LocalHomePage({
 
         {/*
           Projects, in the hub (#944): the two ways a project comes into a local workspace now that
-          none is inferred. Create is the switcher's own "Add project…" dialog, and import is shown
+          none is inferred. Create is the sidebar `+`'s own "Add project" dialog, and import is shown
           even when there is nothing to import, so the hub always says where the folders went.
         */}
         {/* The import's announcement, outside both faces: the project an import creates is what
