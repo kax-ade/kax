@@ -212,7 +212,9 @@ classify are always shown, and a session you open while they are shown stays lis
 switch the setting off again.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
-or *Started in CADRE by Ann*), when it began, and when it was last active.
+or *Started in CADRE by Ann*), when it began, and when it was last active. Hovering a project
+heading shows the same card that a click on the heading opens: the session count, the folder paths,
+and the buttons to pin the project and to edit it.
 
 A mirrored session appears in the list with a line over a disabled composer:
 *"Another program outside CADRE is running this conversation (…) — click to take over."*
