@@ -109,6 +109,8 @@ function repairRoster(raw: unknown): unknown | undefined {
 
   const plugins: MachinePluginStateMsg[] = [];
   const unreadable: MachinePluginUnreadableMsg[] = [];
+  // Whether a diagnosis row was too malformed to keep; see the trace row below.
+  let undescribed = false;
   // Carried forward rather than rebuilt: a reader that repaired this roster upstream said something
   // true about it, and a second reader has no business forgetting it. Each is re-validated, so a
   // malformed one cannot sink the event this repair is trying to save.
@@ -116,6 +118,7 @@ function repairRoster(raw: unknown): unknown | undefined {
     for (const entry of event.unreadable) {
       const parsed = MachinePluginUnreadable.safeParse(entry);
       if (parsed.success) unreadable.push(parsed.data);
+      else undescribed = true;
     }
   }
   for (const entry of event.plugins) {
@@ -127,7 +130,20 @@ function repairRoster(raw: unknown): unknown | undefined {
     for (const dropped of read.unreadable) unreadable.push(dropped);
   }
   const repaired: Record<string, unknown> = { ...event, plugins, unreadable };
-  if (Array.isArray(event.broken)) repaired.broken = readBroken(event.broken);
+  if (Array.isArray(event.broken)) {
+    const read = readBroken(event.broken);
+    repaired.broken = read.broken;
+    if (read.dropped) undescribed = true;
+  }
+  /*
+    **A row too malformed to show still leaves a trace** (#1123). Dropping it is defensible -- there
+    is nothing in it to render -- but dropping it silently is the one thing this repair exists to
+    prevent: "Not loaded" would be short and nothing would say so. One row with no id, no name and
+    `other` stands for every such drop, the card the type describes as "something on this machine
+    could not be read". **One, not one per drop**: a roster of a hundred thousand `null`s must not be
+    a hundred thousand rows built from two bytes each (#1118). Mirrored in `frame.rs`.
+  */
+  if (undescribed) unreadable.push({ reason: "other" });
   return repaired;
 }
 
@@ -141,8 +157,10 @@ function repairRoster(raw: unknown): unknown | undefined {
  * fix; an entry that is not a refusal at all (no directory, no reason) is dropped, since there is
  * nothing in it to show. A category this build does not know is kept -- the enum is open.
  */
-function readBroken(entries: readonly unknown[]): MachinePluginBrokenMsg[] {
+function readBroken(entries: readonly unknown[]): { broken: MachinePluginBrokenMsg[]; dropped: boolean } {
   const broken: MachinePluginBrokenMsg[] = [];
+  // Whether an entry was no refusal at all, so the caller can leave a trace (#1123).
+  let dropped = false;
   for (const entry of entries) {
     const parsed = MachinePluginBroken.safeParse(entry);
     if (parsed.success) {
@@ -150,15 +168,19 @@ function readBroken(entries: readonly unknown[]): MachinePluginBrokenMsg[] {
       continue;
     }
     const record = asRecord(entry);
-    if (record === undefined || typeof record.directory !== "string" || typeof record.reason !== "string") continue;
+    if (record === undefined || typeof record.directory !== "string" || typeof record.reason !== "string") {
+      dropped = true;
+      continue;
+    }
     const clamped = MachinePluginBroken.safeParse({
       directory: record.directory.slice(0, BROKEN_DIRECTORY_MAX),
       reason: record.reason.slice(0, BROKEN_REASON_MAX),
       ...(typeof record.category === "string" && record.category.length > 0 ? { category: record.category } : {}),
     });
     if (clamped.success) broken.push(clamped.data);
+    else dropped = true;
   }
-  return broken;
+  return { broken, dropped };
 }
 
 /** `MachinePluginBroken`'s own bounds, which a clamped entry has to land inside. */

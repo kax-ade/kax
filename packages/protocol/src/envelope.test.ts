@@ -214,6 +214,30 @@ describe("decodeDaemonEventTolerant", () => {
     expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
     expect(broken[0]!.reason).toHaveLength(2_000);
     expect(broken[0]!.category).toBe("malformed-manifest");
+    // The entry that was no refusal leaves a trace a person can see (#1123).
+    expect(unreadableOf(event)).toContainEqual({ reason: "other" });
+  });
+
+  /**
+   * **A dropped diagnosis row is never silent, and never multiplied** (#1123, #1118). Mirrors
+   * `roster_tolerance.rs`'s `a_dropped_diagnosis_row_leaves_exactly_one_trace`, so both readers
+   * leave the same roster behind for the next one.
+   */
+  it("leaves exactly one trace for any number of dropped diagnosis rows", () => {
+    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    const traces = (event: unknown) => unreadableOf(event).filter((row) => row.reason === "other" && row.pluginId === undefined).length;
+
+    expect(traces(decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0", reason: "unreadable manifest" }] })))).toBe(0);
+
+    const missingReason = decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0" }] }));
+    expect((missingReason as { broken: unknown[] }).broken).toEqual([]);
+    expect(traces(missingReason)).toBe(1);
+
+    const flood = decodeDaemonEventTolerant(roster([future], {
+      broken: new Array(100_000).fill(null),
+      unreadable: new Array(100_000).fill(null),
+    }));
+    expect(traces(flood)).toBe(1);
   });
 
   /**

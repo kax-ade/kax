@@ -149,13 +149,16 @@ fn repair_roster(raw: &Value) -> Option<Value> {
 
     let mut plugins: Vec<Value> = Vec::new();
     let mut unreadable: Vec<MachinePluginUnreadable> = Vec::new();
+    // Whether a diagnosis row was too malformed to keep. See `UNDESCRIBED` below.
+    let mut undescribed = false;
     // Carried forward rather than rebuilt: a reader that repaired this roster upstream said
     // something true about it, and a second reader has no business forgetting it. Each is
     // re-validated, so a malformed one cannot sink the event this repair is trying to save.
     if let Some(carried) = event.get("unreadable").and_then(Value::as_array) {
         for entry in carried {
-            if let Ok(parsed) = serde_json::from_value::<MachinePluginUnreadable>(entry.clone()) {
-                unreadable.push(parsed);
+            match serde_json::from_value::<MachinePluginUnreadable>(entry.clone()) {
+                Ok(parsed) => unreadable.push(parsed),
+                Err(_) => undescribed = true,
             }
         }
     }
@@ -169,13 +172,33 @@ fn repair_roster(raw: &Value) -> Option<Value> {
 
     let mut repaired = event.clone();
     repaired.insert("plugins".to_string(), Value::Array(plugins));
+    if let Some(broken) = event.get("broken").and_then(Value::as_array) {
+        let (kept, dropped) = read_broken(broken);
+        repaired.insert("broken".to_string(), Value::Array(kept));
+        undescribed |= dropped;
+    }
+    /*
+      **A row too malformed to show still leaves a trace** (#1123). Dropping it is defensible --
+      there is nothing in it to render -- but dropping it silently is the one thing this repair
+      exists to prevent: the Store's "Not loaded" list would be short and nothing would say so. So
+      one row with no id, no name and `other` stands for every such drop, which is the card the
+      type already describes as "something on this machine could not be read".
+
+      **One, not one per drop**, on purpose: a roster of a hundred thousand `null`s would otherwise
+      be a hundred thousand rows built from two bytes each (#1118). The row says *that* something
+      was dropped; how many is not a fact a reader of a malformed list can promise anyway.
+    */
+    if undescribed {
+        unreadable.push(MachinePluginUnreadable {
+            plugin_id: None,
+            name: None,
+            reason: PluginUnreadableReason::Other,
+        });
+    }
     repaired.insert(
         "unreadable".to_string(),
         serde_json::to_value(&unreadable).ok()?,
     );
-    if let Some(broken) = event.get("broken").and_then(Value::as_array) {
-        repaired.insert("broken".to_string(), Value::Array(read_broken(broken)));
-    }
     Some(Value::Object(repaired))
 }
 
@@ -189,20 +212,25 @@ const BROKEN_REASON_MAX: usize = 2000;
 /// the whole roster -- and the daemon can produce one, since its reason quotes the manifest's own
 /// words. The Rust types do not enforce the length bound, so the clamp here is what keeps a roster
 /// that leaves this reader readable by the next one (a TypeScript client), rather than one that
-/// passes here and is refused whole there. An entry that is no refusal at all is dropped.
-fn read_broken(entries: &[Value]) -> Vec<Value> {
+/// passes here and is refused whole there. An entry that is no refusal at all is dropped, and the
+/// second half of the answer says whether one was, so the caller can leave a trace (#1123).
+fn read_broken(entries: &[Value]) -> (Vec<Value>, bool) {
     let mut broken = Vec::new();
+    let mut dropped = false;
     for entry in entries {
         let Some(record) = entry.as_object() else {
+            dropped = true;
             continue;
         };
         let (Some(directory), Some(reason)) = (
             record.get("directory").and_then(Value::as_str),
             record.get("reason").and_then(Value::as_str),
         ) else {
+            dropped = true;
             continue;
         };
         if directory.is_empty() || reason.is_empty() {
+            dropped = true;
             continue;
         }
         let mut clamped = serde_json::Map::new();
@@ -224,7 +252,7 @@ fn read_broken(entries: &[Value]) -> Vec<Value> {
         }
         broken.push(Value::Object(clamped));
     }
-    broken
+    (broken, dropped)
 }
 
 /// `text` cut to at most `max` UTF-16 code units -- zod's unit for `.max()` -- on a `char` boundary.
