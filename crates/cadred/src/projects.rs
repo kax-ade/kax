@@ -1166,7 +1166,9 @@ mod tests {
             .now(Arc::new(|| "2026-10-01T00:00:00.000Z".to_string()))
             .now_ms(Arc::new(|| 0))
             .default_cwd(Arc::new(|| "/tmp".to_string()))
-            .flavor(cadre_fs::paths::Flavor::Posix)
+            // The host's, because the cwd the test opens in is a real temp directory: under `Posix`
+            // a Windows `C:\…` path is relative, and the terminal is refused before the probe runs.
+            .flavor(cadre_fs::paths::Flavor::host())
             .build(),
         )
     }
@@ -1217,15 +1219,12 @@ mod tests {
             user_id: "local-user".to_string(),
             name: "local-user".to_string(),
         });
-        // Strip the `\\?\` prefix on Windows before passing to ShellOpen, since the shell manager
-        // refuses extended-length paths (see `cadre-shell/src/cwd.rs`).
-        let cwd = cadre_fs::paths::strip_verbatim(&dir.display().to_string());
         shells.handle(
             &ClientCommand::ShellOpen(cadre_protocol::generated::ShellOpen {
                 r#type: cadre_protocol::generated::ShellOpen::TYPE.to_string(),
                 request_id: Some("r-shell".to_string()),
                 project_id: None,
-                cwd: Some(cwd),
+                cwd: Some(dir.display().to_string()),
                 cols: None,
                 rows: None,
             }),

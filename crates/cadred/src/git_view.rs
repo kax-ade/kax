@@ -2986,16 +2986,21 @@ mod tests {
             "a `git worktree add` checkout is a worktree"
         );
         assert_eq!(summary.branch, "feat/x");
+        // Compared without the `\\?\` the fixture's own temp path carries on Windows: git reports
+        // the plain spelling of the same directory, which is the one a client should be shown.
         assert_eq!(
-            summary.main_root.as_deref().map(PathBuf::from),
-            Some(main.clone()),
+            summary
+                .main_root
+                .as_deref()
+                .map(cadre_fs::paths::strip_verbatim),
+            Some(cadre_fs::paths::strip_verbatim(&main.display().to_string())),
             "the main checkout, not the worktree's own root"
         );
         assert_eq!(
             summary.repo_name, "main checkout",
             "the repository's name comes from the main checkout"
         );
-        assert_eq!(summary.root, linked.display().to_string());
+        assert_eq!(summary.root, linked_str);
     }
 
     /// A detached HEAD answers `""` for the branch and names the sha instead.
