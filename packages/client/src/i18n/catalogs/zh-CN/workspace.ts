@@ -1,5 +1,11 @@
 /** workspace strings, zh-CN. Shape is checked against `en` by the `: Catalog` annotation on the index. */
 export const workspace = {
+  writeError: {
+    notManager: "你无权管理此工作区。",
+    ownerFixed: "无法在此更改工作区所有者。",
+    badRequest: "中继拒绝了该操作：请检查角色后重试。",
+    failed: "中继未能完成该操作（HTTP {{status}}）。",
+  },
   pluginTab: {
     waitingMachineUnknown: "等待 {{machine}} 出现在此连接上。",
     waitingMachineOffline: "等待 {{machine}} 上线。",

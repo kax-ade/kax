@@ -13,7 +13,8 @@
  */
 
 import type { AltchaChallenge } from "@cadre/crypto/altcha";
-import { relayFailure } from "./errors.js";
+import { t } from "../i18n/index.js";
+import { reachable, relayFailure } from "./errors.js";
 
 /** What `POST /auth/login` answers. */
 export interface LoginResult {
@@ -198,8 +199,9 @@ export async function deleteAccount(
   relayUrl: string,
   token: string,
   password: string,
-  fetchImpl: typeof fetch = fetch,
+  rawFetch: typeof fetch = fetch,
 ): Promise<DeleteAccountOutcome> {
+  const fetchImpl = reachable(rawFetch);
   const res = await fetchImpl(`${relayUrl.replace(/\/+$/, "")}/auth/account`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -230,5 +232,5 @@ export async function deleteAccount(
     }
     if (body.error === "administrator accounts are deleted by an operator") return { kind: "administrator" };
   }
-  throw await relayFailure("deleting the account", res);
+  throw await relayFailure(t("connection.relayErrors.operation.deleteAccount"), res);
 }

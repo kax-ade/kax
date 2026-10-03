@@ -181,6 +181,7 @@ export const settings = {
       "此设备上保存的密钥不是此账户使用的密钥，在这里加密只会得到无法打开任何东西的结果。请重新登录，或使用保存了正确密钥的设备。",
   },
   deleteAccount: {
+    deleted: "你在 {{host}} 上的账户已删除。",
     open: "删除账户...",
     openAria: "删除账户...",
     warning:

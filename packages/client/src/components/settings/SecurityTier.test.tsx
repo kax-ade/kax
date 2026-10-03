@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { changeLocale } from "../../i18n/index.js";
+import { changeLocale, t } from "../../i18n/index.js";
+import { relayFailure, RelayUnreachable } from "../../relay/errors.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { SecurityTier } from "./SecurityTier.js";
 import type { JoinedServer } from "../../store/context.js";
@@ -66,7 +67,9 @@ describe("SecurityTier", () => {
     await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
     await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
 
-    await waitFor(() => expect(screen.getByText("relay refused")).toBeDefined());
+    // Not a relay failure nor the network, so the message is kept as the diagnostic inside the
+    // translated frame (#1104).
+    await waitFor(() => expect(screen.getByText("Something went wrong: relay refused")).toBeDefined());
     expect(screen.queryByText(/^[A-Z2-9]{4}-/)).toBeNull();
   });
 
@@ -125,5 +128,32 @@ describe("SecurityTier in zh-CN", () => {
     expect(screen.getByText(/恢复码只会显示一次/)).toBeDefined();
     expect(screen.getByRole("button", { name: "取消" })).toBeDefined();
     expect(screen.queryByText(/Switch to/)).toBeNull();
+  });
+
+  /** #1104: the reason a switch failed is the one thing on this screen a reader most needs. */
+  async function failSwitch(failure: unknown) {
+    setup({
+      secureImpl: vi.fn(async () => {
+        throw failure;
+      }),
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "切换到安全模式" }));
+    await user.click(screen.getByRole("button", { name: "切换到安全模式" }));
+  }
+
+  it("says the relay could not be reached, in Chinese", async () => {
+    await changeLocale("zh-CN");
+    await failSwitch(new RelayUnreachable("Failed to fetch"));
+    await waitFor(() => expect(screen.getByText("无法连接到中继。请检查网络连接后重试。")).toBeDefined());
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+  });
+
+  it("names the refused write in Chinese", async () => {
+    await changeLocale("zh-CN");
+    // Built *after* the switch, as a real failure is: the label is translated when it is thrown.
+    const refusal = await relayFailure(t("connection.relayErrors.operation.storeRootWrap"), new Response("", { status: 500 }));
+    await failSwitch(refusal);
+    await waitFor(() => expect(screen.getByText("保存根密钥封装 失败（500）: 中继当前不可用；请稍后再试")).toBeDefined());
   });
 });

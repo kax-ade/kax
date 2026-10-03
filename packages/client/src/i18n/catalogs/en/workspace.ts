@@ -20,6 +20,15 @@
  * a capability, in every locale.
  */
 export const workspace = {
+  /** `components/workspace/errors.ts`: a refused workspace write, as a reader can act on it. */
+  writeError: {
+    /** For a 401 *and* a 403: permission, never existence -- see that file for why. */
+    notManager: "You may not manage this workspace.",
+    ownerFixed: "The workspace owner cannot be changed here.",
+    badRequest: "The relay refused that: check the role and try again.",
+    /** Any other status. The number stays, because it is the clue a bug report needs. */
+    failed: "The relay could not complete that (HTTP {{status}}).",
+  },
   pluginTab: {
     waitingMachineUnknown: "Waiting for {{machine}} to appear on this connection.",
     waitingMachineOffline: "Waiting for {{machine}} to come online.",

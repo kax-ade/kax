@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useT } from "../../i18n/index.js";
 import { deleteAccount, type BlockingWorkspace, type DeleteAccountOutcome } from "../../relay/accounts.js";
+import { describeRelayError } from "../../relay/errors.js";
 import { useController, useSessionState } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
@@ -74,7 +75,7 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
     try {
       outcome = await deleteImpl(server.relayUrl, token, password, fetchImpl);
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : String(err));
+      setProblem(describeRelayError(err));
       return;
     } finally {
       // Cleared on every path: a password has no business outliving the request it was for.
