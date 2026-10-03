@@ -49,7 +49,7 @@ import { useController } from "../react/context.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
 import { registerProjectsViewActions } from "./projectsViewActions.js";
-import { t } from "../i18n/index.js";
+import { i18next, t } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import {
   CHAT_VIEW_ID,
@@ -204,6 +204,26 @@ function ChatsView() {
   );
 }
 
+/**
+ * Retitle the lone sidebar pane, whose title bar shows `singleViewPaneContainerTitle`.
+ *
+ * VS Code has no setter for that field: the pane copies it from its construction options and
+ * `ViewPaneContainer.getTitle` reads it back off the pane. So the copy is replaced on the pane
+ * itself, and `updateTitle` fires the title-area change that makes the container re-read it. A pane
+ * that is not open (or a VS Code whose pane has stopped carrying the field) is left alone.
+ */
+async function retitleChatsPane(title: string): Promise<void> {
+  const { getService, IViewsService } = await import("@codingame/monaco-vscode-api");
+  const views = (await getService(IViewsService)) as unknown as { getViewWithId(id: string): unknown };
+  const pane = views.getViewWithId(CHAT_VIEW_ID) as
+    | { _singleViewPaneContainerTitle?: string; updateTitle?: (title: string) => void }
+    | null
+    | undefined;
+  if (!pane || typeof pane.updateTitle !== "function" || !("_singleViewPaneContainerTitle" in pane)) return;
+  pane._singleViewPaneContainerTitle = title;
+  pane.updateTitle(title);
+}
+
 let registered: { dispose(): void } | undefined;
 
 /**
@@ -273,8 +293,8 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
     it forever - a patch that outlives the call it was scoped to. Hence
     delete-or-reassign on the way out.
   */
-  // The section's title, "Projects", after the Codex app's sidebar. Read once,
-  // at registration: VS Code takes its copy then, so a locale switch retitles it on the next start.
+  // The section's title, "Projects", after the Codex app's sidebar. VS Code takes its copy here;
+  // `retitleChatsPane` below keeps it in step with the locale afterwards.
   const title = t("session.chatList.heading");
   const patched = viewRegistry as { registerViews: typeof viewRegistry.registerViews };
   const registerViews = patched.registerViews;
@@ -316,6 +336,21 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   }
 
   const disposables = [chatsView];
+
+  /*
+    Keep the title in the reader's language. VS Code copied it at registration, and the locale can
+    change after that: a switch in Settings, or a non-English catalog that landed after this ran (the
+    i18n bootstrap is not awaited before the workbench starts). Without this the title bar would
+    stay "Projects" while the empty-state sentence under it, which names the title, was translated.
+  */
+  const onLanguageChanged = () => {
+    void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
+      console.warn("[cadre] could not retitle the projects pane", error);
+    });
+  };
+  i18next.on("languageChanged", onLanguageChanged);
+  disposables.push({ dispose: () => i18next.off("languageChanged", onLanguageChanged) });
+  if (t("session.chatList.heading") !== title) onLanguageChanged();
 
   /*
     The `+` in the pane's title bar: Add project. After the view is registered, so the `when` clause

@@ -111,3 +111,26 @@ test("the next Tab continues from the opener rather than the top of the app", as
   });
   expect(next).not.toBe(first);
 });
+
+/**
+ * The case the wrapper alone was suspected of failing: **a dialog opened from a menu item**, which
+ * the menu unmounts on its way out. `ui/dialog.tsx` measured that Radix's menu hands focus back to
+ * its trigger before the dialog captures its opener, so no escape hatch is needed; this keeps that
+ * claim checked. It used the machine menu's "Add project…" until that became the `+` in the
+ * Projects header; the project heading's own `⋯` menu is the menu-item opener now.
+ */
+test.describe("a dialog opened from a menu item that unmounts", () => {
+  test("returns focus to the menu's trigger rather than to the body", async ({ page }) => {
+    await gotoScenario(page, "sidebar-default");
+    const trigger = page.getByRole("button", { name: "actions for cadre" });
+    await trigger.click();
+    await page.getByRole("menuitem", { name: "Add folder…" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    const focused = await focusAfterClose(page);
+
+    expect(focused.tag, `focus landed on <${focused.tag}>`).not.toBe("BODY");
+    expect(focused.label).toBe("actions for cadre");
+  });
+});

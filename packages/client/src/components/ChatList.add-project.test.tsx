@@ -432,7 +432,8 @@ describe("Add project, as the pane's title action", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     mounted.view.unmount();
-    // A command that outlived its component must not reach a dead tree.
+    // A command that outlived its component must not reach a dead tree (the registry itself is held
+    // to that with a spy in `workbench/projectsViewActions.test.ts`).
     expect(() => runAddProjectAction()).not.toThrow();
   });
 });

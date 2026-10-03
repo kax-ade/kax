@@ -1,5 +1,5 @@
 import { CHAT_VIEW_ID } from "./sidebarViews.js";
-import { t } from "../i18n/index.js";
+import { i18next, t } from "../i18n/index.js";
 
 /**
  * The `+` in the PROJECTS pane's title bar: **Add project**, the sidebar's one place to add one.
@@ -86,6 +86,21 @@ export function runAddProjectAction(): void {
 }
 
 /**
+ * Put focus on the title bar's `+` before the dialog opens, so it is the control focus returns to.
+ *
+ * VS Code's toolbar buttons do not take focus on a mouse press, so a click left focus wherever it
+ * was -- `<body>`, or a page in the editor area -- and the dialog's focus restore (`ui/dialog.tsx`,
+ * which returns to whatever had focus when it opened) sent the reader there rather than back to the
+ * button they pressed. The `+` is the command's only binding, so it is always the right origin.
+ */
+function focusTitleButton(title: string): void {
+  if (typeof document === "undefined") return;
+  const button = [...document.querySelectorAll<HTMLElement>(".part.sidebar .composite.title .action-label")]
+    .find((element) => element.getAttribute("aria-label") === title);
+  button?.focus();
+}
+
+/**
  * Register the command, its context keys and its place in the pane title bar.
  *
  * Returns a disposable for `views.tsx`'s own `disposables` list, so one lifetime covers the view and
@@ -110,25 +125,41 @@ export async function registerProjectsViewActions(): Promise<{ dispose(): void }
   // Seeded from whatever React has already published - see the header on the ordering.
   apply();
 
+  /*
+    The menu item carries its title as data, so a locale switch has to replace the item: there is no
+    setter. Re-appended on every `languageChanged`, which also covers the boot race where a
+    non-English catalog lands after this registration ran.
+  */
+  const appendItem = () => MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
+    group: "navigation",
+    order: 1,
+    command: {
+      id: PROJECTS_ADD_PROJECT_COMMAND,
+      // The toolbar button's tooltip and accessible name.
+      title: t("session.chatList.addProject"),
+      icon: { id: "add" },
+      // `precondition` greys the button while a relay tree loads; `when` removes it where no
+      // project can be added at all.
+      precondition: ContextKeyExpr.has(PROJECTS_ADD_ENABLED_KEY),
+    },
+    // Scoped to our pane. `MenuId.ViewTitle` is shared by every view in the workbench, so without
+    // the view clause the `+` would appear over the Search and Source Control panes as well.
+    when: ContextKeyExpr.and(ContextKeyExpr.equals("view", CHAT_VIEW_ID), ContextKeyExpr.has(PROJECTS_ADD_OFFERED_KEY)),
+  });
+  let menuItem = appendItem();
+  const retitle = () => {
+    menuItem.dispose();
+    menuItem = appendItem();
+  };
+  i18next.on("languageChanged", retitle);
+
   const disposables = [
-    CommandsRegistry.registerCommand(PROJECTS_ADD_PROJECT_COMMAND, () => runAddProjectAction()),
-    MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-      group: "navigation",
-      order: 1,
-      command: {
-        id: PROJECTS_ADD_PROJECT_COMMAND,
-        // The toolbar button's tooltip and accessible name. Read once, at registration, like the
-        // pane's own title in `views.tsx`.
-        title: t("session.chatList.addProject"),
-        icon: { id: "add" },
-        // `precondition` greys the button while a relay tree loads; `when` removes it where no
-        // project can be added at all.
-        precondition: ContextKeyExpr.has(PROJECTS_ADD_ENABLED_KEY),
-      },
-      // Scoped to our pane. `MenuId.ViewTitle` is shared by every view in the workbench, so without
-      // the view clause the `+` would appear over the Search and Source Control panes as well.
-      when: ContextKeyExpr.and(ContextKeyExpr.equals("view", CHAT_VIEW_ID), ContextKeyExpr.has(PROJECTS_ADD_OFFERED_KEY)),
+    CommandsRegistry.registerCommand(PROJECTS_ADD_PROJECT_COMMAND, () => {
+      focusTitleButton(t("session.chatList.addProject"));
+      runAddProjectAction();
     }),
+    { dispose: () => i18next.off("languageChanged", retitle) },
+    { dispose: () => menuItem.dispose() },
   ];
 
   return {
