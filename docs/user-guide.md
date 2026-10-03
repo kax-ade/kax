@@ -288,6 +288,23 @@ When the agent process behind a session exits, the session stays in the list wit
 Sending a message starts the agent again on the same conversation, and it carries on from where it
 left off. Gemini is the exception: see [known limitations](./known-limitations.md#vendors).
 
+### Archiving a session
+
+**Archive** (on a chat's row when you hover it, and in its **⋯** menu) takes a finished chat out of
+the sidebar without deleting anything. You can archive a chat only when nothing is running it, and
+only if you can write to it. Archiving is shared: everyone who can see the machine sees the chat
+leave the list.
+
+The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
+machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
+
+- **Click a row** to open the chat and read it. Opening it does not unarchive it.
+- **Unarchive** (on the row when you hover it, or in its **⋯** menu) puts it back in the sidebar.
+  The **Not done** button in an open chat's header does the same thing.
+- **Send a message** in an archived chat and it is unarchived for you. It goes back to the sidebar
+  when the machine accepts the message. A message the machine refuses (for example, one from an
+  observer) leaves the chat archived.
+
 ### What a session is attached to
 
 A session belongs to one **machine** and runs in one **folder** on it. One machine may have many
@@ -296,9 +313,24 @@ under a workspace project, its path on that machine is registered on the relay, 
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
 The sidebar's **Projects** section lists your conversations under the project each one belongs to.
-To add a project, press the **+** beside the **Projects** heading: in the local workspace it asks for
-a machine and a folder, and in a shared workspace for a name. It is the one place a project is added
-from in the sidebar (it used to be an item in the machine menu at the top).
+To add a project, press the **+** beside the **Projects** heading. It is the one place a project is
+added from in the sidebar (it used to be an item in the machine menu at the top). The **New project**
+panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
+**<** to close it.
+
+A project can have **several folders**. Type a path and press **Enter** or **Add to list**. You can
+also use **Browse…**, or click a folder that sessions have run in. Each folder goes into a list, and
+**×** removes one from the list. Nothing is created until you press **Create**. If a path is still
+in the field when you press **Create**, it is added too.
+
+- In the **local workspace**, a project's folders are all on one machine. The first folder in the
+  list names the project, and the others are filed under it.
+- In a **shared workspace**, a project needs a name. Folders are optional and can be on different
+  machines: choose the machine before you add each one. Each folder becomes a checkout of the
+  project.
+
+If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
+it stay added. Press **Create** again to add the rest to the same project.
 
 Your **local workspace** starts with no projects, and the Projects section says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
@@ -324,11 +356,25 @@ closes the view: the agent keeps running, the chat stays in the sidebar, and cli
 again. If another chat is open in a tab, that one is shown instead of the start page. Cmd+W never
 closes the window: on macOS, **Window › Close Window** is **Cmd+Shift+W**.
 
-To group folders in the local workspace, open
-a project's **⋯** menu in the Projects section and choose **Add folder…**: pick a folder sessions have run
-in, a folder that is in another project, or **Browse…** for any other. A folder is in one project at
-a time, so adding it moves it; a project whose only folder moved away disappears, and a project that
-still has other folders keeps them (CADRE asks before taking a folder out of one).
+To change a project, choose **Edit project** from its **⋯** menu or from the card that opens when
+you point at its heading. The **Edit project** panel opens in the editor area. Its **General** page
+has the project's name and its **Folders**:
+
+- **On** the machine selected in the sidebar: the project's folders there. Press **×** to remove one,
+  or type or browse a path and press **Add folder**. In the local workspace, **Choose from detected
+  folders…** lists the folders sessions have run in and the folders of other projects.
+- **On other machines**: the project's folders on every other machine, under each machine's name,
+  so you can see the whole project. A machine that is offline is marked. You cannot change these
+  folders here: select that machine in the sidebar and edit the project there.
+
+Removing a folder unregisters it from its machine. Removing the folder the project is named after
+does not delete the project if it has other folders: the next folder takes its place.
+
+To group folders in the local workspace, you can also open a project's **⋯** menu and choose **Add
+folder…**: pick a folder sessions have run in, a folder that is in another project, or **Browse…**
+for any other. A folder is in one project at a time, so adding it moves it. A project whose only
+folder moved away disappears. A project that still has other folders keeps them, and CADRE asks
+before taking a folder out of one.
 
 A session in a **git worktree** — `<repo>/.claude/worktrees/<name>`, or one made with
 `git worktree add` anywhere else on disk — is listed under the repository it was cut from, not as a
@@ -342,7 +388,7 @@ into the header's **⋯** menu.
 
 A worktree is a second checkout of one repository, on a branch of its own, so an agent can work in
 it without touching the folder you are sitting in. Open a project's **⋯** menu in the chat list and
-choose **Edit project › Worktrees** to see and manage every checkout the repository has.
+choose **Edit project**, then **Worktrees**, to see and manage every checkout the repository has.
 
 The page lists each one with its branch, its folder and whether it has uncommitted changes, and says
 whether a chat is running in it. The repository's **main checkout** is listed too — it is what the

@@ -8,7 +8,7 @@ import { gotoScenario } from "./_ready";
  * Its own small file because CI shards `e2e/` by file. Nothing is stored, so it stays parallel.
  */
 
-test("the + beside the Projects heading adds a project and gives focus back", async ({ page }) => {
+test("the + beside the Projects heading opens the new-project panel and gives focus back", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
   // This frame draws the section header itself; the workbench frame's title bar is checked in
@@ -18,26 +18,60 @@ test("the + beside the Projects heading adds a project and gives focus back", as
   await expect(add).toBeVisible();
 
   await add.click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("project machine")).toBeFocused();
-
-  // Cancelling puts the reader back on the `+`, not on <body>.
-  await page.keyboard.press("Escape");
+  // A panel in the editor area, the surface a new chat gets -- not a dialog over the window.
+  const panel = page.getByRole("region", { name: "New project" });
+  await expect(panel).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel.getByLabel("project machine")).toBeFocused();
+
+  // Escape puts the reader back on the `+`, not on <body>.
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
   await expect(add).toBeFocused();
 
-  // ...and a submit sends the same `project.add` the menu item used to.
+  // ...and a submit sends the same `project.add` the dialog did.
   await add.click();
-  await page.getByRole("dialog").getByLabel("project path").fill("C:/work/new-thing");
-  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await panel.getByLabel("project path").fill("C:/work/new-thing");
+  await panel.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(panel).toHaveCount(0);
   const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ type: "project.add", machineId: "machine-studio", path: "C:/work/new-thing" }),
     ]),
   );
+});
+
+/**
+ * **Several folders, one project.** Typed, browsed or picked from the folders sessions have run in,
+ * each is staged in the list first; Create registers the first and files the rest under it, which is
+ * what `parentProjectId` on the later `project.add`s says.
+ */
+test("the new-project panel creates one project from several folders", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  await page.getByRole("button", { name: /^add project$/i }).click();
+  const panel = page.getByRole("region", { name: "New project" });
+
+  const field = panel.getByLabel("project path");
+  await field.fill("C:/work/ledger");
+  await field.press("Enter");
+  await field.fill("C:/work/ledger-docs");
+  await panel.getByRole("button", { name: "Add to list" }).click();
+  // A detected folder, picked rather than typed.
+  await panel.getByRole("button", { name: /^add .*api$/ }).click();
+
+  const staged = panel.getByRole("list", { name: "folders to add" });
+  await expect(staged.getByRole("listitem")).toHaveCount(3);
+  await panel.getByRole("button", { name: "Create with 3 folders" }).click();
+  await expect(panel).toHaveCount(0);
+
+  const adds = await page.evaluate(() =>
+    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add"));
+  expect(adds).toHaveLength(3);
+  expect(adds[0]).toMatchObject({ path: "C:/work/ledger" });
+  expect(adds[0]).not.toHaveProperty("parentProjectId");
+  expect(adds[1]).toMatchObject({ path: "C:/work/ledger-docs", parentProjectId: expect.any(String) });
+  expect(adds[2]).toMatchObject({ parentProjectId: adds[1]!.parentProjectId });
 });
 
 test("an upgraded install's kept folders are listed as projects, with no claim that there are none", async ({ page }) => {
@@ -54,7 +88,7 @@ test("an upgraded install's kept folders are listed as projects, with no claim t
  * click goes through the menu item, the registered command and the registry back into `ChatList`.
  * A button whose command lost its handler would still be visible, so this presses it.
  */
-test("the + in the workbench's Projects title bar opens the dialog, sends project.add and gives focus back", async ({ page }) => {
+test("the + in the workbench's Projects title bar opens the panel, sends project.add and gives focus back", async ({ page }) => {
   // A workbench frame with a machine to add the folder to.
   await gotoScenario(page, "start-page-local-fresh");
 
@@ -63,26 +97,26 @@ test("the + in the workbench's Projects title bar opens the dialog, sends projec
   const add = title.getByRole("button", { name: "Add project", exact: true });
 
   await add.click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
+  const panel = page.getByRole("region", { name: "New project" });
+  await expect(panel).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   // A pointer press: VS Code's toolbar buttons take no focus on mousedown, so without help the
-  // dialog returned focus to wherever it had been (<body>, or the page in the editor area).
+  // panel would return focus to wherever it had been (<body>, or the page in the editor area).
   await expect(add).toBeFocused();
 
   // And from the keyboard.
   await add.focus();
   await page.keyboard.press("Enter");
-  await expect(dialog).toBeVisible();
+  await expect(panel).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   await expect(add).toBeFocused();
 
   await add.click();
-  await page.getByRole("dialog").getByLabel("project path").fill("C:/work/new-thing");
-  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await panel.getByLabel("project path").fill("C:/work/new-thing");
+  await panel.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(panel).toHaveCount(0);
   await expect(add).toBeFocused();
   await expect.poll(async () => page.evaluate(() =>
     (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),

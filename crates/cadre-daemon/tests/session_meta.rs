@@ -1366,3 +1366,225 @@ async fn renaming_a_live_session_is_allowed() {
     assert_eq!(replies.errors(), Vec::<String>::new());
     assert_eq!(summary_of(&h, "s-1").name, "watching this one");
 }
+
+// ------------------------------------------------------- writing un-files
+
+fn say(session_id: &str, user: (&str, &str), text: &str) -> ClientCommand {
+    ClientCommand::SessionInput(cadre_protocol::generated::SessionInput {
+        r#type: cadre_protocol::generated::SessionInput::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        user_id: user.0.to_string(),
+        text: text.to_string(),
+        client_msg_id: "m-1".to_string(),
+        mentions: vec![],
+        queue_when_busy: false,
+        plugin_origin: None,
+    })
+}
+
+/// **Sending a message in an archived conversation takes it out of the archive.**
+///
+/// The archive page opens a filed conversation, and the person who then types into it is continuing
+/// it -- so it belongs back in the chat list, without a separate Unarchive first. The case is the
+/// common one end to end: a mirrored transcript nobody is executing, filed, then awakened by a
+/// message. The flag has to clear on the roster, on the broadcast every viewer reads, and in the
+/// table, or the next restart would file it again.
+#[tokio::test]
+async fn sending_a_message_takes_a_filed_conversation_out_of_the_archive() {
+    let (_path, store) = temp_store("unfile-on-send");
+    let h = Harness::build(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    });
+    register_mirror(&h, "mirror-1", "/x");
+    h.manager
+        .handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    assert_eq!(
+        summary_of(&h, "mirror-1").done,
+        Some(true),
+        "precondition: filed"
+    );
+    assert_eq!(stored_ids(&store).await, vec!["mirror-1".to_string()]);
+    h.out.clear();
+
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            say("mirror-1", ALICE, "one more thing"),
+            &ctx("c-a", Some(ALICE), &replies),
+        )
+        .await;
+    h.settle().await;
+
+    assert_eq!(
+        replies.errors(),
+        Vec::<String>::new(),
+        "the send was accepted"
+    );
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["one more thing".to_string()],
+        "and the message still reached the agent"
+    );
+    assert_eq!(summary_of(&h, "mirror-1").done, None, "no longer filed");
+    assert!(
+        broadcast_summaries(&h.out)
+            .iter()
+            .any(|s| s.session_id == "mirror-1" && s.done.is_none()),
+        "every viewer is told it came back"
+    );
+    // The row itself can stay -- awakening a mirror records that a person kept it (#977) -- so the
+    // question is the flag on it, not whether it exists.
+    let filed: Vec<String> = store
+        .load()
+        .await
+        .expect("load")
+        .into_iter()
+        .filter(|record| record.done)
+        .map(|record| record.session_id)
+        .collect();
+    assert_eq!(
+        filed,
+        Vec::<String>::new(),
+        "and the table forgets the flag, so a restart does not file it again"
+    );
+    store.close().await.expect("close");
+}
+
+/// A send the daemon refuses is not somebody continuing the conversation, so it leaves the archive
+/// alone. An observer's message is the refusal that matters: un-filing is a write to shared state,
+/// and D3 refuses it from them by `session.setDone` -- typing must not be a way round that.
+#[tokio::test]
+async fn a_refused_send_leaves_the_archive_alone() {
+    let h = ended_session(HarnessOptions::default()).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    // Alive, so the send reaches the role check rather than an awakening.
+    h.manager.mark_status("s-1", SessionStatus::Running);
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
+    grant_observer(&h).await;
+
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            say("s-1", OBS, "let me in"),
+            &ctx("c-obs", Some(OBS), &replies),
+        )
+        .await;
+
+    assert_eq!(
+        replies.errors(),
+        vec!["observer role is read-only".to_string()]
+    );
+    assert_eq!(summary_of(&h, "s-1").done, Some(true), "still filed");
+}
+
+/// Sending into a conversation that was never filed broadcasts nothing about the archive: the
+/// un-file is a no-op, not a lifecycle event on every message.
+#[tokio::test]
+async fn an_ordinary_send_says_nothing_about_the_archive() {
+    let h = ended_session(HarnessOptions::default()).await;
+    h.manager.mark_status("s-1", SessionStatus::Running);
+    h.out.clear();
+
+    h.manager
+        .handle(say("s-1", ALICE, "hello"), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.settle().await;
+
+    assert!(
+        broadcast_summaries(&h.out).is_empty(),
+        "no lifecycle broadcast for a send into an unfiled conversation"
+    );
+}
+
+/// File `s-1` and then wake it, so a send meets a conversation that is archived *and* alive -- the
+/// shape the held and queued paths need, since both run only for a live agent.
+async fn filed_and_alive() -> Harness {
+    let h = ended_session(HarnessOptions::default()).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager.mark_status("s-1", SessionStatus::Running);
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        Some(true),
+        "precondition: filed"
+    );
+    h
+}
+
+/// A message that names a colleague is held for them and never reaches the agent, but it is still
+/// somebody writing in the conversation -- so it brings an archived one back too.
+#[tokio::test]
+async fn a_held_mention_takes_a_filed_conversation_out_of_the_archive() {
+    let h = filed_and_alive().await;
+    const BOB: (&str, &str) = ("u-b", "Bob");
+    // Bob has to be in the room before he can be mentioned; an attach is what puts him there.
+    h.manager
+        .handle(
+            ClientCommand::SessionAttach(cadre_protocol::generated::SessionAttach {
+                r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                from_seq: 0,
+            }),
+            &quiet_ctx("c-b", Some(BOB)),
+        )
+        .await;
+
+    let mut command = say("s-1", ALICE, "@Bob ping");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.mentions = vec![cadre_protocol::generated::MentionRef {
+            user_id: BOB.0.to_string(),
+            name: BOB.1.to_string(),
+            relay_url: None,
+            start: 0,
+            len: 4,
+        }];
+    }
+    h.manager
+        .handle(command, &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.settle().await;
+
+    assert!(
+        h.adapter.last_session().unwrap().sent().is_empty(),
+        "precondition: the message was held, not delivered"
+    );
+    assert_eq!(summary_of(&h, "s-1").done, None, "no longer filed");
+}
+
+/// A message queued behind a running turn has been accepted, so it brings an archived
+/// conversation back now rather than when the turn ends.
+#[tokio::test]
+async fn a_queued_message_takes_a_filed_conversation_out_of_the_archive() {
+    let h = filed_and_alive().await;
+    // Mid-turn, so the send queues instead of going straight through.
+    h.adapter
+        .last_session()
+        .unwrap()
+        .queue()
+        .push(cadre_daemon::NormalizedEvent::new(
+            cadre_protocol::generated::EventKind::AssistantText,
+            serde_json::json!({ "text": "working" }),
+        ));
+    h.settle().await;
+
+    let mut command = say("s-1", ALICE, "also check the win path");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.queue_when_busy = true;
+    }
+    h.manager
+        .handle(command, &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.settle().await;
+
+    assert!(
+        h.adapter.last_session().unwrap().sent().is_empty(),
+        "precondition: the message was queued, not delivered"
+    );
+    assert_eq!(summary_of(&h, "s-1").done, None, "no longer filed");
+}

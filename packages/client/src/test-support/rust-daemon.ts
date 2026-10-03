@@ -66,6 +66,11 @@ export interface FakeAdapterOptions {
    * holding, and a write to a dead conversation awakens it rather than being delivered.
    */
   keepOpen?: boolean;
+  /**
+   * End the first session at once and keep every later one open: a conversation that finished,
+   * then is awakened by a message. See `FakeAdapterConfig::end_first_start`.
+   */
+  endFirstStart?: boolean;
   respondPermissionError?: string;
   sessionScopedApprovals?: boolean;
   vendor?: "claude" | "codex";
@@ -318,6 +323,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const config = {
       scripted: (options.fake.scripted ?? []).map((event) => ({ kind: event.kind, data: event.data ?? null })),
       keepOpen: options.fake.keepOpen ?? false,
+      ...(options.fake.endFirstStart === undefined ? {} : { endFirstStart: options.fake.endFirstStart }),
       ...(options.fake.respondPermissionError === undefined ? {} : { respondPermissionError: options.fake.respondPermissionError }),
       ...(options.fake.sessionScopedApprovals === undefined ? {} : { sessionScopedApprovals: options.fake.sessionScopedApprovals }),
       ...(options.fake.vendor === undefined ? {} : { vendor: options.fake.vendor }),

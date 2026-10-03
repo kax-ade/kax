@@ -34,7 +34,8 @@ test("hovering a project heading opens its card to the right, and the card stays
   // And the action works from there.
   await edit.click();
   await expect(card).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: /project settings|edit project/i }).first()).toBeVisible();
+  // The edit-project panel, in the editor area beside the list.
+  await expect(page.getByRole("region", { name: "Edit cadre" })).toBeVisible();
 });
 
 test("moving off the heading to somewhere else closes the card", async ({ page }) => {

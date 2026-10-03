@@ -83,6 +83,12 @@ export const workspace = {
   /** The page behind the nav's `Archived` row. */
   archivedPage: {
     empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+    /** Under the page title. Sending is what brings a conversation back: the daemon un-archives on an accepted message. */
+    hint: "Open a conversation to read it. Sending a message in it moves it back to the chat list.",
+    /** The `aria-label` of the list of archived conversations. */
+    listAria: "archived conversations",
+    /** Shown when the editor area could not put an archived conversation on screen. */
+    openFailed: "Could not open the session",
   },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
@@ -113,9 +119,9 @@ export const workspace = {
     /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
     experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
-    setupLead: "Three things, in order, for new chats.",
+    setupLead: "Four things, in order, for new chats.",
     /** The same, when the import section below is on the page: it does not wait for the steps. */
-    setupLeadWithImport: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
+    setupLeadWithImport: "Four things, in order, for new chats. Importing sessions below does not have to wait.",
     readyTitle: "This machine",
     readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
 
@@ -134,10 +140,27 @@ export const workspace = {
     startEngine: "Start the engine",
     startEngineAria: "start the engine on this machine",
 
+    /**
+     * Node.js is a requirement (the Claude driver and every plugin service run on it) and CADRE does
+     * not ship one. The lead says both, because "why is a chat app asking me for Node" is the
+     * question a reader arrives with.
+     */
+    nodeTitle: "Node.js",
+    nodeLead: "Claude and plugins run on Node.js {{major}} or newer. CADRE doesn't bundle it: it uses this machine's own, or downloads one just for CADRE.",
+    nodeChecking: "Checking this machine for Node.js…",
+    nodeReadFailed: "Could not check Node.js on this machine.",
+    nodeDownloading: "Downloading Node.js…",
+    nodeDone: "Node.js {{version}}.",
+    nodeWaiting: "Waiting for the engine.",
+    nodeDownload: "Download Node.js {{version}}",
+    nodeDownloadAria: "download Node.js for CADRE on this machine",
+    /** Offered only after a download failed: the route to the page that takes a path of your own. */
+    nodeChooseOwn: "Use my own Node.js instead",
+
     agentTitle: "Agent",
     agentLead: "CADRE drives an agent you have installed. It never signs in for you.",
     agentDone: "Ready.",
-    agentWaiting: "Waiting for the engine.",
+    agentWaiting: "Waiting for Node.js.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
     agentChecking: "Asking this machine what it can run…",
     agentReadFailed: "Could not check the agents on this machine.",

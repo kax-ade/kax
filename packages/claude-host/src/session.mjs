@@ -142,9 +142,13 @@ export class Session {
    * Open the session.
    *
    * `executable` is the **machine's** `claude`, resolved by the Rust side and passed in. The host
-   * never searches: the SDK's own binary resolution is disabled by `--omit=optional`, and the SDK
-   * has no `PATH` fallback (its own error says so), so "which claude" must have exactly one answer
-   * and it is CADRE's resolver.
+   * never searches, and the SDK's own search has nothing to find: its bundled binary lives in the
+   * `@anthropic-ai/claude-agent-sdk-<platform>` optional packages, which pnpm never installs
+   * (`ignoredOptionalDependencies` in `pnpm-workspace.yaml`) and every npm install of the SDK
+   * omits (`--omit=optional`, on both of `vendor-drift.yml`'s); `test/no-bundled-binary.test.mjs` checks both
+   * and that none resolves from the SDK. Passing `pathToClaudeCodeExecutable` is what keeps the SDK
+   * from looking at all. It has no `PATH` fallback (its own error says so), so "which claude" must
+   * have exactly one answer and it is CADRE's resolver.
    */
   async start({
     executable,

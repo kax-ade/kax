@@ -8,11 +8,12 @@ import { createSessionStore } from "../../store/store.js";
 import { ArchivedPage } from "./ArchivedPage.js";
 
 /**
- * The page archived conversations go to, and **the only place the way back lives**.
+ * The page archived conversations go to.
  *
- * Unarchiving used to be an item on the row's own `⋯` menu, which worked while `done` merely greyed
- * a row that stayed in the list. Filing one now takes it out, so that menu has no row to hang on --
- * and this page inherits the half of `sidebar-panes.test.tsx`'s archive case that went with it.
+ * Each one is the chat list's own `SessionRow` -- one line, the click opens it, and Unarchive is on
+ * the row's hover actions and its `...` menu, as Archive is in the list. Opening one does not
+ * unarchive it; *sending a message in it* does, which is the daemon's rule and is covered by
+ * `crates/cadre-daemon/tests/session_meta.rs` and `e2e/session-archive.spec.ts`.
  */
 
 const PROJECT: ProjectInfo = {
@@ -46,7 +47,15 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
 }
 
 function stubController(): Controller {
-  return { setSessionDone: vi.fn(() => true) } as unknown as Controller;
+  return {
+    setSessionDone: vi.fn(() => true),
+    openSession: vi.fn(),
+    renameSession: vi.fn(),
+  } as unknown as Controller;
+}
+
+function stubOpener() {
+  return { openSession: vi.fn(() => Promise.resolve()) };
 }
 
 function mount(sessions: SessionSummary[]) {
@@ -58,12 +67,13 @@ function mount(sessions: SessionSummary[]) {
   store.getState().applyEvent({ type: "session.list.result", sessions });
   store.getState().setActiveMachineId("m-1");
   const controller = stubController();
+  const opener = stubOpener();
   render(
     <AppProvider value={{ store, controller }}>
-      <ArchivedPage />
+      <ArchivedPage opener={opener} />
     </AppProvider>,
   );
-  return { store, controller };
+  return { store, controller, opener };
 }
 
 describe("the archive page", () => {
@@ -83,20 +93,49 @@ describe("the archive page", () => {
     expect(screen.queryByText("Reviewed on the laptop")).toBeNull();
   });
 
-  it("offers the way back, and only that", () => {
+  it("draws each archived conversation as the chat list's one-line row", () => {
+    mount([session("s-filed", { name: "Bump the bundle budget", done: true })]);
+
+    // The row's own button, labelled the way the chat list labels a filed row -- not a bordered card
+    // with a second layout of its own.
+    const row = screen.getByRole("button", { name: /^open done session Bump the bundle budget, / });
+    expect(row.closest("li")?.className).not.toMatch(/\bborder\b/);
+    expect(screen.getByRole("list", { name: "archived conversations" })).toBeTruthy();
+  });
+
+  it("opens an archived conversation from its row, without unarchiving it", async () => {
+    const { controller, opener } = mount([session("s-filed", { name: "Bump the bundle budget", done: true })]);
+
+    await userEvent.click(screen.getByRole("button", { name: /^open done session Bump the bundle budget, / }));
+
+    expect(controller.openSession).toHaveBeenCalledWith("s-filed");
+    expect(opener.openSession).toHaveBeenCalledWith("s-filed");
+    // Reading it is not continuing it: only a sent message brings it back.
+    expect(controller.setSessionDone).not.toHaveBeenCalled();
+  });
+
+  it("unarchives explicitly from the row's action", async () => {
     const { controller } = mount([session("s-filed", { name: "Bump the bundle budget", done: true })]);
 
-    /*
-      The row does not open the session, deliberately: a filed conversation opened from here would
-      leave the reader looking at a session the sidebar does not list, with no way to tell that from
-      a bug. Restoring it puts it back in the list, and the list is where you open it.
-    */
-    expect(screen.queryByRole("button", { name: /^open session / })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "unarchive session Bump the bundle budget" }));
 
-    return userEvent.click(screen.getByRole("button", { name: "unarchive session Bump the bundle budget" }))
-      .then(() => {
-        expect(controller.setSessionDone).toHaveBeenCalledWith("s-filed", false);
-      });
+    expect(controller.setSessionDone).toHaveBeenCalledWith("s-filed", false);
+    expect(controller.openSession).not.toHaveBeenCalled();
+  });
+
+  it("unarchives explicitly from the row's menu", async () => {
+    const { controller } = mount([session("s-filed", { name: "Bump the bundle budget", done: true })]);
+
+    await userEvent.click(screen.getByRole("button", { name: "more actions for Bump the bundle budget" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "unarchive session Bump the bundle budget" }));
+
+    expect(controller.setSessionDone).toHaveBeenCalledWith("s-filed", false);
+  });
+
+  it("tells the reader that sending a message brings a conversation back", () => {
+    mount([session("s-filed", { name: "Bump the bundle budget", done: true })]);
+
+    expect(screen.getByText(/Sending a message in it moves it back to the chat list/)).toBeTruthy();
   });
 
   /**
@@ -126,7 +165,7 @@ describe("the archive page", () => {
     const controller = stubController();
     render(
       <AppProvider value={{ store, controller }}>
-        <ArchivedPage />
+        <ArchivedPage opener={stubOpener()} />
       </AppProvider>,
     );
 

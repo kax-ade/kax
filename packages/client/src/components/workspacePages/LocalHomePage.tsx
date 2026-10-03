@@ -42,14 +42,14 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Circle, Loader2, X } from "lucide-react";
-import type { MachineProvider, Vendor } from "@cadre/protocol";
+import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@cadre/protocol";
+import type { MachineNodeSnapshot } from "../../store/controller.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { canOfferStart } from "../../daemon/status.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
-import { AddProjectDialog } from "../AddProjectDialog.js";
 import { useOpenNewChat } from "../newChat.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
@@ -63,7 +63,7 @@ import {
   type SetupStep,
   type SetupStepId,
 } from "../home/setupSteps.js";
-import { openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { openMachineSettings, openNewProject, type MachineSettingsSection } from "./route.js";
 import { CreateProjectAction, ImportLocalSessions, ImportStatus, useLocalImport } from "./StartActions.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
@@ -177,6 +177,117 @@ function useProviders(machineId: string | undefined): {
 
   return { providers, readFailed, refresh: read, retry: () => read(true) };
 }
+
+/**
+ * `machine.node.read` for the Node step, and the download that settles it.
+ *
+ * **The roster row wins over this hook's own snapshot.** The controller writes every
+ * `machine.node.result` it hears onto the row — including another window's broadcast after *its*
+ * install, or a change made on the Node.js settings page — so the row is the fresher fact whenever
+ * there is one. The snapshot is the fallback for the moment between this read's answer and the row
+ * catching up, and for a controller that does not write rows at all.
+ *
+ * Read once per connection rather than polled. Nothing outside CADRE moves the daemon's answer the
+ * way a terminal sign-in moves the provider read: a Node installed from a terminal only lands on
+ * `PATH` for a daemon started after it, and that restart is a reconnect, which reads again.
+ */
+function useNodeRuntime(machineId: string | undefined, connected: boolean): {
+  resolution: NodeRuntimeResolutionMsg | undefined;
+  installing: boolean;
+  error: string | undefined;
+  readFailed: boolean;
+  install: () => void;
+  retry: () => void;
+} {
+  const controller = useController();
+  const row = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.nodeRuntime));
+  const [snapshot, setSnapshot] = useState<MachineNodeSnapshot | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [readFailed, setReadFailed] = useState(false);
+  /** Bumped by Retry, so the read effect runs again with nothing else having changed. */
+  const [attempt, setAttempt] = useState(0);
+  const generation = useRef(0);
+
+  useEffect(() => {
+    /*
+      **Cleared on every connection edge.** The answer belongs to one connection: a reconnect may be
+      a different daemon, or the same one after a Node was installed or removed. Keeping it let
+      `row ?? snapshot` resurrect the last connection's resolution — the store clears its row on a
+      disconnect, this did not — and mark the step done before the new daemon had said anything.
+      Raised by an independent review.
+
+      Its own effect, apart from the read below, because a *re-read* must not clear: the install poll
+      re-reads every few seconds, and clearing there flashed "Checking…" between polls.
+    */
+    setSnapshot(undefined);
+    setReadFailed(false);
+  }, [connected, machineId]);
+
+  useEffect(() => {
+    if (machineId === undefined || !connected) return;
+    const mine = ++generation.current;
+    void controller
+      .readMachineNode(machineId)
+      .then((next) => {
+        if (generation.current !== mine) return;
+        setSnapshot(next);
+        setReadFailed(false);
+      })
+      /*
+        **Said, with a retry**, rather than swallowed. The connection can be healthy while this one
+        read fails — a timeout, or a daemon older than `machine.node.read` — and a swallowed failure
+        left the step on "Checking…" for ever with no control at all. Raised by an independent review.
+      */
+      .catch(() => {
+        if (generation.current === mine) setReadFailed(true);
+      });
+    return () => {
+      generation.current += 1;
+    };
+  }, [attempt, connected, controller, machineId]);
+
+  /*
+    **Another window's download, followed to its end.** The read can arrive with `installing` set, and
+    nothing then tells this page the download is over if it *fails*: the controller writes the row
+    only from a resolution. So while one is running elsewhere, ask again on an interval, and the
+    answer that says it has stopped — succeeded or not — settles the step. Raised by an independent
+    review; without it the page said "Downloading Node.js…" for ever.
+  */
+  const elsewhere = !busy && snapshot?.installing === true;
+  useEffect(() => {
+    if (!elsewhere) return;
+    const timer = setInterval(() => setAttempt((n) => n + 1), NODE_INSTALL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [elsewhere]);
+
+  const install = useCallback(() => {
+    if (machineId === undefined || busy) return;
+    setBusy(true);
+    setError(undefined);
+    void controller
+      .installMachineNode(machineId)
+      .then(setSnapshot)
+      // The daemon's own sentence — a download that failed says why, and paraphrasing it would
+      // throw away the one thing a reader behind a proxy needs.
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  }, [busy, controller, machineId]);
+
+  return {
+    resolution: row ?? snapshot?.resolution,
+    // Another window's download counts: pressing Download beside one already running would start a
+    // second the daemon would refuse.
+    installing: busy || snapshot?.installing === true,
+    error,
+    readFailed,
+    install,
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
+/** How often another window's Node download is re-read until it stops. See `useNodeRuntime`. */
+const NODE_INSTALL_POLL_MS = 3_000;
 
 /**
  * `machine.providers.probe`, asked at most once per mount unless somebody presses Retry.
@@ -514,10 +625,16 @@ function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) 
   );
 }
 
-/** The four machine-settings pages, as links, once there is nothing left to set up. */
+/**
+ * The machine-settings pages, as links, once there is nothing left to set up.
+ *
+ * Node.js is one of them now that it is a setup step: the step offers the download, and this is the
+ * route back to the page where a reader picks their own Node instead, or changes it later.
+ */
 const HUB_SECTIONS: { section: MachineSettingsSection; label: MessageKey }[] = [
   { section: "general", label: "machine.settings.general" },
   { section: "providers", label: "machine.settings.providers" },
+  { section: "node", label: "machine.settings.node" },
   { section: "permissions", label: "machine.settings.permissions" },
   { section: "view", label: "machine.settings.view" },
 ];
@@ -534,7 +651,6 @@ export function LocalHomePage({
   const machine = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)));
   const projectCount = useSessionState((s) => s.projects.size);
   const openNewChat = useOpenNewChat();
-  const [adding, setAdding] = useState(false);
   /**
    * "Import all local sessions" (#944), owned here rather than by the button: the import is what
    * finishes the folder step, so it moves the page from the step that drew the button to the hub,
@@ -590,9 +706,11 @@ export function LocalHomePage({
     return () => clearInterval(timer);
   }, [agentReady, connected, refresh]);
 
-  const steps = setupSteps({ connected, machine, providers, projectCount });
+  const node = useNodeRuntime(machineId, connected);
+  const steps = setupSteps({ connected, machine, providers, projectCount, node: node.resolution });
   const byId = new Map<SetupStepId, SetupStep>(steps.map((step) => [step.id, step]));
   const engine = byId.get("engine")!;
+  const nodeStep = byId.get("node")!;
   const agent = byId.get("agent")!;
   const folder = byId.get("folder")!;
   const ready = isSetUp(steps);
@@ -647,7 +765,12 @@ export function LocalHomePage({
             probing={probeInFlight}
             // The checklist's agent step, when it is the offered one, already carries the right
             // control — an install page or the sign-in command, chosen per vendor. See `actions`.
-            actions={agent.state !== "ready"}
+            // **And not while Node is outstanding**, whatever the agent step says: behind it, a
+            // Configure here sat beside Download Node.js — two primary buttons for one page (§D5).
+            // Checking the agent step alone was not enough, because a *broken* agent counts as done
+            // and stays done behind Node (an independent review caught that case). Before the Node
+            // step, an outstanding earlier step meant the engine was down, where this is withheld.
+            actions={agent.state === "done" && nodeStep.state === "done"}
             {...(machineId === undefined
               ? {}
               : {
@@ -738,6 +861,80 @@ export function LocalHomePage({
             </StepRow>
 
             <StepRow
+              step={nodeStep}
+              busy={node.installing}
+              title={t("workspace.home.nodeTitle")}
+              detail={
+                nodeStep.state === "waiting"
+                  ? t("workspace.home.nodeWaiting")
+                  : nodeStep.state === "done" && node.resolution?.node
+                    ? t("workspace.home.nodeDone", { version: node.resolution.node.version })
+                    : node.installing
+                      ? t("workspace.home.nodeDownloading")
+                      : node.resolution === undefined
+                        ? t(node.readFailed ? "workspace.home.nodeReadFailed" : "workspace.home.nodeChecking")
+                        : t("workspace.home.nodeLead", { major: node.resolution.minimumMajor })
+              }
+            >
+              {nodeStep.state === "ready" && node.resolution === undefined && node.readFailed ? (
+                // The agent step's own shape for the same failure: the one control is Retry.
+                <Button variant="secondary" size="sm" className="self-start" onClick={node.retry}>
+                  {t("connection.daemonUnavailable.retry")}
+                </Button>
+              ) : null}
+              {nodeStep.state === "ready" && node.resolution !== undefined && !node.installing ? (
+                <div className="flex flex-col items-start gap-2">
+                  {/* The daemon's own words for what it found: a configured path that does not run,
+                      or what `PATH` held. Never composed here. */}
+                  {node.resolution.configured?.error ?? node.resolution.systemError ? (
+                    <p className="text-xs text-muted-foreground">
+                      {node.resolution.configured?.error ?? node.resolution.systemError}
+                    </p>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    aria-label={t("workspace.home.nodeDownloadAria")}
+                    onClick={node.install}
+                  >
+                    {t("workspace.home.nodeDownload", { version: node.resolution.managedVersion })}
+                  </Button>
+                  {node.error === undefined ? null : (
+                    /*
+                      **The settings route appears only once the download has failed.** Before that,
+                      a second control beside the download is the fork in the road §D5 removes.
+
+                      After it, this *is* a second control, and that is a deliberate exception rather
+                      than the rule holding: Download stays because it is the retry (a transient
+                      proxy or network failure is the common case), and the route is a quiet link —
+                      navigation, not an action on the machine — the same exception the page already
+                      makes for App settings. The one *primary* control is still the download. (An
+                      earlier version of this comment claimed the rule held here; an independent
+                      review pointed out it did not.)
+                    */
+                    <div className="flex flex-col items-start gap-1">
+                      <p role="alert" className="text-xs text-destructive">{node.error}</p>
+                      {machineId === undefined ? null : (
+                        <button
+                          type="button"
+                          className={`rounded text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground ${FOCUS_RING}`}
+                          onClick={() =>
+                            openMachineSettings({
+                              machineId,
+                              machineName: machine?.name ?? t("workspace.home.thisMachine"),
+                              section: "node",
+                            })
+                          }
+                        >
+                          {t("workspace.home.nodeChooseOwn")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </StepRow>
+
+            <StepRow
               step={agent}
               title={t("workspace.home.agentTitle")}
               detail={
@@ -796,7 +993,7 @@ export function LocalHomePage({
                 <Button
                   size="sm"
                   className="self-start"
-                  onClick={() => setAdding(true)}
+                  onClick={() => openNewProject({ kind: "local" })}
                 >
                   {t("workspace.home.addFolder")}
                 </Button>
@@ -842,7 +1039,7 @@ export function LocalHomePage({
         ) : null}
 
         {/*
-          **The four machine-settings links belong to the hub, and only to the hub.**
+          **The machine-settings links belong to the hub, and only to the hub.**
 
           They were on both faces, on the argument that a link navigates rather than changes anything
           and so is not a "second action". An independent review was right to call that a violation:
@@ -898,7 +1095,6 @@ export function LocalHomePage({
         )}
       </div>
 
-      {adding ? <AddProjectDialog target={{ kind: "local" }} onClose={() => setAdding(false)} /> : null}
     </div>
   );
 }

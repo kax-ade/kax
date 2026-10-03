@@ -3,7 +3,8 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { useController, useSessionState } from "../../react/context.js";
-import { AddProjectDialog, useAddProjectTarget } from "../AddProjectDialog.js";
+import { useAddProjectTarget } from "../project/addProjectTarget.js";
+import { openNewProject } from "./route.js";
 import { importLocalFolders, type ImportLocalResult } from "../localFolders.js";
 import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
 import { useAutomatedFilter } from "../use-automated-filter.js";
@@ -14,7 +15,7 @@ import { cn } from "../../lib/utils.js";
  * The two project actions a start page offers when nothing is open (#944): **Create project**, in
  * either kind of workspace, and **Import all local sessions**, in the local one.
  *
- * Both are the existing flows rather than new ones. Create opens `AddProjectDialog` with the target
+ * Both are the existing flows rather than new ones. Create opens the new-project panel with the target
  * the `+` beside the sidebar's Projects heading uses, so a start page cannot create a project that
  * button would not. Import is `addFolder` once per discovered folder (`importLocalFolders`).
  */
@@ -46,11 +47,10 @@ export function useDiscoveredLocalFolders(): DiscoveredFolder[] {
   );
 }
 
-/** Create a project in whatever the active workspace is, through the dialog the switcher opens. */
+/** Create a project in whatever the active workspace is, through the panel the PROJECTS `+` opens. */
 export function CreateProjectAction({ variant = "default", ariaLabel }: { variant?: "default" | "outline"; ariaLabel: string }) {
   const t = useT();
   const target = useAddProjectTarget();
-  const [open, setOpen] = useState(false);
   const label = t(target.kind === "local" ? "workspace.home.createProject" : "workspace.start.createProject");
 
   if (target.kind === "none") {
@@ -64,14 +64,13 @@ export function CreateProjectAction({ variant = "default", ariaLabel }: { varian
         aria-label={ariaLabel}
         data-testid="start-create-project"
         disabled={target.kind === "pending"}
-        onClick={() => setOpen(true)}
+        onClick={() => { if (target.kind === "local" || target.kind === "org") openNewProject(target); }}
       >
         {label}
       </Button>
       {target.kind === "pending" ? (
         <p role="status" className="text-xs text-muted-foreground">{t("workspace.start.createPending")}</p>
       ) : null}
-      {open ? <AddProjectDialog target={target} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }

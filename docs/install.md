@@ -33,8 +33,11 @@ Sign in to it the way you normally would, and check that it works in a terminal 
 subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
 
-You do **not** need Node.js to run sessions. Node 22+ is needed only by some optional plugins,
-and the app can download one for them from **Settings → This machine → Node runtime**.
+You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
+Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. CADRE does not
+bundle Node. It uses the one on your `PATH`, or the setup checklist's **Download Node.js** fetches
+one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
+which Node it uses at any time under **Settings → This machine → Node.js**.
 
 ## Supported platforms
 
@@ -165,7 +168,7 @@ alpha. If the digests differ, delete the file and download it again. If they sti
 ## 4. First launch
 
 The app starts its **engine** (the `cadred` background process) and shows a checklist, **Set up
-this machine**: Engine, then Agent, then Folder. The [README's quick
+this machine**: Engine, then Node.js, then Agent, then Folder. The [README's quick
 start](../README.md#quick-start-about-five-minutes) and the [user guide](./user-guide.md) take
 it from there.
 
