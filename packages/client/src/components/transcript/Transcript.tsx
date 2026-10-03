@@ -295,6 +295,20 @@ interface TranscriptWindow {
    */
   reveal: (index: number) => void;
   /**
+   * A rail reveal whose scroll has not been observed yet.
+   *
+   * The one condition under which {@link atBottom} being false is *not* an observation about where
+   * the reader is: `reveal` clears that ref before the round it names is even mounted, so for the
+   * window between the press and the scroll `scrollToRound` performs, the two disagree while the
+   * library is still right about the end. Two independent ends, because neither covers the other —
+   * the viewport's own `scroll` listener when the scroll arrives, the same event that would have
+   * cleared it had the reader scrolled there by hand, and `WindowedMessages`' guard on the first
+   * commit after the press, which is what bounds a reveal that is superseded or that mounts
+   * nothing. See that guard for what the flag gates, and #1176 for the stale-ref case a guard on
+   * `atBottom` alone gets wrong.
+   */
+  revealInFlight: MutableRefObject<boolean>;
+  /**
    * The reader has reached the top of everything this client holds. See
    * {@link TranscriptRuntimeProvider}'s `onReachedStart`.
    *
@@ -316,6 +330,7 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
   extend: () => {},
   rounds: [],
   reveal: () => {},
+  revealInFlight: { current: false },
   reachedStart: { current: undefined },
 };
 
@@ -415,6 +430,18 @@ export function TranscriptRuntimeProvider({
   const [requestedStart, setRequestedStart] = useState(() => Math.max(0, conversation.length - WINDOW_STEP));
   const atBottom = useRef(true);
   /**
+   * Whether a rail reveal has been asked for and its scroll has not been observed yet.
+   *
+   * The one condition under which {@link atBottom} being false is *not* an observation about where
+   * the reader is: `reveal` clears that ref before the round it names is even mounted, so for the
+   * window between the press and the scroll `scrollToRound` performs, the two disagree while the
+   * library is still right about the end. Cleared by the viewport's own `scroll` listener — the same
+   * event that would have cleared it had the reader scrolled there by hand. See
+   * {@link WindowedMessages}' store guard for what it gates, and #1176 for the stale-ref case that
+   * a guard on `atBottom` alone gets wrong.
+   */
+  const revealInFlight = useRef(false);
+  /**
    * The scroll listener's copy of {@link onReachedStart}, through a ref.
    *
    * The effect that installs the listener is keyed on `[start, sessionId, atBottom, extend]`, and
@@ -466,6 +493,14 @@ export function TranscriptRuntimeProvider({
     if (windowedSession.current !== sessionId) {
       windowedSession.current = sessionId;
       atBottom.current = true;
+      /*
+        Belt and braces, and the store guard's own first line is what actually makes this path
+        safe: it spends the flag on the first commit after the press, so a retarget can never see it
+        still set. Cleared here anyway because a session change discards every premise the reveal
+        was made under, including the one this flag stands for, and a reader should not have to
+        reason about the other effect's timing to know that.
+      */
+      revealInFlight.current = false;
     }
     committedStart.current = start;
     if (start !== requestedStart) setRequestedStart(start);
@@ -531,11 +566,12 @@ export function TranscriptRuntimeProvider({
    */
   const reveal = useCallback((index: number) => {
     atBottom.current = false;
+    revealInFlight.current = true;
     setRequestedStart((current) => Math.min(current, Math.max(0, index)));
   }, []);
 
   const liveWindow = useMemo<TranscriptWindow>(
-    () => ({ start, sessionId, atBottom, extend, rounds, reveal, reachedStart }),
+    () => ({ start, sessionId, atBottom, extend, rounds, reveal, reachedStart, revealInFlight }),
     [start, sessionId, extend, rounds, reveal],
   );
 
@@ -1075,7 +1111,7 @@ function WindowedMessages({
   unsettledKey: string | undefined;
 }) {
   const ids = unstable_useThreadMessageIds();
-  const { start, sessionId, atBottom, extend, reachedStart } = useContext(WindowContext);
+  const { start, sessionId, atBottom, extend, reachedStart, revealInFlight } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
   /** Scroll metrics captured just before a step is asked for; consumed by the layout effect. */
   const anchor = useRef<Anchor | undefined>(undefined);
@@ -1109,15 +1145,60 @@ function WindowedMessages({
     well and the spec passed that way too, so this file does not claim the distinction is
     load-bearing.
 
-    **It cannot fight the tail, which is the case to check before adding a writer here.** While the
-    reader is following the newest output their own scroll sets `atBottom.current` true, the effect
-    returns at its first line, and the store is left exactly as the library wrote it. The two only
-    disagree in the window between a reveal and the scroll it asked for, which is the window this
-    exists to close.
+    **It cannot fight the tail, and the guard is what makes that true rather than a claim about
+    `atBottom`.** While the reader is following the newest output their own scroll sets
+    `atBottom.current` true and no reveal is in flight, so the effect returns at its first line and
+    the store is left exactly as the library wrote it. The two copies only disagree in the window
+    between a reveal and the scroll it asked for, which is the window this exists to close — and
+    that window, not "our ref says we are away from the end", is what the first line now names.
   */
   const viewportStore = useThreadViewportStore();
   useLayoutEffect(() => {
-    if (atBottom.current || viewportStore === null) return;
+    /*
+      **Gated on a reveal in flight, and not on `atBottom` — a stale ref clears a correct flag.**
+
+      This guard shipped reading `if (atBottom.current) return`. That ref is written in exactly three
+      places: a windowed session changing (`true`), `reveal` (`false`), and the viewport's own
+      `scroll` listener (measured). **A change in the viewport's own height fires no `scroll` event**
+      — `scrollTop` does not move — so a reader parked above the end whose pane grows until the end
+      lands under them keeps `false` there while the library's `ResizeObserver` recomputes its own
+      flag from geometry and sets it `true`. The library is the one that is right: they are at the
+      end. An append then runs the effect below with a stale `false`, sees `true` in the store, and
+      **clears a correct flag** — after which nothing pins, and the transcript stops following new
+      output until the reader scrolls.
+
+      Measured in a browser on `session-rounds-windowed-live` (#1176): parked 500px above the end
+      (`ref=false, store=false`), the viewport grown 500px with no scroll event, the append — and the
+      store goes `true` (the growth, correct) to `false` (this writer, wrong) while the pane comes to
+      rest 30px behind the newest line and stays there.
+
+      So the condition is the one #1173 was written for and no wider: **a reveal has been asked for
+      and has not yet had a commit to land in**. `reveal` clears `atBottom` before its round is
+      mounted, so for that window the two copies disagree while the library is still right about the
+      end — and the library's `ResizeObserver` pinning to the new end over the reveal's own
+      `scrollTo({ top: 24 })` is the 27622px override that file was opened to fix. Outside that
+      window `atBottom` is either `true` (the reader is following the tail, and the store is left
+      exactly as the library wrote it) or a real observation by a reader who is away from the end —
+      where the library's flag is `false` too, so the effect returns at the next line anyway.
+    */
+    if (!revealInFlight.current) return;
+    /*
+      **Spent here, on the first commit after the press, whether or not it fires below.**
+
+      Without this the flag's only end is a `scroll` event on the viewport, and a reveal can be
+      superseded before it ever scrolls: press a dot for a round the window is holding back, then
+      press one that is already mounted and already where the pane stands — `RoundNav` cancels the
+      pending mount, `scrollToRound` asks for the offset the box already has, no scroll is
+      delivered, and the flag stays set for the life of the pane. Every later commit would then take
+      the first line, which is the tail-following bug this narrowing exists to remove.
+
+      One write per reveal is also the whole of what the write is for: the commit that grows the
+      scroll box is the one the library's `ResizeObserver` reacts to, and it is this commit or the
+      next (`useExternalStoreRuntime` republishes from a passive effect), so the flag has no work
+      left to do afterwards. Consuming it here is strictly narrower than leaving it set.
+    */
+    revealInFlight.current = false;
+    if (viewportStore === null) return;
     const state = viewportStore.getState();
     if (!state.isAtBottom) return;
     /*
@@ -1237,6 +1318,16 @@ function WindowedMessages({
     const onScroll = () => {
       atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
       /*
+        The reveal's scroll has been observed, so the window the store guard exists to cover is over.
+
+        Set before any of the exits below, and unconditionally: the flag is about whether a scroll
+        has been *delivered*, not about where that scroll came to rest. Cleared here rather than in
+        `scrollToRound`, which is a plain DOM function in `RoundNav.tsx` with no ref to write and no
+        business knowing about one — and this is also what covers the reveal that mounts nothing,
+        where no scroll of either kind ever follows the press.
+      */
+      revealInFlight.current = false;
+      /*
         An awaited anchor is re-measured here, before any of the exits below, and it has to be: a
         page can be in flight for as long as the round trip takes, and every scroll during it makes
         the measurement it was captured from a little less true. Since the restore preserves
@@ -1288,7 +1379,7 @@ function WindowedMessages({
     };
     viewport.addEventListener("scroll", onScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", onScroll);
-  }, [start, sessionId, atBottom, extend, reachedStart]);
+  }, [start, sessionId, atBottom, extend, reachedStart, revealInFlight]);
 
   /**
    * Follow the end when anything **resizes**, whether that is the scroll box or the content in it.
