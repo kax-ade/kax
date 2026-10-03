@@ -28,9 +28,18 @@ list. Each Node mutation runs one vitest case; each Rust one runs one `cargo tes
 - **A mutation is caught only by its named test failing** — not by a syntax error, a compile
   error, or a different test. A Rust mutation that does not compile, or a Node one whose test did
   not run, is reported as escaped.
-- **A Rust test that hangs past the sweep's timeout counts as caught, and says so** — a hang is the
-  unbounded-wait defect, observed. None should: the bounded-wait tests carry an outer timeout of
-  their own so that on a paused clock they fail rather than park, in CI as well as here.
+- **A timeout is never a catch.** The bounded-wait tests carry an outer timeout of their own, so an
+  unbounded wait makes them *fail* rather than park. A run that hangs past the sweep's budget is
+  therefore inconclusive (a hang, a build, another process holding cargo's lock), and it fails the
+  sweep instead of passing it. An earlier version counted a Rust timeout as caught; an independent
+  review showed a concurrent build could produce that without the test ever running.
+- **A pass needs a clean exit**, not just the case's tick: a run that ticks the case and exits
+  non-zero is inconclusive, in the baseline and after a mutation alike.
+- **The tree is only ever touched where a mutation is in flight.** Each file is read just before
+  its mutation, copied to a backup directory (printed at the start, kept when anything goes wrong),
+  written atomically, and restored only if it still holds what the sweep wrote. A file someone
+  edited mid-run is left alone and reported. SIGTERM restores like Ctrl-C; SIGKILL cannot, which is
+  what the backup is for.
 - **Offline only.** No network, no real `claude`: the host tests run the real SDK against
   `test/fixtures/fake-claude.mjs`.
 
@@ -54,8 +63,11 @@ test is red, or any file fails to restore.
 import os
 import pathlib
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -256,7 +268,9 @@ def run_node(file, name):
     if "×" in marks:
         return "failed", out
     if "✓" in marks:
-        return "passed", out
+        # The case passing is not the run passing: an unhandled error or a suite-level failure
+        # exits non-zero with the case still ticked, and a baseline must not accept that.
+        return ("passed" if r.returncode == 0 else "unclean"), out
     return "missing", out
 
 
@@ -284,8 +298,38 @@ def run_rust(path):
     if f"test {path} ... FAILED" in out:
         return "failed", out
     if f"test {path} ... ok" in out:
-        return "passed", out
+        return ("passed" if r.returncode == 0 else "unclean"), out
     return "missing", out
+
+
+def atomic_write(path, data):
+    """Replace `path` whole or not at all: an interrupted write never leaves half a file."""
+    tmp = path.with_name(path.name + ".sweep-tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def restore(in_flight, backup, problems):
+    """Put back every file this sweep mutated, and only those, and only if they are still ours.
+
+    A file whose bytes are no longer what the sweep wrote was changed by someone else while the test
+    ran. Overwriting it would erase their edit, so it is left as found and reported, with the
+    original in the backup directory.
+    """
+    for rel, (original, mutated) in list(in_flight.items()):
+        path = ROOT / rel
+        current = path.read_bytes() if path.exists() else None
+        if current == original:
+            pass
+        elif current != mutated:
+            print(f"!! {rel} changed during the run; left as found. Original: {backup / rel}", flush=True)
+            problems.append(f"changed during the run, not restored: {rel}")
+        else:
+            atomic_write(path, original)
+            if path.read_bytes() != original:
+                print(f"!! RESTORE FAILED: {rel}. Original: {backup / rel}", flush=True)
+                problems.append(f"restore failed: {rel}")
+        del in_flight[rel]
 
 
 def run(test):
@@ -310,9 +354,14 @@ def main():
         return 0
     wanted = sorted({int(a) for a in args}) or list(range(len(MUTATIONS)))
     selected = [(i, MUTATIONS[i]) for i in wanted]
-    files = sorted({rel for _, (_, _, edits, _) in selected for rel, _, _ in edits})
-    originals = {rel: (ROOT / rel).read_bytes() for rel in files}
     problems = []
+    # SIGTERM takes the same path as Ctrl-C, through every `finally` below. SIGKILL cannot be
+    # caught; that is what the on-disk backup is for.
+    def on_term(_signum, _frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)
+    backup = pathlib.Path(tempfile.mkdtemp(prefix="claude-host-sweep-"))
+    print(f"originals are copied to {backup} before each mutation", flush=True)
 
     # Baseline: each named test must be green on the tree as it is.
     print("baseline: every named test must pass unmutated", flush=True)
@@ -328,12 +377,17 @@ def main():
         return 1
 
     not_run = []
+    # rel -> (original bytes, the mutated bytes this sweep wrote): what is on disk that is ours.
+    in_flight = {}
     try:
         for i, (name, commit, edits, test) in selected:
             if skipped_here(test):
                 print(f"[{i:2}] NOT RUN   {name}: its test is unix-only", flush=True)
                 not_run.append(name)
                 continue
+            # Read *now*, per mutation, not once before the baseline: an edit made while the sweep
+            # runs (an editor save, another session) is then the original, not something to erase.
+            originals = {rel: (ROOT / rel).read_bytes() for rel, _, _ in edits}
             texts = {rel: originals[rel].decode("utf-8") for rel, _, _ in edits}
             anchored = True
             for rel, old, new in edits:
@@ -346,35 +400,37 @@ def main():
                 texts[rel] = texts[rel].replace(old, new, 1)
             if not anchored:
                 continue
+            for rel, data in originals.items():
+                dest = backup / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
             try:
                 for rel, text in texts.items():
-                    (ROOT / rel).write_bytes(text.encode("utf-8"))
+                    mutated = text.encode("utf-8")
+                    in_flight[rel] = (originals[rel], mutated)
+                    atomic_write(ROOT / rel, mutated)
                 status, out = run(test)
             finally:
-                for rel in texts:
-                    (ROOT / rel).write_bytes(originals[rel])
+                restore(in_flight, backup, problems)
             if status == "failed":
                 print(f"[{i:2}] caught    {name}  ({commit})\n            by {label(test)}", flush=True)
-            elif status == "timeout" and test[0] == "rust":
-                # Rust only, as the header says: a Rust hang is the unbounded-wait defect observed. A
-                # vitest timeout has not shown the named case failing, so it is not a catch — an
-                # independent review found the first version counting both.
-                print(f"[{i:2}] caught    {name}  ({commit})\n            by {label(test)} HANGING past the sweep's timeout", flush=True)
             else:
+                # A timeout is never a catch, in either language: the budget also covers cargo's
+                # build checks and its lock, so a concurrent build could "catch" a mutation whose
+                # test never ran. The bounded-wait tests carry their own outer timeout and fail
+                # rather than hang, so a hang here is inconclusive, not evidence.
                 why = {"passed": "SURVIVED — the test stayed green; it is not a fence",
+                       "unclean": "the case passed but the run exited non-zero — inconclusive",
                        "missing": "the named test did not run",
                        "no-compile": "the mutation did not compile",
-                       "timeout": "the vitest run timed out before the named case reported"}[status]
+                       "timeout": "timed out (a hang, a build or a cargo lock) — inconclusive, not a catch"}[status]
                 print(f"[{i:2}] ESCAPED   {name}: {why}\n            {label(test)}\n{out[-1500:]}", flush=True)
                 problems.append(f"{status}: {name}")
     finally:
-        for rel, data in originals.items():
-            path = ROOT / rel
-            path.write_bytes(data)
-            if path.read_bytes() != data:
-                print(f"!! RESTORE FAILED: {rel}", flush=True)
-                problems.append(f"restore failed: {rel}")
+        restore(in_flight, backup, problems)
         print("\nrestored originals", flush=True)
+    if not problems:
+        shutil.rmtree(backup, ignore_errors=True)
 
     ran = len(selected) - len(not_run)
     if not_run:

@@ -29,14 +29,25 @@
  * itself would receive, after the daemon's reply has crossed the host and the SDK.
  */
 
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const RECORDED_ENV = ["CLAUDE_CODE_ENTRYPOINT", "CADRE_FAKE_CLAUDE_MARKER", "PATH"];
 
+/**
+ * Write whole or not at all. The tests poll for these files from another process, and
+ * `writeFileSync` creates the file before it fills it, so a reader could see it empty and fail in
+ * `JSON.parse`. A rename is atomic on one filesystem. (Raised by an independent review.)
+ */
+function publish(path, text) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+
 const record = process.env.CADRE_FAKE_CLAUDE_RECORD;
 if (record !== undefined && record !== "") {
-  writeFileSync(
+  publish(
     record,
     JSON.stringify({
       argv: process.argv.slice(2),
@@ -62,7 +73,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   if (frame?.type === "control_response" && frame.response?.request_id === ASK_ID) {
-    if (answerPath !== undefined && answerPath !== "") writeFileSync(answerPath, JSON.stringify(frame.response));
+    if (answerPath !== undefined && answerPath !== "") publish(answerPath, JSON.stringify(frame.response));
     return;
   }
   if (frame?.type !== "control_request") return;
