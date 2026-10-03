@@ -213,7 +213,11 @@ export function SessionGroup({
     // Don't close if focus is inside the card - a click opened it and moved focus there, and the
     // pointer leaving the heading for elsewhere should not dismiss what the keyboard is using.
     if (cardRef.current?.contains(document.activeElement)) return;
-    cardTimer.current = setTimeout(() => setCardOpen(false), CARD_CLOSE_GRACE_MS);
+    cardTimer.current = setTimeout(() => {
+      // Re-checked when it fires: the keyboard may have entered the card during the grace period.
+      if (cardRef.current?.contains(document.activeElement)) return;
+      setCardOpen(false);
+    }, CARD_CLOSE_GRACE_MS);
   };
   const keepCard = () => clearTimeout(cardTimer.current);
   const closeCard = () => {
@@ -402,7 +406,10 @@ export function SessionGroup({
           if (!focusIntoCard.current) event.preventDefault();
           focusIntoCard.current = false;
         }}
-        onFocusCapture={() => { cardHadFocus.current = true; }}
+        onFocusCapture={() => {
+          cardHadFocus.current = true;
+          keepCard();
+        }}
         onFocusOutside={(event) => {
           // Focus moving back to the heading (Shift+Tab from the card's first control) is still the
           // card's own area; Radix would otherwise dismiss on it, since the heading is not a trigger.
@@ -412,9 +419,13 @@ export function SessionGroup({
           // Back to the heading when focus was in the card; otherwise leave it where it is (a
           // hover close must not pull the keyboard anywhere).
           event.preventDefault();
-          const hadFocus = cardHadFocus.current || cardRef.current?.contains(document.activeElement) === true;
+          // Only when the close left focus nowhere: it was in the card, and now it is on <body> (the
+          // card unmounted under it) or still inside. Tabbing or clicking out to another control put
+          // focus somewhere the reader chose, and pulling it back would steal it.
+          const nowhere = document.activeElement === document.body || cardRef.current?.contains(document.activeElement) === true;
+          const hadFocus = cardHadFocus.current;
           cardHadFocus.current = false;
-          if (hadFocus) {
+          if (hadFocus && nowhere) {
             restoringFocusAfterEscape.current = true;
             cardTriggerRef.current?.focus();
             // Clear after the focus event completes, so onFocusCapture sees it and doesn't reopen.

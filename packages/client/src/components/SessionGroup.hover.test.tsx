@@ -228,4 +228,28 @@ describe("the project card", () => {
     mount();
     expect(heading().getAttribute("aria-haspopup")).toBe("dialog");
   });
+
+  it("leaving the card for another control keeps focus on that control", () => {
+    mount();
+    fireEvent.click(heading());
+    advance(0);
+    expect(card()!.contains(document.activeElement)).toBe(true);
+    const elsewhere = screen.getByRole("button", { name: "elsewhere" });
+    act(() => elsewhere.focus());
+    advance(0);
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("a pending close is cancelled when the keyboard enters the card", () => {
+    mount();
+    const h3 = heading().closest("h3")!;
+    fireEvent.pointerEnter(h3);
+    advance(750);
+    fireEvent.pointerLeave(h3);
+    advance(50);
+    act(() => screen.getByRole("button", { name: "Edit project" }).focus());
+    advance(500);
+    expect(card()).not.toBeNull();
+  });
 });
