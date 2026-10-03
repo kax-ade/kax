@@ -6,7 +6,7 @@
  * `typeof` this object (see catalogs/zh-CN/index.ts).
  *
  * Several subjects carry an `...Aria` twin of a visible label whose capitalisation differs -- the
- * switcher's `add project` beside its `Add project…`, the rail's `open settings` beside `Settings`.
+ * sidebar's `add project` beside its `Add project`, the rail's `open settings` beside `Settings`.
  * They are two different strings in the DOM today and tests select on both, so collapsing either
  * pair into one key would break a test and change what a screen reader announces.
  */
@@ -276,9 +276,6 @@ export const project = {
     workspaceSettings: "Workspace settings…",
     invitePeople: "Invite people…",
     selectProjectAria: "select project {{name}}",
-    addProjectAria: "add project",
-    addProject: "Add project…",
-    loadingWorkspaces: "Loading workspaces…",
     addCheckoutAria: "add checkout",
     addCheckout: "Add checkout…",
     newWorkspaceAria: "new workspace",

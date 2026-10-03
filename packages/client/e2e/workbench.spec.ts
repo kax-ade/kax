@@ -5,7 +5,7 @@
  * every part renders unstyled with no error; give a part slot no definite box and
  * it lays out at zero and stays there; deregister the file view without giving the
  * chat view a `singleViewPaneContainerTitle` and the sidebar is headed
- * "EXPLORER: CHATS". None of that throws, none of it fails a unit test, and a
+ * "EXPLORER: PROJECTS". None of that throws, none of it fails a unit test, and a
  * screenshot only catches it if a human looks. So the contracts are asserted
  * here, as measurements.
  *
@@ -29,13 +29,13 @@ const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
  * only a `data-keybinding-context` number. The title is the only stable handle,
  * and it is also what a user reads.
  *
- * It is read off the **container's** title bar rather than a pane header. Chats
+ * It is read off the **container's** title bar rather than a pane header. Projects
  * is the container's only view now that the file tree is gone, and VS Code
  * merges a lone view into its container: the pane header keeps its element but
  * is given `display: none` (`paneview.css`, `.pane-header.hidden`), so it has no
  * box to measure and the title the user sees is the container's.
  */
-const CHAT_PANE = "Chats";
+const CHAT_PANE = "Projects";
 
 /**
  * A session tab that **only the persisted layout** can bring back.
@@ -110,7 +110,7 @@ test.describe("layout contracts", () => {
 
     const resolved = await page.evaluate(() => {
       const part = document.querySelector<HTMLElement>("[data-workbench-part='sidebar'] .part");
-      // The sidebar's own title bar, not a pane header: the lone Chats view is merged into
+      // The sidebar's own title bar, not a pane header: the lone Projects view is merged into
       // its container, and a merged view's header is `display: none` with a zero box.
       const title = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
       if (!part || !title) return null;
@@ -143,12 +143,12 @@ test.describe("layout contracts", () => {
    *
    * And a lone view is *merged* into its container: the container's title is what
    * the user reads, `alwaysUseContainerInfo: true` pins that to "Explorer"
-   * (`explorerViewlet.js`), and `getTitle()` would render **"EXPLORER: CHATS"**
+   * (`explorerViewlet.js`), and `getTitle()` would render **"EXPLORER: PROJECTS"**
    * over a sidebar with no files in it. What prevents that is one field on the
    * registered descriptor, `singleViewPaneContainerTitle`, which nothing else
    * reads and nothing would report losing.
    */
-  test("the sidebar is a single Chats section", async ({ page }) => {
+  test("the sidebar is a single Projects section", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
     const pane = page.locator(".part.sidebar .pane");
@@ -157,14 +157,15 @@ test.describe("layout contracts", () => {
     expect(box!.height, "the chat pane should fill the sidebar").toBeGreaterThan(100);
 
     // The file tree is not merely hidden - it is not registered. Same for the
-    // retired Projects pane, and for the "Open Folder" button the empty explorer
-    // view offers, which this app cannot honour.
+    // "Open Folder" button the empty explorer view offers, which this app cannot
+    // honour. (The pane *is* called Projects now, after the Codex app; the
+    // retired Projects pane it would once have been confused with was a second
+    // pane, which the count above already rules out.)
     await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
-    await expect(page.locator(".pane-header .title", { hasText: "Projects" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
 
     // Read off the h2 rather than the container, so the composite bar's own
-    // labels cannot satisfy it, and matched exactly so "EXPLORER: CHATS" fails.
+    // labels cannot satisfy it, and matched exactly so "EXPLORER: PROJECTS" fails.
     await expect(page.locator(".part.sidebar .composite.title .title-label h2")).toHaveText(CHAT_PANE);
     // The chat list itself is on screen - a title with no body is the same dead
     // end as no sidebar at all.
