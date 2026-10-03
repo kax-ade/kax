@@ -35,8 +35,10 @@
 import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 import type { MachineSettingsSection } from "../machine/sections.js";
+import type { AddProjectTarget } from "../project/addProjectTarget.js";
 
-export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine" | "home" | "archived";
+export type WorkspacePageId =
+  | "search" | "plugins" | "settings" | "members" | "machine" | "home" | "archived" | "newProject" | "project";
 
 /**
  * The four that are opened by name alone, which is every page the workspace nav lists.
@@ -46,7 +48,7 @@ export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "m
  * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
  * at what you are looking at". See {@link openLocalHome}.
  */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home">;
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project">;
 
 /** A heading on the settings page a caller can ask to be scrolled to. */
 export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "machines";
@@ -93,7 +95,55 @@ export interface MachineSettingsRoute extends RouteCommon {
   readonly returnTo?: WorkspaceSettingsAnchor;
 }
 
+/**
+ * **New project**: the panel the `+` beside PROJECTS, the start pages and the local home page open.
+ *
+ * A page in the editor area rather than a dialog over it -- the surface a new chat gets, so creating
+ * the thing a chat runs in looks like creating the chat. It carries the add target **as it was when
+ * the panel was opened**: a relay tree can land while somebody is typing, and re-reading the target
+ * then would re-point a half-typed create at another workspace (or unmount the panel when the
+ * workspace went read-only). The nonce keys the panel, so a second press mounts a fresh one and a late
+ * create from an abandoned panel has nothing left to close.
+ */
+export interface NewProjectRoute extends RouteCommon {
+  readonly page: "newProject";
+  readonly target: Extract<AddProjectTarget, { kind: "local" | "org" }>;
+  /**
+   * Folders to start the list with, each on the machine named (the panel's default machine when
+   * none is). For a caller that already knows what the project is made of -- and for the scenarios,
+   * which photograph the multi-folder state without typing it in.
+   */
+  readonly folders?: readonly { readonly machineId?: string; readonly path: string }[];
+}
+
+/** Which section of the edit-project panel is open. */
+export type ProjectSettingsSection = "general" | "worktrees";
+
+/**
+ * **Edit project**: one project's name, folders and worktrees, as a page in the editor area.
+ *
+ * Addressed by the chat-list entry's key, never by a copy of the entry, so the panel draws the project
+ * as it is now -- a rename, a folder added from another surface, a colleague's checkout landing in the
+ * next `GET /org`. The name is carried only for the title bar, the same trade
+ * {@link MachineSettingsRoute.machineName} makes.
+ */
+export interface ProjectSettingsRoute extends RouteCommon {
+  readonly page: "project";
+  readonly entryKey: string;
+  readonly projectName: string;
+  /**
+   * The machine the panel calls "this machine": the sidebar's selected one when the panel was opened
+   * from a heading. The project's folders there are listed first and can be added to and removed;
+   * every other machine's are listed below them, so the whole footprint is on one screen.
+   */
+  readonly machineId?: string;
+  readonly machineName?: string;
+  readonly section: ProjectSettingsSection;
+}
+
 export type WorkspaceRoute =
+  | NewProjectRoute
+  | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "home" })
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
@@ -185,6 +235,92 @@ export function openMachineSettings(options: {
   emit();
 }
 
+/**
+ * The control a project panel was opened from, so closing it can put the keyboard back there.
+ *
+ * The two project panels replaced dialogs, and a dialog returns focus to its opener -- the `+` beside
+ * PROJECTS, the heading a menu or card belonged to. Read here, at the moment of opening, because by
+ * the time the page's own effects run an `autoFocus` field inside it has already taken the caret. A
+ * press from *inside* a page (the rail changing section) keeps the opener it had.
+ */
+let opener: HTMLElement | undefined;
+/**
+ * An opener that was *inside another page* -- home's or the start page's Create project. Opening the
+ * panel replaces that page, so the element itself is gone by the time the panel closes; what can be
+ * found again is the page it was on and the control's accessible name, once the page is back.
+ */
+let openerInPage: { page: WorkspacePageId; label: string } | undefined;
+
+function rememberOpener(): void {
+  if (typeof document === "undefined") return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("[data-cadre-workspace-page]") !== null) {
+    // A press inside a project panel (its rail) keeps the opener the panel already had.
+    if (route?.page === "newProject" || route?.page === "project") return;
+    // Its accessible name: the label when it has one, else its text -- what a reader would call it.
+    const label = active.getAttribute("aria-label") ?? (active.textContent?.trim() || null);
+    opener = undefined;
+    openerInPage = route !== undefined && label !== null ? { page: route.page, label } : undefined;
+    return;
+  }
+  openerInPage = undefined;
+  opener = active instanceof HTMLElement && active !== document.body ? active : undefined;
+}
+
+/** The opener {@link rememberOpener} recorded, once: a second close has nothing to return to. */
+export function takeProjectPanelOpener(): { element?: HTMLElement; inPage?: { page: WorkspacePageId; label: string } } {
+  const held = { ...(opener === undefined ? {} : { element: opener }), ...(openerInPage === undefined ? {} : { inPage: openerInPage }) };
+  opener = undefined;
+  openerInPage = undefined;
+  return held;
+}
+
+/** Open the new-project panel for `target`, replacing whatever page was open. */
+export function openNewProject(target: NewProjectRoute["target"], folders?: NewProjectRoute["folders"]): void {
+  rememberOpener();
+  nonce += 1;
+  route = { page: "newProject", target, ...(folders === undefined ? {} : { folders }), nonce };
+  emit();
+}
+
+/**
+ * Open the edit-project panel. `section` defaults to General; the rail passes it back through with a
+ * new section, which -- as on the machine page -- makes the rail's position route state.
+ */
+export function openProjectSettings(options: {
+  entryKey: string;
+  projectName: string;
+  machineId?: string;
+  machineName?: string;
+  section?: ProjectSettingsSection;
+}): void {
+  rememberOpener();
+  nonce += 1;
+  const { entryKey, projectName, machineId, machineName, section = "general" } = options;
+  route = {
+    page: "project",
+    entryKey,
+    projectName,
+    ...(machineId === undefined ? {} : { machineId }),
+    ...(machineName === undefined ? {} : { machineName }),
+    section,
+    nonce,
+  };
+  emit();
+}
+
+/**
+ * Close the page only if it is still the one `nonce` named.
+ *
+ * For a panel that finishes asynchronously: a create that settles after the reader has moved on to
+ * another page must not close *that* page on its way out.
+ */
+export function closeWorkspacePageIf(expected: number): void {
+  if (route?.nonce !== expected) return;
+  route = undefined;
+  emit();
+}
+
 /** Put the editor area back. A no-op when nothing is open, so callers need no guard. */
 export function closeWorkspacePage(): void {
   if (route === undefined) return;
@@ -258,6 +394,8 @@ export function getWorkspaceRoute(): WorkspaceRoute | undefined {
 /** Test hook: drop the open page so one case cannot leak into the next. */
 export function resetWorkspacePage(): void {
   route = undefined;
+  opener = undefined;
+  openerInPage = undefined;
   nonce = 0;
   emit();
 }

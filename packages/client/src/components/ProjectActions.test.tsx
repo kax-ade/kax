@@ -12,6 +12,7 @@ import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js
 import type { Platform } from "../platform/types.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { ChatList } from "./ChatList.js";
+import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { ProjectHealthAction } from "./ProjectActions.js";
 import { useChatListModel } from "./use-chat-list.js";
 
@@ -595,15 +596,34 @@ describe("org creation", () => {
  * because the reader pointed at one.
  */
 describe("project settings", () => {
-  it("opens project settings from the heading's own menu, seeded with its name", async () => {
+  beforeEach(() => resetWorkspacePage());
+
+  /** The sidebar and the editor area's page host beside it, as `AppShell` lays them out. */
+  function renderSidebarWithPages(store: ReturnType<typeof createSessionStore>, controller = stubController()) {
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller }}>
+          <MachineSwitcher />
+          <ChatList onOpenSession={vi.fn()} />
+          <WorkspacePageHost />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+  }
+
+  it("opens the edit-project panel from the heading's own menu, seeded with its name", async () => {
     const user = userEvent.setup();
     const store = relayStore();
     store.getState().setActiveMachineId("m-1");
-    renderSidebar(store);
+    renderSidebarWithPages(store);
 
     await openProjectMenu(user, "cadre");
     await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
 
+    // A panel in the editor area, not a dialog over the window.
+    expect(await screen.findByRole("region", { name: "Edit cadre" })).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(getWorkspaceRoute()).toMatchObject({ page: "project", entryKey: "org:org-1", machineId: "m-1" });
     const nav = await screen.findByLabelText("project settings sections");
     expect(nav.textContent).toContain("cadre");
     expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
@@ -634,7 +654,7 @@ describe("project settings", () => {
       // What `refreshOrgTree` does after the relay answers, and the only thing that does.
       act(() => { store.getState().setOrgTree(withName(name), SERVER_ID); });
     });
-    renderSidebar(store, { ...stubController(), renameOrgProject } as unknown as Controller);
+    renderSidebarWithPages(store, { ...stubController(), renameOrgProject } as unknown as Controller);
 
     expect(screen.getByLabelText("details for cadre")).toBeDefined();
 

@@ -20,10 +20,10 @@ import { useMachineSessionView } from "./useMachineSessionView.js";
 import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
-import { AddProjectDialog, useAddProjectTarget, type AddProjectTarget } from "./AddProjectDialog.js";
+import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { setAddProjectAction } from "../workbench/projectsViewActions.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { openWorkspacePage } from "./workspacePages/route.js";
+import { openNewProject, openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -187,7 +187,6 @@ export function ChatList({
           ) : null}
         </div>
       ) : null}
-      {addProject.dialog}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {enrolment.pending ? (
           <AddThisMachineCallout
@@ -360,34 +359,29 @@ export function ChatList({
 }
 
 /**
- * **Add project**: the `+` in the PROJECTS header, and the dialog it opens.
+ * **Add project**: the `+` in the PROJECTS header, and the panel it opens.
  *
  * The header's one action and the sidebar's one place to add a project (it used to be an item in the
  * machine switcher's menu, where nobody found it). What "add" means is `useAddProjectTarget`'s
- * verdict, the same one the start pages use: a folder on a machine in the local workspace, a record
+ * verdict, the same one the start pages use: folders on a machine in the local workspace, a record
  * in a relay workspace. Not offered where there is nothing this user may add a project to; greyed
  * while a relay workspace's tree is still on its way.
  *
+ * It opens the **new-project panel** in the editor area (`NewProjectPage`), not a dialog. The target
+ * is snapshotted into the route when the `+` is pressed, so a relay tree landing while the panel is
+ * open cannot re-point a half-typed create at another workspace or take the panel away when the
+ * workspace went read-only.
+ *
  * Where the button is drawn depends on who draws the header. With `heading` (component tests) it is
  * ours. In the workbench the view pane draws PROJECTS, so the button is a view-title action and this
- * publishes what it does (`projectsViewActions.ts`); the dialog is still owned here either way.
+ * publishes what it does (`projectsViewActions.ts`).
  */
 function useAddProjectControl(heading: boolean): {
   offered: boolean;
   enabled: boolean;
   open: () => void;
-  dialog: ReactNode;
 } {
   const target = useAddProjectTarget();
-  /*
-    The target is snapshotted when the `+` is pressed, and the opening is keyed. A relay tree can
-    land while the dialog is open: re-reading the target then would re-point a half-typed create at
-    another workspace, or unmount the dialog under the reader's hands when the workspace went
-    read-only. The key makes a second press after a close mount a fresh dialog, so a late create
-    from an abandoned one cannot close its successor.
-  */
-  const [opening, setOpening] = useState<{ id: number; target: AddProjectTarget } | undefined>();
-  const openings = useRef(0);
   const offered = target.kind !== "none";
   const enabled = target.kind === "local" || target.kind === "org";
   // Read through a ref by `open`, so the identity the workbench holds does not change per render.
@@ -396,8 +390,7 @@ function useAddProjectControl(heading: boolean): {
   const open = useCallback(() => {
     const current = targetRef.current;
     if (current.kind !== "local" && current.kind !== "org") return;
-    openings.current += 1;
-    setOpening({ id: openings.current, target: current });
+    openNewProject(current);
   }, []);
 
   useEffect(() => {
@@ -405,14 +398,7 @@ function useAddProjectControl(heading: boolean): {
     return setAddProjectAction({ run: open, offered, enabled });
   }, [heading, open, offered, enabled]);
 
-  const dialog = opening !== undefined ? (
-    <AddProjectDialog
-      key={opening.id}
-      target={opening.target}
-      onClose={() => setOpening((current) => (current?.id === opening.id ? undefined : current))}
-    />
-  ) : null;
-  return { offered, enabled, open, dialog };
+  return { offered, enabled, open };
 }
 
 /**
