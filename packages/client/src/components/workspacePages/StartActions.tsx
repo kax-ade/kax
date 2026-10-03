@@ -15,8 +15,8 @@ import { cn } from "../../lib/utils.js";
  * either kind of workspace, and **Import all local sessions**, in the local one.
  *
  * Both are the existing flows rather than new ones. Create opens `AddProjectDialog` with the target
- * the project switcher's own "Add project…" uses, so a start page cannot create a project the menu
- * would not. Import is `addFolder` once per discovered folder (`importLocalFolders`).
+ * the `+` beside the sidebar's Projects heading uses, so a start page cannot create a project that
+ * button would not. Import is `addFolder` once per discovered folder (`importLocalFolders`).
  */
 
 const NO_TRANSCRIPTS = new Map<string, SessionEventMsg[]>();

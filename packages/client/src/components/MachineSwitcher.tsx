@@ -1,9 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Plus, Settings, UserPlus } from "lucide-react";
+import { useId, useState } from "react";
+import { Check, ChevronsUpDown, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { useT } from "../i18n/index.js";
-import { AddProjectDialog, useAddProjectTarget, type AddProjectTarget } from "./AddProjectDialog.js";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -49,10 +48,11 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
  * # Everything else that had no other home
  *
  * `ProjectSwitcher` carried the project- and workspace-level actions, and retiring it would have
- * taken them with it. `Add project…` comes here because a project is added *to a machine*, and this
- * names the machine. `Workspace settings…`, `Invite people…` and `New workspace…` come here because
+ * taken them with it. `Workspace settings…`, `Invite people…` and `New workspace…` come here because
  * that is where they already were; the project-scoped ones (`Project settings…`, `Share…`, health)
- * went the other way, down onto the project heading that now exists to hold them.
+ * went the other way, down onto the project heading that now exists to hold them. `Add project…`
+ * spent a while here too, and left: nobody found it inside a menu named after a machine, so it is
+ * the `+` in the PROJECTS header now (`ChatList`), the one place a project is added from.
  */
 export function MachineSwitcher() {
   const { machine, machines } = useMachineRoster();
@@ -78,34 +78,11 @@ export function MachineSwitcherView({
   const t = useT();
   const connection = useSessionState((s) => s.connection);
   const snapshotTakenAt = useSessionState((s) => s.snapshotTakenAt);
-  const addTarget = useAddProjectTarget();
   const org = useSessionState((s) => s.org);
   const workspace = useActiveWorkspace();
   const view = useMachineSessionView(active?.machineId ?? "");
-  const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const openings = useRef(0);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const restoreFocus = useRef(false);
   const scopeId = useId();
-
-  function openAdd(target: AddProjectTarget) {
-    if (target.kind === "pending" || target.kind === "none") return;
-    openings.current += 1;
-    restoreFocus.current = true;
-    setPending({ id: openings.current, target });
-  }
-
-  // The dialog is opened from a dropdown item that unmounts in the same tick, so Radix's focus
-  // restore has a removed node to aim at and can drop focus on <body>. Put it back on the trigger
-  // the user actually came from, after the dialog has finished tearing down. (Carried over from
-  // `ProjectSwitcher`, where it was found the hard way.)
-  useEffect(() => {
-    if (pending || !restoreFocus.current) return;
-    restoreFocus.current = false;
-    const handle = requestAnimationFrame(() => triggerRef.current?.focus());
-    return () => cancelAnimationFrame(handle);
-  }, [pending]);
 
   const canCreateWorkspace = org !== undefined;
   const canInvite = !workspace.local;
@@ -124,7 +101,6 @@ export function MachineSwitcherView({
       <div className="flex min-w-0 items-center gap-1">
         <DropdownMenu>
           <DropdownMenuTrigger
-            ref={triggerRef}
             aria-label={t("project.machineSwitcher.trigger")}
             title={scopeTooltip}
             aria-describedby={scopeId}
@@ -262,29 +238,14 @@ export function MachineSwitcherView({
                 <span className="text-sm">{t("project.projectSwitcher.invitePeople")}</span>
               </DropdownMenuItem>
             ) : null}
-            {addTarget.kind === "none" && !canCreateWorkspace ? null : (
+            {canCreateWorkspace ? (
               <>
                 <DropdownMenuSeparator />
-                {addTarget.kind === "none" ? null : (
-                  <DropdownMenuItem
-                    aria-label={t("project.projectSwitcher.addProjectAria")}
-                    disabled={addTarget.kind === "pending"}
-                    onSelect={() => openAdd(addTarget)}
-                  >
-                    <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    <span className="text-sm">{t("project.projectSwitcher.addProject")}</span>
-                    {addTarget.kind === "pending" ? (
-                      <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
-                    ) : null}
-                  </DropdownMenuItem>
-                )}
-                {canCreateWorkspace ? (
-                  <DropdownMenuItem aria-label={t("project.projectSwitcher.newWorkspaceAria")} onSelect={() => setWorkspaceOpen(true)}>
-                    <span className="text-sm">{t("project.projectSwitcher.newWorkspace")}</span>
-                  </DropdownMenuItem>
-                ) : null}
+                <DropdownMenuItem aria-label={t("project.projectSwitcher.newWorkspaceAria")} onSelect={() => setWorkspaceOpen(true)}>
+                  <span className="text-sm">{t("project.projectSwitcher.newWorkspace")}</span>
+                </DropdownMenuItem>
               </>
-            )}
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
         {/*
@@ -297,13 +258,6 @@ export function MachineSwitcherView({
       </div>
       {/* Outside the menu: Radix unmounts the menu content when an item is selected, which would
           take a dialog owned in there with it. */}
-      {pending ? (
-        <AddProjectDialog
-          key={pending.id}
-          target={pending.target}
-          onClose={() => setPending((current) => (current?.id === pending.id ? undefined : current))}
-        />
-      ) : null}
       {workspaceOpen ? <NewWorkspaceDialog onClose={() => setWorkspaceOpen(false)} /> : null}
     </div>
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useT } from "../../i18n/index.js";
+import { describeRelayError } from "../../relay/errors.js";
 import { switchToNormal, switchToSecure, type TierSwitchOutcome } from "../../relay/recovery-tier.js";
 import type { JoinedServer } from "../../store/context.js";
 import { ShowRecoveryCode } from "../signin/RecoveryStep.js";
@@ -139,7 +140,7 @@ export function SecurityTier({
       if (!live.current) return;
       // No stage change: a failed write leaves the account where it was, and moving the UI on would
       // claim a tier the relay never accepted.
-      setProblem(err instanceof Error ? err.message : String(err));
+      setProblem(describeRelayError(err));
     } finally {
       if (live.current) setBusy(false);
     }

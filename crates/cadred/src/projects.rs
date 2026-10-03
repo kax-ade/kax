@@ -1166,7 +1166,9 @@ mod tests {
             .now(Arc::new(|| "2026-10-01T00:00:00.000Z".to_string()))
             .now_ms(Arc::new(|| 0))
             .default_cwd(Arc::new(|| "/tmp".to_string()))
-            .flavor(cadre_fs::paths::Flavor::Posix)
+            // The host's, because the cwd the test opens in is a real temp directory: under `Posix`
+            // a Windows `C:\…` path is relative, and the terminal is refused before the probe runs.
+            .flavor(cadre_fs::paths::Flavor::host())
             .build(),
         )
     }

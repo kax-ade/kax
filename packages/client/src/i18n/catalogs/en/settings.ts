@@ -316,6 +316,8 @@ export const settings = {
   },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
   deleteAccount: {
+    /** The notice once the account is gone. `{{host}}` is the relay's host. */
+    deleted: "Your account on {{host}} was deleted.",
     open: "Delete account...",
     openAria: "Delete account...",
     /** `{{host}}` is the relay's host, e.g. `relay.example.com`. */

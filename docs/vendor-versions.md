@@ -9,7 +9,7 @@ drift check has not yet flagged.**
 | vendor | minimum supported | where the minimum comes from |
 |---|---|---|
 | Claude Code (`claude`) | `2.1.218` | `RECORDED_AGAINST` in `crates/cadre-adapter/src/claude/wire.rs` |
-| Codex CLI (`codex`) | `0.153.4` | `RECORDED_AGAINST` in `crates/cadre-adapter/src/codex_app_server/contract.rs` |
+| Codex CLI (`codex`) | `0.160.0` | `RECORDED_AGAINST` in `crates/cadre-adapter/src/codex_app_server/contract.rs` |
 
 There is no stated maximum. A newer build is the normal state, because the vendors ship weekly
 and CADRE does not. `.github/workflows/vendor-drift.yml` installs `@latest` of both every Monday
@@ -36,7 +36,7 @@ To check by hand:
 
 ```sh
 claude --version   # e.g. "2.1.233 (Claude Code)"
-codex --version    # e.g. "codex-cli 0.153.4"
+codex --version    # e.g. "codex-cli 0.160.0"
 ```
 
 Update with the vendor's own updater (`claude update`, or `npm install -g @openai/codex@latest`)

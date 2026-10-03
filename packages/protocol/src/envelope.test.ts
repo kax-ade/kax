@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { CLOSED_ENUM_SITES_FOR_TEST, decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
+import { DaemonEvent } from "./events.js";
+import { MACHINE_PLUGINS_UNREADABLE_MAX } from "./plugins.js";
 
 describe("decodeClientCommand", () => {
   it("returns success for a valid command", () => {
@@ -214,6 +216,101 @@ describe("decodeDaemonEventTolerant", () => {
     expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
     expect(broken[0]!.reason).toHaveLength(2_000);
     expect(broken[0]!.category).toBe("malformed-manifest");
+    // The entry that was no refusal leaves a trace a person can see (#1123).
+    expect(unreadableOf(event)).toContainEqual({ reason: "other" });
+  });
+
+  /**
+   * **A dropped diagnosis row is never silent, and never multiplied** (#1123, #1118). Mirrors
+   * `roster_tolerance.rs`'s `a_dropped_diagnosis_row_leaves_exactly_one_trace`, so both readers
+   * leave the same roster behind for the next one.
+   */
+  it("leaves exactly one trace for any number of dropped diagnosis rows", () => {
+    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    const traces = (event: unknown) => unreadableOf(event).filter((row) => row.reason === "other" && row.pluginId === undefined).length;
+
+    expect(traces(decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0", reason: "unreadable manifest" }] })))).toBe(0);
+
+    const missingReason = decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0" }] }));
+    expect((missingReason as { broken: unknown[] }).broken).toEqual([]);
+    expect(traces(missingReason)).toBe(1);
+
+    const flood = decodeDaemonEventTolerant(roster([future], {
+      broken: new Array(100_000).fill(null),
+      unreadable: new Array(100_000).fill(null),
+    }));
+    // The whole answer, not a count of one kind of row: the named diagnostic is kept beside the trace.
+    expect((flood as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(flood)).toEqual([
+      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+      { reason: "other" },
+    ]);
+  });
+
+  /**
+   * **`unreadable` is bounded, and what does not fit is folded into the trace** (#1118). Mirrors
+   * `roster_tolerance.rs`'s `an_unreadable_list_past_its_bound_is_cut_and_says_so`. The repaired
+   * roster must pass the *strict* schema, whose `.max()` is the same bound.
+   */
+  it("cuts an unreadable list at its bound and says so", () => {
+    const packages = Array.from({ length: 500 }, (_, n) => ({
+      manifest: manifest({ id: `cadre.future-${n}`, contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }),
+      enabled: true,
+    }));
+    const event = decodeDaemonEventTolerant(roster(packages));
+    const rows = unreadableOf(event);
+
+    expect(rows).toHaveLength(MACHINE_PLUGINS_UNREADABLE_MAX);
+    expect(rows.slice(0, -1).every((row) => row.pluginId !== undefined && row.reason === "unknown-contribution")).toBe(true);
+    expect(rows.at(-1)).toEqual({ reason: "other" });
+    expect(DaemonEvent.safeParse(event).success).toBe(true);
+  });
+
+  it("keeps a list at exactly its bound untouched, and cuts one past it in order", () => {
+    const carried = (count: number) => Array.from({ length: count }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const base = [{ manifest: manifest(), enabled: true }];
+
+    const atBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX) }));
+    expect(unreadableOf(atBound)).toEqual(carried(MACHINE_PLUGINS_UNREADABLE_MAX));
+
+    const pastBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX + 1) }));
+    expect(unreadableOf(pastBound)).toEqual([...carried(MACHINE_PLUGINS_UNREADABLE_MAX - 1), { reason: "other" }]);
+  });
+
+  it("cuts a carried list of valid rows at its bound too", () => {
+    const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const event = decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }], { unreadable: carried }));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    const rows = unreadableOf(event);
+    expect(rows).toHaveLength(MACHINE_PLUGINS_UNREADABLE_MAX);
+    expect(rows.at(-1)).toEqual({ reason: "other" });
+  });
+
+  it("leaves a trace for a dropped carried row on its own, with no broken list involved", () => {
+    const event = decodeDaemonEventTolerant(roster([], { unreadable: [{ pluginId: "cadre.kept", reason: "missing-file" }, null] }));
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+  });
+
+  /**
+   * **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+   * review). Same input and same complete answer as `roster_tolerance.rs`'s
+   * `a_carried_row_the_next_reader_would_refuse_is_dropped_here_too`; when the Rust reader kept the
+   * empty-`name` row, this reader dropped it on a second pass and added a second trace.
+   */
+  it("drops exactly the carried rows the Rust reader drops", () => {
+    const event = decodeDaemonEventTolerant(roster([], {
+      broken: [null],
+      unreadable: [
+        { name: "", reason: "missing-file" },
+        { pluginId: "Not.A.Plugin", reason: "missing-file" },
+        { pluginId: "cadre.kept", reason: "missing-file" },
+      ],
+    }));
+    expect((event as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+    // And a second reader takes the first one's answer as it stands: one trace, not two.
+    expect(decodeDaemonEventTolerant(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
 
   /**

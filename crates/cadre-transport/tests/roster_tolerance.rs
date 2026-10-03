@@ -349,6 +349,9 @@ fn carries_forward_an_unreadable_list_a_reader_upstream_already_wrote() {
                 Some("From The Future".to_string()),
                 PluginUnreadableReason::UnknownContribution
             ),
+            // The three malformed rows are dropped -- there is nothing in them to show -- but not
+            // silently: one trace row stands for all of them (#1123).
+            (None, None, PluginUnreadableReason::Other),
         ]
     );
 }
@@ -490,6 +493,208 @@ fn clamps_a_daemon_refusal_that_runs_past_its_bound_and_drops_one_that_is_no_ref
     );
     assert_eq!(broken[0].1.encode_utf16().count(), 2_000);
     assert_eq!(broken[0].2, Some(PluginUnreadableReason::MalformedManifest));
+    // The entry that was no refusal leaves a trace a person can see (#1123).
+    assert!(
+        unreadable_of(&event).contains(&(None, None, PluginUnreadableReason::Other)),
+        "{:?}",
+        unreadable_of(&event)
+    );
+}
+
+/// **A dropped diagnosis row is never silent, and never multiplied** (#1123, #1118).
+///
+/// A `broken` entry missing its `reason` is the case the issue names. It cannot be shown -- there
+/// is no reason to show -- so it is dropped, and one `other` row with no id says something was. A
+/// hundred thousand of them are still one row: two bytes of `null` must not buy a full row each.
+#[test]
+fn a_dropped_diagnosis_row_leaves_exactly_one_trace() {
+    let clean = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": [{ "directory": "fine/1.0.0", "reason": "unreadable manifest" }] }),
+    ));
+    assert!(
+        !unreadable_of(&clean).contains(&(None, None, PluginUnreadableReason::Other)),
+        "nothing was dropped, so nothing is reported as dropped"
+    );
+
+    let missing_reason = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": [{ "directory": "fine/1.0.0" }] }),
+    ));
+    assert!(broken_of(&missing_reason).is_empty());
+    assert_eq!(
+        unreadable_of(&missing_reason)
+            .iter()
+            .filter(|row| **row == (None, None, PluginUnreadableReason::Other))
+            .count(),
+        1
+    );
+
+    let flood = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": vec![Value::Null; 100_000], "unreadable": vec![Value::Null; 100_000] }),
+    ));
+    assert!(broken_of(&flood).is_empty());
+    assert_eq!(
+        unreadable_of(&flood),
+        [
+            (
+                Some("cadre.from-the-future".to_string()),
+                Some("F".to_string()),
+                PluginUnreadableReason::UnknownContribution
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ],
+        "the named diagnostic is kept, and the flood is one row"
+    );
+}
+
+/// **`unreadable` is bounded, and what does not fit is folded into the trace** (#1118).
+///
+/// Five hundred packages from a newer build, each named: the reader keeps `UNREADABLE_MAX - 1` of
+/// them and one trace row for the rest, so the roster it hands on fits the bound the next reader
+/// holds it to. Named rows rather than `null`s, so the kept ones cannot be mistaken for the trace.
+#[test]
+fn an_unreadable_list_past_its_bound_is_cut_and_says_so() {
+    let packages: Vec<Value> = (0..500)
+        .map(|n| {
+            state(manifest(
+                &format!("cadre.future-{n}"),
+                "F",
+                json!([{ "kind": "timeline", "id": "f.t", "title": "F" }]),
+            ))
+        })
+        .collect();
+    let rows = unreadable_of(&decoded(&roster(packages, json!({}))));
+
+    assert_eq!(rows.len(), cadre_transport::frame::UNREADABLE_MAX);
+    assert_eq!(
+        rows[..rows.len() - 1]
+            .iter()
+            .filter(|(id, _, reason)| id.is_some()
+                && *reason == PluginUnreadableReason::UnknownContribution)
+            .count(),
+        cadre_transport::frame::UNREADABLE_MAX - 1,
+        "every kept row is a real one"
+    );
+    assert_eq!(
+        rows.last(),
+        Some(&(None, None, PluginUnreadableReason::Other)),
+        "the rest are one trace row"
+    );
+}
+
+/// **A roster that is otherwise perfectly valid is bounded too** (#1118). A thousand well-formed
+/// carried rows decode strictly here -- the generated type has no `maxItems` -- so without the bound
+/// check on the strict path the cap above would only ever apply to rosters that were also broken.
+#[test]
+fn a_valid_roster_with_too_many_unreadable_rows_is_cut_as_well() {
+    let carried: Vec<Value> = (0..1_000)
+        .map(|n| json!({ "pluginId": format!("cadre.carried-{n}"), "reason": "missing-file" }))
+        .collect();
+    let event = decoded(&roster(
+        vec![state(manifest(
+            "cadre.asset-studio",
+            "Asset Studio",
+            json!([editor("a.e", "frame/a.html")]),
+        ))],
+        json!({ "unreadable": carried }),
+    ));
+
+    assert_eq!(ids_of(&event), ["cadre.asset-studio"], "the plugin is kept");
+    let rows = unreadable_of(&event);
+    assert_eq!(rows.len(), cadre_transport::frame::UNREADABLE_MAX);
+    assert_eq!(
+        rows.last(),
+        Some(&(None, None, PluginUnreadableReason::Other))
+    );
+}
+
+/// **The bound is exact, and the kept rows keep their order** (#1118 review). `UNREADABLE_MAX`
+/// valid rows are a roster the schema accepts and come through untouched -- no trace, nothing
+/// reordered; one more and the first `UNREADABLE_MAX - 1` are kept, in order, beside the trace.
+/// Mirrored by `envelope.test.ts`.
+#[test]
+fn the_unreadable_bound_is_exact_and_the_kept_rows_keep_their_order() {
+    let max = cadre_transport::frame::UNREADABLE_MAX;
+    let carried = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "pluginId": format!("cadre.carried-{n}"), "reason": "missing-file" }))
+            .collect()
+    };
+    let expected = |count: usize| -> Vec<Unreadable> {
+        (0..count)
+            .map(|n| {
+                (
+                    Some(format!("cadre.carried-{n}")),
+                    None,
+                    PluginUnreadableReason::MissingFile,
+                )
+            })
+            .collect()
+    };
+
+    let at_bound = decoded(&roster(vec![], json!({ "unreadable": carried(max) })));
+    assert_eq!(
+        unreadable_of(&at_bound),
+        expected(max),
+        "at the bound: untouched"
+    );
+
+    let past_bound = decoded(&roster(vec![], json!({ "unreadable": carried(max + 1) })));
+    let mut kept = expected(max - 1);
+    kept.push((None, None, PluginUnreadableReason::Other));
+    assert_eq!(
+        unreadable_of(&past_bound),
+        kept,
+        "one past it: cut, in order, and traced"
+    );
+}
+
+/// The Rust bound is the schema's, read off the emitted artifact rather than restated (#1118).
+#[test]
+fn the_unreadable_bound_is_the_schemas() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/protocol/schema/generated/protocol.schema.json"
+    );
+    let artifact: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the artifact")).expect("json");
+    assert_eq!(
+        artifact["$defs"]["MachinePluginsResult"]["properties"]["unreadable"]["maxItems"].as_u64(),
+        Some(cadre_transport::frame::UNREADABLE_MAX as u64)
+    );
+}
+
+/// **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+/// review). The generated type checks shape only, so an empty `name` used to be kept here and
+/// dropped by the TypeScript reader, which then added a second trace. Mirrored, with the same input
+/// and the same complete answer, by `envelope.test.ts`.
+#[test]
+fn a_carried_row_the_next_reader_would_refuse_is_dropped_here_too() {
+    let event = decoded(&roster(
+        vec![],
+        json!({
+            "broken": [null],
+            "unreadable": [
+                { "name": "", "reason": "missing-file" },
+                { "pluginId": "Not.A.Plugin", "reason": "missing-file" },
+                { "pluginId": "cadre.kept", "reason": "missing-file" },
+            ],
+        }),
+    ));
+    assert!(broken_of(&event).is_empty());
+    assert_eq!(
+        unreadable_of(&event),
+        [
+            (
+                Some("cadre.kept".to_string()),
+                None,
+                PluginUnreadableReason::MissingFile
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ]
+    );
 }
 
 /// Entries are repaired, shapes are not: a present `broken` or `unreadable` that is not an array --

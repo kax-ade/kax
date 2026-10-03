@@ -386,10 +386,15 @@ fn create_link(at: &Path, target: &str, name: &str) -> Result<(), String> {
     // Windows needs to know at creation time whether the link points at a directory, and neither a
     // tar header nor a zip's content says -- so ask the target, in the cases where it is there yet.
     let resolved = at.parent().map(|parent| parent.join(target));
+    // An archive spells the target with `/`, and Windows stores a symlink's target verbatim: a
+    // relative one is resolved without translating `/`, so following `../lib/…` fails with
+    // ERROR_INVALID_NAME (123) even though the link was created. `link_stays_inside` has already
+    // refused any target containing `\`, so this rewrite cannot change which file is named.
+    let target = target.replace('/', "\\");
     let made = if resolved.as_deref().is_some_and(|path| path.is_dir()) {
-        std::os::windows::fs::symlink_dir(target, at)
+        std::os::windows::fs::symlink_dir(&target, at)
     } else {
-        std::os::windows::fs::symlink_file(target, at)
+        std::os::windows::fs::symlink_file(&target, at)
     };
     match made {
         Ok(()) => Ok(()),

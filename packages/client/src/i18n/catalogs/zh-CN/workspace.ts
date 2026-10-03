@@ -1,5 +1,11 @@
 /** workspace strings, zh-CN. Shape is checked against `en` by the `: Catalog` annotation on the index. */
 export const workspace = {
+  writeError: {
+    notManager: "你无权管理此工作区。",
+    ownerFixed: "无法在此更改工作区所有者。",
+    badRequest: "中继拒绝了该操作：请检查角色后重试。",
+    failed: "中继未能完成该操作（HTTP {{status}}）。",
+  },
   pluginTab: {
     waitingMachineUnknown: "等待 {{machine}} 出现在此连接上。",
     waitingMachineOffline: "等待 {{machine}} 上线。",
@@ -174,6 +180,9 @@ export const workspace = {
     unreadableMissingFile: "该插件缺少清单中声明的文件。",
     unreadableIncompatibleEngines: "该插件需要其他版本的 CADRE。",
     unreadableOther: "无法读取该插件。",
+    // 中文无复数变化，但仍需提供 _one/_other：i18next 依据 count 选择键名。
+    unreadableMore_one: "另有 1 个条目无法读取。",
+    unreadableMore_other: "另有 {{count}} 个条目无法读取。",
     filterAria: "按功能类型筛选",
     filterAll: "全部",
     catalogSection: "官方插件",

@@ -13,6 +13,7 @@ import type {
   WorkspaceRole,
 } from "@cadre/protocol";
 import type { RelayUser } from "../store/store.js";
+import { reachable } from "./errors.js";
 
 async function bearer(relayUser: RelayUser, fetchImpl: typeof fetch): Promise<string> {
   return relayAuthenticate(relayUser.relayUrl, relayUser.publicKey, relayUser.secretKey, fetchImpl);
@@ -59,8 +60,11 @@ async function jsonRequest<T>(
   path: string,
   init: RequestInit,
   label: string,
-  fetchImpl: typeof fetch,
+  rawFetch: typeof fetch,
 ): Promise<T> {
+  // A rejection tagged where it happens, so the Members screen can say "could not reach the relay"
+  // in the reader's language without mistaking a misread answer for a network outage (#1104).
+  const fetchImpl = reachable(rawFetch);
   const token = await bearer(relayUser, fetchImpl);
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${token}`);

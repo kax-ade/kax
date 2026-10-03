@@ -4574,7 +4574,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginUnreadable"
-          }
+          },
+          "maxItems": 256
         },
         "installing": {
           "type": "array",
