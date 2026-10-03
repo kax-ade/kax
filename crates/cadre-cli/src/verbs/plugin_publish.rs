@@ -185,15 +185,40 @@ fn over_cap(path: &Path) -> String {
 /// this function has half a dozen ways to fail and none of them may leave a tree behind.
 struct Staging(PathBuf);
 
+/// Tells one staging directory from another within this process. See [`Staging`].
+static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Staging {
     fn new() -> Result<Self, String> {
-        let dir = std::env::temp_dir().join(format!(
-            "cadre-plugin-publish-{}-{}",
-            std::process::id(),
+        Self::named(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|since| since.as_nanos())
-                .unwrap_or_default()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The naming, with the clock passed in so that [`tests`] can pin it.
+    ///
+    /// Split out from [`Staging::new`] for one reason: the bug this guards against is "two names
+    /// agreed", and the only honest way to test that is to *give* two calls the same clock reading
+    /// rather than to hope two threads manage it. A barrier synchronises the threads but not the
+    /// clock read, so a threaded test proves what it means to prove only on a machine whose clock
+    /// is coarse (macOS's ticks at 1000 ns; Linux's is often finer), which would make it pass on
+    /// the very code it exists to catch.
+    fn named(nanos: u128) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-plugin-publish-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            // Two `read_archive` calls in one process are concurrent, and the clock above cannot
+            // tell them apart: it ticks once per **1000 ns** here while being asked for
+            // nanoseconds, so sixteen readers arriving together shared a directory in 99.2% of
+            // rounds. Whichever finished first then removed the tree the others were still reading,
+            // and they reported a file "missing from the package". A counter, because a clock is
+            // not an identity -- the same reasoning, and the same shape, as `plugins::install`'s
+            // `NEXT_STAGING`.
+            NEXT_STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir)
             .map_err(|err| format!("a scratch directory could not be created: {err}"))?;
@@ -1296,6 +1321,45 @@ mod tests {
         let absent = scratch.join("no-such-file.tgz");
         let missing = read_archive(&absent).expect_err("refused");
         assert!(missing.contains(&absent.display().to_string()), "{missing}");
+    }
+
+    /// **Two publishes given the same clock reading must not share a scratch directory.**
+    ///
+    /// `read_archive` unpacks into a `Staging` directory and removes it when it drops. That
+    /// directory used to be named from the process id and the clock alone, and the clock ticks far
+    /// slower than the nanosecond it is asked for -- measured on this machine at **1000 ns**, a
+    /// microsecond. Two reads landing in the same tick therefore got **one** directory, and the
+    /// first to finish deleted the other's unpacked tree; the loser reported a file "missing from
+    /// the package" in a test that had packed it moments earlier
+    /// (`a_409_says_that_version_is_already_published_and_exits_non_zero`, red on `main` for an
+    /// hour, and only under the default multi-threaded runner -- one thread at a time it was green
+    /// in 30 runs out of 30).
+    ///
+    /// # Why the clock is passed in rather than raced
+    ///
+    /// A threaded version of this test was written first and thrown away, because a barrier
+    /// synchronises the *threads* and not the *clock read*: whether the sixteen actually get one
+    /// tick is a property of the machine's clock, not of the code. On macOS, whose clock ticks at
+    /// 1000 ns, that happened to be true often enough to pass CI -- but Linux's clock is finer, so
+    /// the same test could pass on the very code it exists to catch. Pinning the reading makes the
+    /// collision a certainty on every platform: two calls with one `nanos` must still differ, which
+    /// they can only do through the counter.
+    #[test]
+    fn two_publishes_in_one_clock_tick_do_not_share_a_scratch_directory() {
+        use std::collections::HashSet;
+
+        // The same reading for every call, which is the interleaving the clock cannot tell apart.
+        const SAME_TICK: u128 = 1_760_000_000_000_000_000;
+        let staged: Vec<Staging> = (0..16)
+            .map(|_| Staging::named(SAME_TICK).expect("a scratch directory"))
+            .collect();
+
+        let distinct: HashSet<&PathBuf> = staged.iter().map(|staging| &staging.0).collect();
+        assert_eq!(
+            distinct.len(),
+            staged.len(),
+            "sixteen publishes in one tick collided; a clock alone is not an identity"
+        );
     }
 
     /// **A `./` root entry is refused here**, which is the archive `tar -czf x.tgz .` writes.

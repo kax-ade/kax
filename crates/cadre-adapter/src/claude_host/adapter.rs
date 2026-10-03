@@ -197,7 +197,8 @@ impl ClaudeHostAdapter {
             "cwd": opts.cwd,
             "env": opts.env,
         });
-        let reply = match tokio::time::timeout(START_TIMEOUT, client.request(START, request)).await {
+        let reply = match tokio::time::timeout(START_TIMEOUT, client.request(START, request)).await
+        {
             Ok(Ok(reply)) => reply,
             Ok(Err(reason)) => {
                 client.close();
@@ -211,7 +212,10 @@ impl ClaudeHostAdapter {
         // Killed before the value is returned, so a host nobody will speak to again is not left
         // running for the life of the daemon.
         client.close();
-        Ok(reply.get("init").cloned().unwrap_or(serde_json::Value::Null))
+        Ok(reply
+            .get("init")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))
     }
 }
 
@@ -294,8 +298,11 @@ impl AgentAdapter for ClaudeHostAdapter {
             Ok(path) => path,
             Err(err) => {
                 let detail = format!("CADRE cannot find claude on this machine: {err}");
-                self.catalog()
-                    .record_outcome(Vendor::Claude, ModelHarvestOutcome::VendorError, Some(detail));
+                self.catalog().record_outcome(
+                    Vendor::Claude,
+                    ModelHarvestOutcome::VendorError,
+                    Some(detail),
+                );
                 return ModelHarvestOutcome::VendorError;
             }
         };
@@ -337,7 +344,8 @@ impl AgentAdapter for ClaudeHostAdapter {
           fresh list rather than the reverse. Recording the outcome here as well would be a second
           write of the same fact and would put it on the wrong side of that ordering.
         */
-        self.catalog().record(Vendor::Claude, &executable, stamp, list);
+        self.catalog()
+            .record(Vendor::Claude, &executable, stamp, list);
         ModelHarvestOutcome::Ok
     }
 
@@ -350,7 +358,9 @@ impl AgentAdapter for ClaudeHostAdapter {
           getting a host process that starts and then fails its handshake. The refusal names the
           resolver's own fix, which is the convention `AdapterError::Unavailable` documents.
         */
-        let executable = self.resolved_executable().map_err(AdapterError::Unavailable)?;
+        let executable = self
+            .resolved_executable()
+            .map_err(AdapterError::Unavailable)?;
         let child = self.spawn_host(&opts)?;
         let transport = Arc::new(HostTransport::new(child)?);
         let client = JsonRpcClient::new(transport);
@@ -405,17 +415,16 @@ impl AgentAdapter for ClaudeHostAdapter {
             "forkSession": opts.arg_str("forkSession").is_some(),
             "resumeSessionAt": opts.arg_str("resumeSessionAt"),
         });
-        let init = match tokio::time::timeout(START_TIMEOUT, client.request(START, start)).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(reason)) => return Err(AdapterError::Unavailable(reason)),
-            Err(_) => {
-                return Err(AdapterError::Unavailable(
+        let init =
+            match tokio::time::timeout(START_TIMEOUT, client.request(START, start)).await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(reason)) => return Err(AdapterError::Unavailable(reason)),
+                Err(_) => return Err(AdapterError::Unavailable(
                     "the Claude host did not answer within a minute; it may be a Node that cannot \
                      load the Agent SDK"
                         .to_string(),
-                ))
-            }
-        };
+                )),
+            };
 
         /*
           **The model list is filed off every start, not only off a refresh.** The handshake carries
@@ -432,7 +441,8 @@ impl AgentAdapter for ClaudeHostAdapter {
             let list = crate::models::claude_models_from_initialize(init);
             if !list.is_empty() {
                 let stamp = self.catalog().stamp_of(&executable);
-                self.catalog().record(Vendor::Claude, &executable, stamp, list);
+                self.catalog()
+                    .record(Vendor::Claude, &executable, stamp, list);
             }
         }
 
@@ -471,8 +481,7 @@ fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> 
     use crate::claude::ambient_mcp;
 
     let ambient = {
-        let mut child_env: std::collections::BTreeMap<String, String> =
-            std::env::vars().collect();
+        let mut child_env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         let home = ambient_mcp::ClaudeHome::from_env(&child_env);
         // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no entry
@@ -532,13 +541,14 @@ impl HostTransport {
         let stdout = child.stdout.take().ok_or_else(|| {
             AdapterError::Other("the Claude host was spawned without a stdout pipe".into())
         })?;
-        let (outbound, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let (outbound, mut outbound_rx) =
+            tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
         let (inbound_tx, inbound_rx) = tokio::sync::mpsc::unbounded_channel();
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
 
         let write_failure = std::sync::Arc::clone(&failure);
         tokio::spawn(async move {
-            use cadre_plugin_ipc::{Frame, write_frame};
+            use cadre_plugin_ipc::{write_frame, Frame};
             let mut stdin = stdin;
             while let Some(message) = outbound_rx.recv().await {
                 let frame = match Frame::encode(&message, Vec::new()) {
@@ -546,7 +556,9 @@ impl HostTransport {
                     Err(err) => {
                         // A head over the ceiling is this side's bug, and it is reported rather
                         // than sent: a peer that received one would hang up on us.
-                        *write_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        *write_failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
                             Some(format!("a frame could not be encoded: {err}"));
                         return;
                     }
@@ -587,12 +599,16 @@ impl HostTransport {
                     },
                     // The child closed its stdout: the session is over.
                     Ok(None) => {
-                        *read_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        *read_failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
                             Some("the Claude host exited".to_string());
                         return;
                     }
                     Err(err) => {
-                        *read_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        *read_failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
                             Some(format!("the Claude host could not be read: {err}"));
                         return;
                     }
@@ -639,6 +655,10 @@ impl Transport for HostTransport {
         }
     }
 }
+
+/// Kept so the unused-import check does not fire on a type the handlers need by name.
+#[allow(dead_code)]
+type Handlers = ClientHandlers;
 
 #[cfg(test)]
 mod tests {
@@ -689,7 +709,10 @@ mod tests {
             serde_json::Map::from_iter([("weather".to_string(), json!({ "command": "old" }))]);
         let session =
             serde_json::Map::from_iter([("weather".to_string(), json!({ "command": "new" }))]);
-        assert_eq!(merge_session_over(ambient, session)["weather"]["command"], "new");
+        assert_eq!(
+            merge_session_over(ambient, session)["weather"]["command"],
+            "new"
+        );
     }
 
     /// A caller with no servers still gets whatever the CLI has for this directory — those are not
@@ -701,7 +724,3 @@ mod tests {
         assert!(merged.keys().all(|name| !name.is_empty()));
     }
 }
-
-/// Kept so the unused-import check does not fire on a type the handlers need by name.
-#[allow(dead_code)]
-type Handlers = ClientHandlers;
