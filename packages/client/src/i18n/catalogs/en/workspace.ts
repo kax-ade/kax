@@ -142,6 +142,7 @@ export const workspace = {
     nodeTitle: "Node.js",
     nodeLead: "Claude and plugins run on Node.js {{major}} or newer. CADRE doesn't bundle it: it uses this machine's own, or downloads one just for CADRE.",
     nodeChecking: "Checking this machine for Node.js…",
+    nodeReadFailed: "Could not check Node.js on this machine.",
     nodeDownloading: "Downloading Node.js…",
     nodeDone: "Node.js {{version}}.",
     nodeWaiting: "Waiting for the engine.",

@@ -196,14 +196,34 @@ function useNodeRuntime(machineId: string | undefined, connected: boolean): {
   resolution: NodeRuntimeResolutionMsg | undefined;
   installing: boolean;
   error: string | undefined;
+  readFailed: boolean;
   install: () => void;
+  retry: () => void;
 } {
   const controller = useController();
   const row = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.nodeRuntime));
   const [snapshot, setSnapshot] = useState<MachineNodeSnapshot | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [readFailed, setReadFailed] = useState(false);
+  /** Bumped by Retry, so the read effect runs again with nothing else having changed. */
+  const [attempt, setAttempt] = useState(0);
   const generation = useRef(0);
+
+  useEffect(() => {
+    /*
+      **Cleared on every connection edge.** The answer belongs to one connection: a reconnect may be
+      a different daemon, or the same one after a Node was installed or removed. Keeping it let
+      `row ?? snapshot` resurrect the last connection's resolution — the store clears its row on a
+      disconnect, this did not — and mark the step done before the new daemon had said anything.
+      Raised by an independent review.
+
+      Its own effect, apart from the read below, because a *re-read* must not clear: the install poll
+      re-reads every few seconds, and clearing there flashed "Checking…" between polls.
+    */
+    setSnapshot(undefined);
+    setReadFailed(false);
+  }, [connected, machineId]);
 
   useEffect(() => {
     if (machineId === undefined || !connected) return;
@@ -211,15 +231,36 @@ function useNodeRuntime(machineId: string | undefined, connected: boolean): {
     void controller
       .readMachineNode(machineId)
       .then((next) => {
-        if (generation.current === mine) setSnapshot(next);
+        if (generation.current !== mine) return;
+        setSnapshot(next);
+        setReadFailed(false);
       })
-      // A read that could not be sent is a daemon that is not answering; the engine step already
-      // says so in its own words, so this does not say it twice. The step stays outstanding.
-      .catch(() => undefined);
+      /*
+        **Said, with a retry**, rather than swallowed. The connection can be healthy while this one
+        read fails — a timeout, or a daemon older than `machine.node.read` — and a swallowed failure
+        left the step on "Checking…" for ever with no control at all. Raised by an independent review.
+      */
+      .catch(() => {
+        if (generation.current === mine) setReadFailed(true);
+      });
     return () => {
       generation.current += 1;
     };
-  }, [connected, controller, machineId]);
+  }, [attempt, connected, controller, machineId]);
+
+  /*
+    **Another window's download, followed to its end.** The read can arrive with `installing` set, and
+    nothing then tells this page the download is over if it *fails*: the controller writes the row
+    only from a resolution. So while one is running elsewhere, ask again on an interval, and the
+    answer that says it has stopped — succeeded or not — settles the step. Raised by an independent
+    review; without it the page said "Downloading Node.js…" for ever.
+  */
+  const elsewhere = !busy && snapshot?.installing === true;
+  useEffect(() => {
+    if (!elsewhere) return;
+    const timer = setInterval(() => setAttempt((n) => n + 1), NODE_INSTALL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [elsewhere]);
 
   const install = useCallback(() => {
     if (machineId === undefined || busy) return;
@@ -240,9 +281,14 @@ function useNodeRuntime(machineId: string | undefined, connected: boolean): {
     // second the daemon would refuse.
     installing: busy || snapshot?.installing === true,
     error,
+    readFailed,
     install,
+    retry: () => setAttempt((n) => n + 1),
   };
 }
+
+/** How often another window's Node download is re-read until it stops. See `useNodeRuntime`. */
+const NODE_INSTALL_POLL_MS = 3_000;
 
 /**
  * `machine.providers.probe`, asked at most once per mount unless somebody presses Retry.
@@ -721,10 +767,12 @@ export function LocalHomePage({
             probing={probeInFlight}
             // The checklist's agent step, when it is the offered one, already carries the right
             // control — an install page or the sign-in command, chosen per vendor. See `actions`.
-            // **And not while it waits** either: behind an outstanding Node step, a Configure here
-            // sat beside Download Node.js — two primary buttons for one page (§D5). Before the Node
-            // step, "waiting" meant the engine was down, where this banner is withheld altogether.
-            actions={agent.state === "done"}
+            // **And not while Node is outstanding**, whatever the agent step says: behind it, a
+            // Configure here sat beside Download Node.js — two primary buttons for one page (§D5).
+            // Checking the agent step alone was not enough, because a *broken* agent counts as done
+            // and stays done behind Node (an independent review caught that case). Before the Node
+            // step, an outstanding earlier step meant the engine was down, where this is withheld.
+            actions={agent.state === "done" && nodeStep.state === "done"}
             {...(machineId === undefined
               ? {}
               : {
@@ -826,10 +874,16 @@ export function LocalHomePage({
                     : node.installing
                       ? t("workspace.home.nodeDownloading")
                       : node.resolution === undefined
-                        ? t("workspace.home.nodeChecking")
+                        ? t(node.readFailed ? "workspace.home.nodeReadFailed" : "workspace.home.nodeChecking")
                         : t("workspace.home.nodeLead", { major: node.resolution.minimumMajor })
               }
             >
+              {nodeStep.state === "ready" && node.resolution === undefined && node.readFailed ? (
+                // The agent step's own shape for the same failure: the one control is Retry.
+                <Button variant="secondary" size="sm" className="self-start" onClick={node.retry}>
+                  {t("connection.daemonUnavailable.retry")}
+                </Button>
+              ) : null}
               {nodeStep.state === "ready" && node.resolution !== undefined && !node.installing ? (
                 <div className="flex flex-col items-start gap-2">
                   {/* The daemon's own words for what it found: a configured path that does not run,
@@ -848,11 +902,16 @@ export function LocalHomePage({
                   </Button>
                   {node.error === undefined ? null : (
                     /*
-                      **The settings route appears only once the download has failed**, and that is
-                      the one-action rule (§D5) rather than an omission: with a download on offer, a
-                      second control beside it is the fork in the road this page removes. Once it has
-                      failed — a proxy, an offline machine — the download is no longer the answer, and
-                      the page that takes a path of the reader's own is.
+                      **The settings route appears only once the download has failed.** Before that,
+                      a second control beside the download is the fork in the road §D5 removes.
+
+                      After it, this *is* a second control, and that is a deliberate exception rather
+                      than the rule holding: Download stays because it is the retry (a transient
+                      proxy or network failure is the common case), and the route is a quiet link —
+                      navigation, not an action on the machine — the same exception the page already
+                      makes for App settings. The one *primary* control is still the download. (An
+                      earlier version of this comment claimed the rule held here; an independent
+                      review pointed out it did not.)
                     */
                     <div className="flex flex-col items-start gap-1">
                       <p role="alert" className="text-xs text-destructive">{node.error}</p>

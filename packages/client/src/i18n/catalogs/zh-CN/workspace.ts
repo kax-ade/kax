@@ -81,6 +81,7 @@ export const workspace = {
     nodeTitle: "Node.js",
     nodeLead: "Claude 和插件需要 Node.js {{major}} 或更新版本。CADRE 不内置 Node.js：它使用这台机器上的版本，或为 CADRE 单独下载一个。",
     nodeChecking: "正在检查这台机器上的 Node.js…",
+    nodeReadFailed: "无法检查这台机器上的 Node.js。",
     nodeDownloading: "正在下载 Node.js…",
     nodeDone: "Node.js {{version}}。",
     nodeWaiting: "等待引擎。",

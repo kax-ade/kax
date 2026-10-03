@@ -258,8 +258,97 @@ describe("LocalHomePage", () => {
     await userEvent.setup().click(screen.getByLabelText("download Node.js for CADRE on this machine"));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("download failed: connection refused"));
 
+    // Pinned as what it is: Download stays as the retry, and the route is a quiet second control.
+    expect(stepButtons()).toEqual(["Download Node.js 22.12.0", "Use my own Node.js instead"]);
+
     await userEvent.setup().click(screen.getByText("Use my own Node.js instead"));
     expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "local", section: "node" });
+  });
+
+  /*
+    The review's P1: a read that fails on a healthy connection — a timeout, or a daemon older than
+    `machine.node.read` — left the step on "Checking…" for ever with no control. It now says so and
+    offers Retry, and the retry settles it.
+  */
+  it("says a failed Node read and lets the reader retry it", async () => {
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockRejectedValueOnce(new Error("machine.node.read timeout"))
+      .mockResolvedValue(nodeSnapshot(NODE_NONE));
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedOut("claude")],
+      controller: { readMachineNode },
+    });
+
+    await waitFor(() => expect(screen.getByText("Could not check Node.js on this machine.")).toBeDefined());
+    expect(stepButtons()).toEqual(["Retry"]);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(stepButtons()).toEqual(["Download Node.js 22.12.0"]));
+    expect(readMachineNode).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+    A reconnect is a new answer. The page used to keep the last connection's resolution and mark the
+    step done before the new daemon had said anything; here the second read never answers, so a
+    `done` step could only have come from the old one.
+  */
+  it("does not carry a Node answer across a reconnect", async () => {
+    const store = localStore({ capabilities: ["claude"], projects: 1 });
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockResolvedValueOnce(nodeSnapshot(NODE_OK))
+      .mockReturnValue(new Promise<MachineNodeSnapshot>(() => {}));
+    mount({ store, providers: [signedIn("claude")], controller: { readMachineNode } });
+    await waitFor(() => expect(screen.getByText("New chat")).toBeDefined());
+
+    act(() => store.getState().setConnection("error"));
+    act(() => store.getState().setConnection("connected"));
+
+    await waitFor(() => expect(offered()).toBe("node"));
+    expect(screen.getByText("Checking this machine for Node.js…")).toBeDefined();
+  });
+
+  /*
+    Another window's download, followed to its end. The first read says one is running; nothing
+    broadcasts a *failed* one, so the page re-reads until the daemon says it has stopped.
+  */
+  it("follows a download started elsewhere until it stops", async () => {
+    const readMachineNode = vi
+      .fn<[string], Promise<MachineNodeSnapshot>>()
+      .mockResolvedValueOnce(nodeSnapshot(NODE_NONE, true))
+      .mockResolvedValue(nodeSnapshot(NODE_NONE, false));
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedOut("claude")],
+      controller: { readMachineNode },
+    });
+
+    await waitFor(() => expect(screen.getByText("Downloading Node.js…")).toBeDefined());
+    expect(stepButtons()).toEqual([]);
+    // That download failed over there: the button comes back rather than a spinner for ever.
+    await waitFor(() => expect(stepButtons()).toEqual(["Download Node.js 22.12.0"]), { timeout: 6_000 });
+  }, 10_000);
+
+  /*
+    A *broken* agent counts as done and stays done behind an outstanding Node step, so judging the
+    banner's actions on the agent step alone put Configure and Test again beside the download.
+  */
+  it("keeps the banner's actions off while Node is outstanding, even for a broken agent", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+      controller: { readMachineNode: vi.fn(async () => nodeSnapshot(NODE_NONE)) },
+    });
+    await waitFor(() => expect(offered()).toBe("node"));
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    const enabled = [...document.querySelectorAll("button")]
+      .filter((node) => !(node as HTMLButtonElement).disabled)
+      .map((node) => node.textContent ?? "");
+    expect(enabled).not.toContain("Configure");
+    expect(enabled).not.toContain("Test again");
+    expect(enabled).toContain("Download Node.js 22.12.0");
   });
 
   it("lists Node.js among the machine's settings in the hub", async () => {
