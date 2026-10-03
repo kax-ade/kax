@@ -8,7 +8,7 @@ drift check has not yet flagged.**
 
 | vendor | minimum supported | where the minimum comes from |
 |---|---|---|
-| Claude Code (`claude`) | `2.1.218` | `RECORDED_AGAINST` in `crates/cadre-claude-sdk/src/wire.rs` |
+| Claude Code (`claude`) | `2.1.218` | `RECORDED_AGAINST` in `crates/cadre-adapter/src/claude/wire.rs` |
 | Codex CLI (`codex`) | `0.153.4` | `RECORDED_AGAINST` in `crates/cadre-adapter/src/codex_app_server/contract.rs` |
 
 There is no stated maximum. A newer build is the normal state, because the vendors ship weekly

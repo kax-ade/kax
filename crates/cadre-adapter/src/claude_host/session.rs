@@ -36,7 +36,7 @@ use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
-use crate::claude::adapter::{
+use crate::claude::support::{
     agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
 };
 use crate::claude::normalize::normalize_claude;
@@ -98,13 +98,13 @@ fn normalize_with_subagents(
       `DeserializeOwned` by design — a bare `from_value` would accept a `control_request` as a
       message. This is the same entry point `subagents.rs`'s own tests use.
     */
-    let cadre_claude_sdk::Inbound::Message(typed) =
-        cadre_claude_sdk::Inbound::from_value(message.clone())
+    let crate::claude::wire::Inbound::Message(typed) =
+        crate::claude::wire::Inbound::from_value(message.clone())
     else {
         return normalize_claude(message);
     };
     let mut events = match &typed {
-        cadre_claude_sdk::Message::System(system) => tracker
+        crate::claude::wire::Message::System(system) => tracker
             .observe(system)
             .unwrap_or_else(|| normalize_claude(message)),
         _ => normalize_claude(message),
@@ -118,7 +118,7 @@ pub struct ClaudeHostSession {
     /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
     pending: Arc<Mutex<HashMap<String, Value>>>,
     /// The questions this session has asked, for `answer_question`, keyed by tool-use id.
-    questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>>,
+    questions: Arc<Mutex<HashMap<String, crate::claude::support::AskedQuestions>>>,
     /// The `claude` this session drives, for the model catalog key.
     executable: String,
     /// Kept so the event stream stays open for the session's lifetime.
@@ -153,7 +153,7 @@ impl ClaudeHostSession {
         session_mcp: Arc<std::collections::BTreeSet<String>>,
     ) -> (Self, ClientHandlers) {
         let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
-        let questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>> =
+        let questions: Arc<Mutex<HashMap<String, crate::claude::support::AskedQuestions>>> =
             Arc::default();
 
         let event_sink = sink.clone();
@@ -184,7 +184,7 @@ impl ClaudeHostSession {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         for event in normalize_with_subagents(&mut tracker, message) {
                             event_sink
-                                .push(crate::claude::adapter::stamp_mcp_origin(event, &mcp_names));
+                                .push(crate::claude::support::stamp_mcp_origin(event, &mcp_names));
                         }
                     }
                 }

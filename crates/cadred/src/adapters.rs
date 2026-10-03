@@ -1653,8 +1653,12 @@ mod tests {
     fn the_bridge_forwards_a_drivers_model_list_into_the_advertisement() {
         let catalog = Arc::new(ad::ModelCatalog::with_stamp(|_| None));
         let driver = Arc::new(
-            ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
-                .with_models(Arc::clone(&catalog)),
+            ad::claude_host::ClaudeHostAdapter::new(
+                std::path::PathBuf::from("/nonexistent/host.mjs"),
+                ad::claude_host::fallback_node_resolver(),
+            )
+            .with_executable("/usr/bin/claude")
+            .with_models(Arc::clone(&catalog)),
         );
         let bridged = BridgedAdapter::new(driver, true);
         assert!(
@@ -1687,8 +1691,12 @@ mod tests {
         let mut registry = cadre_daemon::AdapterRegistry::new();
         registry.register(Arc::new(BridgedAdapter::new(
             Arc::new(
-                ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
-                    .with_models(Arc::clone(&catalog)),
+                ad::claude_host::ClaudeHostAdapter::new(
+                    std::path::PathBuf::from("/nonexistent/host.mjs"),
+                    ad::claude_host::fallback_node_resolver(),
+                )
+                .with_executable("/usr/bin/claude")
+                .with_models(Arc::clone(&catalog)),
             ),
             true,
         )));

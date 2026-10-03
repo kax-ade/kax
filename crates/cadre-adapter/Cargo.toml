@@ -40,9 +40,6 @@ cadre-protocol = { path = "../cadre-protocol" }
 # for a second child is a second set of bounds (json and blob ceilings) to get right, and this one's
 # reader already checks its length prefix *before* allocating.
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
-# The `sdk`-mode Claude driver. `src/claude/adapter.rs` is the thin `SpawnOptions` -> `ClaudeOptions`
-# wrapper around it; the control protocol itself is not restated here.
-cadre-claude-sdk = { path = "../cadre-claude-sdk" }
 # Two callers, both parsing a vendor transcript's own RFC 3339 stamps rather than formatting
 # anything:
 #

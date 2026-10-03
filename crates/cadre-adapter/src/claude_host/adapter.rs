@@ -130,11 +130,11 @@ impl ClaudeHostAdapter {
 
     /// The `claude` probe, memoised per process.
     ///
-    /// `OnceLock<&'static …>` because [`crate::claude::adapter::claude_availability`] already owns
+    /// `OnceLock<&'static …>` because [`crate::claude::support::claude_availability`] already owns
     /// the memo — this exists only to avoid re-entering its registry on every `daemon.info`.
     fn availability(&self) -> &'static AvailabilityProbe {
         self.probe
-            .get_or_init(|| crate::claude::adapter::claude_availability(SpawnVia::StdProcess))
+            .get_or_init(|| crate::claude::support::claude_availability(SpawnVia::StdProcess))
     }
 
     /// Spawn the host child.
