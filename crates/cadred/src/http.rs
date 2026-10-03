@@ -830,7 +830,6 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
     max_bytes: usize,
     progress: &Progress,
 ) -> std::io::Result<Exchanged> {
-    let mut stream = stream;
     let body = request.body.as_deref().unwrap_or(&[]);
     let mut head = format!(
         "{} {} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\ncontent-length: {}\r\n",
@@ -862,6 +861,44 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
+    // **The response is read while the body is still being written** (#1019). A server may answer
+    // before it has read the body and then hang up: the registry checks its write rate limit first,
+    // so that a refused 256 MiB upload is never buffered, and its `429` arrives mid-upload. The
+    // write then fails with a broken pipe, and once the peer's reset lands the kernel may already
+    // have thrown the buffered answer away (measured on macOS: reading it *after* the failed write
+    // gets `ECONNRESET`, even against a server that half-closes and lingers the way Go's
+    // `net/http` does). Reading concurrently takes the answer off the socket as it arrives.
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let read = read_response(&mut reader, max_bytes, progress);
+    let write = write_request(&mut writer, &head, body, progress);
+    tokio::pin!(read, write);
+    tokio::select! {
+        answered = &mut read => match answered {
+            // A complete response, possibly before all of the body went: that is the server's call.
+            Ok(exchanged) => Ok(exchanged),
+            // No readable answer. Not "then wait for the write's error": a peer that stopped reading
+            // but kept the socket open would hold that wait for the whole idle window.
+            Err(read_error) => Err(read_error),
+        },
+        written = &mut write => match written {
+            Ok(()) => {
+                progress.add(0);
+                read.await
+            }
+            // The peer hung up mid-body; whatever it said before it did is the answer.
+            Err(write_error) if peer_closed(&write_error) => read.await.map_err(|_| write_error),
+            Err(write_error) => Err(write_error),
+        },
+    }
+}
+
+/// Write the request head and body to `stream`.
+async fn write_request<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    head: &str,
+    body: &[u8],
+    progress: &Progress,
+) -> std::io::Result<()> {
     stream.write_all(head.as_bytes()).await?;
     progress.add(head.len() as u64);
     // **Written a piece at a time, reporting each piece**, rather than one `write_all` over the whole
@@ -874,7 +911,7 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
     for chunk in body.chunks(BODY_CHUNK_BYTES) {
         let mut sent = 0usize;
         while sent < chunk.len() {
-            match tokio::io::AsyncWriteExt::write(&mut stream, &chunk[sent..]).await? {
+            match stream.write(&chunk[sent..]).await? {
                 0 => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WriteZero,
@@ -888,9 +925,27 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
     }
-    stream.flush().await?;
-    progress.add(0);
+    stream.flush().await
+}
 
+/// True for the write failures that mean "the peer closed the connection", after which a response it
+/// sent first is still the answer.
+fn peer_closed(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::WriteZero
+    )
+}
+
+/// Read one response off `stream`: the status line, the headers and a body of at most `max_bytes`.
+async fn read_response<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    max_bytes: usize,
+    progress: &Progress,
+) -> std::io::Result<Exchanged> {
     let mut raw = Vec::new();
     // `max_bytes + 1`, and the `+ 1` is the whole point: `take(n).read_to_end` reports a
     // clean EOF at exactly `n`, so a cap of `n` would turn an over-limit response into a *truncated
@@ -901,7 +956,7 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
     // watchdog cannot see progress through a single await, so a response that trickles in would look
     // identical to one that has stopped.
     let clean_eof = {
-        let mut limited = tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1);
+        let mut limited = tokio::io::AsyncReadExt::take(&mut *stream, max_bytes as u64 + 1);
         let mut chunk = vec![0u8; BODY_CHUNK_BYTES];
         let mut eof = true;
         loop {
@@ -914,6 +969,19 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
                 // Google Front End closes TLS without close_notify. The authenticated HTTP frame
                 // can still prove completeness; an unsized or truncated response must fail below.
                 Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    eof = false;
+                    break;
+                }
+                // A server that answers before reading the body and closes with it unread resets the
+                // connection, possibly with no FIN first (#1019). The answer may already be here
+                // whole; treated like the missing close_notify above, so `decode_body` keeps it only
+                // if its framing proves it complete. With no head yet there is nothing to keep.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) && raw.windows(4).any(|w| w == b"\r\n\r\n") =>
+                {
                     eof = false;
                     break;
                 }
@@ -1337,6 +1405,119 @@ mod tests {
         );
         assert!(request.contains("\r\ncontent-length: 7\r\n"), "{request}");
         assert!(request.contains("\r\nconnection: close\r\n"), "{request}");
+    }
+
+    /// **An answer sent before the body was read is the answer, not a broken pipe** (#1019).
+    ///
+    /// The registry's publish route checks its rate limit before reading the body, answers `429`
+    /// and closes, so the upload's write fails mid-body. The server here does the same: it reads the
+    /// request head and nothing more, answers, and drops the socket with most of a large body unread.
+    #[tokio::test]
+    async fn a_response_sent_before_the_body_was_read_is_returned_rather_than_the_write_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (answered, heard) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !seen.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.expect("read");
+                assert_ne!(read, 0, "the client closed before sending a head");
+                seen.extend_from_slice(&buffer[..read]);
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 12\r\n\r\nslow it down",
+                )
+                .await
+                .expect("write");
+            // What Go's `net/http` does with a handler that left the body unread, and so what the
+            // registry does: half-close, wait for the client to see the answer, then close with the
+            // body still unread -- which resets the connection under the client's next write.
+            socket.shutdown().await.expect("shutdown");
+            // Held open until the client has its answer -- a signal, not a sleep, so a slow
+            // scheduler cannot turn this into the reset race -- and then dropped unread.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), heard).await;
+        });
+        let response = DaemonHttpTransport::new()
+            .send(HttpRequest {
+                method: "PUT",
+                url: format!("http://{addr}/registry/v1/plugins/a.b/versions/1.0.0"),
+                headers: vec![],
+                // Far more than a loopback socket buffers, so the write is still going when the
+                // server hangs up.
+                body: Some(vec![0u8; 64 * 1024 * 1024]),
+            })
+            .await
+            .expect("the server's answer, not the write failure");
+        let _ = answered.send(());
+        server.await.expect("server");
+        assert_eq!(response.status, 429);
+        assert_eq!(response.text(), "slow it down");
+    }
+
+    /// A stream that yields `bytes`, then fails every read with `kind`.
+    struct ThenFail {
+        bytes: std::io::Cursor<Vec<u8>>,
+        kind: std::io::ErrorKind,
+    }
+
+    impl AsyncRead for ThenFail {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let before = buf.filled().len();
+            let polled = std::pin::Pin::new(&mut self.bytes).poll_read(cx, buf);
+            if buf.filled().len() == before {
+                return std::task::Poll::Ready(Err(self.kind.into()));
+            }
+            polled
+        }
+    }
+
+    /// **A complete answer followed by a reset is the answer; anything less is still a failure.**
+    ///
+    /// The reset can land with no FIN before it, so the reader never sees a clean EOF. What decides
+    /// is the framing, exactly as for a TLS peer that omits close_notify.
+    #[tokio::test]
+    async fn a_reset_after_a_complete_response_keeps_it_and_a_reset_mid_response_does_not() {
+        async fn read(bytes: &[u8]) -> std::io::Result<Exchanged> {
+            let mut stream = ThenFail {
+                bytes: std::io::Cursor::new(bytes.to_vec()),
+                kind: std::io::ErrorKind::ConnectionReset,
+            };
+            read_response(&mut stream, 1024, &Progress::default()).await
+        }
+
+        let whole = read(b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 4\r\n\r\nslow")
+            .await
+            .expect("a complete frame survives the reset");
+        assert_eq!(whole.response.status, 429);
+        assert_eq!(whole.response.body, b"slow");
+
+        let cut = read(b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 40\r\n\r\nslow").await;
+        assert!(
+            cut.is_err(),
+            "a body shorter than its content-length is not an answer"
+        );
+
+        let unframed = read(b"HTTP/1.1 429 Too Many Requests\r\n\r\nslow").await;
+        assert!(
+            unframed.is_err(),
+            "with no framing, a reset cannot prove the body ended"
+        );
+
+        let nothing = read(b"").await.err().expect("no response at all");
+        assert_eq!(
+            nothing.kind(),
+            std::io::ErrorKind::ConnectionReset,
+            "with no head yet, the reset itself is the report"
+        );
     }
 
     #[tokio::test]
