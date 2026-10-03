@@ -113,6 +113,39 @@ fn normalize_with_subagents(
     events
 }
 
+/// The permission modes under which the CLI asks **CADRE** about a tool.
+///
+/// Anything else — `bypassPermissions`, `acceptEdits`, the classifier's `auto`, or a mode a newer
+/// build adds — means the CLI answers permissions itself and `canUseTool` never fires. `dontAsk` is
+/// on this list deliberately: it asks about what it is unsure of rather than approving everything.
+const ASKING_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "dontAsk"];
+
+/// Say so when the CLI resolved a mode that answers permissions itself.
+///
+/// **This is a security report, and it was missing.** The deleted Rust driver emitted it from
+/// `Event::PermissionGateDisabled`, read off the same `system/init` frame this inspects — the whole
+/// reason that event existed is that *a gate which never fires is indistinguishable from a session
+/// where no tool needed one*, which is the one thing a security control may not be. Losing it in
+/// the port would have left a `bypassPermissions` session looking exactly like an ordinary one.
+///
+/// Read off `permissionMode` on `system/init` — the mode the CLI **resolved**, never the one
+/// requested — because a managed policy can set it whatever flags CADRE passes.
+///
+/// An `error`, not a status, matching the crate this replaces: a reader has to be able to find it.
+fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
+    let mode = message.get("permissionMode").and_then(Value::as_str)?;
+    if ASKING_PERMISSION_MODES.contains(&mode) {
+        return None;
+    }
+    Some(NormalizedEvent::new(
+        EventKind::Error,
+        json!({ "message": format!(
+            "this Claude session resolved permission mode {mode}, so the CLI answers tool \
+             permissions itself and CADRE cannot gate them"
+        )}),
+    ))
+}
+
 pub struct ClaudeHostSession {
     client: Arc<JsonRpcClient>,
     /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
@@ -179,6 +212,15 @@ impl ClaudeHostSession {
             on_notification: Box::new(move |method, params| match method {
                 EVENT => {
                     if let Some(message) = params.get("message") {
+                        /*
+                          The security report first, and outside the tracker: it is decided from
+                          `system/init` alone, and the events below are the conversation. Emitted
+                          before them so a reader scrolling the session meets the warning where the
+                          session starts rather than after its first turn.
+                        */
+                        if let Some(report) = gate_disabled_report(message) {
+                            event_sink.push(report);
+                        }
                         let mut tracker = subagents
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -434,5 +476,52 @@ impl AgentSession for ClaudeHostSession {
         .await;
         self.client.close();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init(mode: &str) -> Value {
+        json!({ "type": "system", "subtype": "init", "permissionMode": mode })
+    }
+
+    /// **The security report the deleted driver emitted and this one did not.**
+    ///
+    /// A gate that never fires is indistinguishable from a session where no tool needed one, so a
+    /// `bypassPermissions` session that said nothing was a session a reader could not tell from an
+    /// ordinary one. This is the regression #1177 introduced and this restores.
+    #[test]
+    fn a_self_answering_mode_is_reported() {
+        for mode in ["bypassPermissions", "acceptEdits", "auto"] {
+            let report =
+                gate_disabled_report(&init(mode)).unwrap_or_else(|| panic!("{mode} must be reported"));
+            assert_eq!(report.kind, EventKind::Error, "{mode}");
+            let message = report.data["message"].as_str().unwrap_or_default();
+            // The mode is named, and so is the consequence: a reader has to be able to tell what
+            // happened and why it matters without knowing the vendor's vocabulary.
+            assert!(message.contains(mode), "{message}");
+            assert!(message.contains("cannot gate"), "{message}");
+        }
+    }
+
+    /// The other direction, and it is what keeps the report worth reading: every mode under which
+    /// the CLI *does* ask CADRE stays quiet, so the error means something when it appears.
+    #[test]
+    fn a_mode_that_asks_cadre_is_not_reported() {
+        for mode in ASKING_PERMISSION_MODES {
+            assert!(
+                gate_disabled_report(&init(mode)).is_none(),
+                "{mode} asks CADRE, so nothing should be reported"
+            );
+        }
+    }
+
+    /// An init frame with no mode is not a report. The SDK may omit it on some builds, and
+    /// inventing a warning from an absent field would make every such session shout.
+    #[test]
+    fn a_frame_with_no_mode_is_not_reported() {
+        assert!(gate_disabled_report(&json!({ "type": "system", "subtype": "init" })).is_none());
     }
 }
