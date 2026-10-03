@@ -684,6 +684,27 @@ fn the_broken_bound_is_exact_and_the_kept_rows_keep_their_order() {
     );
 }
 
+/// The cap counts **kept** rows, not input rows (#1196 review): malformed entries ahead of the
+/// boundary consume nothing, so the first `BROKEN_MAX` *valid* rows are the ones kept. Mirrored by
+/// `envelope.test.ts`.
+#[test]
+fn the_broken_cap_counts_kept_rows_not_input_rows() {
+    let max = cadre_transport::frame::BROKEN_MAX;
+    let mut input: Vec<Value> = vec![Value::Null, json!({ "directory": "no-reason/1.0.0" })];
+    input.extend((0..=max).map(
+        |n| json!({ "directory": format!("pkg-{n}/1.0.0"), "reason": "unreadable manifest" }),
+    ));
+    let event = decoded(&roster(vec![], json!({ "broken": input })));
+
+    let kept: Vec<String> = broken_of(&event).into_iter().map(|(d, _, _)| d).collect();
+    let expected: Vec<String> = (0..max).map(|n| format!("pkg-{n}/1.0.0")).collect();
+    assert_eq!(kept, expected, "the first BROKEN_MAX valid rows, in order");
+    assert_eq!(
+        unreadable_of(&event),
+        [(None, None, PluginUnreadableReason::Other)]
+    );
+}
+
 /// The Rust `broken` bound is the schema's, read off the emitted artifact (#1196).
 #[test]
 fn the_broken_bound_is_the_schemas() {

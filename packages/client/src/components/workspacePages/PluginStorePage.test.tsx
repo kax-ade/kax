@@ -1200,6 +1200,38 @@ describe("PluginStorePage", () => {
     expect(within(section).queryByTestId("plugin-store-broken-more")).toBeNull();
   });
 
+  it("deletes a row the expander revealed, through the same confirmation", async () => {
+    const broken = Array.from({ length: 30 }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "manifest.json could not be read" }));
+    const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] }));
+    mount(seed({ plugins: [enabled(true)], broken }), controller({ uninstallMachinePlugin: uninstall }));
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("plugin-store-broken-more"));
+    await user.click(screen.getByRole("button", { name: "Delete the package directory pkg-25/1.0.0 from this machine" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete from this machine" });
+    expect(within(dialog).getByText("pkg-25/1.0.0 will be removed from Studio.")).toBeDefined();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(uninstall).toHaveBeenCalledWith("m-1", { directory: "pkg-25/1.0.0" });
+  });
+
+  it("starts collapsed again on another machine", async () => {
+    const broken = Array.from({ length: 30 }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "manifest.json could not be read" }));
+    const store = seed({ plugins: [PLUGIN], broken, unreadable: [], installing: [] });
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN], pluginsBroken: broken },
+      { machineId: "m-2", name: "Render Box", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN], pluginsBroken: broken },
+    ]);
+    mount(store);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("plugin-store-broken-more"));
+    expect(screen.queryByTestId("plugin-store-broken-more")).toBeNull();
+
+    await pickOption(user, screen.getByRole("combobox", { name: "machine whose plugins to show" }), "Render Box");
+    expect(await screen.findByTestId("plugin-store-broken-more")).toBeDefined();
+  });
+
   it("draws a short unreadable list whole, with no count line", async () => {
     mount(seed({ plugins: [enabled(true)], unreadable: [{ pluginId: "cadre.a", name: "A", reason: "missing-file" }] }));
     const section = await screen.findByRole("region", { name: "Not loaded" });

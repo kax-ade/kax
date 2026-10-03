@@ -292,6 +292,15 @@ describe("decodeDaemonEventTolerant", () => {
     expect(DaemonEvent.safeParse(pastBound).success).toBe(true);
   });
 
+  /** The cap counts kept rows, not input rows (#1196 review). Mirrors `the_broken_cap_counts_kept_rows_not_input_rows`. */
+  it("counts kept broken rows against the bound, not input rows", () => {
+    const valid = Array.from({ length: MACHINE_PLUGINS_BROKEN_MAX + 1 }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "unreadable manifest" }));
+    const event = decodeDaemonEventTolerant(roster([], { broken: [null, { directory: "no-reason/1.0.0" }, ...valid] })) as { broken: unknown[] };
+
+    expect(event.broken).toEqual(valid.slice(0, MACHINE_PLUGINS_BROKEN_MAX));
+    expect(unreadableOf(event)).toEqual([{ reason: "other" }]);
+  });
+
   it("cuts a carried list of valid rows at its bound too", () => {
     const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
     const event = decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }], { unreadable: carried }));

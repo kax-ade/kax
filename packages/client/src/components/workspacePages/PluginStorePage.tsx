@@ -1407,7 +1407,10 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   // A window with an expander, not a cut (#1196): every row here carries a Delete, so hiding rows
   // for good would hide the only control that removes those packages. The wire bound
   // (`MACHINE_PLUGINS_BROKEN_MAX`) is what caps the expanded list.
-  const [showAllBroken, setShowAllBroken] = useState(false);
+  // Keyed to the machine it was opened for, so switching machines starts collapsed again rather than
+  // carrying one machine's expansion onto another's list (found in review).
+  const [brokenExpandedFor, setBrokenExpandedFor] = useState<string>();
+  const showAllBroken = machineId !== undefined && brokenExpandedFor === machineId;
   const notLoadedShown = showAllBroken ? notLoaded : notLoaded.slice(0, BROKEN_SHOWN);
   const notLoadedHidden = notLoaded.length - notLoadedShown.length;
   // The same reading, from the other side: entries this *client* could not read out of a roster the
@@ -1882,7 +1885,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                     variant="ghost"
                     className="h-7 px-2.5 text-xs"
                     data-testid="plugin-store-broken-more"
-                    onClick={() => setShowAllBroken(true)}
+                    onClick={() => setBrokenExpandedFor(machineId)}
                   >
                     {t("workspace.pluginStore.brokenMore", { count: notLoadedHidden })}
                   </Button>
