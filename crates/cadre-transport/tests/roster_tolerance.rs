@@ -610,6 +610,47 @@ fn a_valid_roster_with_too_many_unreadable_rows_is_cut_as_well() {
     );
 }
 
+/// **The bound is exact, and the kept rows keep their order** (#1118 review). `UNREADABLE_MAX`
+/// valid rows are a roster the schema accepts and come through untouched -- no trace, nothing
+/// reordered; one more and the first `UNREADABLE_MAX - 1` are kept, in order, beside the trace.
+/// Mirrored by `envelope.test.ts`.
+#[test]
+fn the_unreadable_bound_is_exact_and_the_kept_rows_keep_their_order() {
+    let max = cadre_transport::frame::UNREADABLE_MAX;
+    let carried = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "pluginId": format!("cadre.carried-{n}"), "reason": "missing-file" }))
+            .collect()
+    };
+    let expected = |count: usize| -> Vec<Unreadable> {
+        (0..count)
+            .map(|n| {
+                (
+                    Some(format!("cadre.carried-{n}")),
+                    None,
+                    PluginUnreadableReason::MissingFile,
+                )
+            })
+            .collect()
+    };
+
+    let at_bound = decoded(&roster(vec![], json!({ "unreadable": carried(max) })));
+    assert_eq!(
+        unreadable_of(&at_bound),
+        expected(max),
+        "at the bound: untouched"
+    );
+
+    let past_bound = decoded(&roster(vec![], json!({ "unreadable": carried(max + 1) })));
+    let mut kept = expected(max - 1);
+    kept.push((None, None, PluginUnreadableReason::Other));
+    assert_eq!(
+        unreadable_of(&past_bound),
+        kept,
+        "one past it: cut, in order, and traced"
+    );
+}
+
 /// The Rust bound is the schema's, read off the emitted artifact rather than restated (#1118).
 #[test]
 fn the_unreadable_bound_is_the_schemas() {

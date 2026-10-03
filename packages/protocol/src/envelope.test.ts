@@ -266,6 +266,17 @@ describe("decodeDaemonEventTolerant", () => {
     expect(DaemonEvent.safeParse(event).success).toBe(true);
   });
 
+  it("keeps a list at exactly its bound untouched, and cuts one past it in order", () => {
+    const carried = (count: number) => Array.from({ length: count }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const base = [{ manifest: manifest(), enabled: true }];
+
+    const atBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX) }));
+    expect(unreadableOf(atBound)).toEqual(carried(MACHINE_PLUGINS_UNREADABLE_MAX));
+
+    const pastBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX + 1) }));
+    expect(unreadableOf(pastBound)).toEqual([...carried(MACHINE_PLUGINS_UNREADABLE_MAX - 1), { reason: "other" }]);
+  });
+
   it("cuts a carried list of valid rows at its bound too", () => {
     const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
     const event = decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }], { unreadable: carried }));
