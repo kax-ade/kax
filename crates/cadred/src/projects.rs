@@ -1217,12 +1217,15 @@ mod tests {
             user_id: "local-user".to_string(),
             name: "local-user".to_string(),
         });
+        // Strip the `\\?\` prefix on Windows before passing to ShellOpen, since the shell manager
+        // refuses extended-length paths (see `cadre-shell/src/cwd.rs`).
+        let cwd = cadre_fs::paths::strip_verbatim(&dir.display().to_string());
         shells.handle(
             &ClientCommand::ShellOpen(cadre_protocol::generated::ShellOpen {
                 r#type: cadre_protocol::generated::ShellOpen::TYPE.to_string(),
                 request_id: Some("r-shell".to_string()),
                 project_id: None,
-                cwd: Some(dir.display().to_string()),
+                cwd: Some(cwd),
                 cols: None,
                 rows: None,
             }),

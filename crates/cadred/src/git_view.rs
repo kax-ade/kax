@@ -2291,16 +2291,19 @@ pub(crate) mod tests_support {
 
     /// Run a real `git`, panicking with stderr when it fails.
     pub fn git(cwd: &Path, args: &[&str]) -> String {
+        // Git on Windows does not understand extended-length paths with `\\?\` prefix.
+        // Strip it before passing to git. See `cadre-shell/src/cwd.rs` for the full reasoning.
+        let cwd_str = cadre_fs::paths::strip_verbatim(&cwd.display().to_string());
         let output = Command::new("git")
             .arg("-C")
-            .arg(cwd)
+            .arg(&cwd_str)
             .args(args)
             .output()
             .unwrap_or_else(|error| panic!("could not run git {args:?}: {error}"));
         assert!(
             output.status.success(),
             "git {args:?} failed in {}: {}",
-            cwd.display(),
+            cwd_str,
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
@@ -2973,10 +2976,9 @@ mod tests {
         // *Outside* the repository directory, which is the case no path heuristic can name and the
         // one #914 exists for.
         let linked = dir.path().join("linked");
-        git(
-            &main,
-            &["worktree", "add", "-b", "feat/x", linked.to_str().unwrap()],
-        );
+        // Strip the `\\?\` prefix on Windows before passing to git.
+        let linked_str = cadre_fs::paths::strip_verbatim(&linked.display().to_string());
+        git(&main, &["worktree", "add", "-b", "feat/x", &linked_str]);
 
         let summary = summary_of(&linked).await;
         assert!(
@@ -3085,15 +3087,12 @@ mod tests {
         let root = TempDir::new("divergence");
         // A bare "remote", and a local clone that tracks it.
         let remote = root.path().join("remote.git");
-        git(
-            root.path(),
-            &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
-        );
+        // Strip the `\\?\` prefix on Windows before passing to git.
+        let remote_str = cadre_fs::paths::strip_verbatim(&remote.display().to_string());
+        git(root.path(), &["init", "--bare", "-b", "main", &remote_str]);
         let local = root.path().join("local");
-        git(
-            root.path(),
-            &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
-        );
+        let local_str = cadre_fs::paths::strip_verbatim(&local.display().to_string());
+        git(root.path(), &["clone", &remote_str, &local_str]);
         for (key, value) in [
             ("user.email", "t@t.t"),
             ("user.name", "Test Author"),
@@ -3108,10 +3107,8 @@ mod tests {
 
         // A second clone stands in for somebody else pushing to the same remote.
         let other = root.path().join("other");
-        git(
-            root.path(),
-            &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
-        );
+        let other_str = cadre_fs::paths::strip_verbatim(&other.display().to_string());
+        git(root.path(), &["clone", &remote_str, &other_str]);
         for (key, value) in [
             ("user.email", "o@o.o"),
             ("user.name", "Other"),
