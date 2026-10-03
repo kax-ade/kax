@@ -71,12 +71,29 @@ pub fn decode_client_frame(raw: &str) -> Option<ClientCommand> {
 /// strict parse first, and this only when it refused.
 #[must_use]
 pub fn decode_daemon_frame(raw: &str) -> Option<DaemonEvent> {
-    let strict = serde_json::from_str(raw).ok();
-    if strict.is_some() {
+    let strict: Option<DaemonEvent> = serde_json::from_str(raw).ok();
+    if strict.as_ref().is_some_and(within_bounds) {
         return strict;
     }
     let value: Value = serde_json::from_str(raw).ok()?;
     decode_daemon_event_tolerant(&value)
+}
+
+/// Whether a strictly-decoded event is also inside the bounds the schema states and the generated
+/// types do not (#1118).
+///
+/// The one bound checked is `MachinePluginsResult.unreadable`'s: zod refuses a longer list, which
+/// sends the TypeScript reader into its capped repair, while serde accepts it -- so without this a
+/// well-formed roster of a hundred thousand valid rows passed this reader whole. Over the bound, the
+/// event takes the repair path like any other roster the schema would refuse.
+fn within_bounds(event: &DaemonEvent) -> bool {
+    match event {
+        DaemonEvent::MachinePluginsResult(result) => result
+            .unreadable
+            .as_ref()
+            .is_none_or(|rows| rows.len() <= UNREADABLE_MAX),
+        _ => true,
+    }
 }
 
 /// Read a daemon event, repairing a plugin roster **per entry** instead of refusing the list.
@@ -124,7 +141,9 @@ pub fn decode_daemon_frame(raw: &str) -> Option<DaemonEvent> {
 pub fn decode_daemon_event_tolerant(raw: &Value) -> Option<DaemonEvent> {
     // `&Value` is a `Deserializer`, so the strict attempt borrows rather than cloning the document.
     if let Ok(strict) = <DaemonEvent as serde::Deserialize>::deserialize(raw) {
-        return Some(strict);
+        if within_bounds(&strict) {
+            return Some(strict);
+        }
     }
     let repaired = repair_roster(raw)?;
     serde_json::from_value(repaired).ok()
@@ -157,7 +176,9 @@ fn repair_roster(raw: &Value) -> Option<Value> {
     if let Some(carried) = event.get("unreadable").and_then(Value::as_array) {
         for entry in carried {
             match serde_json::from_value::<MachinePluginUnreadable>(entry.clone()) {
-                Ok(parsed) if next_reader_accepts(&parsed) => unreadable.push(parsed),
+                Ok(parsed) if next_reader_accepts(&parsed) => {
+                    keep_unreadable(&mut unreadable, parsed, &mut undescribed);
+                }
                 _ => undescribed = true,
             }
         }
@@ -167,7 +188,9 @@ fn repair_roster(raw: &Value) -> Option<Value> {
         if let Some(state) = read.state {
             plugins.push(state);
         }
-        unreadable.extend(read.unreadable);
+        for row in read.unreadable {
+            keep_unreadable(&mut unreadable, row, &mut undescribed);
+        }
     }
 
     let mut repaired = event.clone();
@@ -186,7 +209,8 @@ fn repair_roster(raw: &Value) -> Option<Value> {
 
       **One, not one per drop**, on purpose: a roster of a hundred thousand `null`s would otherwise
       be a hundred thousand rows built from two bytes each (#1118). The row says *that* something
-      was dropped; how many is not a fact a reader of a malformed list can promise anyway.
+      was dropped; how many is not a fact a reader of a malformed list can promise anyway. It also
+      stands for the rows past `UNREADABLE_MAX`, which `keep_unreadable` left room for.
     */
     if undescribed {
         unreadable.push(MachinePluginUnreadable {
@@ -200,6 +224,28 @@ fn repair_roster(raw: &Value) -> Option<Value> {
         serde_json::to_value(&unreadable).ok()?,
     );
     Some(Value::Object(repaired))
+}
+
+/// `MachinePluginsResult.unreadable`'s bound, zod's `MACHINE_PLUGINS_UNREADABLE_MAX` (#1118). Kept
+/// equal to it by `the_unreadable_bound_is_the_schemas` in this crate's tests, which reads the
+/// emitted artifact.
+pub const UNREADABLE_MAX: usize = 256;
+
+/// Keep `row` while there is room, and fold it into the trace row once there is not (#1118).
+///
+/// One slot is always left for that trace, so a repaired roster never exceeds the bound the next
+/// reader holds it to. The cap is on what is *built*: a peer's long list of `null` entries stops
+/// costing a row each at the bound, rather than being materialised and then cut.
+fn keep_unreadable(
+    rows: &mut Vec<MachinePluginUnreadable>,
+    row: MachinePluginUnreadable,
+    undescribed: &mut bool,
+) {
+    if rows.len() < UNREADABLE_MAX - 1 {
+        rows.push(row);
+    } else {
+        *undescribed = true;
+    }
 }
 
 /// `MachinePluginBroken`'s own bounds, in the UTF-16 code units zod's `.max()` counts.

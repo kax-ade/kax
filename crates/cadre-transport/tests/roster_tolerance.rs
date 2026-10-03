@@ -549,6 +549,82 @@ fn a_dropped_diagnosis_row_leaves_exactly_one_trace() {
     );
 }
 
+/// **`unreadable` is bounded, and what does not fit is folded into the trace** (#1118).
+///
+/// Five hundred packages from a newer build, each named: the reader keeps `UNREADABLE_MAX - 1` of
+/// them and one trace row for the rest, so the roster it hands on fits the bound the next reader
+/// holds it to. Named rows rather than `null`s, so the kept ones cannot be mistaken for the trace.
+#[test]
+fn an_unreadable_list_past_its_bound_is_cut_and_says_so() {
+    let packages: Vec<Value> = (0..500)
+        .map(|n| {
+            state(manifest(
+                &format!("cadre.future-{n}"),
+                "F",
+                json!([{ "kind": "timeline", "id": "f.t", "title": "F" }]),
+            ))
+        })
+        .collect();
+    let rows = unreadable_of(&decoded(&roster(packages, json!({}))));
+
+    assert_eq!(rows.len(), cadre_transport::frame::UNREADABLE_MAX);
+    assert_eq!(
+        rows[..rows.len() - 1]
+            .iter()
+            .filter(|(id, _, reason)| id.is_some()
+                && *reason == PluginUnreadableReason::UnknownContribution)
+            .count(),
+        cadre_transport::frame::UNREADABLE_MAX - 1,
+        "every kept row is a real one"
+    );
+    assert_eq!(
+        rows.last(),
+        Some(&(None, None, PluginUnreadableReason::Other)),
+        "the rest are one trace row"
+    );
+}
+
+/// **A roster that is otherwise perfectly valid is bounded too** (#1118). A thousand well-formed
+/// carried rows decode strictly here -- the generated type has no `maxItems` -- so without the bound
+/// check on the strict path the cap above would only ever apply to rosters that were also broken.
+#[test]
+fn a_valid_roster_with_too_many_unreadable_rows_is_cut_as_well() {
+    let carried: Vec<Value> = (0..1_000)
+        .map(|n| json!({ "pluginId": format!("cadre.carried-{n}"), "reason": "missing-file" }))
+        .collect();
+    let event = decoded(&roster(
+        vec![state(manifest(
+            "cadre.asset-studio",
+            "Asset Studio",
+            json!([editor("a.e", "frame/a.html")]),
+        ))],
+        json!({ "unreadable": carried }),
+    ));
+
+    assert_eq!(ids_of(&event), ["cadre.asset-studio"], "the plugin is kept");
+    let rows = unreadable_of(&event);
+    assert_eq!(rows.len(), cadre_transport::frame::UNREADABLE_MAX);
+    assert_eq!(
+        rows.last(),
+        Some(&(None, None, PluginUnreadableReason::Other))
+    );
+}
+
+/// The Rust bound is the schema's, read off the emitted artifact rather than restated (#1118).
+#[test]
+fn the_unreadable_bound_is_the_schemas() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/protocol/schema/generated/protocol.schema.json"
+    );
+    let artifact: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the artifact")).expect("json");
+    assert_eq!(
+        artifact["$defs"]["MachinePluginsResult"]["properties"]["unreadable"]["maxItems"].as_u64(),
+        Some(cadre_transport::frame::UNREADABLE_MAX as u64)
+    );
+}
+
 /// **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
 /// review). The generated type checks shape only, so an empty `name` used to be kept here and
 /// dropped by the TypeScript reader, which then added a second trace. Mirrored, with the same input

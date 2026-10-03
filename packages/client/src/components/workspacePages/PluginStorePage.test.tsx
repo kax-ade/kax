@@ -1,5 +1,7 @@
 import type { MachinePluginBrokenMsg, MachinePluginStateMsg, MachinePluginUnreadableMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -1158,6 +1160,49 @@ describe("PluginStorePage", () => {
     const section = await screen.findByRole("region", { name: "Not loaded" });
     expect(within(section).getAllByText("This package could not be read.")).toHaveLength(3);
     expect(within(section).queryByText(/object Object|function/)).toBeNull();
+  });
+
+  /**
+   * #1118: the list is a peer's to make long, so the page draws a window of it and counts the rest
+   * rather than rendering every row -- and says how many it did not show, so the count is not lost.
+   */
+  it("draws a window of a long unreadable list and says how many it did not show", async () => {
+    const unreadable: MachinePluginUnreadableMsg[] = Array.from({ length: 255 }, (_, n) => ({
+      pluginId: `cadre.future-${n}`,
+      name: `Future ${n}`,
+      reason: "unknown-contribution",
+    }));
+    mount(seed({ plugins: [enabled(true)], unreadable }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).getAllByText("Made for a newer version of CADRE — update to read this package.")).toHaveLength(20);
+    expect(within(section).getByTestId("plugin-store-unreadable-more").textContent).toBe(
+      "And 235 more entries that could not be read.",
+    );
+    expect(within(section).queryByText("Future 20")).toBeNull();
+  });
+
+  it("draws a short unreadable list whole, with no count line", async () => {
+    mount(seed({ plugins: [enabled(true)], unreadable: [{ pluginId: "cadre.a", name: "A", reason: "missing-file" }] }));
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).queryByTestId("plugin-store-unreadable-more")).toBeNull();
+  });
+
+  it("counts the rest in Chinese too", async () => {
+    await changeLocale("zh-CN");
+    try {
+      const unreadable: MachinePluginUnreadableMsg[] = Array.from({ length: 21 }, (_, n) => ({
+        pluginId: `cadre.future-${n}`,
+        name: `Future ${n}`,
+        reason: "unknown-contribution",
+      }));
+      mount(seed({ plugins: [enabled(true)], unreadable }));
+      expect((await screen.findByTestId("plugin-store-unreadable-more")).textContent).toBe("另有 1 个条目无法读取。");
+    } finally {
+      await act(async () => {
+        await changeLocale(DEFAULT_LOCALE);
+      });
+    }
   });
 
   /**

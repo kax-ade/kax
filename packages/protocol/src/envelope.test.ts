@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { CLOSED_ENUM_SITES_FOR_TEST, decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
+import { DaemonEvent } from "./events.js";
+import { MACHINE_PLUGINS_UNREADABLE_MAX } from "./plugins.js";
 
 describe("decodeClientCommand", () => {
   it("returns success for a valid command", () => {
@@ -243,6 +245,35 @@ describe("decodeDaemonEventTolerant", () => {
       { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
       { reason: "other" },
     ]);
+  });
+
+  /**
+   * **`unreadable` is bounded, and what does not fit is folded into the trace** (#1118). Mirrors
+   * `roster_tolerance.rs`'s `an_unreadable_list_past_its_bound_is_cut_and_says_so`. The repaired
+   * roster must pass the *strict* schema, whose `.max()` is the same bound.
+   */
+  it("cuts an unreadable list at its bound and says so", () => {
+    const packages = Array.from({ length: 500 }, (_, n) => ({
+      manifest: manifest({ id: `cadre.future-${n}`, contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }),
+      enabled: true,
+    }));
+    const event = decodeDaemonEventTolerant(roster(packages));
+    const rows = unreadableOf(event);
+
+    expect(rows).toHaveLength(MACHINE_PLUGINS_UNREADABLE_MAX);
+    expect(rows.slice(0, -1).every((row) => row.pluginId !== undefined && row.reason === "unknown-contribution")).toBe(true);
+    expect(rows.at(-1)).toEqual({ reason: "other" });
+    expect(DaemonEvent.safeParse(event).success).toBe(true);
+  });
+
+  it("cuts a carried list of valid rows at its bound too", () => {
+    const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const event = decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }], { unreadable: carried }));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    const rows = unreadableOf(event);
+    expect(rows).toHaveLength(MACHINE_PLUGINS_UNREADABLE_MAX);
+    expect(rows.at(-1)).toEqual({ reason: "other" });
   });
 
   it("leaves a trace for a dropped carried row on its own, with no broken list involved", () => {
