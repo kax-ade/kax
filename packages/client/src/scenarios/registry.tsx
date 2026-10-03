@@ -16522,9 +16522,10 @@ export const SCENARIOS: Scenario[] = [
     id: "workspace-archived-page",
     title: "Archived — where filed conversations went",
     description:
-      "The page behind the chat list's `2 archived`: what this machine filed, newest first, each "
-      + "with the one action that undoes it. Flat rather than grouped, because this is where you "
-      + "come to find one thing rather than to navigate.",
+      "The page behind the chat list's `2 archived`: what this machine filed, newest first, drawn "
+      + "as the chat list's own one-line rows. A click opens the conversation; Unarchive is the row's "
+      + "hover action and menu item. Flat rather than grouped, because this is where you come to "
+      + "find one thing rather than to navigate.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
@@ -16536,7 +16537,12 @@ export const SCENARIOS: Scenario[] = [
           summary: { ...store.getState().sessions.get(id)!, done: true },
         });
       }
-      return renderComponent(store, controller, <ArchivedPage />);
+      /*
+        The opener is the one piece of the open that is the workbench's, and a scenario has no
+        workbench: the selection still moves (the row goes `aria-current`) and the attach is sent,
+        which is what the e2e reads.
+      */
+      return renderComponent(store, controller, <ArchivedPage opener={{ openSession: () => Promise.resolve() }} />);
     },
   },
   {

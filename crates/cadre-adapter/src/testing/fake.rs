@@ -285,6 +285,15 @@ pub struct FakeAdapterConfig {
     /// withdrawn before anyone can answer it. Verbatim the reasoning in `FakeAdapterOptions`.
     #[serde(default)]
     pub keep_open: bool,
+    /// Close the stream of the **first** session this adapter starts, and keep every later one open.
+    ///
+    /// The shape of a conversation that finished earlier and is written in again: the spawn ends at
+    /// once, so the session is `dead` (which is what `session.setDone` requires, design D4), and the
+    /// awakening a message then performs is a second `start` that stays alive to take the message.
+    /// Neither `keepOpen` value can express that -- `false` leaves the awakening dead too, and
+    /// `true` never lets the first session end. Ignored when `keepOpen` is set.
+    #[serde(default)]
+    pub end_first_start: bool,
     /// Make `respondPermission` reject with this message. See the module header for how a refusal
     /// is observed.
     #[serde(default)]
@@ -701,6 +710,8 @@ impl AgentSession for FakeSession {
 pub struct FakeAdapter {
     config: FakeAdapterConfig,
     observer: Arc<Observer>,
+    /// How many sessions this adapter has started, for [`FakeAdapterConfig::end_first_start`].
+    starts: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeAdapter {
@@ -721,7 +732,11 @@ impl FakeAdapter {
             config.mode()
         );
         let observer = Arc::new(Observer::new(config.observations.clone()));
-        Self { config, observer }
+        Self {
+            config,
+            observer,
+            starts: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     /// Everything recorded so far, in order — the in-process reading of the observation file, for
@@ -864,7 +879,12 @@ impl AgentAdapter for FakeAdapter {
         for event in &self.config.scripted {
             sink.push(NormalizedEvent::from(event));
         }
-        if !self.config.keep_open {
+        let first = self
+            .starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            == 0;
+        let keep_open = self.config.keep_open || (self.config.end_first_start && !first);
+        if !keep_open {
             sink.close();
         }
         let cwd = opts.cwd.clone();
@@ -989,6 +1009,34 @@ mod tests {
             ended.is_none(),
             "an unscripted event arrived after stop: {ended:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn end_first_start_ends_the_spawn_and_keeps_the_awakening_open() {
+        let adapter = FakeAdapter::new(FakeAdapterConfig {
+            end_first_start: true,
+            ..FakeAdapterConfig::default()
+        });
+        let (_first, mut first_events) = adapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started");
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), first_events.recv())
+            .await
+            .expect("the first stream did not end");
+        assert!(ended.is_none(), "the first session's stream closes at once");
+
+        let (second, mut second_events) = adapter
+            .start(SpawnOptions::new("/tmp"))
+            .await
+            .expect("started again");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), second_events.recv())
+                .await
+                .is_err(),
+            "the second session's stream stays open"
+        );
+        second.stop().await.expect("stopped");
     }
 
     #[tokio::test]

@@ -52,6 +52,9 @@ export const workspace = {
   },
   archivedPage: {
     empty: "还没有归档的会话。在聊天列表的会话行上归档，就会出现在这里。",
+    hint: "打开会话即可查看。在其中发送消息会将它移回聊天列表。",
+    listAria: "已归档的会话",
+    openFailed: "无法打开会话",
   },
   nav: {
     regionAria: "工作区",

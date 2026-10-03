@@ -1487,3 +1487,97 @@ async fn grant_observer(h: &H) {
         )
         .await;
 }
+
+// ------------------------------------------------- writing un-files an archived conversation
+
+/// File `s-1` as done, then bring its terminal back to life, so a send meets an archived *and*
+/// running conversation. `done: true` needs the session `dead` (design D4), hence the round trip.
+async fn file_then_wake(h: &H) {
+    h.manager
+        .mark_status("s-1", cadre_protocol::generated::SessionStatus::Ended);
+    h.manager
+        .handle(
+            ClientCommand::SessionSetDone(cadre_protocol::generated::SessionSetDone {
+                r#type: cadre_protocol::generated::SessionSetDone::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                done: true,
+                request_id: None,
+            }),
+            &quiet_ctx("spawner", Some(("u", "U"))),
+        )
+        .await;
+    h.manager
+        .mark_status("s-1", cadre_protocol::generated::SessionStatus::Running);
+    assert_eq!(filed(h), Some(true), "precondition: archived");
+}
+
+fn filed(h: &H) -> Option<bool> {
+    h.manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == "s-1")
+        .and_then(|s| s.done)
+}
+
+/// A turn typed into the terminal is somebody continuing the conversation, so it leaves the archive.
+#[tokio::test]
+async fn a_terminal_turn_takes_an_archived_conversation_out_of_the_archive() {
+    let h = harness(true).await;
+    file_then_wake(&h).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.manager
+        .handle(session_input("alice", "carry on"), &alice)
+        .await;
+
+    assert_eq!(h.errors("a"), Vec::<String>::new());
+    assert_eq!(filed(&h), None, "the send un-archived it");
+    h.manager.stop_all().await;
+}
+
+/// A plugin's turn on a terminal is refused, and a refused send is nobody continuing anything.
+#[tokio::test]
+async fn a_refused_plugin_turn_leaves_the_conversation_archived() {
+    let h = harness(true).await;
+    file_then_wake(&h).await;
+    let alice = h.ctx_for("a", "alice");
+
+    let mut command = session_input("alice", "remember my name");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.plugin_origin = Some(cadre_protocol::generated::PluginTurnOrigin {
+            plugin_id: "cadre.example".to_string(),
+            contribution_id: None,
+            name: None,
+        });
+    }
+    h.manager.handle(command, &alice).await;
+
+    assert!(h.errors("a").join("").contains("plugin cannot send"));
+    assert_eq!(filed(&h), Some(true), "still archived");
+    h.manager.stop_all().await;
+}
+
+/// The turn lease is the last refusal on this path: a second writer turned away by it has not
+/// written anything, so the archive stays as it was.
+#[tokio::test]
+async fn a_send_the_lease_refuses_leaves_the_conversation_archived() {
+    let h = harness(true).await;
+    file_then_wake(&h).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+    // Keystrokes take the lease without being a `session.input`, so the archive is untouched by them.
+    h.manager.handle(input("typing"), &alice).await;
+    assert_eq!(
+        filed(&h),
+        Some(true),
+        "precondition: raw keystrokes do not un-archive"
+    );
+
+    h.manager
+        .handle(session_input("bob", "a turn from a GUI"), &bob)
+        .await;
+
+    assert!(h.errors("b").join("").contains("holds the turn"));
+    assert_eq!(filed(&h), Some(true), "still archived");
+    h.manager.stop_all().await;
+}
