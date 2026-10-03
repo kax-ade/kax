@@ -13,14 +13,18 @@ import type { Platform } from "../platform/types.js";
 import { ChatList } from "./ChatList.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { runAddProjectAction } from "../workbench/projectsViewActions.js";
+import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * **The PROJECTS header and its `+`: the sidebar's one place to add a project.**
  *
  * "Add project…" used to be an item in the machine switcher's menu, where nobody found it. It is the
- * `+` beside the section's title now, after the Codex app. The flows behind it are the ones the menu
- * item opened -- the local dialog, the org dialog and their target rules -- so the cases that guarded
- * them in `MachineSwitcher.test.tsx` are re-pointed here rather than dropped.
+ * `+` beside the section's title now, after the Codex app. It opens the **new-project panel** in the
+ * editor area (it opened a dialog until the panels replaced them), so the frame here mounts
+ * `WorkspacePageHost` beside the list, the way `AppShell` does. The target rules the menu item had are
+ * re-pointed here rather than dropped; what the panel does with its folders is
+ * `project/NewProjectPage.test.tsx`.
  *
  * Most cases render `ChatList` with its own heading, the frame where the button is a React child. The
  * workbench frame (`heading={false}`), where the view pane draws the title and the button is a VS Code
@@ -114,6 +118,7 @@ function mount(store = createSessionStore(), controller = stubController(), head
       <AppProvider value={{ store, controller }}>
         <MachineSwitcher />
         <ChatList onOpenSession={vi.fn()} heading={heading} />
+        <WorkspacePageHost />
       </AppProvider>
     </PlatformProvider>,
   );
@@ -128,7 +133,14 @@ async function openAddProject(user: ReturnType<typeof userEvent.setup>) {
   await user.click(addButton());
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  resetWorkspacePage();
+});
+
+/** The panel the `+` opens, by the page frame's own accessible name. */
+const panel = () => screen.findByRole("region", { name: "New project" });
+const noPanel = () => screen.queryByRole("region", { name: "New project" });
 
 describe("the PROJECTS header", () => {
   it("is titled Projects and carries an Add project button with a tooltip", () => {
@@ -139,7 +151,7 @@ describe("the PROJECTS header", () => {
     expect(button.getAttribute("aria-disabled")).toBeNull();
   });
 
-  it("is keyboard-reachable and opens the dialog", async () => {
+  it("is keyboard-reachable and opens the panel", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     localMachine(store);
@@ -148,7 +160,7 @@ describe("the PROJECTS header", () => {
     addButton().focus();
     await user.keyboard("{Enter}");
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(await panel()).toBeDefined();
   });
 
   // The `+` is the only entry point now, so it must work with nothing enrolled at all - otherwise a
@@ -157,7 +169,7 @@ describe("the PROJECTS header", () => {
     const user = userEvent.setup();
     mount();
     await openAddProject(user);
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(await panel()).toBeDefined();
   });
 
   it("is the only place: the machine menu no longer offers Add project", async () => {
@@ -171,16 +183,34 @@ describe("the PROJECTS header", () => {
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
 
-  it("returns focus to the + when the dialog closes", async () => {
+  it("returns focus to the + when the panel closes", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     localMachine(store);
     mount(store);
 
     await openAddProject(user);
-    await screen.findByRole("dialog");
+    await panel();
     await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
 
+    await waitFor(() => expect(noPanel()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(addButton()));
+  });
+
+  it("closes on Escape, and the keyboard lands back on the +", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    localMachine(store);
+    mount(store);
+
+    addButton().focus();
+    await user.keyboard("{Enter}");
+    const opened = await panel();
+    // The caret moves into the panel, as it moved into the dialog.
+    await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(noPanel()).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(addButton()));
   });
 });
@@ -199,7 +229,7 @@ describe("Add project, local context", () => {
     await user.click(await screen.findByLabelText(/project machine/i));
     await user.click(await screen.findByRole("option", { name: "dev-box" }));
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create/ }));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/repo"));
     expect(controller.addProject).not.toHaveBeenCalled();
@@ -218,7 +248,7 @@ describe("Add project, local context", () => {
     await user.keyboard("{Escape}");
 
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create/ }));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
   });
@@ -230,13 +260,13 @@ describe("Add project, local context", () => {
     const { controller } = mount(store);
 
     await openAddProject(user);
-    expect((await screen.findByRole("button", { name: /^Add$/ })).hasAttribute("disabled")).toBe(true);
+    expect((await screen.findByRole("button", { name: /^Create/ })).hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "   " } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create/ }));
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "  /repo  " } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create/ }));
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
   });
 
@@ -258,7 +288,7 @@ describe("Add project, local context", () => {
       store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "" }]);
     });
 
-    const add = screen.getByRole("button", { name: /^Add$/ });
+    const add = screen.getByRole("button", { name: /^Create/ });
     expect(add.hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("add project error").textContent).toMatch(/laptop is no longer connected/i);
     fireEvent.click(add);
@@ -277,7 +307,7 @@ describe("Add project, local context", () => {
 
     expect(await screen.findByLabelText(/project machine/i)).toBeDefined();
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create/ }));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
     expect(controller.createOrgProject).not.toHaveBeenCalled();
@@ -299,7 +329,7 @@ describe("Add project, relay context", () => {
 
     await user.click(button);
 
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(noPanel()).toBeNull();
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
     expect(controller.createOrgProject).not.toHaveBeenCalled();
   });
@@ -312,7 +342,7 @@ describe("Add project, relay context", () => {
 
     await openAddProject(user);
 
-    expect(screen.queryByLabelText(/project machine/i)).toBeNull();
+    // The name is the one thing a workspace project needs; folders are optional and may follow.
     await user.type(await screen.findByLabelText(/project name/i), "Ingest");
     await user.click(screen.getByRole("button", { name: /^Create$/ }));
 
@@ -371,7 +401,7 @@ describe("Add project, relay context", () => {
     expect(controller.createOrgProject).toHaveBeenCalledWith("w-2", "Ingest");
   });
 
-  it("a late create from an abandoned dialog cannot close the next one", async () => {
+  it("a late create from an abandoned panel cannot close the next one", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seedRelayContext(store, orgTree(), "w-2");
@@ -387,7 +417,7 @@ describe("Add project, relay context", () => {
     await user.click(screen.getByRole("button", { name: /^Create$/ }));
     await waitFor(() => expect(settleFirst).toBeDefined());
     await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(noPanel()).toBeNull());
 
     await openAddProject(user);
     const reopened = await screen.findByLabelText(/project name/i);
@@ -395,7 +425,7 @@ describe("Add project, relay context", () => {
 
     await act(async () => { settleFirst!(); await Promise.resolve(); });
 
-    expect(screen.getByRole("dialog")).toBeDefined();
+    expect(noPanel()).not.toBeNull();
   });
 });
 
@@ -410,7 +440,7 @@ describe("Add project, as the pane's title action", () => {
     unmount = undefined;
   });
 
-  it("draws no header of its own, and the command opens the dialog", async () => {
+  it("draws no header of its own, and the command opens the panel", async () => {
     const store = createSessionStore();
     localMachine(store);
     ({ view: { unmount } } = mount(store, stubController(), false));
@@ -420,7 +450,7 @@ describe("Add project, as the pane's title action", () => {
 
     act(() => runAddProjectAction());
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(await panel()).toBeDefined();
   });
 
   it("does nothing where no project can be added, or once the list has gone", () => {
@@ -429,7 +459,7 @@ describe("Add project, as the pane's title action", () => {
     const mounted = mount(store, stubController(), false);
 
     act(() => runAddProjectAction());
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(noPanel()).toBeNull();
 
     mounted.view.unmount();
     // A command that outlived its component must not reach a dead tree (the registry itself is held

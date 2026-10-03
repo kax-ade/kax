@@ -30,30 +30,65 @@ export const project = {
     added: "Added {{path}} to {{project}}.",
     failed: "Could not add {{path}}: {{message}}",
   },
-  addProjectDialog: {
-    // NewOrgProjectDialog: a name, and nothing else.
-    newProjectTitle: "New project",
+  /**
+   * The new-project and edit-project panels: pages in the editor area that replaced the add-project
+   * and project-settings dialogs.
+   */
+  panel: {
+    newTitle: "New project",
+    newLeadLocal: "A project is one or more folders on a machine. The first folder names it; the rest are filed under it.",
+    newLeadOrg: "A project in {{workspace}}: a name, and the folders it is checked out in, on any machine.",
+    newFormAria: "new project",
+    editTitle: "Edit {{name}}",
+    gone: "{{name}} is no longer a project here — it was removed, or the workspace changed.",
     nameLabel: "Name",
     nameAria: "project name",
-    // One aria-label for all four failure lines, exactly as the component had it.
+    foldersLabel: "Folders",
+    foldersHintLocal: "One machine, as many folders as you like",
+    foldersHintOrg: "Optional — add them now or later",
+    foldersLead: "Where this project lives. Folders on this machine can be added and removed here; other machines' are listed so you can see the whole project.",
+    stagedAria: "folders to add",
+    addedAria: "added",
+    rootFolder: "names the project",
+    unregistered: "not registered yet",
+    unstageAria: "don't add {{path}}",
     errorAria: "add project error",
-    // Its own label, and not `errorAria`: a folder resolved onto its repository root is a report,
-    // not a failure, and a test that matched both could not tell them apart.
     noticeAria: "add project notice",
-    cancel: "Cancel",
-    createCta: "Create",
-    // NewLocalProjectDialog: pick the machine, name the directory.
-    addProjectTitle: "Add project",
+    folderFailed: "Could not add {{path}}: {{message}}",
+    alreadyListed: "{{path}} is already in the list.",
     machineLabel: "Machine",
     machineAria: "project machine",
     machinePlaceholder: "No machine available",
+    machineLocked: "A project's folders are on one machine in this workspace. Remove the folders above to pick another.",
+    noLongerWritable: "You can no longer add to {{workspace}}, so this folder was not added.",
+    machineGone: "{{machine}} is no longer connected. Pick another machine.",
+    noMachine: "No machine is connected, so there is nowhere to add a folder.",
     pathLabel: "Folder",
     pathAria: "project path",
     // D8: the picker, never a native dialog - so this opens `PathPicker` on the selected machine.
-    browseCta: "Browse",
-    machineGone: "{{machine}} is no longer connected. Pick another machine.",
-    noMachine: "No machine is connected, so there is nowhere to add a project.",
-    addCta: "Add",
+    browseCta: "Browse…",
+    stageCta: "Add to list",
+    suggestionsLabel: "Folders sessions have run in",
+    suggestionAria: "add {{path}}",
+    cancel: "Cancel",
+    done: "Done",
+    createCta: "Create",
+    createWithFolders: "Create with {{count}} folders",
+    thisMachine: "On {{machine}}",
+    noThisMachine: "On this machine",
+    noFoldersHere: "No folders on this machine yet.",
+    hereListAria: "folders on this machine",
+    addFolderCta: "Add folder",
+    detectedCta: "Choose from detected folders…",
+    alreadyInProject: "{{path}} is already in {{project}}.",
+    remove: "Remove",
+    removeAria: "remove {{path}}",
+    removeFailed: "Could not remove {{path}}: {{message}}",
+    otherMachines: "On other machines",
+    noOtherMachines: "This project has no folders on any other machine.",
+    machineGroupAria: "folders on {{machine}}",
+    machineOffline: "offline",
+    otherMachinesHint: "A folder is changed from the machine it is on: open that machine in the sidebar to add or remove its folders.",
   },
 
   orgDialogs: {
@@ -126,9 +161,7 @@ export const project = {
    * explanation beside it reads as a bug rather than as an answer.
    */
   settings: {
-    title: "Project settings",
     navAria: "project settings sections",
-    closeAria: "close project settings",
     general: "General",
     nameLabel: "Name",
     nameAria: "project name",

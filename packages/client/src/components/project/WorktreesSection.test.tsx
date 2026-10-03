@@ -6,7 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
-import { ProjectSettingsModal } from "./ProjectSettingsModal.js";
+import { ProjectEditPanel } from "./ProjectSettingsPage.js";
 
 /**
  * The Worktrees page (#1138), as a user meets it: what it lists, what it offers when, and what it
@@ -111,7 +111,7 @@ function mount(
   const controller = options.controller ?? stubController();
   const view = render(
     <AppProvider value={{ store, controller }}>
-      <ProjectSettingsModal open entry={entry(options.isolation)} onClose={() => {}} initialSection="worktrees" />
+      <ProjectEditPanel entry={entry(options.isolation)} machineId="m-1" machineName={undefined} section="worktrees" onSection={() => {}} />
     </AppProvider>,
   );
   return { store, controller, view };

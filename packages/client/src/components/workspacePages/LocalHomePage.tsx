@@ -50,7 +50,6 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
-import { AddProjectDialog } from "../AddProjectDialog.js";
 import { useOpenNewChat } from "../newChat.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
@@ -64,7 +63,7 @@ import {
   type SetupStep,
   type SetupStepId,
 } from "../home/setupSteps.js";
-import { openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { openMachineSettings, openNewProject, type MachineSettingsSection } from "./route.js";
 import { CreateProjectAction, ImportLocalSessions, ImportStatus, useLocalImport } from "./StartActions.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
@@ -652,7 +651,6 @@ export function LocalHomePage({
   const machine = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)));
   const projectCount = useSessionState((s) => s.projects.size);
   const openNewChat = useOpenNewChat();
-  const [adding, setAdding] = useState(false);
   /**
    * "Import all local sessions" (#944), owned here rather than by the button: the import is what
    * finishes the folder step, so it moves the page from the step that drew the button to the hub,
@@ -995,7 +993,7 @@ export function LocalHomePage({
                 <Button
                   size="sm"
                   className="self-start"
-                  onClick={() => setAdding(true)}
+                  onClick={() => openNewProject({ kind: "local" })}
                 >
                   {t("workspace.home.addFolder")}
                 </Button>
@@ -1097,7 +1095,6 @@ export function LocalHomePage({
         )}
       </div>
 
-      {adding ? <AddProjectDialog target={{ kind: "local" }} onClose={() => setAdding(false)} /> : null}
     </div>
   );
 }

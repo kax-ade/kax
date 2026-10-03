@@ -12,7 +12,6 @@ import {
 } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
-import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { AddFolderToProjectDialog, useOpenAddFolder } from "./project/AddFolderToProjectDialog.js";
 import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
@@ -21,7 +20,7 @@ import type { HostGroup } from "./session-list.js";
 import { pluginHeaderActions } from "./pluginHeaderActions.js";
 import { selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
-import { closeWorkspacePage } from "./workspacePages/route.js";
+import { closeWorkspacePage, openProjectSettings } from "./workspacePages/route.js";
 import { SECTION_LABEL } from "./ui/typography.js";
 
 /**
@@ -149,7 +148,6 @@ export function SessionGroup({
       else if (typeof result === "object") setPluginError(t("workspace.pluginSidebar.openFailed"));
     } catch { setPluginError(t("workspace.pluginSidebar.openFailed")); }
   }
-  const [settingsOpen, setSettingsOpen] = useState(false);
   /*
     "Add folder…" -- the local workspace only (#914). A shared workspace files folders under its org
     projects from machine settings; here a project is a daemon folder and those filed under it, and
@@ -192,6 +190,24 @@ export function SessionGroup({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardTriggerRef = useRef<HTMLButtonElement>(null);
+  /** Set by the menu's Edit project; the panel opens once the menu has closed. */
+  const editFromMenu = useRef(false);
+  /*
+    Edit project opens the **edit-project panel** in the editor area (`ProjectSettingsPage`), not a
+    dialog: the project's name, its folders on this machine and on every other, and its worktrees.
+    The machine in scope rides along, because "this machine" in the panel is the one this sidebar is
+    showing. The keyboard is parked on the heading first, so it is what closing the panel returns to
+    -- the card and the menu that offered the action are gone by then.
+  */
+  const openEdit = () => {
+    if (!group.entry) return;
+    cardTriggerRef.current?.focus();
+    openProjectSettings({
+      entryKey: group.entry.key,
+      projectName: group.entry.name,
+      ...(machine === undefined ? {} : { machineId: machine.machineId, machineName: machine.name }),
+    });
+  };
   /** Set by a click so the opening moves focus into the card; a hover or focus opening does not. */
   const focusIntoCard = useRef(false);
   /** Set when Escape closes the card, cleared after the restoration completes, so the focus arriving
@@ -345,7 +361,22 @@ export function SessionGroup({
           >
             <MoreHorizontal className="h-3 w-3" aria-hidden />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuContent
+            align="end"
+            className="w-56"
+            onCloseAutoFocus={(event) => {
+              /*
+                Edit project opens its panel *here*, once the menu has finished closing, rather than in
+                the item's `onSelect`. The menu is modal and traps focus until it unmounts, so a panel
+                opened from `onSelect` had its caret pulled back into the closing menu and then dropped
+                on <body>; and the menu's own hand-back to its trigger would take it out of the panel.
+              */
+              if (!editFromMenu.current) return;
+              editFromMenu.current = false;
+              event.preventDefault();
+              openEdit();
+            }}
+          >
             <DropdownMenuItem onSelect={() => setProjectPinned(group.entryKey, !pinned)}>
               {pinned ? <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />}
               <span className="text-sm">{t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}</span>
@@ -378,7 +409,7 @@ export function SessionGroup({
             {group.entry ? (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
+                <DropdownMenuItem onSelect={() => { editFromMenu.current = true; }}>
                   <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
                   <span className="text-sm">{t("session.chatList.editProject")}</span>
                 </DropdownMenuItem>
@@ -443,7 +474,7 @@ export function SessionGroup({
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
       >
-        <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => { closeCard(); setSettingsOpen(true); }} />
+        <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => { closeCard(); openEdit(); }} />
       </PopoverContent>
       </Popover>
       {pluginError ? (
@@ -487,9 +518,6 @@ export function SessionGroup({
       ) : null}
       {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is
           selected — state owned in there is destroyed in the same tick it is set. */}
-      {settingsOpen && group.entry ? (
-        <ProjectSettingsModal open entry={group.entry} onClose={() => setSettingsOpen(false)} />
-      ) : null}
       {addFolderOpen && canAddFolder && group.entry && machine ? (
         <AddFolderToProjectDialog
           entry={group.entry}
