@@ -183,7 +183,7 @@ jobs:
           recorded() {
             sed -n 's/^pub const RECORDED_AGAINST: &str = "\(.*\)";$/\1/p' "$1"
           }
-          claude_recorded=$(recorded crates/cadre-claude-sdk/src/wire.rs)
+          claude_recorded=$(recorded crates/cadre-adapter/src/claude/wire.rs)
           codex_recorded=$(recorded crates/cadre-adapter/src/codex_app_server/contract.rs)
           # Failing here rather than printing an empty cell: an unreadable `RECORDED_AGAINST` means
           # the summary of a red run would not say what the vendor drifted *from*, which is the one
@@ -218,7 +218,6 @@ jobs:
         timeout-minutes: 35
         working-directory: crates
         run: |
-          cargo test -p cadre-claude-sdk --test live --locked --no-run
           cargo test -p cadre-adapter --test codex_contract --locked --no-run
           cargo test -p cadre-adapter --lib --locked --no-run
 
@@ -289,17 +288,20 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # E1 and E2's surface: the handshake's model list, `set_model`, `interrupt`, and the
-          # English string that is the only signal a control operation is unavailable on a build.
-          run_one 'claude: handshake and control surface' \
-            live_handshake_and_control_surface \
-            -p cadre-claude-sdk --test live
-
-          # E3's surface: `system/init` still states the mode the CLI resolved, which is the only
-          # thing `PermissionGateDisabled` can be read off.
-          run_one 'claude: system/init states the resolved permission mode' \
-            live_init_frame_states_the_resolved_permission_mode \
-            -p cadre-claude-sdk --test live
+          # E1 and E2's surface — the handshake's model list, `set_model`, `interrupt`, and the
+          # refusal an older build gives for a control it does not know.
+          #
+          # **There is no `run_one` for it here, and that is the change.** These were
+          # `cadre-claude-sdk`'s `live_handshake_and_control_surface` and
+          # `live_init_frame_states_the_resolved_permission_mode`; the crate is gone, and its
+          # replacement is a **vitest** case, not a cargo one — so it runs in the "Does the Agent SDK
+          # still match the claude it drives?" step above, which is why nothing is listed here.
+          #
+          # What is **not** carried over, stated because the loss is real: the crate asserted the
+          # exact English wording of an unsupported-subtype refusal, and the SDK does not surface that
+          # string — CADRE cannot see it through the SDK at all. A vendor reword there is now
+          # invisible to this job rather than red. The mitigation is that nothing reads that string
+          # any more: the host reports an unknown control as `unsupported` structurally.
 
           # The Codex half. `contract.rs` asked for exactly this job and declined to add it unrun.
           run_one 'codex: app-server schema still matches the snapshot' \

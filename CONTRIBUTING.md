@@ -19,7 +19,7 @@ schema source of truth. The top-level directory names the language of what ships
 
 | Directory | Language | What it is |
 | --- | --- | --- |
-| `crates/` | Rust | An eighteen-crate Cargo workspace: the engine (`cadred`, `cadre-daemon`), the CLI (`cadre-cli`), the vendor drivers (`cadre-adapter`, `cadre-claude-sdk`, `cadre-acp`), the wire (`cadre-protocol`, `cadre-transport`, `cadre-relay-client`, `cadre-forwarder`, `cadre-webrtc`, `cadre-crypto`) and the shell/fs/vcs/archive/plugin subsystems. **This is what ships**: the desktop app bundles the `cadre` binary as a sidecar. |
+| `crates/` | Rust | A seventeen-crate Cargo workspace: the engine (`cadred`, `cadre-daemon`), the CLI (`cadre-cli`), the vendor drivers (`cadre-adapter`, `cadre-acp`), the wire (`cadre-protocol`, `cadre-transport`, `cadre-relay-client`, `cadre-forwarder`, `cadre-webrtc`, `cadre-crypto`) and the shell/fs/vcs/archive/plugin subsystems. **This is what ships**: the desktop app bundles the `cadre` binary as a sidecar. |
 | `services/api/` | Go | Both server binaries, `cadre-api` (identity, accounts, the org model) and `cadre-relay` (the machine plane, presence, forwarding). The self-host stack that runs them is `deploy/`. It still carries a `package.json`, so `pnpm build`/`test`/`typecheck` reach it. |
 | `packages/client/` | TypeScript | The desktop GUI: React in a Tauri 2 shell. `packages/client/src-tauri` is the Rust shell, a standalone crate outside the `crates/` workspace. |
 | `packages/web/` | TypeScript | The browser sign-in pages the relay serves: `/login`, `/register`, `/verify`, `/device`. |

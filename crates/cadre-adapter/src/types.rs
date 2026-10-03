@@ -325,8 +325,6 @@ pub enum AdapterError {
     Unavailable(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Claude(#[from] cadre_claude_sdk::ClaudeError),
     /// Everything a vendor driver reports that is not one of the above.
     #[error("{0}")]
     Other(String),

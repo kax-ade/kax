@@ -28,8 +28,13 @@ use cadre_protocol::generated::{ModelHarvestOutcome, Vendor};
 #[ignore = "starts the vendor CLI installed on this machine"]
 async fn a_real_claude_refresh_starts_and_files_a_list() {
     let catalog = std::sync::Arc::new(cadre_adapter::models::ModelCatalog::new());
-    let adapter =
-        cadre_adapter::claude::ClaudeAdapter::new().with_models(std::sync::Arc::clone(&catalog));
+    // The Claude host driver, not the deleted Rust one. The host script path does not matter here:
+    // `refresh_models` spawns the host, and the *resolver* is what this test exercises.
+    let adapter = cadre_adapter::claude_host::ClaudeHostAdapter::new(
+        std::path::PathBuf::from("/nonexistent/host.mjs"),
+        cadre_adapter::claude_host::fallback_node_resolver(),
+    )
+    .with_models(std::sync::Arc::clone(&catalog));
     if !adapter.probe().is_some_and(|found| found.is_available()) {
         println!("SKIPPED: no claude on this machine, so there is nothing to refresh.");
         return;

@@ -36,7 +36,7 @@ use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
-use crate::claude::adapter::{
+use crate::claude::support::{
     agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
 };
 use crate::claude::normalize::normalize_claude;
@@ -98,13 +98,13 @@ fn normalize_with_subagents(
       `DeserializeOwned` by design — a bare `from_value` would accept a `control_request` as a
       message. This is the same entry point `subagents.rs`'s own tests use.
     */
-    let cadre_claude_sdk::Inbound::Message(typed) =
-        cadre_claude_sdk::Inbound::from_value(message.clone())
+    let crate::claude::wire::Inbound::Message(typed) =
+        crate::claude::wire::Inbound::from_value(message.clone())
     else {
         return normalize_claude(message);
     };
     let mut events = match &typed {
-        cadre_claude_sdk::Message::System(system) => tracker
+        crate::claude::wire::Message::System(system) => tracker
             .observe(system)
             .unwrap_or_else(|| normalize_claude(message)),
         _ => normalize_claude(message),
@@ -113,12 +113,100 @@ fn normalize_with_subagents(
     events
 }
 
+/// The permission modes under which the CLI answers tool permissions **itself**.
+///
+/// `bypassPermissions` skips the gate for every tool; `acceptEdits` skips it for the file-editing
+/// ones, which are the tools CADRE most wants a human on. Both mean a `canUseTool` frame that never
+/// arrives, which is indistinguishable from a session where nothing needed approval — so both are
+/// reported. `auto` lets the CLI's own classifier approve tool calls, so it answers for itself too.
+///
+/// **`default` and `plan` are absent deliberately: neither runs a tool without asking.** So is
+/// `dontAsk`, which turns what would have been a prompt into a *denial* rather than an approval —
+/// the report exists for approvals CADRE did not see, and a denial is not one.
+///
+/// This is a **closed** list, matching the crate this restores rather than a denylist of asking
+/// modes. The distinction is not academic: a denylist would also report a mode a *newer* build
+/// invents, which sounds safer and is not — it would cry wolf on an ordinary session, and a warning
+/// that fires on ordinary sessions is one readers learn to skip. The weekly drift job is what
+/// notices a genuinely new mode, which is the mechanism that can tell the two apart.
+const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits", "auto"];
+
+/// Say so when the CLI resolved a mode that answers permissions itself.
+///
+/// **This is a security report, and it was missing.** The deleted Rust driver emitted it from
+/// `Event::PermissionGateDisabled`, read off the same `system/init` frame this inspects — the whole
+/// reason that event existed is that *a gate which never fires is indistinguishable from a session
+/// where no tool needed one*, which is the one thing a security control may not be. Losing it in
+/// the port would have left a `bypassPermissions` session looking exactly like an ordinary one.
+///
+/// Read off `permissionMode` on `system/init` — the mode the CLI **resolved**, never the one
+/// requested — because a managed policy can set it whatever flags CADRE passes.
+///
+/// An `error`, not a status, matching the crate this replaces: a reader has to be able to find it.
+///
+/// # Why a closed list rather than "anything that is not an asking mode"
+///
+/// The first cut of this function was a denylist, and it came from the wrong constant: the deleted
+/// crate had **two** lists, `ASKING_PERMISSION_MODES` for its `cliArgs` flag check and
+/// `UNGATED_PERMISSION_MODES` for this one. Lifting the first for this job made an unknown mode —
+/// one a newer build invents — read as *ungated*, so a vendor adding a mode would have produced a
+/// false warning on an ordinary session. A warning that fires on ordinary sessions is one readers
+/// learn to skip. This uses the crate's own closed list. (Raised by an independent review, which
+/// read the vendor's permission docs and reached the same conclusion by a different route.)
+fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
+    /*
+      **The discriminator is checked first, and it is not belt-and-braces.** This runs on every
+      relayed message, not only on `system/init`, so without it any frame that happened to carry a
+      `permissionMode` field — an assistant message, a shape a newer build adds — could raise a
+      security warning about a session that is fine. Reading only the field was the first cut's
+      mistake. (Raised by an independent review.)
+    */
+    if message.get("type").and_then(Value::as_str) != Some("system")
+        || message.get("subtype").and_then(Value::as_str) != Some("init")
+    {
+        return None;
+    }
+    let mode = message.get("permissionMode").and_then(Value::as_str)?;
+    if !UNGATED_PERMISSION_MODES.contains(&mode) {
+        return None;
+    }
+    Some(NormalizedEvent::new(
+        EventKind::Error,
+        json!({ "message": format!(
+            "this Claude session resolved permission mode {mode}, so {}",
+            ungated_consequence(mode)
+        )}),
+    ))
+}
+
+/// What a reader loses under one ungated mode, said precisely.
+///
+/// **The deleted crate said "CADRE cannot gate them" for all three, and that overstates two of
+/// them** — carried over faithfully at first, then corrected here. An independent review caught it:
+/// `acceptEdits` auto-approves *file edits* while other tools still reach `canUseTool`, so a reader
+/// told the gate is gone would mis-read what they were looking at. A security message that
+/// overstates is one a reader learns to discount, which costs exactly the session it was written
+/// for. The imprecision is now per-mode rather than a blanket sentence.
+fn ungated_consequence(mode: &str) -> &'static str {
+    match mode {
+        "bypassPermissions" => "the CLI approves every tool call itself and CADRE cannot gate them",
+        "acceptEdits" => {
+            "the CLI approves file edits itself — the tools CADRE most wants a human on — while \
+             other tools still reach CADRE's gate"
+        }
+        // The classifier's `auto`, and the arm a newer ungated mode would land in. Deliberately
+        // general: naming behaviour this build has not measured would be the same overstatement in
+        // the other direction.
+        _ => "the CLI approves tool calls itself and CADRE may not be able to gate them",
+    }
+}
+
 pub struct ClaudeHostSession {
     client: Arc<JsonRpcClient>,
     /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
     pending: Arc<Mutex<HashMap<String, Value>>>,
     /// The questions this session has asked, for `answer_question`, keyed by tool-use id.
-    questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>>,
+    questions: Arc<Mutex<HashMap<String, crate::claude::support::AskedQuestions>>>,
     /// The `claude` this session drives, for the model catalog key.
     executable: String,
     /// Kept so the event stream stays open for the session's lifetime.
@@ -153,7 +241,7 @@ impl ClaudeHostSession {
         session_mcp: Arc<std::collections::BTreeSet<String>>,
     ) -> (Self, ClientHandlers) {
         let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
-        let questions: Arc<Mutex<HashMap<String, crate::claude::adapter::AskedQuestions>>> =
+        let questions: Arc<Mutex<HashMap<String, crate::claude::support::AskedQuestions>>> =
             Arc::default();
 
         let event_sink = sink.clone();
@@ -179,12 +267,21 @@ impl ClaudeHostSession {
             on_notification: Box::new(move |method, params| match method {
                 EVENT => {
                     if let Some(message) = params.get("message") {
+                        /*
+                          The security report first, and outside the tracker: it is decided from
+                          `system/init` alone, and the events below are the conversation. Emitted
+                          before them so a reader scrolling the session meets the warning where the
+                          session starts rather than after its first turn.
+                        */
+                        if let Some(report) = gate_disabled_report(message) {
+                            event_sink.push(report);
+                        }
                         let mut tracker = subagents
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         for event in normalize_with_subagents(&mut tracker, message) {
                             event_sink
-                                .push(crate::claude::adapter::stamp_mcp_origin(event, &mcp_names));
+                                .push(crate::claude::support::stamp_mcp_origin(event, &mcp_names));
                         }
                     }
                 }
@@ -434,5 +531,101 @@ impl AgentSession for ClaudeHostSession {
         .await;
         self.client.close();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init(mode: &str) -> Value {
+        json!({ "type": "system", "subtype": "init", "permissionMode": mode })
+    }
+
+    /// **The security report the deleted driver emitted and this one did not.**
+    ///
+    /// A gate that never fires is indistinguishable from a session where no tool needed one, so a
+    /// `bypassPermissions` session that said nothing was a session a reader could not tell from an
+    /// ordinary one. This is the regression #1177 introduced and this restores.
+    #[test]
+    fn a_self_answering_mode_is_reported() {
+        for mode in ["bypassPermissions", "acceptEdits", "auto"] {
+            let report =
+                gate_disabled_report(&init(mode)).unwrap_or_else(|| panic!("{mode} must be reported"));
+            assert_eq!(report.kind, EventKind::Error, "{mode}");
+            let message = report.data["message"].as_str().unwrap_or_default();
+            // The mode is named, and so is the consequence: a reader has to be able to tell what
+            // happened without knowing the vendor's vocabulary.
+            assert!(message.contains(mode), "{message}");
+            assert!(
+                message.contains(ungated_consequence(mode)),
+                "the report must say what this mode actually costs: {message}"
+            );
+        }
+    }
+
+    /// **`acceptEdits` does not mean the gate is gone**, and saying so was an overstatement the
+    /// deleted crate made too. It auto-approves file edits while other tools still reach CADRE's
+    /// gate — so a reader told the gate is gone would mis-read what they were looking at, and a
+    /// security message that overstates is one readers learn to discount.
+    #[test]
+    fn accept_edits_reports_a_partial_bypass() {
+        let message = gate_disabled_report(&init("acceptEdits")).expect("reported");
+        let text = message.data["message"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("file edits"),
+            "it must name what is auto-approved: {text}"
+        );
+        assert!(
+            text.contains("still reach"),
+            "and say the gate is not entirely gone: {text}"
+        );
+    }
+
+    /// The other direction, and it is what keeps the report worth reading: every mode under which
+    /// the CLI *does* ask stays quiet, so the error means something when it appears.
+    ///
+    /// `dontAsk` is in this list and is the one worth naming: it turns a prompt into a **denial**
+    /// rather than an approval, so it is not a missing approval — which is what this report is
+    /// about. An earlier cut called it an "asking" mode and drew the same conclusion from the wrong
+    /// reason; see the constant.
+    #[test]
+    fn a_mode_that_asks_cadre_is_not_reported() {
+        for mode in ["default", "plan", "dontAsk", "manual"] {
+            assert!(
+                gate_disabled_report(&init(mode)).is_none(),
+                "{mode} does not approve on the CLI's own behalf, so nothing should be reported"
+            );
+        }
+    }
+
+    /// **An unknown mode is not reported**, and this is the direction that is easy to get backwards.
+    /// A denylist would warn here; a warning that fires on an ordinary session is one readers learn
+    /// to skip, and `UNGATED_PERMISSION_MODES` is closed for exactly this reason.
+    #[test]
+    fn a_mode_this_build_does_not_know_is_not_reported() {
+        assert!(gate_disabled_report(&init("someModeFromAFutureBuild")).is_none());
+    }
+
+    /// The discriminator, not just the field. This runs on every relayed message, so a frame that
+    /// merely *carries* a `permissionMode` must not raise a security warning.
+    #[test]
+    fn only_an_init_frame_can_report() {
+        let assistant = json!({
+            "type": "assistant",
+            "permissionMode": "bypassPermissions",
+            "message": { "content": [] },
+        });
+        assert!(gate_disabled_report(&assistant).is_none());
+
+        let other_system = json!({ "type": "system", "subtype": "task_started", "permissionMode": "bypassPermissions" });
+        assert!(gate_disabled_report(&other_system).is_none());
+    }
+
+    /// An init frame with no mode is not a report. The SDK may omit it on some builds, and
+    /// inventing a warning from an absent field would make every such session shout.
+    #[test]
+    fn a_frame_with_no_mode_is_not_reported() {
+        assert!(gate_disabled_report(&json!({ "type": "system", "subtype": "init" })).is_none());
     }
 }
