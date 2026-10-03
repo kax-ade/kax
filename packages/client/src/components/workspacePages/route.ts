@@ -20,7 +20,7 @@
  * workspace changes underneath it, for a cost nobody asked to pay.
  *
  * `machine` bends that once, and only once: it is the single page reachable *from another page*
- * (workspace settings > Machines > permissions), so it carries a `returnTo` naming the anchor to go
+ * (workspace settings > Machines > permissions), so it carries a `returnTo` naming the section to go
  * back to. One optional field, not a history - see {@link MachineSettingsRoute.returnTo}.
  *
  * # Why the route is a union
@@ -38,10 +38,10 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 
 export type WorkspacePageId =
-  | "search" | "plugins" | "settings" | "members" | "machine" | "home" | "archived" | "newProject" | "project";
+  | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project";
 
 /**
- * The four that are opened by name alone, which is every page the workspace nav lists.
+ * The pages that are opened by name alone, which is every page the workspace nav lists.
  *
  * `home` is excluded along with `machine`, and for the mirror-image reason: it is not a destination
  * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
@@ -50,8 +50,15 @@ export type WorkspacePageId =
  */
 export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project">;
 
-/** A heading on the settings page a caller can ask to be scrolled to. */
-export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "machines";
+/**
+ * A section of the workspace settings page, picked from the rail down its left side.
+ *
+ * `members` is one of them. The roster used to be a page of its own beside settings, with its own
+ * nav row and its own title; it is a rail entry of the one page now, so "who is here" and "what is
+ * this workspace" are one place with two rows rather than two places. The nav's Members row still
+ * exists and opens this page on this section - see `WorkspaceNav`.
+ */
+export type WorkspaceSettingsSection = "general" | "invite" | "connection" | "machines" | "members";
 
 /**
  * Which page of machine settings is open. Defined beside the section list it indexes, and
@@ -64,9 +71,10 @@ interface RouteCommon {
   /**
    * Bumped on every open request.
    *
-   * The page is not remounted when it is already the one on screen, so "scroll to Invite" pressed
-   * twice would be honoured once - the anchor did not change, and an effect keyed on it would not
-   * re-run. The nonce is what makes the second press mean the same as the first.
+   * The page is not remounted when it is already the one on screen, so "open on Invite" pressed
+   * twice - with a rail click away from Invite in between - would be honoured once: the section did
+   * not change, so nothing would re-seed. The nonce is what makes the second press mean the same as
+   * the first.
    */
   readonly nonce: number;
 }
@@ -89,10 +97,10 @@ export interface MachineSettingsRoute extends RouteCommon {
   /** Which agent's page is open under Providers. Meaningless for the other sections. */
   readonly vendor?: Vendor;
   /**
-   * The settings-page anchor to offer a way back to, for the one caller that opens this from
+   * The settings-page section to offer a way back to, for the one caller that opens this from
    * another page. Absent for every other route in, where the way back is the chat underneath.
    */
-  readonly returnTo?: WorkspaceSettingsAnchor;
+  readonly returnTo?: WorkspaceSettingsSection;
 }
 
 /**
@@ -147,7 +155,6 @@ export type WorkspaceRoute =
   | (RouteCommon & { readonly page: "home" })
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
-  | (RouteCommon & { readonly page: "members" })
   /*
     The archive, scoped to nothing. It lists what the *selected machine* has filed, which the page
     reads from the store like the chat list does -- a machine in the route would let the page outlive
@@ -156,8 +163,14 @@ export type WorkspaceRoute =
   | (RouteCommon & { readonly page: "archived" })
   | (RouteCommon & {
       readonly page: "settings";
-      /** Where to land on the settings page. `undefined` means the top. */
-      readonly anchor?: WorkspaceSettingsAnchor;
+      /**
+       * Which rail entry is selected. `undefined` means the first one the context offers.
+       *
+       * Written by the caller that opens the page, and *also* by the page's own rail through
+       * {@link selectWorkspaceSettingsSection}, so the nav can tell whether Settings or Members is
+       * the row to mark while the page is open.
+       */
+      readonly section?: WorkspaceSettingsSection;
     })
   | MachineSettingsRoute;
 
@@ -175,26 +188,43 @@ function emit(): void {
  * A fresh object every time, never a mutated one: `useSyncExternalStore` compares snapshots by
  * identity, so an in-place edit would leave every subscriber rendering the previous page.
  *
- * **Overloaded so that only Settings can be given an anchor.** A single `(id, anchor?)` signature
+ * **Overloaded so that only Settings can be given a section.** A single `(id, section?)` signature
  * accepts `openWorkspacePage("search", "machines")`, which the body then silently discards -- and
  * silently discarding an argument is how a caller comes to believe it did something. The route union
- * already says only `settings` carries an anchor; these two lines are it saying the same thing at
+ * already says only `settings` carries a section; these two lines are it saying the same thing at
  * the door rather than only in the store.
  *
  * The second overload takes the **whole** union rather than the two pages that are not Settings,
- * which looks redundant beside the first and is not: `toggleWorkspacePage` forwards an id it only
+ * which looks redundant beside the first and is not: `WorkspaceNav` forwards an id it only
  * knows as a `PlainWorkspacePageId`, and against `"settings" | Exclude<…, "settings">` neither
- * overload matches a union argument. Anchorless-anything plus anchored-Settings covers every real
- * call and still rejects an anchor on the other two, which is the whole of what this is for.
+ * overload matches a union argument. Sectionless-anything plus sectioned-Settings covers every real
+ * call and still rejects a section on the others, which is the whole of what this is for.
  */
-export function openWorkspacePage(id: "settings", anchor?: WorkspaceSettingsAnchor): void;
+export function openWorkspacePage(id: "settings", section?: WorkspaceSettingsSection): void;
 export function openWorkspacePage(id: PlainWorkspacePageId): void;
-export function openWorkspacePage(id: PlainWorkspacePageId, anchor?: WorkspaceSettingsAnchor): void {
+export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceSettingsSection): void {
   nonce += 1;
   route =
     id === "settings"
-      ? { page: id, ...(anchor === undefined ? {} : { anchor }), nonce }
+      ? { page: id, ...(section === undefined ? {} : { section }), nonce }
       : { page: id, nonce };
+  emit();
+}
+
+/**
+ * Record the section the settings page's rail moved to, without asking the page to move.
+ *
+ * Not {@link openWorkspacePage}: that bumps the nonce, and the nonce is how the page tells a
+ * *caller's* request from its own echo - a bump here would read as somebody asking to land on the
+ * section the reader just clicked, which is harmless today and a loop the day the page reacts to
+ * anything else. Same nonce, new object (`useSyncExternalStore` compares by identity).
+ *
+ * A no-op unless the settings page is the one open, so a page rendered on its own (the scenario
+ * registry, the unit suites) cannot conjure a route into existence by being clicked.
+ */
+export function selectWorkspaceSettingsSection(section: WorkspaceSettingsSection): void {
+  if (route?.page !== "settings" || route.section === section) return;
+  route = { ...route, section };
   emit();
 }
 
@@ -219,7 +249,7 @@ export function openMachineSettings(options: {
   machineName: string;
   section: MachineSettingsSection;
   vendor?: Vendor;
-  returnTo?: WorkspaceSettingsAnchor;
+  returnTo?: WorkspaceSettingsSection;
 }): void {
   nonce += 1;
   const { machineId, machineName, section, vendor, returnTo } = options;
@@ -346,12 +376,6 @@ export function openLocalHome(): void {
   nonce += 1;
   route = { page: "home", nonce };
   emit();
-}
-
-/** Open it, or close it if it is already the one on screen - what a nav row's second press means. */
-export function toggleWorkspacePage(id: PlainWorkspacePageId): void {
-  if (route?.page === id) closeWorkspacePage();
-  else openWorkspacePage(id);
 }
 
 function subscribe(listener: () => void): () => void {

@@ -5,11 +5,13 @@
  * picker, Remove and the add-someone picker read as they did: that behaviour is unchanged and
  * its reasoning is restated below. What is new is the two lines under each name.
  *
- * # Why it is a page of its own
+ * # Where it lives
  *
  * "Who can do what here" is the question a person opens this app with when access is the problem,
- * and it was two clicks deep - a dropdown, then a section nav inside a dialog. It is also not a
- * *setting*: the other four sections configure the workspace, this one describes the people in it.
+ * and inside the old settings dialog it was two clicks deep. It was a page of its own for a while;
+ * it is the Members section of the workspace settings page now, behind the rail's last row, and the
+ * sidebar's Members row still opens it in one click. The name stayed `MembersPage` because it is
+ * still the whole of what that section shows.
  *
  * # Why adding by name is not the invite path
  *
@@ -54,7 +56,6 @@ import { UserCard } from "../UserCard.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
-import { PAGE_TITLE } from "../ui/typography.js";
 
 /**
  * The roles a member row may be *set* to.
@@ -238,194 +239,113 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   }
 
   if (!workspaceId) {
-    return (
-      <div className="p-4">
-        <p className="text-sm text-muted-foreground">{t("workspace.members.localNone")}</p>
-      </div>
-    );
+    return <p className="text-sm text-muted-foreground">{t("workspace.members.localNone")}</p>;
   }
 
   const known = new Set(members?.map((member) => member.userId) ?? []);
   const addable = directory.filter((user) => !known.has(user.userId));
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto p-6">
-      <div className="mx-auto grid max-w-2xl gap-4">
-        <div className="grid gap-1">
-          <h2 className={PAGE_TITLE}>
-            {t("workspace.members.title", { workspace: workspace.name })}
-          </h2>
-          {canManage ? null : (
-            <p className="text-xs text-muted-foreground">{t("workspace.members.readOnlyNote")}</p>
-          )}
-          {access && access.notOwned > 0 ? (
-            <p aria-label={t("workspace.members.machinesNotShownAria")} className="text-xs text-muted-foreground">
-              {t("workspace.members.machinesUnknown", { count: access.notOwned })}
-            </p>
-          ) : null}
-          {access && access.unreadable > 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("workspace.members.machinesUnreadable", { count: access.unreadable })}
-            </p>
-          ) : null}
-        </div>
-
-        {error ? (
-          <p aria-label={t("workspace.members.errorAria")} className="text-xs text-destructive">
-            {error}
+    // No scroller and no title of its own: it is the Members section of `WorkspaceSettingsPage`,
+    // which draws both - the section label over it, the workspace's name on the rail beside it.
+    <div className="grid gap-4">
+      {/* `empty:hidden`: with no notes to make, an empty row would still take a gap above the list. */}
+      <div className="grid gap-1 empty:hidden">
+        {canManage ? null : (
+          <p className="text-xs text-muted-foreground">{t("workspace.members.readOnlyNote")}</p>
+        )}
+        {access && access.notOwned > 0 ? (
+          <p aria-label={t("workspace.members.machinesNotShownAria")} className="text-xs text-muted-foreground">
+            {t("workspace.members.machinesUnknown", { count: access.notOwned })}
           </p>
         ) : null}
+        {access && access.unreadable > 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("workspace.members.machinesUnreadable", { count: access.unreadable })}
+          </p>
+        ) : null}
+      </div>
 
-        {members === undefined ? (
-          <p className="text-sm text-muted-foreground">{t("workspace.members.loading")}</p>
-        ) : members.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("workspace.members.empty")}</p>
-        ) : (
-          <ul aria-label={t("workspace.members.listAria")} className="grid gap-1">
-            {members.map((member) => (
-              <li
-                key={member.userId}
-                className="flex items-start gap-2 rounded-md bg-background px-2 py-1.5"
-              >
-                <span className="min-w-0 flex-1">
-                  {/* The name opens the person's profile, the same card every other place that
-                      names somebody opens - see `UserCard`. */}
-                  <UserCard
-                    userId={member.userId}
-                    label={t("workspace.members.aboutAria", { name: member.displayName })}
-                    className="block min-w-0 max-w-full"
-                  >
-                    <span className="block truncate text-sm" title={member.userId}>
-                      {member.displayName}
-                      {member.userId === server?.userId ? (
-                        <span className="ml-1 text-2xs text-muted-foreground">
-                          {t("workspace.members.you")}
-                        </span>
-                      ) : null}
-                    </span>
-                  </UserCard>
-                  {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
-                      a column of timestamps to the second is unscannable. */}
-                  <span
-                    className="block truncate text-2xs text-muted-foreground"
-                    title={member.createdAt}
-                  >
-                    {t("workspace.members.joined", { date: member.createdAt.slice(0, 10) })}
+      {error ? (
+        <p aria-label={t("workspace.members.errorAria")} className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+
+      {members === undefined ? (
+        <p className="text-sm text-muted-foreground">{t("workspace.members.loading")}</p>
+      ) : members.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("workspace.members.empty")}</p>
+      ) : (
+        <ul aria-label={t("workspace.members.listAria")} className="grid gap-1">
+          {members.map((member) => (
+            <li
+              key={member.userId}
+              className="flex items-start gap-2 rounded-md bg-background px-2 py-1.5"
+            >
+              <span className="min-w-0 flex-1">
+                {/* The name opens the person's profile, the same card every other place that
+                    names somebody opens - see `UserCard`. */}
+                <UserCard
+                  userId={member.userId}
+                  label={t("workspace.members.aboutAria", { name: member.displayName })}
+                  className="block min-w-0 max-w-full"
+                >
+                  <span className="block truncate text-sm" title={member.userId}>
+                    {member.displayName}
+                    {member.userId === server?.userId ? (
+                      <span className="ml-1 text-2xs text-muted-foreground">
+                        {t("workspace.members.you")}
+                      </span>
+                    ) : null}
                   </span>
-                  <Capabilities role={member.role} />
-                  {/* Absent, not empty, when nothing could be read - see the header. */}
-                  {access && access.readable > 0 ? (
-                    <Reach reach={access.byUser.get(member.userId)} />
-                  ) : null}
+                </UserCard>
+                {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
+                    a column of timestamps to the second is unscannable. */}
+                <span
+                  className="block truncate text-2xs text-muted-foreground"
+                  title={member.createdAt}
+                >
+                  {t("workspace.members.joined", { date: member.createdAt.slice(0, 10) })}
                 </span>
-                {member.role === "owner" ? (
-                  // Not a disabled select: the owner's role is not assignable by anything on this
-                  // page, and a control that can never change is more misleading than the word.
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {t("workspace.members.role.owner")}
-                  </span>
-                ) : (
-                  <Select
-                    value={member.role}
-                    disabled={locked || !canManage}
-                    onValueChange={(next) =>
-                      void run(() =>
-                        controller.setWorkspaceMemberRole(
-                          workspaceId,
-                          member.userId,
-                          next as WorkspaceRole,
-                        ),
-                      )
-                    }
-                  >
-                    <SelectTrigger
-                      size="xs"
-                      className="shrink-0 disabled:opacity-60"
-                      aria-label={t("workspace.members.roleAria", { name: member.displayName })}
-                      /*
-                        The role refusal outranks the outage: it is the one that will still be true
-                        when the relay comes back, so it is the more useful thing to have read.
-                      */
-                      title={
-                        !canManage ? t("workspace.members.roleRefused") : lockTitle
-                      }
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ASSIGNABLE.map((role) => (
-                        <SelectItem key={role} value={role}>
-                          {t(`workspace.members.role.${role}`)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-                {member.role === "owner" ? null : (
-                  <Button
-                    type="button"
+                <Capabilities role={member.role} />
+                {/* Absent, not empty, when nothing could be read - see the header. */}
+                {access && access.readable > 0 ? (
+                  <Reach reach={access.byUser.get(member.userId)} />
+                ) : null}
+              </span>
+              {member.role === "owner" ? (
+                // Not a disabled select: the owner's role is not assignable by anything on this
+                // page, and a control that can never change is more misleading than the word.
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {t("workspace.members.role.owner")}
+                </span>
+              ) : (
+                <Select
+                  value={member.role}
+                  disabled={locked || !canManage}
+                  onValueChange={(next) =>
+                    void run(() =>
+                      controller.setWorkspaceMemberRole(
+                        workspaceId,
+                        member.userId,
+                        next as WorkspaceRole,
+                      ),
+                    )
+                  }
+                >
+                  <SelectTrigger
                     size="xs"
-                    variant="ghost"
-                    aria-label={t("workspace.members.removeAria", { name: member.displayName })}
-                    className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
-                    disabled={locked || !canManage}
-                    // The role refusal outranks the outage - see the role picker above.
+                    className="shrink-0 disabled:opacity-60"
+                    aria-label={t("workspace.members.roleAria", { name: member.displayName })}
+                    /*
+                      The role refusal outranks the outage: it is the one that will still be true
+                      when the relay comes back, so it is the more useful thing to have read.
+                    */
                     title={
-                      !canManage ? t("workspace.members.removeRefused") : lockTitle
-                    }
-                    onClick={() =>
-                      void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
+                      !canManage ? t("workspace.members.roleRefused") : lockTitle
                     }
                   >
-                    {t("workspace.members.remove")}
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {canManage ? (
-          <form
-            className="grid gap-2 rounded-md bg-background p-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!addUserId) return;
-              void run(async () => {
-                await controller.addWorkspaceMember(workspaceId, addUserId, addRole);
-                setAddUserId("");
-              });
-            }}
-          >
-            <span className="text-xs font-medium">{t("workspace.members.addHeading")}</span>
-            {addable.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{t("workspace.members.addNobody")}</p>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                {/*
-                  "Choose someone…" is the trigger's *placeholder* rather than a row in the list.
-                  It was an `<option value="">` because a native `select` has to show something
-                  before anything is picked; Radix has a slot for exactly that, and keeping it as a
-                  row would have meant an entry whose value Radix forbids — and an entry that
-                  un-picks the person you just picked, which Add already does on submit.
-                */}
-                <Select value={addUserId} onValueChange={setAddUserId}>
-                  {/* The default height, not the inline `sm` one: these two sit beside a
-                      default-size Add button, and three controls in a row at two heights read as a
-                      mistake rather than as a hierarchy. */}
-                  <SelectTrigger className="w-auto" aria-label={t("workspace.members.addWhoAria")}>
-                    <SelectValue placeholder={t("workspace.members.addWhoPlaceholder")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {addable.map((user) => (
-                      <SelectItem key={user.userId} value={user.userId}>
-                        {user.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Select value={addRole} onValueChange={(next) => setAddRole(next as WorkspaceRole)}>
-                  <SelectTrigger className="w-auto" aria-label={t("workspace.members.addRoleAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -436,20 +356,95 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     ))}
                   </SelectContent>
                 </Select>
+              )}
+              {member.role === "owner" ? null : (
                 <Button
-                  type="submit"
-                  variant="outline"
-                  aria-label={t("workspace.members.addAria")}
-                  disabled={locked || !addUserId}
-                  title={lockTitle}
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label={t("workspace.members.removeAria", { name: member.displayName })}
+                  className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
+                  disabled={locked || !canManage}
+                  // The role refusal outranks the outage - see the role picker above.
+                  title={
+                    !canManage ? t("workspace.members.removeRefused") : lockTitle
+                  }
+                  onClick={() =>
+                    void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
+                  }
                 >
-                  {t("workspace.members.add")}
+                  {t("workspace.members.remove")}
                 </Button>
-              </div>
-            )}
-          </form>
-        ) : null}
-      </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {canManage ? (
+        <form
+          className="grid gap-2 rounded-md bg-background p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!addUserId) return;
+            void run(async () => {
+              await controller.addWorkspaceMember(workspaceId, addUserId, addRole);
+              setAddUserId("");
+            });
+          }}
+        >
+          <span className="text-xs font-medium">{t("workspace.members.addHeading")}</span>
+          {addable.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t("workspace.members.addNobody")}</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {/*
+                "Choose someone…" is the trigger's *placeholder* rather than a row in the list.
+                It was an `<option value="">` because a native `select` has to show something
+                before anything is picked; Radix has a slot for exactly that, and keeping it as a
+                row would have meant an entry whose value Radix forbids — and an entry that
+                un-picks the person you just picked, which Add already does on submit.
+              */}
+              <Select value={addUserId} onValueChange={setAddUserId}>
+                {/* The default height, not the inline `sm` one: these two sit beside a
+                    default-size Add button, and three controls in a row at two heights read as a
+                    mistake rather than as a hierarchy. */}
+                <SelectTrigger className="w-auto" aria-label={t("workspace.members.addWhoAria")}>
+                  <SelectValue placeholder={t("workspace.members.addWhoPlaceholder")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {addable.map((user) => (
+                    <SelectItem key={user.userId} value={user.userId}>
+                      {user.displayName}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={addRole} onValueChange={(next) => setAddRole(next as WorkspaceRole)}>
+                <SelectTrigger className="w-auto" aria-label={t("workspace.members.addRoleAria")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ASSIGNABLE.map((role) => (
+                    <SelectItem key={role} value={role}>
+                      {t(`workspace.members.role.${role}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="submit"
+                variant="outline"
+                aria-label={t("workspace.members.addAria")}
+                disabled={locked || !addUserId}
+                title={lockTitle}
+              >
+                {t("workspace.members.add")}
+              </Button>
+            </div>
+          )}
+        </form>
+      ) : null}
     </div>
   );
 }

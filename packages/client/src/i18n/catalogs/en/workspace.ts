@@ -273,7 +273,8 @@ export const workspace = {
     searchTitle: "Search all chats",
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",
-    membersTitle: "Members",
+    /** The `aria-label` of the rail down the settings page's left side. */
+    settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
     /**
      * The `<` in the header names its destination, not the page it leaves.
@@ -661,6 +662,8 @@ export const workspace = {
     invite: "Invite",
     connection: "Connection",
     machines: "Machines",
+    /** The roster, which was a page of its own before it became the rail's last row. */
+    members: "Members",
   },
   /** The body of the settings page's Machines section - see `components/workspace/MachinesSection.tsx`. */
   machines: {
@@ -679,8 +682,6 @@ export const workspace = {
     empty: "no machines paired",
   },
   members: {
-    /** The heading over the roster. */
-    title: "Members of {{workspace}}",
     /** Prefix on the line listing what this person's role may do. */
     can: "can",
     /** Prefix on the line listing the machines this person can reach. */

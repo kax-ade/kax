@@ -167,7 +167,7 @@ export const workspace = {
     searchTitle: "搜索所有对话",
     pluginsTitle: "插件商店",
     settingsTitle: "工作区设置",
-    membersTitle: "成员",
+    settingsNavAria: "工作区设置分区",
     archivedTitle: "已归档",
     backAria: "返回对话",
     backToHomeAria: "返回本机页面",
@@ -358,6 +358,7 @@ export const workspace = {
     invite: "邀请",
     connection: "连接",
     machines: "机器",
+    members: "成员",
   },
   machines: {
     noServerHere: "此工作区不属于任何服务器",
@@ -373,7 +374,6 @@ export const workspace = {
     empty: "尚未配对任何机器",
   },
   members: {
-    title: "{{workspace}} 的成员",
     can: "可以",
     machines: "机器",
     machinesUnknown_one: "这里不显示你不拥有的 1 台机器上的访问权限——只有机器的所有者才能查看谁可以访问它。",

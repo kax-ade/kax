@@ -64,7 +64,6 @@ import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
 import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
-import { MembersPage } from "../components/workspacePages/MembersPage.js";
 import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
@@ -3232,7 +3231,9 @@ function WorkbenchBoot({
           reporting the wrong thing.
         */
         const { openWorkspacePage } = await import("../components/workspacePages/route.js");
-        openWorkspacePage(workspacePage);
+        // Members is a section of the settings page, not a page: the nav row opens it the same way.
+        if (workspacePage === "members") openWorkspacePage("settings", "members");
+        else openWorkspacePage("settings");
         const framed = (): boolean => document.querySelector("[data-cadre-workspace-page]") !== null;
         for (let attempts = 0; attempts < 200 && !framed(); attempts += 1) await sleep(25);
         if (!framed()) throw new Error("workspacePage: the page never framed itself");
@@ -11676,8 +11677,10 @@ export const SCENARIOS: Scenario[] = [
     id: "workspace-settings-owner",
     title: "Workspace Settings — owner",
     description:
-      "All four sections stacked for a workspace owner: rename enabled, invite live, and the "
-      + "connection and machine rosters below them. Members is not here - it is its own page now.",
+      "The workspace settings page for an owner, on its first rail entry: General, with rename "
+      + "enabled. The rail down the left holds the workspace's name and its five sections - "
+      + "General, Invite, Connection, Machines and Members, the roster that used to be a page of "
+      + "its own.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
@@ -11688,9 +11691,9 @@ export const SCENARIOS: Scenario[] = [
     id: "workspace-settings-member",
     title: "Workspace Settings — member",
     description:
-      "The same page for a plain member: rename and invite disabled, each with the reason on the "
-      + "control rather than hidden, so a member can see what to ask for and the roster beside it "
-      + "says whom to ask.",
+      "The same page for a plain member: rename disabled, with the reason on the control rather "
+      + "than hidden, so a member can see what to ask for - and Invite one rail row down is gated "
+      + "the same way, while Members at the bottom of the rail says whom to ask.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "member");
@@ -11701,8 +11704,8 @@ export const SCENARIOS: Scenario[] = [
     id: "workspace-members",
     title: "Members — the roster and what each role can do",
     description:
-      "The page that answers *who can do what here*, split out of workspace settings because it "
-      + "is a roster rather than a setting. An owner row that cannot be edited, two rows that can, "
+      "The Members section of workspace settings, which answers *who can do what here* - a page of "
+      + "its own until it became the settings rail's last row. An owner row that cannot be edited, two rows that can, "
       + "the add-someone picker, and under each name the `can:` line that spells out what the role "
       + "in the control beside it actually permits.",
     render() {
@@ -11721,7 +11724,7 @@ export const SCENARIOS: Scenario[] = [
             { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
           ],
         },
-        <MembersPage fetchImpl={membersFetch("ok")} />,
+        <WorkspaceSettingsPage section="members" fetchImpl={membersFetch("ok")} />,
       );
     },
   },
@@ -11747,7 +11750,7 @@ export const SCENARIOS: Scenario[] = [
             { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
           ],
         },
-        <MembersPage fetchImpl={membersFetch("refused")} />,
+        <WorkspaceSettingsPage section="members" fetchImpl={membersFetch("refused")} />,
       );
     },
   },
@@ -11773,7 +11776,7 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <AutoPress label="create invite">
-          <WorkspaceSettingsPage anchor="invite" />
+          <WorkspaceSettingsPage section="invite" />
         </AutoPress>,
       );
     },
@@ -15386,13 +15389,29 @@ export const SCENARIOS: Scenario[] = [
       + "page is somewhere you go rather than a mode that covers the app - which is what the modal "
       + "it replaced could not offer. The open row carries `aria-current`, and pressing it again "
       + "puts the conversation back. This is the local (direct-daemon) shell, which is also why the "
-      + "page holds Connection and Machines and no workspace sections: there is no workspace here "
-      + "to rename or invite anyone to.",
+      + "page's rail holds Connection, Machines and Members and no General or Invite: there is no "
+      + "workspace here to rename or invite anyone to.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         layoutMode: "buddy",
         workspacePage: "settings",
+      });
+    },
+  },
+  {
+    id: "workspace-nav-members",
+    title: "The workspace nav's Members row, landing on the settings page's Members section",
+    description:
+      "**Members** pressed in the nav. Members is not a page of its own any more: it is the last row "
+      + "of the workspace settings rail, and the nav row opens that page with it selected - so the "
+      + "*Members* row is the one marked, not *Settings*, and the rail beside the roster says the "
+      + "same thing. In this local shell the roster says there is nobody to list.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        workspacePage: "members",
       });
     },
   },

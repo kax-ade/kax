@@ -812,13 +812,13 @@ describe("PluginStorePage", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
     act(() => {
       store.getState().setActiveSession(undefined);
-      openWorkspacePage("members");
+      openWorkspacePage("archived");
       finish({ open: pluginEditor.open });
     });
     await act(async () => { await Promise.resolve(); });
 
     expect(pluginEditor.open).not.toHaveBeenCalled();
-    expect(getWorkspaceRoute()?.page).toBe("members");
+    expect(getWorkspaceRoute()?.page).toBe("archived");
   });
 
   it("uses the project when the chat ends while the plugin pane is registering", async () => {
@@ -875,11 +875,11 @@ describe("PluginStorePage", () => {
 
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
     await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));
-    act(() => openWorkspacePage("members"));
+    act(() => openWorkspacePage("archived"));
     act(() => finish());
     await act(async () => { await Promise.resolve(); });
 
-    expect(getWorkspaceRoute()?.page).toBe("members");
+    expect(getWorkspaceRoute()?.page).toBe("archived");
   });
 
   it("does not offer Open without a matching current session", async () => {
