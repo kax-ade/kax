@@ -76,7 +76,18 @@ pub fn cli_args_to_extra_args(args: &[String]) -> Result<Map<String, Value>, Str
         };
         took_value = false;
         let (key, value) = match body.split_once('=') {
-            Some((key, value)) => (key, Value::String(value.to_owned())),
+            Some((key, value)) => {
+                /*
+                  **An attached value counts as taken, exactly as a spaced one does.** Otherwise
+                  `["--add-dir=a", "b"]` reports that `b` has "no --flag before it" while the
+                  equivalent `["--add-dir", "a", "b"]` correctly reports an unrepresentable second
+                  value — the same input shape, two different explanations, and the wrong one names
+                  a cause that is not there. Both still refuse the whole spawn; only the sentence
+                  differed. (Raised by an independent review.)
+                */
+                took_value = true;
+                (key, Value::String(value.to_owned()))
+            }
             None => match args.get(index) {
                 Some(next) if !next.starts_with("--") => {
                     index += 1;

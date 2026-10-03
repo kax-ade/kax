@@ -39,6 +39,14 @@ pub const HOST_ENV: &str = "CADRE_CLAUDE_HOST";
 /// once for the whole repository rather than once per subsystem.
 pub const NODE_ENV: &str = "CADRE_PLUGIN_NODE";
 
+/// The script's own name. An explicit answer may name the **host's own directory** — which is what
+/// the desktop shell passes, `<resources>/claude-host` — and neither of the two root-relative paths
+/// below resolves from there. Without this the shell's hand-down produced
+/// `<resources>/claude-host/claude-host/host.mjs`, a file that does not exist, and an installed app
+/// fell through to its executable-relative candidates instead of the path it was handed. Found by
+/// an independent review of the change that introduced it.
+const SCRIPT_NAME: &str = "host.mjs";
+
 /// The script's path relative to a **source tree** root.
 const RELATIVE: &str = "packages/claude-host/src/host.mjs";
 
@@ -64,12 +72,16 @@ const BUNDLED_RELATIVE: &str = "claude-host/host.mjs";
 #[must_use]
 pub fn discover(explicit: Option<&Path>, exe: &Path, cwd: &Path) -> Option<PathBuf> {
     if let Some(root) = explicit {
-        // An explicit answer may name either the script or a directory holding it, because the two
-        // are equally natural things to set and asking a person to know which is a needless trap.
+        // An explicit answer may name the script, the host's own directory, or a repository root —
+        // all three are natural things to set, and asking a person to know which is a needless
+        // trap. The **bare name first**: the directory form is what the desktop shell passes
+        // (`<resources>/claude-host`), and it is the one the two root-relative paths do not resolve
+        // from. Getting this wrong sent an installed app looking for
+        // `<resources>/claude-host/claude-host/host.mjs`.
         if root.is_file() {
             return Some(root.to_path_buf());
         }
-        for relative in [RELATIVE, BUNDLED_RELATIVE] {
+        for relative in [SCRIPT_NAME, BUNDLED_RELATIVE, RELATIVE] {
             let candidate = root.join(relative);
             if candidate.is_file() {
                 return Some(candidate);

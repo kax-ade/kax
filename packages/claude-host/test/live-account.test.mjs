@@ -22,7 +22,7 @@
 
 import { describe, expect, it } from "vitest";
 import { request, result } from "../src/frames.mjs";
-import { CLAUDE, withRealClaude } from "./live-support.mjs";
+import { CLAUDE, nextFrom, withRealClaude } from "./live-support.mjs";
 
 describe("the host against an authenticated claude", () => {
   it("settles a permission through the frame the daemon would send", { timeout: 240_000 }, async (ctx) => {
@@ -39,11 +39,32 @@ describe("the host against an authenticated claude", () => {
       const asked = await host.next((h) => h.method === "permission", 120_000);
       expect(asked.id).toBeDefined();
       expect(asked.params.tool).toBeTypeOf("string");
+      /*
+        **The boundary is taken before the answer, and the final wait is measured from it.**
+        `host.next()` searches the whole retained history, so "any event" was already satisfied by
+        the frames the turn emitted *before* it asked for permission — the assertion would have held
+        with the answer deleted. Measuring from here means only frames caused by the denial can
+        satisfy it. (Raised by an independent review.)
+      */
+      const before = host.heads.length;
       // Answer the way `cadre-adapter`'s session does: a JSON-RPC response on the same id.
       host.send(result(asked.id, { allow: false }));
       // The turn continues after a denial rather than wedging — the property the Rust crate's
       // `PermissionResult::Deny` semantics rest on.
-      await host.next((h) => h.method === "event", 60_000);
+      const after = await nextFrom(host, before, (h) => h.method === "event", 60_000);
+      /*
+        And it must be a **result**, not merely some later frame: `result` is the CLI's end-of-turn
+        record, which is the one thing that cannot arrive unless the denial was accepted and the
+        turn was allowed to finish.
+      */
+      const terminal = await nextFrom(
+        host,
+        before,
+        (h) => h.params?.message?.type === "result",
+        120_000,
+      );
+      expect(after).toBeDefined();
+      expect(terminal.params.message.type).toBe("result");
     });
   });
 });

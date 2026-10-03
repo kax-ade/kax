@@ -147,9 +147,20 @@ impl ClaudeHostAdapter {
         let mut command = tokio::process::Command::new(&node);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
+        /*
+          **`current_dir` only when there is one.** `SpawnOptions::default().cwd` is `""`, and
+          `current_dir("")` fails the spawn outright (`os error 123` on Windows) rather than
+          inheriting the daemon's directory. The deleted Rust Claude driver guarded this, and so does
+          `codex_app_server`'s spawn next door — whose own comment records that the Claude side "had
+          exactly one and it cost every model refresh on that platform". That guard was lost in this
+          port: an empty `cwd` would now fail before the handshake, and the reader would see a spawn
+          failure rather than a session. (Raised by an independent review.)
+        */
+        if !opts.cwd.is_empty() {
+            command.current_dir(&opts.cwd);
+        }
         command
             .arg(&self.host_script)
-            .current_dir(&opts.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             // Inherited, not piped: the host writes diagnostics there and the supervision layer
