@@ -818,6 +818,55 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was started");
     }
 
+    /// **An empty `cwd` inherits the daemon's directory rather than failing the spawn.**
+    /// `SpawnOptions::default().cwd` is `""`, and `current_dir("")` is an outright spawn failure.
+    /// The "Node" here is this test binary, asked only to `--list` its tests: any executable that
+    /// starts and exits will do, and this one exists on every platform the suite runs on.
+    #[tokio::test]
+    async fn an_empty_cwd_inherits_rather_than_failing_the_spawn() {
+        let exe = std::env::current_exe().expect("the test binary");
+        let node: NodeResolver = Arc::new(move || Ok(exe.clone()));
+        let adapter = ClaudeHostAdapter::new("--list", node);
+        let mut opts = SpawnOptions::new(".");
+        opts.cwd = String::new();
+        let mut child = adapter
+            .spawn_host(&opts)
+            .expect("an empty cwd must not fail the spawn");
+        /*
+          **Killed, not awaited.** The spawn succeeding is the whole assertion. `spawn_host` pipes
+          stdout and nothing here reads it, so waiting would deadlock as soon as `--list` outgrew the
+          pipe buffer — about 25 KB today against 64 KB on Linux, and it grows with every test.
+          Raised by an independent review.
+        */
+        let _ = child.kill().await;
+    }
+
+    /// **A write that fails says why.** The writer used to drop out of its loop silently, so
+    /// `failure()` stayed `None` and every pending request rejected with a generic "closed".
+    /// A child that closes its stdin and keeps stdout open isolates the write half.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_write_to_the_host_is_recorded() {
+        let child = tokio::process::Command::new("sh")
+            .args(["-c", "exec 0<&-; sleep 10"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sh");
+        let transport = HostTransport::new(child).expect("a transport");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while transport.failure().is_none() && tokio::time::Instant::now() < deadline {
+            transport.send(&json!({ "jsonrpc": "2.0", "method": "probe" }));
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let failure = transport
+            .failure()
+            .expect("the write failure must be recorded");
+        assert!(failure.contains("could not be written"), "{failure}");
+        transport.close();
+    }
+
     /// A caller with no servers still gets whatever the CLI has for this directory — those are not
     /// CADRE's to discard, and `settingSources: []` is exactly why CADRE reads them itself.
     #[test]
