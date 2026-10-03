@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineProvider, Vendor } from "@cadre/protocol";
+import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@cadre/protocol";
 import {
   agentStatus,
   agentStatuses,
@@ -25,11 +25,31 @@ function signedOut(vendor: Vendor): MachineProvider {
   return { vendor, mode: "cli", profiles: [], reference: { entries: [] } } as unknown as MachineProvider;
 }
 
+/** A Node the daemon resolved: what a machine that can run the Claude host reports. */
+const NODE_OK: NodeRuntimeResolutionMsg = {
+  node: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  configured: null,
+  system: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  systemError: null,
+  managed: null,
+  managedVersion: "22.12.0",
+  minimumMajor: 22,
+};
+
+/** No acceptable Node anywhere: the daemon answered, and the answer is "nothing runs". */
+const NODE_NONE: NodeRuntimeResolutionMsg = {
+  ...NODE_OK,
+  node: null,
+  system: null,
+  systemError: "node was not found on PATH",
+};
+
 const READY: SetupInput = {
   connected: true,
   machine: { capabilities: ["claude", "codex"] },
   providers: [signedIn("claude")],
   projectCount: 1,
+  node: NODE_OK,
 };
 
 /** Just the states, in order — what every case below is really asserting. */
@@ -51,9 +71,11 @@ describe("setupSteps", () => {
       for (const machine of machines) {
         for (const providers of providerSets) {
           for (const projectCount of [0, 3]) {
-            const steps = setupSteps({ connected, machine, providers, projectCount });
-            const ready = steps.filter((step) => step.state === "ready");
-            expect(ready.length, JSON.stringify({ connected, machine, providers, projectCount })).toBeLessThanOrEqual(1);
+            for (const node of [undefined, NODE_NONE, NODE_OK]) {
+              const steps = setupSteps({ connected, machine, providers, projectCount, node });
+              const ready = steps.filter((step) => step.state === "ready");
+              expect(ready.length, JSON.stringify({ connected, machine, providers, projectCount, node })).toBeLessThanOrEqual(1);
+            }
           }
         }
       }
@@ -82,11 +104,55 @@ describe("setupSteps", () => {
       Note what is *not* asserted — that a later step goes `waiting` merely because an earlier one is
       outstanding. A satisfied step stays `done`; see the folder case below.
     */
-    expect(states({ connected: false, machine: undefined, providers: undefined, projectCount: 0 })).toEqual([
+    expect(states({ connected: false, machine: undefined, providers: undefined, projectCount: 0, node: undefined })).toEqual([
       "engine:ready",
+      "node:waiting",
       "agent:waiting",
       "folder:waiting",
     ]);
+  });
+
+  /**
+   * **Node comes before the agent**, because the agent step's own test turn is a Claude spawn and the
+   * Claude driver refuses one with no Node. A signed-in Claude on a machine with no Node is a machine
+   * that cannot start a Claude chat, and the page has to say Node first.
+   */
+  it("offers Node before the agent, and holds the agent behind it", () => {
+    expect(states({ ...READY, providers: [signedOut("claude")], node: NODE_NONE })).toEqual([
+      "engine:done",
+      "node:ready",
+      "agent:waiting",
+      "folder:done",
+    ]);
+    // A signed-in agent stays `done` behind it — the folder rule above, applied one step earlier.
+    expect(states({ ...READY, node: NODE_NONE })[2]).toBe("agent:done");
+  });
+
+  /**
+   * An unanswered read is not a working runtime. `undefined` is "not asked yet", and counting it as
+   * done would let the page reach the hub on a machine whose Node nobody has checked.
+   */
+  it("does not count an unanswered Node read as done", () => {
+    expect(states({ ...READY, node: undefined })[1]).toBe("node:ready");
+  });
+
+  /**
+   * A configured path that does not run leaves `node` null even though *something* is configured —
+   * the daemon falls back, finds nothing, and says why. That is a machine a spawn refuses on.
+   */
+  it("judges Node on what would run, not on what is configured", () => {
+    const broken: NodeRuntimeResolutionMsg = {
+      ...NODE_NONE,
+      configured: { path: "/opt/node/bin/node", version: null, error: "exited with status 127" },
+    };
+    expect(states({ ...READY, node: broken })[1]).toBe("node:ready");
+    // A downloaded runtime counts exactly like a system one.
+    const managed: NodeRuntimeResolutionMsg = {
+      ...NODE_NONE,
+      node: { path: "/state/node/bin/node", version: "22.12.0", source: "managed" },
+      managed: { path: "/state/node/bin/node", version: "22.12.0", source: "managed" },
+    };
+    expect(states({ ...READY, node: managed })[1]).toBe("node:done");
   });
 
   it("keeps a folder that is registered marked done while an agent is outstanding", () => {
@@ -97,13 +163,15 @@ describe("setupSteps", () => {
     */
     expect(states({ ...READY, providers: [signedOut("claude")] })).toEqual([
       "engine:done",
+      "node:done",
       "agent:ready",
       "folder:done",
     ]);
   });
 
-  it("is set up only when all three pass", () => {
+  it("is set up only when all four pass", () => {
     expect(isSetUp(setupSteps(READY))).toBe(true);
+    expect(isSetUp(setupSteps({ ...READY, node: NODE_NONE }))).toBe(false);
     expect(isSetUp(setupSteps({ ...READY, projectCount: 0 }))).toBe(false);
     expect(isSetUp(setupSteps({ ...READY, providers: [] }))).toBe(false);
     expect(isSetUp(setupSteps({ ...READY, connected: false }))).toBe(false);
@@ -118,6 +186,7 @@ describe("setupSteps", () => {
     });
     expect(steps).toEqual([
       { id: "engine", state: "done" },
+      { id: "node", state: "done" },
       { id: "agent", state: "done" },
       { id: "folder", state: "done" },
     ]);
@@ -227,6 +296,7 @@ describe("agentStatus", () => {
       machine: { capabilities: ["claude"] },
       providers: [{ ...signedIn("claude"), probe: { state: "fail", route: "cli", error: "401" } }],
       projectCount: 1,
+      node: NODE_OK,
     });
     expect(isSetUp(steps)).toBe(true);
   });
@@ -307,7 +377,7 @@ describe("agentStatus", () => {
     expect(agentStatus("gemini", { capabilities: [], unavailable: [{ vendor: "gemini", reason: "not found" }] }, []).state)
       .toBe("missing");
     // So a gemini-only machine is set up, rather than stuck.
-    expect(isSetUp(setupSteps({ connected: true, machine: { capabilities: ["gemini"] }, providers: [], projectCount: 1 })))
+    expect(isSetUp(setupSteps({ connected: true, machine: { capabilities: ["gemini"] }, providers: [], projectCount: 1, node: NODE_OK })))
       .toBe(true);
   });
 
