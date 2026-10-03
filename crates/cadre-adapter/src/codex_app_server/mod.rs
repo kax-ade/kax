@@ -17,7 +17,7 @@
 //! knows and produces nothing for a shape it does not, exactly as the TypeScript does. A vendor that
 //! renames `item/completed` makes a mirror go quiet; it does not make the session fail. That is a
 //! deliberate choice on a stream whose schema is not versioned, and it is the same one
-//! `cadre-claude-sdk`'s `wire` module argues for at greater length.
+//! [`crate::claude::wire`]'s "Parsing posture" section argues for at greater length.
 
 pub mod adapter;
 pub mod contract;

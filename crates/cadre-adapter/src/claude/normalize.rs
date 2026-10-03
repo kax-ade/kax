@@ -10,8 +10,8 @@ use crate::plan::{plan_entries, snake_case_status};
 use crate::types::NormalizedEvent;
 
 /// Map one SDK message. Anything unrecognised produces nothing — the live stream's unknown
-/// messages are control-channel traffic, not conversation, and `cadre_claude_sdk::wire` already
-/// carries the ones that matter.
+/// messages are control-channel traffic, not conversation, and the ones that matter are answered
+/// upstream of this function — by the vendor's Agent SDK inside `packages/claude-host`.
 #[must_use]
 pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
     let Some(msg) = raw.as_object() else {
@@ -125,8 +125,8 @@ fn is_patch_hunk(hunk: &Value) -> bool {
 ///
 /// One helper and three callers, for the reason [`todo_write_plan`] gives: two copies of a mapping
 /// drifting is exactly the shape of #197. The three are this module's two normalizers -- the
-/// `Value` one for transcripts and the typed one for the live SDK -- and `claude_tail`, which had
-/// the only correct copy.
+/// `Value` one (transcripts, and the live host since #1182) and the typed one -- and `claude_tail`,
+/// which had the only correct copy.
 ///
 /// **Whitespace-only yields nothing**, which is not fussiness: an empty status still sets the
 /// renderer's thinking flag, so it would put a bare `Thinking...` on the activity line and an empty
@@ -368,7 +368,12 @@ fn user_block(block: &Value) -> Vec<NormalizedEvent> {
     )]
 }
 
-/// The same mapping, over the **typed** message `cadre-claude-sdk` hands a live session.
+/// The same mapping, over the **typed** [`crate::claude::wire::Message`].
+///
+/// **No production caller today.** It was the live path while the Rust driver
+/// (`crates/cadre-claude-sdk`, deleted in #1182) handed sessions typed messages; the host driver
+/// relays a `Value` and calls [`normalize_claude`]. Only tests call this now, here and in
+/// `subagents.rs`.
 ///
 /// Two functions rather than one because the two inputs are genuinely different objects, and
 /// converting between them would be the worse choice in both directions. Re-serializing a
@@ -381,9 +386,9 @@ fn user_block(block: &Value) -> Vec<NormalizedEvent> {
 /// `the_two_normalizers_agree_on_a_message_both_can_read` runs one input through both.
 #[must_use]
 pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<NormalizedEvent> {
-    // `crate::claude::wire`'s own types: this function takes the vocabulary CADRE owns, and the
-    // shadowing `use cadre_claude_sdk::…` that used to be here named the *crate's* copies — which
-    // stopped compiling the moment the vocabulary moved and the driver went.
+    // `crate::claude::wire`'s own types: this function takes the vocabulary CADRE owns. The
+    // shadowing import that used to be here named the deleted crate's copies of the same names,
+    // and it stopped compiling the moment the vocabulary moved and the driver went.
     use crate::claude::wire::{ContentBlock, Message};
     match msg {
         Message::Assistant(m) => m
@@ -882,7 +887,8 @@ mod tests {
                 { "type": "redacted_thinking", "data": "AAAA" },
             ] },
         });
-        let crate::claude::wire::Inbound::Message(typed) = crate::claude::wire::Inbound::from_value(raw)
+        let crate::claude::wire::Inbound::Message(typed) =
+            crate::claude::wire::Inbound::from_value(raw)
         else {
             panic!("the SDK wire router did not read this as a message");
         };

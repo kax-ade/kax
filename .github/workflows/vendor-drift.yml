@@ -1,7 +1,7 @@
 name: Vendor drift
 
 # The vendor protocols CADRE drives are unpublished, unversioned and promised to nobody
-# (`crates/cadre-claude-sdk/src/wire.rs`, `crates/cadre-adapter/src/codex_app_server/contract.rs`).
+# (`crates/cadre-adapter/src/claude/wire.rs`, `crates/cadre-adapter/src/codex_app_server/contract.rs`).
 # The suite in `ci.yml` cannot notice one of them moving: frozen fixtures and a checked-in schema
 # snapshot catch *us* breaking, and only a run against a real, current vendor binary catches the
 # *vendor* moving. Those runs exist, they are `#[ignore]`d, and until this workflow nothing ran
@@ -25,6 +25,12 @@ name: Vendor drift
 #     `input_tokens: 0` and `total_cost_usd: 0`. Credential-free is why it is free *here*; it is not
 #     free on a developer's authenticated machine, and its own docs say so.
 #
+# That list is the raw control protocol on 2.1.233. CADRE now drives `claude` through the Agent SDK,
+# and re-measured through it on 2.1.280 (2026-10-03) two things changed: `set_model` with a full
+# model id is refused without an account ("Unable to validate model"), while a value the handshake
+# itself listed is still accepted - so the host's case uses one of those; and the SDK cannot send an
+# unknown subtype at all, so the CLI's wording for one is no longer checked by anything.
+#
 # `codex app-server generate-json-schema` is a pure code generator and needs neither credentials nor
 # network. So is `--version`. The whole set below runs on a bare runner in under a second of vendor
 # time, and every one of them was run locally against the same `npm` builds this job installs.
@@ -36,7 +42,9 @@ name: Vendor drift
 # CADRE's approval model and they stay manual, because adding them would buy one secret, one budget
 # and a job that goes red for auth and quota reasons. If that trade is ever worth making, add a
 # second job gated on the secret being present rather than a step in this one, so that the two
-# questions stay separately answerable.
+# questions stay separately answerable. Both were Rust tests and went with the crate; the host's
+# account-needing case is `packages/claude-host/test/live-account.test.mjs`, kept out of the file
+# this job runs so that the job can fail on any skip.
 #
 # ## How a failure reaches a human, and what it does *not* say
 #
@@ -295,7 +303,7 @@ jobs:
           # `cadre-claude-sdk`'s `live_handshake_and_control_surface` and
           # `live_init_frame_states_the_resolved_permission_mode`; the crate is gone, and its
           # replacement is a **vitest** case, not a cargo one — so it runs in the "Does the Agent SDK
-          # still match the claude it drives?" step above, which is why nothing is listed here.
+          # still match the claude it drives?" step below, which is why nothing is listed here.
           #
           # What is **not** carried over, stated because the loss is real: the crate asserted the
           # exact English wording of an unsupported-subtype refusal, and the SDK does not surface that
@@ -320,17 +328,22 @@ jobs:
       #
       # Until 2026-10-02 this was `cadre-claude-sdk`'s `tests/live.rs`: CADRE spoke the control
       # protocol itself, so that suite re-asked the binary whether it still answered the same way.
-      # The vendor's SDK speaks it now, and the question changes with that. What CADRE depends on is
-      # no longer a list of control subtypes — it cannot see them through the SDK — but the SDK's
-      # own surface, each item of which is a live test beside the host: that
-      # `pathToClaudeCodeExecutable` still selects the binary, that `settingSources: []` is still
-      # honoured, that `canUseTool` is still called, that the takeover trio still exists, and that
-      # stream-json still arrives in the shape `normalize_claude` reads.
+      # The vendor's SDK speaks it now, so the probe goes through the SDK: `test/live.test.mjs`
+      # starts the real host against the real `claude` and checks, with no account:
       #
-      # That last one is the honest port of the capability assertion this replaces. The old job
-      # failed when a *capability* disappeared, because a missing capability was a feature CADRE
-      # could no longer offer; the same is true here of a message the normalizer cannot read, and
-      # it is detected the same way — by asking the real thing rather than by comparing a version.
+      #   - that `pathToClaudeCodeExecutable` still starts the binary, and a missing one is refused;
+      #   - the handshake's model list, `set_model` and `interrupt`, and that an unknown control is
+      #     reported `unsupported` (the host's refusal: the SDK cannot send an arbitrary subtype, so
+      #     the CLI's own wording for one is no longer checked by anything);
+      #   - that `system/init` still states the resolved `permissionMode`, and still advertises every
+      #     capability in `test/capabilities.mjs` (Task 7 of the migration plan) — a removal fails,
+      #     an addition is a `::warning`;
+      #   - that a turn's messages arrive verbatim, and that `settingSources: []` still keeps an
+      #     ambient `bypassPermissions` file from opening the approval gate.
+      #
+      # `canUseTool` actually being called is **not** checked here: an approval only exists once a
+      # model asks for a tool, which needs an account. That case is `test/live-account.test.mjs`,
+      # and nothing scheduled runs it.
       #
       # The SDK is installed at `latest` rather than at the version `package.json` pins, and that is
       # the whole point: a drift job that installs the version we already chose proves only that
@@ -338,12 +351,24 @@ jobs:
       - name: Does the Agent SDK still match the claude it drives?
         timeout-minutes: 15
         working-directory: packages/claude-host
+        env:
+          # The gates of the three cases that start a turn. The settings probe also writes
+          # `settings.json` into `CLAUDE_CONFIG_DIR`, which here is the per-run empty directory the
+          # install step created, so the write cannot reach anybody's real profile. Set on this step
+          # and no other, because a turn is free **only without an account**: see the unset below.
+          CADRE_LIVE_TURN: '1'
+          CADRE_LIVE_SETTINGS_PROBE: '1'
         run: |
           set -uo pipefail
           # `set +e`, for the reason the Rust step above spells out: `shell: bash` already passed
           # `-e`, and this step wants to report *which* check failed rather than stopping at the
           # first non-zero exit.
           set +e
+          # Credential-free by construction rather than by assumption. With these unset and an empty
+          # `CLAUDE_CONFIG_DIR`, a turn ends as a synthetic result billing `total_cost_usd: 0`
+          # (measured, claude 2.1.280); a credential that leaked into a self-hosted runner's
+          # environment would make those three cases spend real tokens every week.
+          unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
           # The lockfile, if one is committed, is deliberately bypassed: a pinned tree is the thing
           # this job exists to look past.
           npm install --omit=optional --no-audit --no-fund
@@ -362,16 +387,42 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           # A failing live case here means one of: the vendor moved the option this host passes, the
-          # SDK renamed a message field the normalizer reads, or the binary could not be started.
-          # The step summary above names both versions, which is what makes the first two
-          # distinguishable from the third.
-          npx vitest run test/live.test.mjs
+          # SDK renamed a message field the normalizer reads, the CLI withdrew a capability, or the
+          # binary could not be started. The step summary above names both versions, which is what
+          # makes the first three distinguishable from the last.
+          report="$RUNNER_TEMP/claude-host-live-$GITHUB_RUN_ID.json"
+          npx vitest run test/live.test.mjs \
+            --reporter=default --reporter=json --outputFile="$report"
           status=$?
           if [ "$status" -ne 0 ]; then
             echo "::error title=Vendor drift::the Claude host no longer matches the SDK or the claude it drives"
             echo "| \`claude host\` | **drifted** |" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
           fi
-          exit "$status"
+
+          # **A green vitest run is not enough, for the reason the Rust step gives about `cargo test`
+          # with a filter that matches nothing.** Every live case skips itself when its gate is not
+          # met, vitest exits 0 on a file of skips, and its own top-level counters report a skipped
+          # case as passed (`scripts/assert-vitest-ran.mjs` records the measurement). So the per-case
+          # statuses are checked: **any** skip fails — this file holds only cases that can run here
+          # (its header says so) — the floor is the eleven cases it held when this was written, and
+          # each `--require` names a case this job exists for, so deleting or renaming one is red
+          # rather than quietly replaced. The first two are the deleted crate's
+          # `live_handshake_and_control_surface` and
+          # `live_init_frame_states_the_resolved_permission_mode`, which this job ran by name.
+          node ../../scripts/assert-vitest-ran.mjs "$report" 11 \
+            --require "drift: the handshake lists models, takes set_model and interrupt" \
+            --require "drift: system/init states the resolved permission mode and every recorded capability" \
+            --require "honours settingSources: [] by ignoring an ambient bypassPermissions file" \
+            --require "relays the SDK's own messages verbatim once a turn runs" \
+            --require "fails a frame with no capabilities array"
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Vendor drift check did not run::the Claude host's live cases were skipped, renamed or removed, so this job proved nothing about them"
+            echo "| \`claude host\` | **did not run** |" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+          echo "| \`claude host\` | ok |" >> "$GITHUB_STEP_SUMMARY"
 
       # A scheduled run has nobody watching it, so the red tick needs somewhere to land. One issue,
       # reused: a weekly job that opens a fresh issue every Monday teaches people to close them

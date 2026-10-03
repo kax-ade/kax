@@ -4221,10 +4221,11 @@ fn mode_name(mode: SessionMode) -> &'static str {
 
 /// How much an interrupt stops.
 ///
-/// A Claude session declares `perTaskStopAffordance` (see `cadre_claude_sdk::tasks`), so its
-/// interrupt aborts the turn and **spares background subagents**. That is what a queue flush and a
-/// model rebind want — neither is a person asking for the agents to die — and it is not what the
-/// Stop button means, so the one command a person sends to stop the session says so explicitly.
+/// A Claude session declares `perTaskStopAffordance` (recorded in `cadre-claude-sdk/src/tasks.rs`,
+/// deleted in #1182), so its interrupt aborts the turn and **spares background subagents**. That is
+/// what a queue flush and a model rebind want — neither is a person asking for the agents to die —
+/// and it is not what the Stop button means, so the one command a person sends to stop the session
+/// says so explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopScope {
     /// The turn in flight only: `session.queue.flush`, the T0 rebind.

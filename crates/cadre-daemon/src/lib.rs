@@ -44,9 +44,9 @@
 //!
 //! ## What was inverted rather than locked
 //!
-//! `crates/cadre-claude-sdk/src/session.rs` records a hand-off race whose resolution was to change
-//! *who records* rather than to add a lock. The same shape appears here twice, and is answered the
-//! same way both times:
+//! `crates/cadre-claude-sdk/src/session.rs` (deleted in #1182, readable in git history) recorded a
+//! hand-off race whose resolution was to change *who records* rather than to add a lock. The same
+//! shape appears here twice, and is answered the same way both times:
 //!
 //! - **A session's teardown is recorded by the pump, not by the caller.** In TypeScript,
 //!   `SessionManager.stop` deletes the map entry and *then* awaits the agent, so the `onClose` that

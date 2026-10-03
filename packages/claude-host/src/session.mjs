@@ -34,6 +34,39 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { METHOD, notification, request } from "./frames.mjs";
 
 /**
+ * What `claude` is told about who is driving it: `CLAUDE_CODE_ENTRYPOINT`, which the CLI writes into
+ * each transcript line's `entrypoint`.
+ *
+ * The SDK stamps `sdk-ts` when the variable is unset (`sdk.mjs`, 0.3.287), and
+ * `crates/cadre-adapter/src/mirror/spawn_source.rs` reads `sdk-ts` as somebody else's SDK program —
+ * `ClaudeSdk`, which `SessionSpawnSource::is_automated` says is automation. `sdk-rs` is the value
+ * the deleted Rust driver stamped and the one that table maps to `Cadre`, so it is kept rather than
+ * renamed: changing it would also need the Rust table changed, and the transcripts the Rust driver
+ * wrote say `sdk-rs`. (Sessions started through this host before this constant existed say
+ * `sdk-ts`, and are read as automation.)
+ */
+export const CADRE_ENTRYPOINT = "sdk-rs";
+
+/**
+ * The environment the SDK hands `claude`.
+ *
+ * **The SDK's `env` option replaces `process.env`; it does not extend it** (`sdk.mjs`:
+ * `O ? {...O} : {...process.env}`). The Rust side sends `SpawnOptions::env`, which is documented as
+ * extra variables merged *over* the daemon's own — and sends `{}` when there are none, which the SDK
+ * would have taken as "an empty environment". So the merge happens here: the host's own environment
+ * (which the Rust side already spawned with `env` applied), then the entrypoint, then the caller's
+ * explicit `env`.
+ *
+ * The order is the deleted Rust driver's (`apply_child_env_overrides`, #977): the entrypoint beats an
+ * **inherited** value — every shell a Claude Code session opens exports one, and a daemon started
+ * from such a shell would otherwise stamp CADRE's sessions `cli` or `sdk-cli` — while a value the
+ * caller set explicitly for this spawn still wins.
+ */
+export function childEnv(env) {
+  return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };
+}
+
+/**
  * A queue an `AsyncIterable` can drain while a producer pushes.
  *
  * The SDK takes an async iterable of user messages. This is the smallest thing that satisfies it:
@@ -113,7 +146,18 @@ export class Session {
    * has no `PATH` fallback (its own error says so), so "which claude" must have exactly one answer
    * and it is CADRE's resolver.
    */
-  async start({ executable, env, model, permissionMode, resume, forkSession, resumeSessionAt, settings, mcpServers }) {
+  async start({
+    executable,
+    env,
+    model,
+    permissionMode,
+    resume,
+    forkSession,
+    resumeSessionAt,
+    settings,
+    mcpServers,
+    extraArgs,
+  }) {
     if (this.#closed) throw new Error("this session has already closed");
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
@@ -137,7 +181,9 @@ export class Session {
         Keeping the process's own directory is the single application of it. (Raised by an
         independent review.)
       */
-      ...(env === undefined ? {} : { env }),
+      // Always passed, never omitted: an omitted `env` would let the SDK stamp `sdk-ts`. See
+      // `childEnv`.
+      env: childEnv(env),
       ...(model === undefined ? {} : { model }),
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(resume === undefined ? {} : { resume }),
@@ -151,6 +197,14 @@ export class Session {
         only an end-to-end assertion catches the second.
       */
       ...(mcpServers === undefined || mcpServers === null ? {} : { mcpServers }),
+      /*
+        **The caller's argv escape hatch**, as the SDK's `extraArgs` record: a flag name without
+        `--`, mapped to its value, or to `null` for a flag that takes none. The Rust side builds it
+        from `args.cliArgs` (`claude_host/cli_args.rs`) and sends `null` when there is none, so
+        `null` is "nothing to add" here exactly as it is for `mcpServers` — the same layer that
+        once dropped that field.
+      */
+      ...(extraArgs === undefined || extraArgs === null ? {} : { extraArgs }),
       canUseTool: (toolName, input, options) => this.#onPermission(toolName, input, options),
     };
     this.lastOptions = options;

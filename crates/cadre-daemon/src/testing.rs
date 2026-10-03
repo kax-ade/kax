@@ -33,8 +33,8 @@ pub async fn flush_queue_now(manager: &SessionManager, session_id: &str) {
 
 /// A queue an adapter pushes events into and the manager's pump drains.
 ///
-/// `AsyncEventQueue` in the TypeScript. An unbounded channel rather than a bounded one for the
-/// reason `cadre-claude-sdk` gives: backpressure here would park the producer inside a test.
+/// `AsyncEventQueue` in the TypeScript. An unbounded channel rather than a bounded one, because
+/// backpressure here would park the producer inside a test.
 ///
 /// **Closing drops the *sender*, never the receiver.** The first version of this dropped the
 /// receiver, which discarded every event already pushed and left an already-taken stream running

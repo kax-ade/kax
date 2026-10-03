@@ -1433,11 +1433,12 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
         // Inherited, as the TypeScript does: the app-server writes its own diagnostics there and a
         // captured stderr nobody reads is a pipe that fills and blocks the child.
         .stderr(std::process::Stdio::inherit());
-    // **Only when there is one**, which is the same rule `ClaudeOptions::cwd` now applies and for
-    // the same measured reason: `SpawnOptions::default().cwd` is `""`, and `current_dir("")` fails
-    // the spawn outright (`os error 123` on Windows) rather than inheriting. No caller passes a
-    // defaulted `SpawnOptions` here today; the claude side had exactly one and it cost every model
-    // refresh on this platform, so the guard goes on both.
+    // **Only when there is one**, the rule the deleted Rust Claude driver's `ClaudeOptions::cwd`
+    // applied, for a measured reason: `SpawnOptions::default().cwd` is `""`, and `current_dir("")`
+    // fails the spawn outright (`os error 123` on Windows) rather than inheriting. No caller passes
+    // a defaulted `SpawnOptions` here today; the claude side had exactly one and it cost every
+    // model refresh on that platform. (The Claude host driver's `spawn_host` in
+    // `claude_host/adapter.rs` calls `current_dir` unconditionally as of #1182.)
     if !opts.cwd.is_empty() {
         command.current_dir(&opts.cwd);
     }

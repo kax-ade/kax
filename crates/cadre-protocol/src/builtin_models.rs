@@ -30,10 +30,10 @@
 //! property this table has to keep. A retired id is one row whose selection produces the
 //! vendor-side error the user would have got by typing it — measured on claude 2.1.218,
 //! `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn fails
-//! (`cadre_claude_sdk::Session::set_model` records it). Three escapes exist already: one session of
-//! that vendor replaces the row with the harvested truth, the `models` section of
-//! `~/.cadre/config.json` adds an id this table has never heard of, and every vendor's `default`
-//! row is spawnable whatever else has been retired.
+//! (recorded on `Session::set_model` in `cadre-claude-sdk`, deleted in #1182). Three escapes exist
+//! already: one session of that vendor replaces the row with the harvested truth, the `models`
+//! section of `~/.cadre/config.json` adds an id this table has never heard of, and every vendor's
+//! `default` row is spawnable whatever else has been retired.
 //!
 //! # This table needs a review cadence, and that is a real cost
 //!

@@ -9,8 +9,9 @@
 //!
 //! - **Claude Code** stamps `entrypoint` on every record: 100 of 106 top-level transcripts said
 //!   `sdk-cli` (all of them agent jobs or `claude -p`), 6 said `cli` (people at the terminal UI).
-//!   CADRE's own SDK host sets `CLAUDE_CODE_ENTRYPOINT=sdk-rs` (`cadre-claude-sdk::wire`), which is
-//!   why the SDK rule is a **list** and not an `sdk-` prefix: the prefix would hide CADRE's own.
+//!   CADRE's own Claude sessions carry `CLAUDE_CODE_ENTRYPOINT=sdk-rs` (`CADRE_ENTRYPOINT` in
+//!   `packages/claude-host/src/session.mjs`, the value the deleted Rust driver also stamped), which
+//!   is why the SDK rule is a **list** and not an `sdk-` prefix: the prefix would hide CADRE's own.
 //! - **Codex** writes `originator` and `source` in `session_meta`: 332 of 333 rollouts were
 //!   `codex_exec` / `exec`, one was `codex-tui` / `cli`. `codex resume` hides `exec` and `mcp`
 //!   unless asked with `--include-non-interactive`; this agrees with it.
@@ -56,7 +57,7 @@ fn detail(raw: &str) -> Option<String> {
 pub fn claude_spawn_origin(entrypoint: Option<&str>) -> Option<SpawnOrigin> {
     let raw = entrypoint.map(str::trim).filter(|e| !e.is_empty())?;
     let source = match raw {
-        // CADRE's own host (`cadre-claude-sdk::wire::child_env_overrides`).
+        // CADRE's own host (`CADRE_ENTRYPOINT` in `packages/claude-host/src/session.mjs`).
         "sdk-rs" => SessionSpawnSource::Cadre,
         "cli" => SessionSpawnSource::ClaudeCli,
         // `claude -p` / `--print`, and any stream-json host that is not us; the vendor's
@@ -69,8 +70,8 @@ pub fn claude_spawn_origin(entrypoint: Option<&str>) -> Option<SpawnOrigin> {
         _ => SessionSpawnSource::Other,
     };
     Some(SpawnOrigin {
-        // CADRE's own host says `sdk-rs`, which names no person; a client renders a `cadre` detail
-        // as "Started in CADRE by <detail>", so the vendor word must not travel as one.
+        // CADRE's own host says `sdk-rs`, which names no person; a client renders a `cadre`
+        // detail as "Started in CADRE by <detail>", so the vendor word must not travel as one.
         detail: (source != SessionSpawnSource::Cadre)
             .then(|| detail(raw))
             .flatten(),
