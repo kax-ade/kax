@@ -306,6 +306,9 @@ export const workspace = {
     unreadableMissingFile: "This package is missing a file its manifest names.",
     unreadableIncompatibleEngines: "This package needs a different version of CADRE.",
     unreadableOther: "This package could not be read.",
+    /** The rows past the Store's window (#1118). `_one`/`_other` are i18next's plural suffixes. */
+    unreadableMore_one: "And 1 more entry that could not be read.",
+    unreadableMore_other: "And {{count}} more entries that could not be read.",
     filterAria: "Filter by contribution type",
     filterAll: "All",
     catalogSection: "Official plugins",

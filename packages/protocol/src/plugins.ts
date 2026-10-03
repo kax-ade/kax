@@ -858,6 +858,13 @@ export const PluginInstallOutcome = z.object({
 });
 export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
 
+/**
+ * The most rows `MachinePluginsResult.unreadable` carries (#1118). Far above any real machine's
+ * package count; a reader that would exceed it folds the rest into one `other` row. The Rust reader
+ * holds the same number (`crates/cadre-transport/src/frame.rs`), and a test keeps the two equal.
+ */
+export const MACHINE_PLUGINS_UNREADABLE_MAX = 256;
+
 export const MachinePluginsResult = z.object({
   type: z.literal("machine.plugins.result"),
   /**
@@ -893,8 +900,14 @@ export const MachinePluginsResult = z.object({
    * silently dropping the one it could not read would be the defect this field exists to fix. A
    * daemon does not send it: the daemon builds the roster and refuses a package up front, reporting
    * that through `broken`.
+   *
+   * **Bounded** ({@link MACHINE_PLUGINS_UNREADABLE_MAX}, #1118). Each row is built from whatever a
+   * peer's roster held, and a `null` entry is two bytes: unbounded, a long list of them is a full
+   * row each, held per machine and rendered without a window. Both tolerant readers stop at the
+   * bound and fold the rest into the one `other` row with no id they already add for a dropped
+   * diagnosis (#1123), so a repaired roster always fits.
    */
-  unreadable: z.array(MachinePluginUnreadable).optional(),
+  unreadable: z.array(MachinePluginUnreadable).max(MACHINE_PLUGINS_UNREADABLE_MAX).optional(),
   /** Ids with an install in flight (plan 2 fills this; empty until then). */
   installing: z.array(PluginId).optional(),
   /**
