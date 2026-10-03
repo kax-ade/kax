@@ -453,7 +453,9 @@ mod tests {
             notes: None,
         };
         let out = answered_input(&asked.input, &asked, &answer);
-        assert_eq!(out["answers"]["Which?"], json!(["SSO", "and SCIM via Okta"]));
+        assert_eq!(
+            out["answers"]["Which?"],
+            json!(["SSO", "and SCIM via Okta"])
+        );
     }
 }
-

@@ -144,10 +144,6 @@ const REGISTRY = {
     kind: "opt-out",
     why: "`=skip` declines the real-PTY suites. Unset, they run and fail if no vendor binary exists.",
   },
-  CADRE_CLAUDE_LIVE: {
-    kind: "opt-out",
-    why: "`=skip` declines `cadre-claude-sdk`'s live suite. Unset, it runs and fails without `claude`.",
-  },
   CADRE_LIVE_RELAY: {
     kind: "opt-out",
     why:
