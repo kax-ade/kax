@@ -20,6 +20,13 @@
  * `control_request/initialize` with a one-model list, which is enough for `initializationResult()`
  * to resolve and the host's `start` to reply. Every other control request is acknowledged with an
  * empty success. It never emits a message and never runs a turn.
+ *
+ * # What it asks, when told to
+ *
+ * With `CADRE_FAKE_CLAUDE_ASK` set to a JSON `can_use_tool` request body, it sends that request once
+ * the handshake is answered — the CLI asking for a permission — and writes the SDK's answer to the
+ * file named by `CADRE_FAKE_CLAUDE_ANSWER`. That is the far end of the approval path: what the CLI
+ * itself would receive, after the daemon's reply has crossed the host and the SDK.
  */
 
 import { writeFileSync } from "node:fs";
@@ -43,11 +50,19 @@ const reply = (requestId, response) =>
     `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response } })}\n`,
   );
 
+const ASK_ID = "fake-claude-ask-1";
+const ask = process.env.CADRE_FAKE_CLAUDE_ASK;
+const answerPath = process.env.CADRE_FAKE_CLAUDE_ANSWER;
+
 createInterface({ input: process.stdin }).on("line", (line) => {
   let frame;
   try {
     frame = JSON.parse(line);
   } catch {
+    return;
+  }
+  if (frame?.type === "control_response" && frame.response?.request_id === ASK_ID) {
+    if (answerPath !== undefined && answerPath !== "") writeFileSync(answerPath, JSON.stringify(frame.response));
     return;
   }
   if (frame?.type !== "control_request") return;
@@ -57,6 +72,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       models: [{ value: "fake-model", displayName: "Fake", description: "a stand-in" }],
       account: { tokenSource: "none" },
     });
+    if (ask !== undefined && ask !== "") {
+      process.stdout.write(
+        `${JSON.stringify({ type: "control_request", request_id: ASK_ID, request: { subtype: "can_use_tool", ...JSON.parse(ask) } })}\n`,
+      );
+    }
     return;
   }
   reply(frame.request_id, {});
