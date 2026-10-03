@@ -1172,18 +1172,19 @@ struct Failed(String);
 /// git prints a Windows root with `/` (`C:/work/repo`), while every other path this module reports
 /// -- `mainRoot`, which comes from `cadre_vcs::repo_root` joining components -- is spelled with
 /// `\`. A client comparing the two as strings would see two directories where there is one.
-/// Rebuilt from its components, because that is what re-joins with the native separator:
-/// `Path::display` alone prints the string exactly as it was given.
 ///
-/// On POSIX this is the identity for anything git prints. On Windows a root git would never print
-/// (a trailing separator, a doubled one) also comes back in its plain form, which is the one the
-/// rest of the module already uses.
+/// A character replacement, not a rebuild from `components()`, and both halves of that are the
+/// point. On Windows `/` is always a separator and never part of a name, so the replacement is
+/// exact -- and a rebuild is not: a `Prefix` component keeps its original spelling, so a UNC root
+/// `//server/share/repo` came back as `//server/share\repo` (found in review). On POSIX it is the
+/// identity, where a rebuild would also have normalised a leading `//`, which POSIX lets mean
+/// something else, in the very path every later command runs `-C`.
 fn native_spelling(root: &str) -> String {
-    Path::new(root)
-        .components()
-        .collect::<std::path::PathBuf>()
-        .display()
-        .to_string()
+    if cfg!(windows) {
+        root.replace('/', "\\")
+    } else {
+        root.to_owned()
+    }
 }
 
 /// A `git` reply with the newline git writes removed, and **nothing else**.
@@ -3041,6 +3042,10 @@ mod tests {
             assert_eq!(native_spelling("/work/repo"), "/work/repo");
             assert_eq!(native_spelling("/work/my repo "), "/work/my repo ");
             assert_eq!(native_spelling("/"), "/");
+            // Identity, not normalisation: POSIX lets a leading `//` mean something of its own, and
+            // a name may end in `\r` (see `strip_terminator`).
+            assert_eq!(native_spelling("//net/repo"), "//net/repo");
+            assert_eq!(native_spelling("/work/root\r"), "/work/root\r");
         }
         #[cfg(windows)]
         {
