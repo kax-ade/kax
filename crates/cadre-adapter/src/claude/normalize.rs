@@ -882,7 +882,8 @@ mod tests {
                 { "type": "redacted_thinking", "data": "AAAA" },
             ] },
         });
-        let crate::claude::wire::Inbound::Message(typed) = crate::claude::wire::Inbound::from_value(raw)
+        let crate::claude::wire::Inbound::Message(typed) =
+            crate::claude::wire::Inbound::from_value(raw)
         else {
             panic!("the SDK wire router did not read this as a message");
         };

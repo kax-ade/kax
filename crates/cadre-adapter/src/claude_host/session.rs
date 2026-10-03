@@ -36,11 +36,11 @@ use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
+use crate::claude::normalize::normalize_claude;
+use crate::claude::subagents::SubagentTracker;
 use crate::claude::support::{
     agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
 };
-use crate::claude::normalize::normalize_claude;
-use crate::claude::subagents::SubagentTracker;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
 use crate::queue::EventSink;
 use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope, NormalizedEvent};
@@ -550,8 +550,8 @@ mod tests {
     #[test]
     fn a_self_answering_mode_is_reported() {
         for mode in ["bypassPermissions", "acceptEdits", "auto"] {
-            let report =
-                gate_disabled_report(&init(mode)).unwrap_or_else(|| panic!("{mode} must be reported"));
+            let report = gate_disabled_report(&init(mode))
+                .unwrap_or_else(|| panic!("{mode} must be reported"));
             assert_eq!(report.kind, EventKind::Error, "{mode}");
             let message = report.data["message"].as_str().unwrap_or_default();
             // The mode is named, and so is the consequence: a reader has to be able to tell what
