@@ -71,7 +71,9 @@ function sdkNpmInstalls() {
     steps.at(-1).push(line);
   }
   for (const step of steps) {
-    const inHost = step.some((l) => /^\s*working-directory:\s*packages\/claude-host\s*$/.test(l));
+    // Any spelling that ends in the host's directory: bare, `./`-prefixed, or under
+    // `${{ github.workspace }}/`. An exact-match regex let a differently-spelled step slip by.
+    const inHost = step.some((l) => /^\s*working-directory:\s*["']?(?:\S*\/)?packages\/claude-host\/?["']?\s*$/.test(l));
     for (const line of step) {
       if (isNpmInstall(line) && (inHost || line.includes(SDK))) {
         commands.push(`vendor-drift.yml: ${line.trim()}`);
