@@ -129,6 +129,7 @@ async function main() {
         // The last thing this process does. `cadred` treats exit as the end either way, so a close
         // that reported success and then stayed alive would be a process to reap by hand.
         process.exit(0);
+        break;
       }
       default:
         /*

@@ -35,11 +35,7 @@ const RELATIVE: &str = "packages/claude-host/src/host.mjs";
 /// Node that exits immediately, and the refusal the reader sees would be about the *session* rather
 /// than about the missing asset.
 #[must_use]
-pub fn discover(
-    explicit: Option<&Path>,
-    exe: &Path,
-    cwd: &Path,
-) -> Option<PathBuf> {
+pub fn discover(explicit: Option<&Path>, exe: &Path, cwd: &Path) -> Option<PathBuf> {
     if let Some(root) = explicit {
         // An explicit answer may name either the script or a directory holding it, because the two
         // are equally natural things to set and asking a person to know which is a needless trap.

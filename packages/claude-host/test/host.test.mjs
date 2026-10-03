@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { FrameReader, METHOD, encodeFrame, notification, request, result } from "../src/frames.mjs";
+import { FrameReader, METHOD, encodeFrame, request, result } from "../src/frames.mjs";
 
 const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
 
