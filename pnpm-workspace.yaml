@@ -53,3 +53,22 @@ minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.287'
   - '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.287'
   - '@anthropic-ai/claude-agent-sdk@0.3.287'
+# The Agent SDK lists one `@anthropic-ai/claude-agent-sdk-<platform>` package per target as an
+# optional dependency, each carrying the SDK's own native `claude` (~217 MB). CADRE never runs it:
+# the Claude host always passes `pathToClaudeCodeExecutable` for the machine's own `claude`
+# (`packages/claude-host/src/session.mjs`), and the SDK only looks for these packages when that
+# option is absent. So they are not installed at all. pnpm records them in no lockfile entry, and a
+# fresh install lays down no directory, which is what `packages/claude-host/test/no-bundled-binary.test.mjs`
+# checks. A checkout installed *before* this list existed keeps the old directory through an
+# ordinary `pnpm install` (it reports "Already up to date"); delete `node_modules` and run
+# `pnpm install --frozen-lockfile` once. CONTRIBUTING.md says so too. Names copied from the SDK's own `optionalDependencies`; a new platform added by a later
+# SDK release fails that test until it is listed here.
+ignoredOptionalDependencies:
+  - '@anthropic-ai/claude-agent-sdk-darwin-arm64'
+  - '@anthropic-ai/claude-agent-sdk-darwin-x64'
+  - '@anthropic-ai/claude-agent-sdk-linux-arm64'
+  - '@anthropic-ai/claude-agent-sdk-linux-arm64-musl'
+  - '@anthropic-ai/claude-agent-sdk-linux-x64'
+  - '@anthropic-ai/claude-agent-sdk-linux-x64-musl'
+  - '@anthropic-ai/claude-agent-sdk-win32-arm64'
+  - '@anthropic-ai/claude-agent-sdk-win32-x64'
