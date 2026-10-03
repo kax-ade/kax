@@ -437,6 +437,13 @@ function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: strin
 }
 
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "panelView", "panelSection", "widget", "theme", "service"];
+
+/**
+ * How many unreadable entries "Not loaded" draws before it counts the rest instead (#1118). Well
+ * above any real machine's count, and well below the wire's own bound
+ * (`MACHINE_PLUGINS_UNREADABLE_MAX`), which a peer can fill.
+ */
+const UNREADABLE_SHOWN = 20;
 type KindFilter = Contribution["kind"] | "all";
 
 /** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
@@ -1399,6 +1406,10 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   // merged, because the two answer different questions (a directory to remove vs. a package that
   // arrived and could not be understood) and only one of them can be acted on.
   const unreadable = machine?.pluginsUnreadable ?? [];
+  // Drawn up to a window, and the rest counted (#1118): the list is a peer's to make long, and a page
+  // that rendered every row of it would be the cost the bound on the wire exists to cap.
+  const unreadableShown = unreadable.slice(0, UNREADABLE_SHOWN);
+  const unreadableHidden = unreadable.length - unreadableShown.length;
   // Plugin ids the daemon says it is still installing. Absent on a daemon that predates installs,
   // which reads as none -- the same way `pluginsBroken` absent reads as nothing broken.
   const installingIds = new Set(machine?.pluginsInstalling ?? []);
@@ -1799,7 +1810,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
               aside={t("workspace.pluginStore.notLoadedLead", { machine: machineName })}
             />
             <ul className="grid gap-2">
-              {unreadable.map((entry, index) => (
+              {unreadableShown.map((entry, index) => (
                 <li
                   // A refused entry has no stable key -- the id is frequently the thing that failed
                   // to parse -- so this is its position in the list the producer sent, which is the
@@ -1820,6 +1831,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                   ) : null}
                 </li>
               ))}
+              {unreadableHidden > 0 ? (
+                <li className="px-4 text-xs text-muted-foreground" data-testid="plugin-store-unreadable-more">
+                  {t("workspace.pluginStore.unreadableMore", { count: unreadableHidden })}
+                </li>
+              ) : null}
               {notLoaded.map((entry) => (
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
