@@ -71,16 +71,55 @@ test('the session card names the machine and the folder', async ({ page }) => {
 });
 
 /**
- * The archive is a place, and the way back is the only thing in it.
- *
- * A filed conversation opened from here would leave the reader looking at a session the sidebar does
- * not list, with no way to tell that from a bug. Restoring it puts it back in the list, and the list
- * is where you open it.
+ * The archive page draws the chat list's own one-line rows: the click opens the conversation, and
+ * Unarchive is the row's hover action and its menu item -- no bordered cards, no second layout.
  */
-test('the archive page lists what was filed, and offers only the way back', async ({ page }) => {
+test('the archive page lists what was filed as one-line rows', async ({ page }) => {
   await gotoScenario(page, 'workspace-archived-page');
+  const list = page.getByRole('list', { name: 'archived conversations' });
 
-  await expect(page.getByText('Why does the relay drop frames after a reconnect?')).toBeVisible();
-  await expect(page.getByRole('button', { name: /^unarchive session / })).toHaveCount(2);
-  await expect(page.getByRole('button', { name: /^open session / })).toHaveCount(0);
+  await expect(list.getByText('Why does the relay drop frames after a reconnect?')).toBeVisible();
+  await expect(list.getByRole('button', { name: /^open done session / })).toHaveCount(2);
+  await expect(list.getByRole('button', { name: /^unarchive session / })).toHaveCount(2);
+  // One line: the row is no taller than a chat-list row (28px), where the old card was two lines
+  // inside a border.
+  const box = await list.getByRole('button', { name: /^open done session Why does the relay/ }).boundingBox();
+  expect(box?.height ?? 0).toBeLessThanOrEqual(32);
+});
+
+test('an archived conversation opens from its row, and stays archived until somebody writes in it', async ({ page }) => {
+  await gotoScenario(page, 'workspace-archived-page');
+  const row = page.getByRole('button', { name: /^open done session Why does the relay/ });
+
+  await row.click();
+
+  await expect(row).toHaveAttribute('aria-current', 'page');
+  const sent = await page.evaluate(() => (window.__cadreScenario?.sent ?? []).map((command) => command.type));
+  // Opening it is reading it: no `setDone` is sent. Sending a message is what brings it back, and
+  // that is the daemon's rule -- `src/archive.e2e.test.ts` drives it against the real binary.
+  expect(sent).not.toContain('session.setDone');
+});
+
+test('an archived conversation is unarchived from its row', async ({ page }) => {
+  await gotoScenario(page, 'workspace-archived-page');
+  const title = 'Why does the relay drop frames after a reconnect?';
+
+  await page.getByRole('button', { name: /^open done session Why does the relay/ }).hover();
+  await page.getByRole('button', { name: `unarchive session ${title}`, exact: true }).click();
+
+  const setDone = await page.evaluate(() =>
+    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
+  expect(setDone).toEqual([expect.objectContaining({ done: false })]);
+});
+
+test('the archived row menu offers Unarchive too', async ({ page }) => {
+  await gotoScenario(page, 'workspace-archived-page');
+  const title = 'Why does the relay drop frames after a reconnect?';
+
+  await page.getByLabel(`more actions for ${title}`, { exact: true }).click();
+  await page.getByRole('menuitem', { name: `unarchive session ${title}` }).click();
+
+  const setDone = await page.evaluate(() =>
+    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
+  expect(setDone).toEqual([expect.objectContaining({ done: false })]);
 });

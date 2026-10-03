@@ -1,17 +1,28 @@
-import { useMemo } from "react";
-import { ArchiveRestore, Folder, Inbox } from "lucide-react";
+import { useCallback, useMemo } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
-import { cn } from "../../lib/utils.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { useMachineRoster } from "../use-sidebar-tree.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "../session-list.js";
-import { folderName } from "../machine-overview.js";
-import { setDoneReason, useIsSessionObserver } from "../session-done.js";
+import { SessionRow } from "../ChatList.js";
+import { pendingFor } from "../transcript/mentions.js";
 import { useClock } from "../../hooks/useClock.js";
 import { PAGE_TITLE } from "../ui/typography.js";
-import { buttonVariants } from "../ui/button.js";
+import { closeWorkspacePage } from "./route.js";
+import { reportWorkbenchProblem } from "../../workbench/problems.js";
+
+/** Putting a conversation in the editor area is a workbench call, injected so a jsdom test of this page loads no VS Code. */
+export interface ArchivedSessionOpener {
+  openSession(sessionId: string): Promise<void>;
+}
+
+const workbenchOpener: ArchivedSessionOpener = {
+  async openSession(sessionId) {
+    const { openSessionEditor } = await import("../../workbench/panes.js");
+    await openSessionEditor(sessionId);
+  },
+};
 
 /**
  * **Where archived conversations went.**
@@ -19,7 +30,23 @@ import { buttonVariants } from "../ui/button.js";
  * Archiving takes a row out of the chat list rather than sinking it to the bottom, which is the
  * whole of what the gesture is for -- a list a reader can finish. That only works if the filed
  * conversation is still *somewhere*, and this is the somewhere: everything the selected machine has
- * archived, newest first, each with the one action that undoes it.
+ * archived, newest first.
+ *
+ * # The chat list's own row
+ *
+ * Each conversation is drawn by `SessionRow`, the component the chat list draws, so an archived one
+ * looks and behaves exactly like the row it was before it was filed: one line, the click opens it,
+ * and the row's hover actions and `...` menu are where Unarchive is (the Archive verb, flipped). A
+ * page of bordered cards with a second layout and a second set of controls was the first version of
+ * this page, and it read as a different product.
+ *
+ * # Opening a filed conversation, and writing in it
+ *
+ * Opening one from here puts it in the editor area like any other. The chat list does not show it
+ * while it is open -- it is still archived -- and that is what the page's hint is for: **sending a
+ * message in it brings it back**. That is the daemon's rule rather than this page's
+ * (`State::unfile_on_write`, run by `session.input` once the send is accepted), so it holds whichever
+ * surface the message came from, and a refused send leaves the archive as it was.
  *
  * # Scoped to the machine, and reading it live
  *
@@ -32,134 +59,88 @@ import { buttonVariants } from "../ui/button.js";
  *
  * Deliberately a flat list, where the chat list groups by project. A reader opens the chat list to
  * *navigate* and opens this to *find one thing* -- and an archive is the place where the project a
- * conversation belonged to is the fact you are least likely to remember about it. The project is on
- * every row instead, beside the folder, so it is available without being the structure.
+ * conversation belonged to is the fact you are least likely to remember about it. The row's hover
+ * card names the machine and the folder, as it does in the chat list.
  */
-export function ArchivedPage() {
+export function ArchivedPage({ opener = workbenchOpener }: { opener?: ArchivedSessionOpener } = {}) {
   const t = useT();
+  const controller = useController();
   const model = useChatListModel();
   const { machine } = useMachineRoster();
   const transcripts = useSessionState((s) => s.transcripts);
   const liveEventAt = useSessionState((s) => s.liveEventAt);
+  const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const mentions = useSessionState((s) => s.mentions);
+  const viewerUserId = useSessionState((s) => s.userId);
+  const now = useClock();
 
   /**
    * This machine's archived conversations, newest first.
    *
-   * Read from `buckets` rather than from `state.sessions`, so the project each row names is the one
-   * the sidebar would have drawn it under -- the model's own assignment, not a second guess at it.
+   * Read from `buckets` rather than from `state.sessions`, so a row is here exactly when the
+   * sidebar's model holds it -- the same automated-session filter, the same machine scoping.
    */
   const rows = useMemo(() => {
     if (machine === undefined) return [];
-    const found: { session: SessionSummary; project: string }[] = [];
+    const found: SessionSummary[] = [];
     for (const bucket of model.buckets) {
       if (bucket.machineId !== machine.machineId) continue;
-      const project = model.entries.find((entry) => entry.key === bucket.entryKey)?.name ?? "";
       for (const session of bucket.sessions) {
-        if (session.done === true) found.push({ session, project });
+        if (session.done === true) found.push(session);
       }
     }
     return found.sort((a, b) =>
-      Date.parse(lastActivityAt(b.session, transcripts, liveEventAt))
-      - Date.parse(lastActivityAt(a.session, transcripts, liveEventAt)));
+      Date.parse(lastActivityAt(b, transcripts, liveEventAt))
+      - Date.parse(lastActivityAt(a, transcripts, liveEventAt)));
   }, [model, machine, transcripts, liveEventAt]);
 
+  /*
+    The chat list's open, said the same three ways (`workbench/views.tsx`'s `ChatsView`): the page
+    goes, the session is selected, and its tab is put up -- the last explicitly, because pressing the
+    row of the conversation that is already active changes no selection for `AppShell` to follow.
+
+    Stable, because `SessionRow` is `memo`ised and this is one of its props.
+  */
+  const openSession = useCallback((sessionId: string) => {
+    closeWorkspacePage();
+    controller.openSession(sessionId);
+    void opener.openSession(sessionId).catch((error: unknown) => {
+      reportWorkbenchProblem(t("workspace.archivedPage.openFailed"), error);
+    });
+  }, [controller, opener, t]);
+
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 overflow-y-auto p-6">
-      <header className="flex min-w-0 items-baseline gap-2">
-        <h1 className={PAGE_TITLE}>{t("workspace.nav.archived")}</h1>
-        {machine ? (
-          <span className="min-w-0 truncate text-sm text-muted-foreground">{machine.name}</span>
-        ) : null}
+    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 overflow-y-auto p-6">
+      <header className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className={PAGE_TITLE}>{t("workspace.nav.archived")}</h1>
+          {machine ? (
+            <span className="min-w-0 truncate text-sm text-muted-foreground">{machine.name}</span>
+          ) : null}
+        </div>
+        {rows.length === 0 ? null : (
+          <p className="text-xs text-muted-foreground">{t("workspace.archivedPage.hint")}</p>
+        )}
       </header>
       {rows.length === 0 ? (
         /* An empty archive is a *good* state, so it reads as one rather than as a failure: nothing
            has been filed, which is exactly what a reader who has never archived anything expects. */
-        <p className="flex items-center gap-2 rounded-md border border-border px-4 py-6 text-sm text-muted-foreground">
-          <Inbox className="h-4 w-4 shrink-0" aria-hidden />
-          {t("workspace.archivedPage.empty")}
-        </p>
+        <p className="text-sm text-muted-foreground">{t("workspace.archivedPage.empty")}</p>
       ) : (
-        <ul className="flex flex-col gap-1">
-          {rows.map(({ session, project }) => (
-            <ArchivedRow key={session.sessionId} session={session} project={project} />
+        <ul aria-label={t("workspace.archivedPage.listAria")}>
+          {rows.map((session) => (
+            <SessionRow
+              key={session.sessionId}
+              session={session}
+              title={sessionTitle(session, transcripts)}
+              when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
+              active={session.sessionId === activeSessionId}
+              mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
+              onOpenSession={openSession}
+            />
           ))}
         </ul>
       )}
     </div>
-  );
-}
-
-/**
- * One archived conversation: what it was about, where it ran, and the way back.
- *
- * The row does **not** open the session. Unarchiving is the only action, deliberately: a filed
- * conversation that could be opened from here would leave the reader looking at a session the
- * sidebar does not list, with no way to tell that from a bug. Restoring it puts it back in the list
- * and the list is where you open it -- one gesture, one outcome.
- */
-function ArchivedRow({ session, project }: { session: SessionSummary; project: string }) {
-  const t = useT();
-  const controller = useController();
-  const transcripts = useSessionState((s) => s.transcripts);
-  const liveEventAt = useSessionState((s) => s.liveEventAt);
-  const title = sessionTitle(session, transcripts);
-  /*
-    The same wall clock the chat list runs. Without it these times were computed once and stayed
-    there: a row that said "59s ago" when the page opened went on saying it until some unrelated
-    store value happened to change. Raised by an independent review.
-  */
-  const now = useClock();
-  const when = relativeTime(lastActivityAt(session, transcripts, liveEventAt), now);
-  /*
-    **The same refusal the row's menu predicts**, from the same function.
-
-    `setDoneReason` is what the sidebar's Archive consults, and this page offering the opposite verb
-    without it was the two surfaces disagreeing about whether the daemon will act: an observer got an
-    enabled Unarchive that bounced, with nothing on screen saying why. Clearing `done` is allowed
-    whatever the conversation is doing -- it is the recovery path when a filed one wakes up -- so on
-    this page the liveness arm never fires and the role arm is the whole of it. Raised by an
-    independent review.
-  */
-  const isObserver = useIsSessionObserver(session.sessionId);
-  const reason = setDoneReason(session.state, isObserver, true);
-
-  return (
-    <li className="flex min-w-0 items-center gap-3 rounded-md border border-border px-3 py-2">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="min-w-0 truncate text-sm">{title}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <Folder className="h-3 w-3 shrink-0" aria-hidden />
-          {/* The folder's own name, with the whole path one hover away -- the rule the session card
-              and the project card both follow, because a column of full paths says the same thing
-              on every row and buries what differs. */}
-          <span className="min-w-0 truncate" title={session.cwd}>{folderName(session.cwd)}</span>
-          {project ? <span className="min-w-0 truncate" title={project}>{t("session.chatList.inProject", { name: project })}</span> : null}
-        </span>
-      </div>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{when}</span>
-      {/* `aria-disabled`, never `disabled`: a refused control has a reason, and a disabled button
-          leaves the focus order -- which puts that reason out of reach of the reader who cannot see
-          the greyed ink. The same rule the row's own Archive follows. */}
-      <button
-        type="button"
-        aria-label={t("session.chatList.unarchiveSessionAria", { title })}
-        title={reason}
-        {...(reason === undefined ? {} : { "aria-disabled": true, "aria-describedby": `${session.sessionId}-why` })}
-        className={cn(
-          // The compact action's shape and ring, kept on a plain <button> for the aria-disabled rule.
-          buttonVariants({ variant: "ghost", size: "xs" }),
-          "shrink-0",
-          reason === undefined ? "" : "cursor-default opacity-50 hover:bg-transparent",
-        )}
-        onClick={() => {
-          if (reason !== undefined) return;
-          controller.setSessionDone(session.sessionId, false);
-        }}
-      >
-        <ArchiveRestore className="h-3.5 w-3.5" aria-hidden />
-        {t("session.chatList.unarchive")}
-        {reason === undefined ? null : <span id={`${session.sessionId}-why`} className="sr-only">{reason}</span>}
-      </button>
-    </li>
   );
 }

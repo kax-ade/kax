@@ -288,6 +288,23 @@ When the agent process behind a session exits, the session stays in the list wit
 Sending a message starts the agent again on the same conversation, and it carries on from where it
 left off. Gemini is the exception: see [known limitations](./known-limitations.md#vendors).
 
+### Archiving a session
+
+**Archive** (on a chat's row when you hover it, and in its **⋯** menu) takes a finished chat out of
+the sidebar without deleting anything. You can archive a chat only when nothing is running it, and
+only if you can write to it. Archiving is shared: everyone who can see the machine sees the chat
+leave the list.
+
+The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
+machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
+
+- **Click a row** to open the chat and read it. Opening it does not unarchive it.
+- **Unarchive** (on the row when you hover it, or in its **⋯** menu) puts it back in the sidebar.
+  The **Not done** button in an open chat's header does the same thing.
+- **Send a message** in an archived chat and it is unarchived for you. It goes back to the sidebar
+  when the machine accepts the message. A message the machine refuses (for example, one from an
+  observer) leaves the chat archived.
+
 ### What a session is attached to
 
 A session belongs to one **machine** and runs in one **folder** on it. One machine may have many

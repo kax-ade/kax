@@ -83,6 +83,12 @@ export const workspace = {
   /** The page behind the nav's `Archived` row. */
   archivedPage: {
     empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+    /** Under the page title. Sending is what brings a conversation back: the daemon un-archives on an accepted message. */
+    hint: "Open a conversation to read it. Sending a message in it moves it back to the chat list.",
+    /** The `aria-label` of the list of archived conversations. */
+    listAria: "archived conversations",
+    /** Shown when the editor area could not put an archived conversation on screen. */
+    openFailed: "Could not open the session",
   },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */

@@ -700,11 +700,12 @@ function SessionRowMenu({
  * primitive or an identity the store preserves for a session that did not change: `session` is the
  * summary object itself, and `title`/`when` are strings.
  *
- * The prop that can quietly break this is `onOpenSession`. It is a `useCallback` at the one
- * production call site (`workbench/views.tsx`); an inline arrow there would fail every row's compare
- * and switch the memo off without any test noticing.
+ * The prop that can quietly break this is `onOpenSession`. It is a `useCallback` at both production
+ * call sites (`workbench/views.tsx`, and `ArchivedPage`, which draws archived conversations with this
+ * same row); an inline arrow there would fail every row's compare and switch the memo off without
+ * any test noticing.
  */
-const SessionRow = memo(function SessionRow({
+export const SessionRow = memo(function SessionRow({
   session,
   title,
   when,
@@ -952,10 +953,12 @@ const SessionRow = memo(function SessionRow({
             the same glyph on every row of the group, carrying nothing that told one row from the
             next. The vendor is still on the session's own header, read once rather than N times.
 
-            **Only the title is dimmed and struck through.** The status dot and the timestamp keep
-            their own colours deliberately (design §3.3): a session that ended in error is still an
-            error after somebody files it, and its age is still its age. Striking the whole row would
-            overwrite two facts to restate one.
+            **An archived row is drawn like any other.** It used to be dimmed and struck through
+            (design §3.3), which made sense while `done` sank a row to the bottom of this list. It now
+            takes the row out of the list altogether, so the one place an archived row is drawn is
+            the Archived page -- where *every* row is archived, and a strikethrough on all of them says
+            nothing except that the page is hard to read. The label still says "done" in words, for
+            the reader who cannot see which page they are on.
 
             **Double-click renames**, which is the gesture a name in any file tree already answers to
             and the reason the menu is not the only way in. `select-none` because the alternative to
@@ -975,17 +978,14 @@ const SessionRow = memo(function SessionRow({
             exactly the right question: is this a *new* request to open the row, or the tail of the
             one already served. */}
         <span
-          className={cn(
-            /* Quieter than the machine heading above it (2026-08-29): `text-xs` regular against its
-               `text-xs font-bold`. The titles are what you *scan*, and at 14px they were the largest
-               text in the sidebar, which made a list of twenty chats read as twenty peers rather
-               than as chats belonging to machines.
-               The size carries that on its own -- `font-light` was tried and read as washed out at
-               12px, so the weight stays at the body default and the contrast comes from the heading
-               getting heavier instead. */
-            "min-w-0 flex-1 select-none truncate text-xs font-normal",
-            session.done === true && "text-muted-foreground line-through",
-          )}
+          /* Quieter than the machine heading above it (2026-08-29): `text-xs` regular against its
+             `text-xs font-bold`. The titles are what you *scan*, and at 14px they were the largest
+             text in the sidebar, which made a list of twenty chats read as twenty peers rather
+             than as chats belonging to machines.
+             The size carries that on its own -- `font-light` was tried and read as washed out at
+             12px, so the weight stays at the body default and the contrast comes from the heading
+             getting heavier instead. */
+          className="min-w-0 flex-1 select-none truncate text-xs font-normal"
           onClick={(event) => {
             if (event.detail > 1) event.stopPropagation();
           }}
