@@ -42,14 +42,14 @@
  * nothing to show or hide.
  */
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
 import { registerProjectsViewActions } from "./projectsViewActions.js";
-import { i18next, t } from "../i18n/index.js";
+import { i18next, t, useLocale } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import {
   CHAT_VIEW_ID,
@@ -167,6 +167,18 @@ async function unhideChats(): Promise<void> {
 function ChatsView() {
   const controller = useController();
   /*
+    The pane's title, in the current language, from inside the pane. The `languageChanged` hook in
+    `registerSidebarViews` retitles a pane that exists; this covers the one that did not yet -- a
+    sidebar first shown after the locale moved (or after a late catalog landed) would otherwise be
+    created with the registration-time title and never hear another event.
+  */
+  const locale = useLocale();
+  useEffect(() => {
+    void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
+      console.warn("[cadre] could not retitle the projects pane", error);
+    });
+  }, [locale]);
+  /*
     Stable, because `SessionRow` is `memo`ised and this is one of its props: an inline arrow is a new
     identity on every render of this component, which would make every row's shallow compare fail
     and undo the memo. It happens to be safe today -- this component does not subscribe to session
@@ -220,6 +232,9 @@ async function retitleChatsPane(title: string): Promise<void> {
     | null
     | undefined;
   if (!pane || typeof pane.updateTitle !== "function" || !("_singleViewPaneContainerTitle" in pane)) return;
+  // Already right: `updateTitle` relayouts the title area, which shifts whatever the editor area is
+  // measuring (the markdown pane's scroll sync noticed), so a no-op must stay a no-op.
+  if (pane._singleViewPaneContainerTitle === title) return;
   pane._singleViewPaneContainerTitle = title;
   pane.updateTitle(title);
 }
