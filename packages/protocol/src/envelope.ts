@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ClientCommand } from "./commands.js";
 import { DaemonEvent, type DaemonEventMsg } from "./events.js";
 import {
+  MACHINE_PLUGINS_BROKEN_MAX,
   MACHINE_PLUGINS_UNREADABLE_MAX,
   MachinePluginBroken,
   MachinePluginState,
@@ -172,6 +173,11 @@ function readBroken(entries: readonly unknown[]): { broken: MachinePluginBrokenM
   // Whether an entry was no refusal at all, so the caller can leave a trace (#1123).
   let dropped = false;
   for (const entry of entries) {
+    // Bounded (#1196): past the bound a row is not read at all, only noted for the trace.
+    if (broken.length >= MACHINE_PLUGINS_BROKEN_MAX) {
+      dropped = true;
+      break;
+    }
     const parsed = MachinePluginBroken.safeParse(entry);
     if (parsed.success) {
       broken.push(parsed.data);

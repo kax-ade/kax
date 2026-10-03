@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { CLOSED_ENUM_SITES_FOR_TEST, decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
 import { DaemonEvent } from "./events.js";
-import { MACHINE_PLUGINS_UNREADABLE_MAX } from "./plugins.js";
+import { MACHINE_PLUGINS_BROKEN_MAX, MACHINE_PLUGINS_UNREADABLE_MAX } from "./plugins.js";
 
 describe("decodeClientCommand", () => {
   it("returns success for a valid command", () => {
@@ -275,6 +275,30 @@ describe("decodeDaemonEventTolerant", () => {
 
     const pastBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX + 1) }));
     expect(unreadableOf(pastBound)).toEqual([...carried(MACHINE_PLUGINS_UNREADABLE_MAX - 1), { reason: "other" }]);
+  });
+
+  /** #1196: `broken` is bounded exactly too. Mirrors `the_broken_bound_is_exact_and_the_kept_rows_keep_their_order`. */
+  it("keeps a broken list at exactly its bound untouched, and cuts one past it in order", () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "unreadable manifest" }));
+    const base = [{ manifest: manifest(), enabled: true }];
+
+    const atBound = decodeDaemonEventTolerant(roster(base, { broken: rows(MACHINE_PLUGINS_BROKEN_MAX) })) as { broken: unknown[] };
+    expect(atBound.broken).toEqual(rows(MACHINE_PLUGINS_BROKEN_MAX));
+    expect(unreadableOf(atBound)).toEqual([]);
+
+    const pastBound = decodeDaemonEventTolerant(roster(base, { broken: rows(MACHINE_PLUGINS_BROKEN_MAX + 1) })) as { broken: unknown[] };
+    expect(pastBound.broken).toEqual(rows(MACHINE_PLUGINS_BROKEN_MAX));
+    expect(unreadableOf(pastBound)).toEqual([{ reason: "other" }]);
+    expect(DaemonEvent.safeParse(pastBound).success).toBe(true);
+  });
+
+  /** The cap counts kept rows, not input rows (#1196 review). Mirrors `the_broken_cap_counts_kept_rows_not_input_rows`. */
+  it("counts kept broken rows against the bound, not input rows", () => {
+    const valid = Array.from({ length: MACHINE_PLUGINS_BROKEN_MAX + 1 }, (_, n) => ({ directory: `pkg-${n}/1.0.0`, reason: "unreadable manifest" }));
+    const event = decodeDaemonEventTolerant(roster([], { broken: [null, { directory: "no-reason/1.0.0" }, ...valid] })) as { broken: unknown[] };
+
+    expect(event.broken).toEqual(valid.slice(0, MACHINE_PLUGINS_BROKEN_MAX));
+    expect(unreadableOf(event)).toEqual([{ reason: "other" }]);
   });
 
   it("cuts a carried list of valid rows at its bound too", () => {

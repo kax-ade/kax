@@ -88,10 +88,16 @@ pub fn decode_daemon_frame(raw: &str) -> Option<DaemonEvent> {
 /// event takes the repair path like any other roster the schema would refuse.
 fn within_bounds(event: &DaemonEvent) -> bool {
     match event {
-        DaemonEvent::MachinePluginsResult(result) => result
-            .unreadable
-            .as_ref()
-            .is_none_or(|rows| rows.len() <= UNREADABLE_MAX),
+        DaemonEvent::MachinePluginsResult(result) => {
+            result
+                .unreadable
+                .as_ref()
+                .is_none_or(|rows| rows.len() <= UNREADABLE_MAX)
+                && result
+                    .broken
+                    .as_ref()
+                    .is_none_or(|rows| rows.len() <= BROKEN_MAX)
+        }
         _ => true,
     }
 }
@@ -231,6 +237,10 @@ fn repair_roster(raw: &Value) -> Option<Value> {
 /// emitted artifact.
 pub const UNREADABLE_MAX: usize = 256;
 
+/// `MachinePluginsResult.broken`'s bound, zod's `MACHINE_PLUGINS_BROKEN_MAX` (#1196), held equal
+/// to the emitted artifact by `the_broken_bound_is_the_schemas`.
+pub const BROKEN_MAX: usize = 256;
+
 /// Keep `row` while there is room, and fold it into the trace row once there is not (#1118).
 ///
 /// One slot is always left for that trace, so a repaired roster never exceeds the bound the next
@@ -264,6 +274,11 @@ fn read_broken(entries: &[Value]) -> (Vec<Value>, bool) {
     let mut broken = Vec::new();
     let mut dropped = false;
     for entry in entries {
+        // Bounded (#1196): past the bound a row is not read at all, only noted for the trace.
+        if broken.len() >= BROKEN_MAX {
+            dropped = true;
+            break;
+        }
         let Some(record) = entry.as_object() else {
             dropped = true;
             continue;

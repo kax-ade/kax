@@ -4568,7 +4568,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginBroken"
-          }
+          },
+          "maxItems": 256
         },
         "unreadable": {
           "type": "array",
