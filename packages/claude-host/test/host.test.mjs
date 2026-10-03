@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { FrameReader, METHOD, encodeFrame, request, result } from "../src/frames.mjs";
@@ -250,5 +250,59 @@ describe("the start frame, through the host and the real SDK, to the process it 
     const { reply, launch } = await startAgainstFake({ env: { CLAUDE_CODE_ENTRYPOINT: "custom" } });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     expect(launch.env.CLAUDE_CODE_ENTRYPOINT).toBe("custom");
+  });
+
+  /**
+   * The CLI asks, the daemon answers, and the answer is read back **at the CLI**.
+   *
+   * The session tests hand `Session.answer` its arguments directly, so they cannot see what
+   * `host.mjs` drops between the daemon's frame and that call — which is exactly where an answered
+   * question's `updatedInput` was once lost, leaving the model a question answered with nothing.
+   */
+  async function answerAtTheCli(ask, decision) {
+    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    const answerPath = join(scratch, "answer.json");
+    running = startHost();
+    await running.next((h) => h.method === "ready");
+    running.send(
+      request(1, METHOD.START, {
+        executable: FAKE_CLAUDE,
+        env: { CADRE_FAKE_CLAUDE_ASK: JSON.stringify(ask), CADRE_FAKE_CLAUDE_ANSWER: answerPath },
+      }),
+    );
+    const reply = await running.next((h) => h.id === 1, 30_000);
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const asked = await running.next((h) => h.method === METHOD.PERMISSION, 30_000);
+    expect(asked.params.toolUseId).toBe(ask.tool_use_id);
+    running.send(result(asked.id, decision));
+    const deadline = Date.now() + 30_000;
+    while (!existsSync(answerPath)) {
+      if (Date.now() > deadline) throw new Error(`the CLI never received an answer; stderr: ${running.stderr()}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return JSON.parse(readFileSync(answerPath, "utf8")).response;
+  }
+
+  it("delivers an answered question's replacement input to the CLI", { timeout: 60_000 }, async () => {
+    const questions = [{ question: "Which colour?", header: "Colour", options: [{ label: "Red" }, { label: "Blue" }] }];
+    const updatedInput = { questions, answers: { "Which colour?": "Blue" } };
+    const answer = await answerAtTheCli(
+      { tool_name: "AskUserQuestion", input: { questions }, tool_use_id: "toolu_question" },
+      { allow: true, updatedInput },
+    );
+    expect(answer.behavior).toBe("allow");
+    expect(answer.updatedInput).toEqual(updatedInput);
+  });
+
+  it("remembers a session-wide approval with the CLI's own suggestions", { timeout: 60_000 }, async () => {
+    // The Rust side sends `scope: "session"` and nothing else; the rules are the ones the CLI
+    // offered with the request, held by the host. An answer carrying no rules is the real shape.
+    const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }];
+    const answer = await answerAtTheCli(
+      { tool_name: "Bash", input: { command: "ls" }, tool_use_id: "toolu_bash", permission_suggestions: suggestions },
+      { allow: true, scope: "session" },
+    );
+    expect(answer.behavior).toBe("allow");
+    expect(answer.updatedPermissions).toEqual(suggestions);
   });
 });

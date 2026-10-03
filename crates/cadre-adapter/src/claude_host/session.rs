@@ -658,9 +658,14 @@ mod tests {
     async fn set_model_is_bounded_and_names_the_control() {
         let (session, transport) = wedged_session();
         let started = tokio::time::Instant::now();
-        let err = session
-            .set_model("opus")
+        /*
+          The outer timeout is what makes an *unbounded* control fail here rather than hang: on a
+          paused clock a runtime with no pending timer parks for ever, so without it the very defect
+          this test exists for would stall the suite instead of turning it red.
+        */
+        let err = tokio::time::timeout(CONTROL_TIMEOUT * 2, session.set_model("opus"))
             .await
+            .expect("set_model must give up on its own, not wait for ever")
             .expect_err("a host that never answers must not hang the caller");
         assert!(started.elapsed() >= CONTROL_TIMEOUT, "it gave up early");
         assert!(err.to_string().contains("setModel"), "{err}");
@@ -704,6 +709,120 @@ mod tests {
             .await
             .expect("an answered control");
         answer.await.expect("the feeder task");
+    }
+
+    /// A session whose host relays what it is fed, with the session's own MCP names.
+    fn relaying_session(
+        ours: &[&str],
+    ) -> (
+        ClaudeHostSession,
+        Arc<crate::jsonrpc::ScriptedTransport>,
+        crate::queue::Events,
+    ) {
+        let transport = crate::jsonrpc::ScriptedTransport::new(None);
+        let client =
+            JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn crate::jsonrpc::Transport>);
+        let (sink, events) = crate::queue::channel();
+        let names = ours.iter().map(|name| (*name).to_string()).collect();
+        let (session, handlers) =
+            ClaudeHostSession::new(Arc::clone(&client), sink, "claude".into(), Arc::new(names));
+        client.start(handlers);
+        (session, transport, events)
+    }
+
+    /// Feed one `event` notification and collect what the session made of it.
+    ///
+    /// Through the client's handlers rather than by calling the helpers, because every defect these
+    /// cases guard was a helper that existed and was correct while the handler never called it.
+    async fn relayed(
+        transport: &crate::jsonrpc::ScriptedTransport,
+        events: &mut crate::queue::Events,
+        message: Value,
+    ) -> Vec<NormalizedEvent> {
+        transport
+            .feed(json!({ "jsonrpc": "2.0", "method": EVENT, "params": { "message": message } }));
+        let mut out = Vec::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await
+        {
+            out.push(event);
+        }
+        out
+    }
+
+    /// **The report reaches the event stream**, not merely `gate_disabled_report`'s return value.
+    /// The port lost it at the call site, which no test of the function alone can see.
+    #[tokio::test]
+    async fn a_bypassed_gate_is_reported_on_the_event_stream() {
+        let (_session, transport, mut events) = relaying_session(&[]);
+        let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
+        assert!(
+            out.iter().any(|e| e.kind == EventKind::Error
+                && e.data["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("bypassPermissions"))),
+            "no gate report among {out:?}"
+        );
+    }
+
+    /// **The roster says which servers are the session's.** `normalize_claude` emits an
+    /// `mcp_status` with no `origin`; the stamp is this driver's, and it was dropped in the port.
+    #[tokio::test]
+    async fn a_relayed_roster_says_which_servers_are_the_sessions() {
+        let (_session, transport, mut events) = relaying_session(&["ours"]);
+        let out = relayed(
+            &transport,
+            &mut events,
+            json!({ "type": "system", "subtype": "init", "session_id": "s", "mcp_servers": [
+                { "name": "ours", "status": "connected" },
+                { "name": "theirs", "status": "connected" },
+            ]}),
+        )
+        .await;
+        let roster = out
+            .iter()
+            .find(|e| e.kind == EventKind::McpStatus)
+            .unwrap_or_else(|| panic!("no mcp_status among {out:?}"));
+        let origin = |name: &str| {
+            roster.data["servers"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["name"] == name))
+                .map(|row| row["origin"].clone())
+        };
+        assert_eq!(origin("ours"), Some(json!("session")), "{roster:?}");
+        assert_eq!(origin("theirs"), Some(json!("vendor")), "{roster:?}");
+    }
+
+    /// **A subagent is a subagent, not a bare status.** `normalize_claude` alone collapses
+    /// `task_started` to `status { phase }`; the tracker over the stream is what the port dropped.
+    #[tokio::test]
+    async fn a_relayed_task_started_is_a_subagent_snapshot() {
+        let (_session, transport, mut events) = relaying_session(&[]);
+        let out = relayed(
+            &transport,
+            &mut events,
+            json!({"type":"system","subtype":"task_started","task_id":"agent-1",
+                   "tool_use_id":"toolu_spawn","description":"Simple addition question",
+                   "subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":1,
+                   "task_type":"local_agent","prompt":"What is 2+2?","session_id":"s","uuid":"u"}),
+        )
+        .await;
+        assert!(
+            out.iter().any(|e| e.kind == EventKind::Subagent),
+            "no subagent snapshot among {out:?}"
+        );
+    }
+
+    /// **`stop` is bounded when the host never answers `close`.** The courtesy close was awaited
+    /// unbounded, so a stalled host hung shutdown before the kill. The outer timeout makes the
+    /// unbounded version fail rather than hang the suite (paused clock: no real wait).
+    #[tokio::test(start_paused = true)]
+    async fn stop_does_not_wait_for_ever_on_a_silent_host() {
+        let (session, _transport) = wedged_session();
+        tokio::time::timeout(std::time::Duration::from_secs(60), session.stop())
+            .await
+            .expect("stop must not wait on a host that never answers close")
+            .expect("stop");
     }
 
     /// An init frame with no mode is not a report. The SDK may omit it on some builds, and

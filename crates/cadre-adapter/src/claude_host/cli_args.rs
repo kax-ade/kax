@@ -308,6 +308,17 @@ mod tests {
         refused(&["-"], "-");
     }
 
+    /// **An attached value is a taken value.** `["--add-dir=a", "b"]` is the same shape as
+    /// `["--add-dir", "a", "b"]` and must get the same explanation; it once said `b` had "no --flag
+    /// before it", which names a cause that is not there.
+    #[test]
+    fn a_second_value_after_an_attached_one_is_named_as_such() {
+        for args in [&["--add-dir=a", "b"][..], &["--add-dir", "a", "b"][..]] {
+            let err = map(args).expect_err("refused");
+            assert!(err.contains("second value"), "{args:?}: {err}");
+        }
+    }
+
     #[test]
     fn a_lone_double_dash_is_refused() {
         refused(&["--"], "--");

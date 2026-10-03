@@ -133,6 +133,14 @@ describe("the settings boundary", () => {
     expect("extraArgs" in absent.state.options).toBe(false);
   });
 
+  it("does not pass cwd to the SDK, so a relative one is applied once", async () => {
+    // The Rust side already spawned this process in `cwd`; handing it to the SDK as well resolved a
+    // relative `project` inside `/repo/project`.
+    const { query, state } = fakeQuery();
+    await new Session(collector().emit, query).start({ executable: "/usr/bin/claude", cwd: "project" });
+    expect("cwd" in state.options).toBe(false);
+  });
+
   it("forwards resume, fork and the mid-transcript cut", async () => {
     // The takeover path. Verified against sdk.d.ts; this holds the wiring.
     const { query, state } = fakeQuery();
@@ -198,7 +206,12 @@ describe("the permission bridge", () => {
     const { session, frames, ask } = await started();
     const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }];
     const decision = ask("Bash", { command: "ls" }, { toolUseID: "t1", suggestions });
-    session.answer(frames[0].id, { allow: true, scope: "session", suggestions });
+    /*
+      **The answer carries no rules**, because the Rust side never sends any. An earlier version of
+      this test passed `suggestions` into `answer` too, which let a host that read them from the
+      answer — and so never produced `updatedPermissions` on the real path — pass.
+    */
+    session.answer(frames[0].id, { allow: true, scope: "session" });
     expect(await decision).toEqual({ behavior: "allow", updatedPermissions: suggestions });
   });
 
@@ -250,6 +263,17 @@ describe("the permission bridge", () => {
     await session.close();
     // `null` is the SDK's "no decision", which is what an unreachable approver means.
     expect(await decision).toBeNull();
+  });
+});
+
+describe("input", () => {
+  it("refuses a turn once the session has ended, rather than accepting it into a dead queue", async () => {
+    const { query } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(session.input("hello")).toEqual({ accepted: true });
+    await session.close();
+    expect(session.input("anyone there?")).toMatchObject({ accepted: false });
   });
 });
 
