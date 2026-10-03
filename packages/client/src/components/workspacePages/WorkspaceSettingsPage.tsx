@@ -1,16 +1,21 @@
 /**
- * Everything a workspace can be configured to be, on one scrolling page.
+ * Everything a workspace is and who is in it, on one page with a rail down its left side.
  *
- * Replaces `WorkspaceSettingsModal`, a 560x820 dialog with a five-row section nav down its left
- * side. Two things changed, and only one of them is layout:
+ * # History, because the shape has moved twice
  *
- * - **Members left.** It is a roster, not a setting - the thing you open to find out who can do
- *   what here - and it was two clicks deep behind a dropdown. It is its own page now
- *   (`MembersPage`), reachable from the same nav that reaches this one.
- * - **The remaining four stack instead of switching.** With Members gone there are four sections
- *   and none of them is long, so a nav column would be a control whose entire job is to hide three
- *   headings you could otherwise see. Scrolling is the cheaper affordance, and it is why `anchor`
- *   below exists rather than a selected-section state.
+ * It began as `WorkspaceSettingsModal`, a 560x820 dialog with a five-row section nav. That became two
+ * pages: this one, stacking four sections in one scroll, and `MembersPage`, the roster, with a nav
+ * row of its own. Two pages about one workspace meant two titles, two nav rows marking two places,
+ * and a reader on one with no way to the other but back out through the sidebar.
+ *
+ * So they are one page again, and the rail came back with them - this time the same rail the
+ * machine page and the app/project settings already draw (`NAV_ROW`, `bg-accent`, `aria-current`),
+ * because five sections of which one is a whole roster is past the size where stacking them is the
+ * cheaper affordance. A caller that used to *scroll* to a heading (Invite people…, the machine
+ * page's way back to Machines) now *selects* it; `section` is the same contract with a better name.
+ *
+ * Members keeps its nav row in the sidebar, which opens this page on its section - see
+ * `WorkspaceNav`.
  *
  * ## Two things it is not
  *
@@ -21,15 +26,17 @@
  *
  * It is **not** gated as a whole. Every section renders for every member, and the *controls* that
  * need `owner`/`admin` render disabled with a title saying so. A viewer who cannot see that
- * renaming and inviting exist has no way to know what to ask for, or whom - and the Members page
- * beside this one is the answer to "whom".
+ * renaming and inviting exist has no way to know what to ask for, or whom - and Members, one rail
+ * row down, is the answer to "whom".
  *
- * In a local (direct-daemon) context there is no workspace at all, so the workspace sections are
- * not merely disabled but absent.
+ * In a local (direct-daemon) context there is no workspace at all, so General and Invite are not
+ * merely disabled but absent. Members stays, to say there is nobody here, because the sidebar's
+ * Members row still leads to it and a row that landed on a different section would be lying.
  */
 
-import { useEffect, useRef } from "react";
+import { useState } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
 import {
   canManageWorkspace,
   useActiveWorkspace,
@@ -38,76 +45,137 @@ import { ConnectionSection } from "../workspace/ConnectionSection.js";
 import { GeneralSection } from "../workspace/GeneralSection.js";
 import { InviteSection } from "../workspace/InviteSection.js";
 import { MachinesSection } from "../workspace/MachinesSection.js";
-import type { WorkspaceSettingsAnchor } from "./route.js";
-import { SECTION_LABEL } from "../ui/typography.js";
+import { MembersPage } from "./MembersPage.js";
+import { selectWorkspaceSettingsSection, type WorkspaceSettingsSection } from "./route.js";
+import { NAV_ROW, navRowState } from "../ui/nav.js";
 
 /*
- * Keys, not the words. The page's title comes from the catalog, so headings left as English
- * literals put a translated title over four untranslated ones - a page that looks half-shipped in
- * every locale but this one. `WorkspacePageHost` holds the same map for the page titles.
+ * Keys, not the words. The page's title comes from the catalog, so labels left as English literals
+ * put a translated title over untranslated rail rows - a page that looks half-shipped in every
+ * locale but this one. `WorkspacePageHost` holds the same map for the page titles.
  */
-const LABELS: Record<WorkspaceSettingsAnchor, MessageKey> = {
+const LABELS: Record<WorkspaceSettingsSection, MessageKey> = {
   general: "workspace.section.general",
   invite: "workspace.section.invite",
   connection: "workspace.section.connection",
   machines: "workspace.section.machines",
+  members: "workspace.section.members",
 };
 
-/** Everything a workspace has; the local context keeps only the two that are not about a workspace. */
-const RELAY_SECTIONS: WorkspaceSettingsAnchor[] = ["general", "invite", "connection", "machines"];
-const LOCAL_SECTIONS: WorkspaceSettingsAnchor[] = ["connection", "machines"];
+/** Everything a workspace has; the local context keeps only what is not about a workspace. */
+const RELAY_SECTIONS: WorkspaceSettingsSection[] = ["general", "invite", "connection", "machines", "members"];
+const LOCAL_SECTIONS: WorkspaceSettingsSection[] = ["connection", "machines", "members"];
+
+/**
+ * The section a request lands on: the one asked for when this context offers it, else the first.
+ *
+ * Falling back rather than rendering nothing, because a local context has no Invite: a request for
+ * it (a stale menu, a route that outlived a context switch) should show *a* page of settings, not an
+ * empty pane under a rail with nothing marked.
+ */
+function landOn(
+  sections: readonly WorkspaceSettingsSection[],
+  wanted: WorkspaceSettingsSection | undefined,
+): WorkspaceSettingsSection {
+  return wanted !== undefined && sections.includes(wanted) ? wanted : sections[0];
+}
 
 export function WorkspaceSettingsPage({
-  anchor,
+  section: requested,
   nonce,
+  fetchImpl,
 }: {
-  /** Section to scroll to, from the caller that opened the page. `undefined` means the top. */
-  anchor?: WorkspaceSettingsAnchor;
-  /** Changes on every open request, so a repeat of the same anchor scrolls again. See `route.ts`. */
+  /** Section to open on, from the caller that opened the page. `undefined` means the first. */
+  section?: WorkspaceSettingsSection;
+  /** Changes on every open request, so a repeat of the same section is honoured again. See `route.ts`. */
   nonce?: number;
+  /** A test seam, forwarded to the Members roster's relay reads. */
+  fetchImpl?: typeof fetch;
 }) {
   const t = useT();
   const workspace = useActiveWorkspace();
   const canManage = canManageWorkspace(workspace);
   const sections = workspace.local ? LOCAL_SECTIONS : RELAY_SECTIONS;
-  const scroller = useRef<HTMLDivElement>(null);
 
   /*
-   * Scroll to the section the caller asked for - "Invite people..." in the workspace menu is the
-   * only one today, and it is the reason a page replacing a modal did not lose that shortcut.
-   *
-   * Guarded on the section still existing: a local context has no Invite heading, and scrolling to
-   * `null` would silently leave the reader at the top with no idea their request was dropped.
-   * `scrollIntoView` is absent in jsdom, hence the check rather than a bare call.
+   * Local state seeded from the request, and re-seeded only when a *caller* asks again (a new
+   * nonce) - `MachineSettingsPage` documents why this is not read off the route every render: the
+   * rail has to work on a page rendered on its own, which the scenario registry and every unit case
+   * do. Adjusted during render rather than in an effect, so a second request never paints one frame
+   * on the old section first.
    */
-  useEffect(() => {
-    if (!anchor) return;
-    const node = scroller.current?.querySelector(`[data-workspace-section="${anchor}"]`);
-    if (node instanceof HTMLElement) node.scrollIntoView?.({ block: "start" });
-  }, [anchor, nonce]);
+  const [chosen, setChosen] = useState<WorkspaceSettingsSection | undefined>(requested);
+  const [seen, setSeen] = useState(nonce);
+  if (seen !== nonce) {
+    setSeen(nonce);
+    setChosen(requested);
+  }
+  // Resolved every render rather than stored, so a context switch that removes the chosen section
+  // (relay -> local while on Invite) falls back instead of leaving the rail with nothing marked -
+  // and switching back lands on Invite again, because the choice itself was never overwritten.
+  // The nav cannot be misled by that: Members, the one section it marks separately, is offered in
+  // every context, so it is never the one fallen back from.
+  const current = landOn(sections, chosen);
+
+  function choose(next: WorkspaceSettingsSection): void {
+    setChosen(next);
+    // Tell the route too, so the sidebar's Settings/Members rows mark the half that is showing.
+    selectWorkspaceSettingsSection(next);
+  }
 
   return (
-    <div ref={scroller} className="scrollbar-monaco h-full overflow-y-auto px-4 py-3">
-      <div className="mx-auto grid max-w-2xl gap-6">
+    <div className="flex h-full">
+      <nav
+        aria-label={t("workspace.page.settingsNavAria")}
+        className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
+      >
+        {/* The workspace's name at the top of the rail, as `ProjectSettingsModal` does for a project:
+            the page header says "Workspace settings", and this is the one place that says *which*
+            workspace. The id in the tooltip, because two workspaces can share a name. */}
         <div
-          className="truncate text-sm font-semibold"
+          className="truncate px-2 pb-2 text-sm font-semibold"
           title={workspace.workspaceId ?? workspace.name}
         >
           {workspace.name}
         </div>
         {sections.map((id) => (
-          <section key={id} data-workspace-section={id} className="grid gap-2">
-            <h2 className={SECTION_LABEL}>
-              {t(LABELS[id])}
-            </h2>
-            {id === "general" ? (
+          <button
+            key={id}
+            type="button"
+            aria-current={id === current ? "page" : undefined}
+            // `bg-background` for the selected row, like its siblings: the rail is `bg-accent`,
+            // so accent on accent would make the selection invisible.
+            className={cn(NAV_ROW, "px-2", navRowState(id === current))}
+            onClick={() => choose(id)}
+          >
+            {t(LABELS[id])}
+          </button>
+        ))}
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-2 px-4 py-2">
+          <h2 className="min-w-0 truncate text-sm font-medium">{t(LABELS[current])}</h2>
+        </div>
+        {/* `data-workspace-section` names the open section, for the e2e specs and the scenario
+            driver: they wait for *a* section rather than for one translated heading.
+
+            Keyed on the section so each one gets a fresh scroller: one shared node would carry the
+            Machines roster's scroll offset into Members and open it part-way down its list. */}
+        <section
+          key={current}
+          data-workspace-section={current}
+          className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4"
+        >
+          <div className="mx-auto grid max-w-2xl gap-2">
+            {current === "general" ? (
               <GeneralSection workspace={workspace} canManage={canManage} />
             ) : null}
-            {id === "invite" ? <InviteSection workspace={workspace} canManage={canManage} /> : null}
-            {id === "connection" ? <ConnectionSection /> : null}
-            {id === "machines" ? <MachinesSection /> : null}
-          </section>
-        ))}
+            {current === "invite" ? <InviteSection workspace={workspace} canManage={canManage} /> : null}
+            {current === "connection" ? <ConnectionSection /> : null}
+            {current === "machines" ? <MachinesSection /> : null}
+            {current === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
+          </div>
+        </section>
       </div>
     </div>
   );

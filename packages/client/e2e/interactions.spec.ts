@@ -266,16 +266,20 @@ test("Connect in a relay workspace builds the relay transport, not a local socke
   await gotoScenario(page, "relay-disconnected");
   // The pair lives in the Connection section of the workspace settings page now, reached the way a
   // user reaches it: through the sidebar dropdown at the top of the list - which names the machine
-  // since 2026-09-12 and carries the workspace rows that had nowhere else to go. No section nav to
-  // press on the way - the page stacks all of its sections at once.
+  // since 2026-09-12 and carries the workspace rows that had nowhere else to go - then the page's
+  // rail, which shows one section at a time.
   await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page
+    .getByRole("navigation", { name: "workspace settings sections" })
+    .getByRole("button", { name: "Connection", exact: true })
+    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 
   /*
-   * Scoped to the Connection section. The page stacks Machines below it, and a machine row offers a
-   * Connect of its own - two buttons with the same name, which the section nav used to keep apart by
-   * showing only one of them at a time. The transport claim below is about the workspace-level one.
+   * Scoped to the Connection section. A machine row in Machines offers a Connect of its own - two
+   * buttons with the same name - and although the rail shows one section at a time, the scope says
+   * which of the two this claim is about rather than relying on the other being off screen.
    */
   await page
     .locator("[data-workspace-section='connection']")

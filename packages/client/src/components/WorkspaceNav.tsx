@@ -24,17 +24,53 @@ import { useSessionState } from "../react/context.js";
 import type { ConnectionState } from "../store/context.js";
 import { requestSearch } from "../search/intent.js";
 import {
-  toggleWorkspacePage,
-  useWorkspacePage,
+  closeWorkspacePage,
+  openWorkspacePage,
+  useWorkspaceRoute,
   type PlainWorkspacePageId,
+  type WorkspaceRoute,
 } from "./workspacePages/route.js";
 
 /**
- * `PlainWorkspacePageId`, so this list cannot grow a row for the machine page: that one needs a
- * machine, and the nav is a list of destinations that are reached by name alone. A machine's
+ * Where a row goes: a page by name, or `members`, which is not a page of its own any more.
+ *
+ * The roster is a section of the workspace settings page (its rail's last entry), but it keeps its
+ * row here: "who can do what" is what a person opens this app with when access is the problem, and
+ * one click to it is the reason it was split out of the old settings dialog in the first place.
+ * Merging the pages was about having one place, not about burying the roster a click deeper again.
+ *
+ * `PlainWorkspacePageId` otherwise, so this list cannot grow a row for the machine page: that one
+ * needs a machine, and the nav is a list of destinations that are reached by name alone. A machine's
  * settings are reached from the machine.
  */
-const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] = [
+type NavTarget = PlainWorkspacePageId | "members";
+
+/**
+ * Is this row's destination the one on screen?
+ *
+ * Settings and Members are one page, told apart by the rail's position - which the page writes back
+ * into the route as the reader moves it, so a rail click from Members to General moves the mark from
+ * the Members row to the Settings row as well. Without that, the row marked "you are here" would be
+ * the one the page was *opened* from rather than the one it now shows.
+ */
+function isOpen(route: WorkspaceRoute | undefined, target: NavTarget): boolean {
+  if (target === "members") return route?.page === "settings" && route.section === "members";
+  if (target === "settings") return route?.page === "settings" && route.section !== "members";
+  return route?.page === target;
+}
+
+/** A second press closes, as before; a press on the *other* half of the settings page switches to it. */
+function toggle(route: WorkspaceRoute | undefined, target: NavTarget): void {
+  if (isOpen(route, target)) closeWorkspacePage();
+  else if (target === "members") openWorkspacePage("settings", "members");
+  /*
+    Opened outright rather than toggled by page: a page-only comparison would read Settings pressed
+    while Members is showing as "already open" and close the page it was asked to switch.
+  */
+  else openWorkspacePage(target);
+}
+
+const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
   { id: "search", icon: Search, label: "workspace.nav.search" },
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
@@ -76,7 +112,7 @@ export function navBlocked(contextKind: string | undefined, connection: Connecti
 
 export function WorkspaceNav() {
   const t = useT();
-  const open = useWorkspacePage();
+  const route = useWorkspaceRoute();
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const connection = useSessionState((s) => s.connection);
   const blocked = navBlocked(contextKind, connection);
@@ -93,7 +129,7 @@ export function WorkspaceNav() {
   return (
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
       {ROWS.map(({ id, icon: Icon, label }) => {
-        const current = open === id;
+        const current = isOpen(route, id);
         return (
           <button
             key={id}
@@ -115,7 +151,7 @@ export function WorkspaceNav() {
             onClick={() => {
               // `aria-disabled` stops nothing on its own.
               if (blocked) return;
-              toggleWorkspacePage(id);
+              toggle(route, id);
               // Opening Search from here should leave the caret in the box, the same as the chord
               // does. `run: false` because an empty query is not a search - the page comes up ready
               // to type in, not reporting nothing found.

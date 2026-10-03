@@ -50,7 +50,6 @@ import {
 import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
-import { MembersPage } from "./MembersPage.js";
 import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
@@ -65,7 +64,6 @@ const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   search: "workspace.page.searchTitle",
   plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
-  members: "workspace.page.membersTitle",
   archived: "workspace.page.archivedTitle",
 };
 
@@ -296,9 +294,8 @@ export function WorkspacePageHost({
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
-          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} />
+          <WorkspaceSettingsPage section={route.section} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
-        {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
         {route.page === "archived" ? <ArchivedPage /> : null}
         {/*
           Keyed on the machine and *only* the machine. Opening a second machine's settings must not
@@ -343,7 +340,7 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * pages are opened from the sidebar with the conversation still on screen underneath, so back is
  * simply putting that conversation back. The fourth - one machine's settings, opened from the
  * Machines section of the workspace settings page - is the single page reachable from another page,
- * and it carries the anchor it came from rather than a history that would need a rule for what
+ * and it carries the section it came from rather than a history that would need a rule for what
  * happens when the workspace changes under it.
  *
  * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says

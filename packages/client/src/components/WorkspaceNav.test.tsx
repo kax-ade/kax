@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -7,7 +7,11 @@ import { createSessionStore } from "../store/store.js";
 import type { ConnectionState } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { navBlocked, WorkspaceNav } from "./WorkspaceNav.js";
-import { resetWorkspacePage, useWorkspacePage } from "./workspacePages/route.js";
+import {
+  resetWorkspacePage,
+  selectWorkspaceSettingsSection,
+  useWorkspaceRoute,
+} from "./workspacePages/route.js";
 
 /** The route is module state, so a leaked open page from one case would decide the next one. */
 beforeEach(() => {
@@ -15,10 +19,14 @@ beforeEach(() => {
   resetSearchIntent();
 });
 
-/** Reads the route back the way the host does, so a passing case implies a page would render. */
+/**
+ * Reads the route back the way the host does, so a passing case implies a page would render. The
+ * settings page's section rides along after a `#`, because Members is one of them now.
+ */
 function Probe() {
-  const page = useWorkspacePage();
-  return <span data-testid="page">{page ?? "none"}</span>;
+  const route = useWorkspaceRoute();
+  const section = route?.page === "settings" && route.section ? `#${route.section}` : "";
+  return <span data-testid="page">{route ? `${route.page}${section}` : "none"}</span>;
 }
 
 /**
@@ -58,7 +66,8 @@ describe("WorkspaceNav", () => {
     ["Search", "search"],
     ["Plugin Store", "plugins"],
     ["Settings", "settings"],
-    ["Members", "members"],
+    // Not a page of its own any more: the settings page, opened on its Members section.
+    ["Members", "settings#members"],
   ])("opens the %s page and marks its row as current", async (label, id) => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: label }));
@@ -75,7 +84,7 @@ describe("WorkspaceNav", () => {
     const members = screen.getByRole("button", { name: "Members" });
 
     await user.click(members);
-    expect(page()).toBe("members");
+    expect(page()).toBe("settings#members");
     await user.click(members);
 
     expect(page()).toBe("none");
@@ -89,8 +98,41 @@ describe("WorkspaceNav", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("button", { name: "Members" }));
 
-    expect(page()).toBe("members");
+    expect(page()).toBe("settings#members");
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
+  });
+
+  /*
+   * Settings and Members are one page, so the second press of *Settings* while Members is showing is
+   * not "the current row pressed again" - it is a request for the other half of the page. A nav that
+   * compared pages alone would close the page it was asked to switch.
+   */
+  it("switches from Members to the rest of the settings page rather than closing it", async () => {
+    mount();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(page()).toBe("settings");
+    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Settings");
+  });
+
+  /*
+   * The page's rail reports where the reader went, and the mark follows it: a reader who opened
+   * Settings and clicked down to Members is on Members, and the row saying "you are here" has to
+   * agree with the rail beside it. Pressing that row then closes, like any current row.
+   */
+  it("moves its mark to Members when the settings page's rail goes there", async () => {
+    mount();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    act(() => selectWorkspaceSettingsSection("members"));
+
+    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Members");
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    expect(page()).toBe("none");
   });
 
   /*

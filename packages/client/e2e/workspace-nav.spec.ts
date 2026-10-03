@@ -16,7 +16,7 @@ import type { Locator, Page } from "@playwright/test";
  * went.
  *
  * Its own small file because CI shards by file. Nothing here shares state, so no `describe.serial`
- * - and `buddy-session-only` is a local (direct-daemon) shell, so the Members page below says the
+ * - and `buddy-session-only` is a local (direct-daemon) shell, so the Members section below says the
  * local workspace has no members rather than listing anybody. That is the honest answer here and
  * the roster itself is `MembersPage.test.tsx`'s and the `workspace-members` screenshots' business.
  */
@@ -42,7 +42,8 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
     ["Search", "search"],
     ["Plugin Store", "plugins"],
     ["Settings", "settings"],
-    ["Members", "members"],
+    // Members is a section of the settings page now, so its row frames the settings page.
+    ["Members", "settings"],
   ] as const) {
     await openRow(page, label, id);
     // One page at a time: the rows move between pages rather than stacking them.
@@ -87,7 +88,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
  */
 test("clicking the conversation you are already in puts it back", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Members", "members");
+  await openRow(page, "Members", "settings");
 
   await page.getByRole("button", { name: /^open session /i }).first().click();
 
@@ -96,4 +97,27 @@ test("clicking the conversation you are already in puts it back", async ({ page 
   // Playwright's role filters have no `current`, so the attribute is queried directly - it is the
   // statement a screen reader makes about where you are, and nothing should be making it now.
   await expect(page.locator('nav[aria-label="workspace"] button[aria-current="page"]')).toHaveCount(0);
+});
+
+/**
+ * **Members and Settings are one page**, and the two nav rows are two doors into it.
+ *
+ * The unit suites pin the route each row writes and the rail each section draws; what they cannot see
+ * is the two agreeing on one screen - the nav's mark and the page's rail both saying Members, and
+ * then both moving when the reader clicks the rail instead of the nav.
+ */
+test("the Members row opens the settings page on Members, and the rail and the nav agree", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only");
+  await openRow(page, "Members", "settings");
+
+  const rail = page.getByRole("navigation", { name: "workspace settings sections" });
+  await expect(rail.getByRole("button", { name: "Members" })).toHaveAttribute("aria-current", "page");
+  await expect(anyPage(page).locator("[data-workspace-section='members']")).toBeVisible();
+  await expect(nav(page).getByRole("button", { name: "Members" })).toHaveAttribute("aria-current", "page");
+
+  // The rail moves the nav's mark too: Connection is a settings section, so Settings is now current.
+  await rail.getByRole("button", { name: "Connection", exact: true }).click();
+  await expect(anyPage(page).locator("[data-workspace-section='connection']")).toBeVisible();
+  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await expect(nav(page).getByRole("button", { name: "Members" })).not.toHaveAttribute("aria-current", "page");
 });
