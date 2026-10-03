@@ -414,6 +414,10 @@ impl GitView {
         let root = self.checked(dir, &["rev-parse", "--show-toplevel"]).await?;
         let root = strip_terminator(&root);
         let root = if root.is_empty() { cwd } else { root };
+        // Normalize to platform path separators: git uses `/` even on Windows, but `mainRoot`
+        // comes through `Path::display` with `\`. Make them agree (#1189).
+        let native = native_spelling(root);
+        let root = native.as_str();
         let at_root = Path::new(root);
 
         // The main checkout, from git's own `.git`/`commondir` records rather than by running git
@@ -749,7 +753,10 @@ impl GitView {
         // repository is reported as a failure here rather than as a third answer.
         let root = self.checked(dir, &["rev-parse", "--show-toplevel"]).await?;
         let root = strip_terminator(&root);
-        let at_root = Path::new(if root.is_empty() { cwd } else { root });
+        let root = if root.is_empty() { cwd } else { root };
+        // Normalize to platform separators, as `vcs.summary` does (#1189).
+        let root = native_spelling(root);
+        let at_root = Path::new(&root);
         match target {
             Target::Worktree(path) => self.diff_worktree(at_root, path, budget).await,
             Target::Commit(sha) => self.diff_commit(at_root, sha, budget, offset).await,
@@ -1118,6 +1125,8 @@ impl GitView {
             Ok(Some(root)) => strip_terminator(&root).to_owned(),
             _ => return,
         };
+        // Normalize to platform separators, as `vcs.summary` does (#1189).
+        let root = native_spelling(&root);
         let Ok((commits, _)) = self.commits(Path::new(&root)).await else {
             return;
         };
@@ -1157,6 +1166,26 @@ enum SummaryRead {
 
 /// A read that failed, carrying the sentence the caller is told.
 struct Failed(String);
+
+/// `--show-toplevel`'s answer in this platform's own spelling (#1189).
+///
+/// git prints a Windows root with `/` (`C:/work/repo`), while every other path this module reports
+/// -- `mainRoot`, which comes from `cadre_vcs::repo_root` joining components -- is spelled with
+/// `\`. A client comparing the two as strings would see two directories where there is one.
+///
+/// A character replacement, not a rebuild from `components()`, and both halves of that are the
+/// point. On Windows `/` is always a separator and never part of a name, so the replacement is
+/// exact -- and a rebuild is not: a `Prefix` component keeps its original spelling, so a UNC root
+/// `//server/share/repo` came back as `//server/share\repo` (found in review). On POSIX it is the
+/// identity, where a rebuild would also have normalised a leading `//`, which POSIX lets mean
+/// something else, in the very path every later command runs `-C`.
+fn native_spelling(root: &str) -> String {
+    if cfg!(windows) {
+        root.replace('/', "\\")
+    } else {
+        root.to_owned()
+    }
+}
 
 /// A `git` reply with the newline git writes removed, and **nothing else**.
 ///
@@ -2335,7 +2364,6 @@ mod tests {
     use super::tests_support::{git, git_available, repo, TempDir};
     use super::*;
     use cadre_protocol::generated::{VcsDiffCmd, VcsSummaryCmd};
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     /* -------------------------------------------------------------- *
@@ -3000,10 +3028,34 @@ mod tests {
             summary.repo_name, "main checkout",
             "the repository's name comes from the main checkout"
         );
-        // As paths, not strings: `root` is git's own `--show-toplevel`, which spells a Windows path
-        // with `/`, while `main_root` comes through `Path::display` with `\`. `Path` equality treats
-        // the two separators alike on Windows and is plain string equality elsewhere.
-        assert_eq!(Path::new(&summary.root), Path::new(&linked_str));
+        // As **strings**, because the wire value is what a client compares (#1189): git prints a
+        // Windows root with `/`, and `root` must come back in the same spelling as `mainRoot`.
+        assert_eq!(summary.root, linked_str);
+    }
+
+    /// `native_spelling` is the identity on what git prints on POSIX, and re-joins with `\` on
+    /// Windows -- where `--show-toplevel` says `C:/work/repo` (#1189).
+    #[test]
+    fn a_root_comes_back_in_the_platforms_own_spelling() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(native_spelling("/work/repo"), "/work/repo");
+            assert_eq!(native_spelling("/work/my repo "), "/work/my repo ");
+            assert_eq!(native_spelling("/"), "/");
+            // Identity, not normalisation: POSIX lets a leading `//` mean something of its own, and
+            // a name may end in `\r` (see `strip_terminator`).
+            assert_eq!(native_spelling("//net/repo"), "//net/repo");
+            assert_eq!(native_spelling("/work/root\r"), "/work/root\r");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(native_spelling("C:/work/repo"), r"C:\work\repo");
+            assert_eq!(native_spelling(r"C:\work\repo"), r"C:\work\repo");
+            assert_eq!(
+                native_spelling("//server/share/repo"),
+                r"\\server\share\repo"
+            );
+        }
     }
 
     /// A detached HEAD answers `""` for the branch and names the sha instead.
