@@ -9,10 +9,18 @@
   "module": "./dist/normalize.js",
   "types": "./dist/normalize.d.ts",
   "exports": {
-    ".": { "types": "./dist/normalize.d.ts", "import": "./dist/normalize.js" },
-    "./normalize": { "types": "./dist/normalize.d.ts", "import": "./dist/normalize.js" }
+    ".": {
+      "types": "./dist/normalize.d.ts",
+      "import": "./dist/normalize.js"
+    },
+    "./normalize": {
+      "types": "./dist/normalize.d.ts",
+      "import": "./dist/normalize.js"
+    }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup",
     "test": "vitest run",
@@ -24,6 +32,6 @@
   "devDependencies": {
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^1.6.0"
+    "vitest": "^5.0.3"
   }
 }
