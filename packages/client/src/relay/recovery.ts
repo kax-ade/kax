@@ -10,7 +10,8 @@ import type {
   RootWrapPutRequest,
   RootWrapResponse,
 } from "@cadre/protocol";
-import { relayFailure } from "./errors.js";
+import { t } from "../i18n/index.js";
+import { reachable, relayFailure } from "./errors.js";
 
 async function bearer(relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch): Promise<string> {
   return relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
@@ -55,14 +56,15 @@ export async function getRootWrap(
   relayUrl: string,
   identity: RelayIdentity,
   kind: RootWrapKind,
-  fetchImpl: typeof fetch = fetch,
+  rawFetch: typeof fetch = fetch,
 ): Promise<RootWrapResponse | null> {
+  const fetchImpl = reachable(rawFetch);
   const token = await bearer(relayUrl, identity, fetchImpl);
   const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw await relayFailure("getting a root wrap", res);
+  if (!res.ok) throw await relayFailure(t("connection.relayErrors.operation.getRootWrap"), res);
   return (await res.json()) as RootWrapResponse;
 }
 
@@ -78,9 +80,10 @@ export async function putRootWrap(
   identity: RelayIdentity,
   kind: RootWrapKind,
   wrap: string,
-  fetchImpl: typeof fetch = fetch,
+  rawFetch: typeof fetch = fetch,
   options: { chooseNormalTier?: boolean } = {},
 ): Promise<void> {
+  const fetchImpl = reachable(rawFetch);
   const token = await bearer(relayUrl, identity, fetchImpl);
   const body: RootWrapPutRequest = options.chooseNormalTier ? { wrap, chooseNormalTier: true } : { wrap };
   const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
@@ -88,7 +91,7 @@ export async function putRootWrap(
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw await relayFailure("storing a root wrap", res);
+  if (!res.ok) throw await relayFailure(t("connection.relayErrors.operation.storeRootWrap"), res);
 }
 
 /**
@@ -104,14 +107,15 @@ export async function deleteRootWrap(
   relayUrl: string,
   identity: RelayIdentity,
   kind: RootWrapKind,
-  fetchImpl: typeof fetch = fetch,
+  rawFetch: typeof fetch = fetch,
 ): Promise<void> {
+  const fetchImpl = reachable(rawFetch);
   const token = await bearer(relayUrl, identity, fetchImpl);
   const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw await relayFailure("removing a root wrap", res);
+  if (!res.ok) throw await relayFailure(t("connection.relayErrors.operation.removeRootWrap"), res);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { signingKeyMatchesPublicKey } from "@cadre/crypto";
+import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { getRecoveryStatus } from "../../relay/recovery.js";
 import { deleteAvatar, fetchCurrentAvatarUrl, forgetAvatars, putAvatar } from "../../relay/avatar.js";
@@ -96,6 +97,7 @@ export type AccountSettingsProps = Pick<
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
+  const t = useT();
   const servers = useSessionState((s) => s.servers);
   /*
     Held here rather than in the row, because a successful deletion removes the row: the one
@@ -104,7 +106,7 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
   const [deletedFrom, setDeletedFrom] = useState<string>();
   const notice = deletedFrom === undefined ? null : (
     <p className="text-sm" role="status">
-      Your account on {deletedFrom} was deleted.
+      {t("settings.deleteAccount.deleted", { host: deletedFrom })}
     </p>
   );
   const onDeleted = useCallback((server: JoinedServer) => setDeletedFrom(hostLabel(server.relayUrl)), []);
