@@ -134,7 +134,7 @@
 /// Bump this **and regenerate the snapshot** together; a stale string here is worse than none,
 /// because it makes an old measurement look current. Same rule, same wording, as
 /// [`cadre_claude_sdk::wire::RECORDED_AGAINST`].
-pub const RECORDED_AGAINST: &str = "codex-cli 0.153.4";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.160.0";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -1059,7 +1059,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 153, 4))
+            Some(crate::version::Version::new(0, 160, 0))
         );
     }
 }
