@@ -113,12 +113,23 @@ fn normalize_with_subagents(
     events
 }
 
-/// The permission modes under which the CLI asks **CADRE** about a tool.
+/// The permission modes under which the CLI answers tool permissions **itself**.
 ///
-/// Anything else — `bypassPermissions`, `acceptEdits`, the classifier's `auto`, or a mode a newer
-/// build adds — means the CLI answers permissions itself and `canUseTool` never fires. `dontAsk` is
-/// on this list deliberately: it asks about what it is unsure of rather than approving everything.
-const ASKING_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "dontAsk"];
+/// `bypassPermissions` skips the gate for every tool; `acceptEdits` skips it for the file-editing
+/// ones, which are the tools CADRE most wants a human on. Both mean a `canUseTool` frame that never
+/// arrives, which is indistinguishable from a session where nothing needed approval — so both are
+/// reported. `auto` lets the CLI's own classifier approve tool calls, so it answers for itself too.
+///
+/// **`default` and `plan` are absent deliberately: neither runs a tool without asking.** So is
+/// `dontAsk`, which turns what would have been a prompt into a *denial* rather than an approval —
+/// the report exists for approvals CADRE did not see, and a denial is not one.
+///
+/// This is a **closed** list, matching the crate this restores rather than a denylist of asking
+/// modes. The distinction is not academic: a denylist would also report a mode a *newer* build
+/// invents, which sounds safer and is not — it would cry wolf on an ordinary session, and a warning
+/// that fires on ordinary sessions is one readers learn to skip. The weekly drift job is what
+/// notices a genuinely new mode, which is the mechanism that can tell the two apart.
+const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits", "auto"];
 
 /// Say so when the CLI resolved a mode that answers permissions itself.
 ///
@@ -132,9 +143,31 @@ const ASKING_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "dontAsk
 /// requested — because a managed policy can set it whatever flags CADRE passes.
 ///
 /// An `error`, not a status, matching the crate this replaces: a reader has to be able to find it.
+///
+/// # Why a closed list rather than "anything that is not an asking mode"
+///
+/// The first cut of this function was a denylist, and it came from the wrong constant: the deleted
+/// crate had **two** lists, `ASKING_PERMISSION_MODES` for its `cliArgs` flag check and
+/// `UNGATED_PERMISSION_MODES` for this one. Lifting the first for this job made an unknown mode —
+/// one a newer build invents — read as *ungated*, so a vendor adding a mode would have produced a
+/// false warning on an ordinary session. A warning that fires on ordinary sessions is one readers
+/// learn to skip. This uses the crate's own closed list. (Raised by an independent review, which
+/// read the vendor's permission docs and reached the same conclusion by a different route.)
 fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
+    /*
+      **The discriminator is checked first, and it is not belt-and-braces.** This runs on every
+      relayed message, not only on `system/init`, so without it any frame that happened to carry a
+      `permissionMode` field — an assistant message, a shape a newer build adds — could raise a
+      security warning about a session that is fine. Reading only the field was the first cut's
+      mistake. (Raised by an independent review.)
+    */
+    if message.get("type").and_then(Value::as_str) != Some("system")
+        || message.get("subtype").and_then(Value::as_str) != Some("init")
+    {
+        return None;
+    }
     let mode = message.get("permissionMode").and_then(Value::as_str)?;
-    if ASKING_PERMISSION_MODES.contains(&mode) {
+    if !UNGATED_PERMISSION_MODES.contains(&mode) {
         return None;
     }
     Some(NormalizedEvent::new(
@@ -507,15 +540,43 @@ mod tests {
     }
 
     /// The other direction, and it is what keeps the report worth reading: every mode under which
-    /// the CLI *does* ask CADRE stays quiet, so the error means something when it appears.
+    /// the CLI *does* ask stays quiet, so the error means something when it appears.
+    ///
+    /// `dontAsk` is in this list and is the one worth naming: it turns a prompt into a **denial**
+    /// rather than an approval, so it is not a missing approval — which is what this report is
+    /// about. An earlier cut called it an "asking" mode and drew the same conclusion from the wrong
+    /// reason; see the constant.
     #[test]
     fn a_mode_that_asks_cadre_is_not_reported() {
-        for mode in ASKING_PERMISSION_MODES {
+        for mode in ["default", "plan", "dontAsk", "manual"] {
             assert!(
                 gate_disabled_report(&init(mode)).is_none(),
-                "{mode} asks CADRE, so nothing should be reported"
+                "{mode} does not approve on the CLI's own behalf, so nothing should be reported"
             );
         }
+    }
+
+    /// **An unknown mode is not reported**, and this is the direction that is easy to get backwards.
+    /// A denylist would warn here; a warning that fires on an ordinary session is one readers learn
+    /// to skip, and `UNGATED_PERMISSION_MODES` is closed for exactly this reason.
+    #[test]
+    fn a_mode_this_build_does_not_know_is_not_reported() {
+        assert!(gate_disabled_report(&init("someModeFromAFutureBuild")).is_none());
+    }
+
+    /// The discriminator, not just the field. This runs on every relayed message, so a frame that
+    /// merely *carries* a `permissionMode` must not raise a security warning.
+    #[test]
+    fn only_an_init_frame_can_report() {
+        let assistant = json!({
+            "type": "assistant",
+            "permissionMode": "bypassPermissions",
+            "message": { "content": [] },
+        });
+        assert!(gate_disabled_report(&assistant).is_none());
+
+        let other_system = json!({ "type": "system", "subtype": "task_started", "permissionMode": "bypassPermissions" });
+        assert!(gate_disabled_report(&other_system).is_none());
     }
 
     /// An init frame with no mode is not a report. The SDK may omit it on some builds, and
