@@ -112,6 +112,90 @@ async fn a_plugins_turn_is_attributed_in_the_transcript() {
     h.manager.stop_all().await;
 }
 
+/// **A `pluginOrigin` outside its schema is refused, not logged** (#1117).
+///
+/// The generated type is a bare `String`, so a multi-megabyte id used to decode, land in the
+/// `user_message`, and be charged in full against the replay ring — flushing every other event a late
+/// attacher would have been shown. Each field is checked; the refusal goes to the sender, answers
+/// the message so its draft can be handed back, and never repeats the value.
+#[tokio::test]
+async fn a_plugin_origin_outside_its_schema_is_refused_before_anything_is_logged() {
+    let huge = "a".repeat(4 * 1024 * 1024);
+    let cases = [
+        ("an oversized id", plugin_input("hi", &huge, None)),
+        (
+            "an id outside the grammar",
+            plugin_input("hi", "Not.A.Plugin", None),
+        ),
+        ("an oversized contribution id", {
+            let ClientCommand::SessionInput(mut input) = plugin_input("hi", "cadre.example", None)
+            else {
+                unreachable!()
+            };
+            input.plugin_origin.as_mut().unwrap().contribution_id = Some(huge.clone());
+            ClientCommand::SessionInput(input)
+        }),
+        (
+            "an oversized name",
+            plugin_input("hi", "cadre.example", Some(&huge)),
+        ),
+    ];
+    for (what, command) in cases {
+        let (h, _queue) = live().await;
+        let sink = Sink::new();
+        h.manager
+            .handle(command, &ctx("c-1", Some(("u-1", "Ann")), &sink))
+            .await;
+        h.settle().await;
+
+        assert!(
+            h.out.session_events(EventKind::UserMessage).is_empty(),
+            "{what}: nothing may be logged, so nothing is charged against the ring"
+        );
+        assert!(
+            h.out.session_events(EventKind::Error).is_empty(),
+            "{what}: the refusal is the sender's alone, not broadcast to every viewer"
+        );
+        assert!(
+            h.adapter.last_session().unwrap().sent().is_empty(),
+            "{what}: the agent is never handed the turn"
+        );
+        let refusals = sink.session_events(EventKind::Error);
+        assert_eq!(
+            refusals.len(),
+            1,
+            "{what}: the sender is told: {refusals:?}"
+        );
+        assert_eq!(
+            refusals[0].request_id.as_deref(),
+            Some("m-plugin"),
+            "{what}: the refusal answers the message, so its draft can be handed back"
+        );
+        assert!(
+            sink.error_text().len() < 200,
+            "{what}: the refusal does not repeat the value: {}",
+            sink.error_text().len()
+        );
+        h.manager.stop_all().await;
+    }
+
+    // The bound is the schema's, not tighter: a two-part id at its maximum still goes through.
+    let longest = format!("{}.{}", "a".repeat(64), "b".repeat(64));
+    let (h, _queue) = live().await;
+    h.manager
+        .handle(
+            plugin_input("hi", &longest, Some(&"n".repeat(200))),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        user_message_data(&h)["pluginOrigin"]["pluginId"],
+        json!(longest)
+    );
+    h.manager.stop_all().await;
+}
+
 /// A human turn says nothing, which is the field's absence being load-bearing.
 #[tokio::test]
 async fn a_persons_turn_carries_no_plugin_attribution() {
