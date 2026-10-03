@@ -85,7 +85,7 @@ impl VendorCommands {
 /// The commands in a claude `initialize` response.
 ///
 /// The shape, measured from a recorded handshake
-/// (`crates/cadre-claude-sdk/tests/fixtures/recorded/01-basic-turn.jsonl`):
+/// (`crates/cadre-claude-sdk/tests/fixtures/recorded/01-basic-turn.jsonl`, deleted in #1182):
 ///
 /// ```json
 /// { "commands": [ { "name": "goal", "description": "…", "argumentHint": "<condition>" } ] }

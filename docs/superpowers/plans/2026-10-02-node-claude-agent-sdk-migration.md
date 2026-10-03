@@ -12,6 +12,11 @@
 
 **Spec:** none. This plan is the design record; the research that grounds it is in §Notes below.
 
+**Status, 2026-10-03:** Tasks 1–7 merged in #1177 and Task 8 in #1182. The boxes below are ticked against the
+tree at #1182 (`fe2c71c3`), and only where it shows the item done; each unticked or done-differently item carries
+a one-line note saying what that tree shows instead. Work that landed after #1182 is not reflected here. The task
+text itself is left as written on 2026-10-02.
+
 ---
 
 ## Constraints (from the owner, 2026-10-02)
@@ -47,14 +52,18 @@
 
 **Files:** create `packages/claude-host/package.json`, `packages/claude-host/src/frames.mjs`, `packages/claude-host/src/host.mjs`
 
-- [ ] `package.json` pins the SDK exactly: `"@anthropic-ai/claude-agent-sdk": "0.3.287"` — **no `^`**. A range would let an npm update move the protocol under a frozen Rust side; this is what `zed-industries/claude-code-acp` does and why.
+- [x] `package.json` pins the SDK exactly: `"@anthropic-ai/claude-agent-sdk": "0.3.287"` — **no `^`**. A range would let an npm update move the protocol under a frozen Rust side; this is what `zed-industries/claude-code-acp` does and why.
 - [ ] The install command in the package's own docs/scripts is `npm install --omit=optional`, and `node_modules/@anthropic-ai/claude-agent-sdk-*` is **absent** after it. Assert that in a test — a silently-bundled ~228 MB binary is the exact thing this constraint forbids.
   **Measured 2026-10-02, on this machine:** `npm install --omit=optional @anthropic-ai/claude-agent-sdk@0.3.287` yields 102 packages and a **51.3 MB** `node_modules` containing only `@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk` — no platform package. The platform binary it omits is **227.8 MB** on its own (`claude-agent-sdk-darwin-arm64`), so the flag saves ~4.5× the entire rest of the dependency tree, per platform, and the constraint is a one-flag change rather than a build step.
-- [ ] **Do not read that 51 MB as a cost — over half of it never executes.** The breakdown, measured: **11.0 MB** of `.d.ts` type declarations, **8.9 MB** of source maps, **7.4 MB** of `.ts` sources, and **~24 MB** of actual JS. npm ships all three of the first three and a Node process loads none of them. The largest single package is not the Agent SDK at all: `@anthropic-ai/sdk` is **17 MB**, `zod` 8 MB, `@modelcontextprotocol/sdk` 6 MB — and all three are **`peerDependencies`**, not dependencies. `claude-agent-sdk` itself is 5.2 MB and declares **zero** `dependencies`. Much of that 17 MB is `@anthropic-ai/sdk/resources/` (8.7 MB of generated client classes for endpoints the Agent SDK never calls).
+  **Not done as written (2026-10-03):** `--omit=optional` is used by `vendor-drift.yml`'s install step, but `packages/claude-host/package.json` has no install script and no test asserts the platform package is absent.
+- [x] **Do not read that 51 MB as a cost — over half of it never executes.** The breakdown, measured: **11.0 MB** of `.d.ts` type declarations, **8.9 MB** of source maps, **7.4 MB** of `.ts` sources, and **~24 MB** of actual JS. npm ships all three of the first three and a Node process loads none of them. The largest single package is not the Agent SDK at all: `@anthropic-ai/sdk` is **17 MB**, `zod` 8 MB, `@modelcontextprotocol/sdk` 6 MB — and all three are **`peerDependencies`**, not dependencies. `claude-agent-sdk` itself is 5.2 MB and declares **zero** `dependencies`. Much of that 17 MB is `@anthropic-ai/sdk/resources/` (8.7 MB of generated client classes for endpoints the Agent SDK never calls).
+      A measurement, not an action; nothing to do.
 - [ ] **Bundle the host; do not ship the tree.** esbuild, minified, platform binaries external, measured 2026-10-02: **1.1 MB**, with `canUseTool`, `pathToClaudeCodeExecutable`, `settingSources`, the MCP client and zod all present in the output. So the honest shipping delta is ~1 MB against the 228 MB this constraint exists to exclude — **0.5%**.
   **The bundle was then executed, not just weighed** (the earlier draft only measured its size and said so). Importing it yields **27 real SDK exports** — `query`, `tool`, `createSdkMcpServer`, `forkSession`, `resolveSettings`, `prewarm`, `listSessions`, … — so tree-shaking removed the unused API resources without breaking the entry points, and bundling does **not** trip on a dynamic require here. The fallback (ship `node_modules` instead) remains cheap anyway: this repository's own `node_modules` is already **593 MB**, so even the unbundled tree is ~9% growth on an existing number, hard-linked from pnpm's store.
-- [ ] `frames.mjs` declares the vocabulary: `host/start`, `host/event`, `host/permission`, `host/answer`, `host/control`, `host/closed`. Reuse `cadre_plugin_ipc`'s framing (u32 BE json_len | u32 BE blob_len | json | blob).
-- [ ] `host.mjs` reads a frame, dispatches, and writes frames back. No SDK call yet.
+  **Not done (2026-10-03):** `package.json` has a `bundle` script naming `scripts/bundle.mjs`, and no such file exists in `packages/claude-host/`.
+- [x] `frames.mjs` declares the vocabulary: `host/start`, `host/event`, `host/permission`, `host/answer`, `host/control`, `host/closed`. Reuse `cadre_plugin_ipc`'s framing (u32 BE json_len | u32 BE blob_len | json | blob).
+      Done with different names: `METHOD` in `frames.mjs` is `start`/`input`/`control`/`close`/`event`/`closed` (and a server-sent permission request), on `cadre_plugin_ipc`'s framing as planned.
+- [x] `host.mjs` reads a frame, dispatches, and writes frames back. No SDK call yet.
 
 **Done when:** `node host.mjs` answers a handshake against a stub and the package resolves the SDK with no platform binary present.
 
@@ -62,10 +71,13 @@
 
 **Files:** modify `packages/claude-host/src/session.mjs`
 
-- [ ] Pass `pathToClaudeCodeExecutable` from the `host/start` frame. The host **never** resolves the path itself — the Rust side owns resolution (`CADRE_CLAUDE_PATH`, PATH search, npm-shim refusal) and that stays the single answer to "which claude".
-- [ ] Pass **`settingSources: []`**. This is a **security boundary, not a preference**: an ambient `~/.claude/settings.json` with `defaultMode: "bypassPermissions"` would switch off the approval gate the whole product is built on. The Rust crate default is `Some(vec![])` (`crates/cadre-claude-sdk/src/options.rs:110`) for this reason.
-- [ ] **Write the test that fails without it**: a settings file setting `bypassPermissions` is present, and the session still requests approval. This is the kind of property that is silently lost crossing a language boundary.
-- [ ] Record in the code that `settingSources: []` does **not** disable everything: endpoint-managed policy always loads, and server-managed settings load when the session authenticates with an organization credential. The Rust side's protection was never total either — state the residual, do not claim it away.
+- [x] Pass `pathToClaudeCodeExecutable` from the `host/start` frame. The host **never** resolves the path itself — the Rust side owns resolution (`CADRE_CLAUDE_PATH`, PATH search, npm-shim refusal) and that stays the single answer to "which claude".
+- [x] Pass **`settingSources: []`**. This is a **security boundary, not a preference**: an ambient `~/.claude/settings.json` with `defaultMode: "bypassPermissions"` would switch off the approval gate the whole product is built on. The Rust crate default is `Some(vec![])` (`crates/cadre-claude-sdk/src/options.rs:110`) for this reason.
+      Done: `packages/claude-host/src/session.mjs`. The `options.rs:110` citation above is to the crate #1182 deleted.
+- [x] **Write the test that fails without it**: a settings file setting `bypassPermissions` is present, and the session still requests approval. This is the kind of property that is silently lost crossing a language boundary.
+      Done: `test/session.test.mjs` (options) and `test/live.test.mjs` (real `claude`, skips without `CADRE_CLAUDE_PATH`).
+- [x] Record in the code that `settingSources: []` does **not** disable everything: endpoint-managed policy always loads, and server-managed settings load when the session authenticates with an organization credential. The Rust side's protection was never total either — state the residual, do not claim it away.
+      Done: the `session.mjs` module header.
 
 **Done when:** a session started with a `bypassPermissions` settings file on disk still emits a permission request.
 
@@ -73,10 +85,12 @@
 
 **Files:** modify `packages/claude-host/src/session.mjs`
 
-- [ ] SDK `canUseTool` pushes `{ requestId, tool, input }` and **returns a promise it does not await internally** — the resolve is stored in a map keyed by `toolUseId`, exactly as the TS adapter did before the Rust port (`docs/superpowers/specs/2026-08-06-rust-engine-port-evaluation.md` §4.6 quotes the old `canUseTool`).
-- [ ] **No deadline on a pending permission.** An approval may arrive minutes later from another person on another machine; the Rust crate has a test asserting this (`#[tokio::test(start_paused = true)]`, a ten-minute advance). Port the test, not just the behaviour.
-- [ ] `host/answer` settles the stored resolve.
-- [ ] CADRE's model is `allow`/`deny` × `once`/`session`; map onto the SDK's `PermissionResult`. **Checked, and it maps cleanly**: `PermissionResult` is `{behavior: 'allow' | 'deny', …}` with `updatedInput`/`updatedPermissions`/`toolUseID`, and `PermissionUpdateDestination` includes `'session'`, so `ApprovalScope::Once | Session` (`crates/cadre-adapter/src/types.rs:301`) lands on `updatedPermissions` with a destination. No information is lost. See §"What could break the one-day estimate" (Notes).
+- [x] SDK `canUseTool` pushes `{ requestId, tool, input }` and **returns a promise it does not await internally** — the resolve is stored in a map keyed by `toolUseId`, exactly as the TS adapter did before the Rust port (`docs/superpowers/specs/2026-08-06-rust-engine-port-evaluation.md` §4.6 quotes the old `canUseTool`).
+      Done, keyed by a host-minted `perm-<n>` id rather than `toolUseId` (`session.mjs`, `#onPermission`).
+- [x] **No deadline on a pending permission.** An approval may arrive minutes later from another person on another machine; the Rust crate has a test asserting this (`#[tokio::test(start_paused = true)]`, a ten-minute advance). Port the test, not just the behaviour.
+      Ported as a **250 ms real wait** (`test/session.test.mjs`, "does not expire a pending permission"), not a ten-minute virtual clock; that test's own comment says why.
+- [x] `host/answer` settles the stored resolve.
+- [x] CADRE's model is `allow`/`deny` × `once`/`session`; map onto the SDK's `PermissionResult`. **Checked, and it maps cleanly**: `PermissionResult` is `{behavior: 'allow' | 'deny', …}` with `updatedInput`/`updatedPermissions`/`toolUseID`, and `PermissionUpdateDestination` includes `'session'`, so `ApprovalScope::Once | Session` (`crates/cadre-adapter/src/types.rs:301`) lands on `updatedPermissions` with a destination. No information is lost. See §"What could break the one-day estimate" (Notes).
 
 **Done when:** an approval round-trips against a scripted child, and a test asserts a pending request survives a wait longer than any host timeout.
 
@@ -84,12 +98,14 @@
 
 **Files:** create `crates/cadre-adapter/src/claude_host/{mod,adapter,session}.rs`; **move** `codex_app_server/{client,protocol}.rs` to a neutral module (`jsonrpc/`); modify `crates/cadre-adapter/src/lib.rs`
 
-- [ ] `ClaudeHostAdapter` implements `AgentAdapter` (`crates/cadre-adapter/src/types.rs:606`): `id`/`vendor`/`capabilities`/`start`/`probe`/`executable`/`models`/`harvest`/`refresh_models`.
+- [x] `ClaudeHostAdapter` implements `AgentAdapter` (`crates/cadre-adapter/src/types.rs:606`): `id`/`vendor`/`capabilities`/`start`/`probe`/`executable`/`models`/`harvest`/`refresh_models`.
 - [ ] **Move, don't rewrite, the transport layer.** `codex_app_server::{client,protocol}` is already vendor-agnostic — see §Reuse in Notes. Move it to `jsonrpc/`, fix the four `"the codex app-server …"` error strings, and have both drivers use it. Writing a second correlation layer is the most bug-prone part of this migration and it is the part that already exists.
-- [ ] A `Transport` implementation over the host child's stdin/stdout — `send`/`recv`/`close`/`failure`. This is the only genuinely new transport code.
-- [ ] Spawn the host through `crate::…::node_runtime`'s resolution — the same path plugin services take. **A missing Node is now a refusal for a Claude spawn**, not just for plugins (this is the owner's "node is mandatory").
-- [ ] `executable()` reports the **machine's `claude`** path, not the host's: the Providers page asks which `claude` would run, and the answer is CADRE's resolver's.
-- [ ] Frames are `serde_json::Value`, relayed verbatim — do **not** parse `host/event` into a typed enum. That is what keeps the normalizer unchanged and what lets an unmodelled CLI shape pass through.
+      Mostly done: moved to `crates/cadre-adapter/src/jsonrpc/` and used by both drivers. **Not done:** `jsonrpc/client.rs` still says "the codex app-server …" in its error strings.
+- [x] A `Transport` implementation over the host child's stdin/stdout — `send`/`recv`/`close`/`failure`. This is the only genuinely new transport code.
+- [x] Spawn the host through `crate::…::node_runtime`'s resolution — the same path plugin services take. **A missing Node is now a refusal for a Claude spawn**, not just for plugins (this is the owner's "node is mandatory").
+- [x] `executable()` reports the **machine's `claude`** path, not the host's: the Providers page asks which `claude` would run, and the answer is CADRE's resolver's.
+- [x] Frames are `serde_json::Value`, relayed verbatim — do **not** parse `host/event` into a typed enum. That is what keeps the normalizer unchanged and what lets an unmodelled CLI shape pass through.
+      Relayed as `Value` to `normalize_claude`; `claude_host/session.rs` additionally parses each message with `wire::Inbound::from_value` to feed the subagent tracker.
 
 **Done when:** `start()` yields an `Events` stream the daemon consumes, against a stub host.
 
@@ -97,10 +113,12 @@
 
 **Files:** modify `crates/cadre-adapter/src/claude_host/session.rs`
 
-- [ ] Implement the methods the current `ClaudeAdapter` session implements: `send`, `respond_permission`, `set_model`, `interrupt`, `stop`, `answer_question`, `apply`, `supports`.
-- [ ] Feed each `host/event` `Value` into the **existing** `normalize_claude(&Value)` (`crates/cadre-adapter/src/claude/normalize.rs:16`). It does not change.
+- [x] Implement the methods the current `ClaudeAdapter` session implements: `send`, `respond_permission`, `set_model`, `interrupt`, `stop`, `answer_question`, `apply`, `supports`.
+- [x] Feed each `host/event` `Value` into the **existing** `normalize_claude(&Value)` (`crates/cadre-adapter/src/claude/normalize.rs:16`). It does not change.
 - [ ] `subagents.rs` currently imports `cadre_claude_sdk::{ContentBlock, Message, SystemMessage}` (`crates/cadre-adapter/src/claude/subagents.rs:29`). Re-point it at the `Value` path — this is the one place the SDK's typed types leaked into the adapter.
+      **Done differently:** the typed vocabulary moved to `crates/cadre-adapter/src/claude/wire.rs` and `subagents.rs` imports it from there; it was not re-pointed at the `Value` path.
 - [ ] Capability-degrade rather than version-guess: an unknown/unsupported control subtype is a refusal, not a failure (`cadre-claude-sdk/src/error.rs`'s distinction). Read `capabilities` off the init message.
+      Half done: the host answers an unknown control as `unsupported` (`test/session.test.mjs`). Nothing reads `capabilities` off the init message.
 
 **Done when:** the adapter's existing tests pass against the host transport, unchanged.
 
@@ -108,8 +126,10 @@
 
 **Files:** modify `crates/cadred/src/adapters.rs:835`
 
-- [ ] `BridgedAdapter::new(Arc::new(ad::claude_host::ClaudeHostAdapter::new()), true)` — the `true` is `can_set_model`, which the host supports.
+- [x] `BridgedAdapter::new(Arc::new(ad::claude_host::ClaudeHostAdapter::new()), true)` — the `true` is `can_set_model`, which the host supports.
+      Done in `crates/cadred/src/adapters.rs` (the constructor takes a script and a Node resolver).
 - [ ] Run a real session end to end against the machine's `claude`.
+      Not verifiable from the tree; left unticked rather than assumed.
 
 **Done when:** a live session runs, `CADRE_CLAUDE_PATH` is honoured, and the Models page still harvests.
 
@@ -118,10 +138,13 @@
 **Files:** modify `.github/workflows/vendor-drift.yml`
 
 - [ ] The Rust crate's drift tooling is an asset this migration would otherwise throw away: the weekly live run, frozen fixtures, and `mutation-sweep.py` (which reverts each review fix and asserts a named test catches it). Port the discipline, not just the code path.
-- [ ] Point the weekly job at the host: run its tests against `@anthropic-ai/claude-agent-sdk@latest` and against the current `claude`, and fail on a capability-set change.
-- [ ] **Assert capability advertisement rather than comparing version strings** — the documented mechanism, and the thing that would have caught the `0.133`-vs-`0.147` defect the ACP spec's §1 records.
+      **Not done:** the frozen fixtures and `mutation-sweep.py` were deleted with the crate in #1182 and have no counterpart in `packages/claude-host`.
+- [x] Point the weekly job at the host: run its tests against `@anthropic-ai/claude-agent-sdk@latest` and against the current `claude`, and fail on a capability-set change.
+      **Done.** `vendor-drift.yml` installs the SDK at `latest` and runs `test/live.test.mjs` against the current `claude`, gated by `assert-vitest-ran` with a floor and a `--require` per case — so a skip cannot read as green.
+- [x] **Assert capability advertisement rather than comparing version strings** — the documented mechanism, and the thing that would have caught the `0.133`-vs-`0.147` defect the ACP spec's §1 records.
+      **Done**, and the shape differs from this line's wording in a way worth recording. `wire.rs`'s `CAPABILITIES` is still checked by nothing, because the SDK does not surface that table — but the host asserts the **advertised `capabilities` array on `system/init`**, which is the mechanism this line asks for. Five synthetic cases cover the checker itself (`packages/claude-host/src/capabilities.mjs`), so the rule is exercised without a binary. An earlier version of this note said "asserts no capability", which the work above made false.
 
-**Done when:** CI goes red when a control subtype or capability is removed.
+**Done when:** CI goes red when a control subtype or capability is removed. — **met**, with one accepted loss recorded in `wire.rs`'s header: the exact English wording of an unsupported-subtype refusal, which CADRE cannot see through the SDK.
 
 ## Task 8: Delete the old driver — **not one line, and the estimate was wrong**
 
@@ -172,20 +195,28 @@ keeps.)
 **Revised tasks:**
 
 - [ ] Only after Task 7 is live.
-- [ ] **Split `claude/adapter.rs`**: move the helpers the new driver uses into a module that is not
+      Task 7 was merged but is not complete (above); #1182 went ahead anyway.
+- [x] **Split `claude/adapter.rs`**: move the helpers the new driver uses into a module that is not
       named for a driver (`claude/support.rs`, or fold them into the files they belong to), leaving
       `ClaudeAdapter`/`ClaudeSdkSession` isolated as the thing to delete. This is the bulk of the work
       — 2,387 lines to divide into "shared" and "the old driver".
-- [ ] **Give `AdapterError::Claude` a home.** Either the variant goes with the crate, or it is
+      Done in #1182: `claude/support.rs`.
+- [x] **Give `AdapterError::Claude` a home.** Either the variant goes with the crate, or it is
       re-pointed at a local error. It is the one reference in a *shared* type, so it cannot be
       worked around.
-- [ ] **Give `CLAUDE_RECORDED_AGAINST` a home** — `version.rs` re-exports it from the crate.
-- [ ] Delete `ClaudeAdapter`, `ClaudeSdkSession`, `harvest_handshake`, `pump`, `claude_options` and
+      Done in #1182: the variant went with the crate.
+- [x] **Give `CLAUDE_RECORDED_AGAINST` a home** — `version.rs` re-exports it from the crate.
+      Done in #1182: it points at `crate::claude::wire::RECORDED_AGAINST`.
+- [x] Delete `ClaudeAdapter`, `ClaudeSdkSession`, `harvest_handshake`, `pump`, `claude_options` and
       the `cadre-claude-sdk` dependency; keep `executable.rs`, `normalize.rs`, `ambient_mcp.rs`,
       `subagents.rs`.
-- [ ] Re-point `cadred/tests/live_provider_auth.rs`, which constructs a `ClaudeAdapter` directly.
+      Done in #1182.
+- [x] Re-point `cadred/tests/live_provider_auth.rs`, which constructs a `ClaudeAdapter` directly.
+      Done: it constructs a `ClaudeHostAdapter`.
 - [ ] `cd crates && cargo test --workspace --locked --no-fail-fast` green.
-- [ ] `grep -rn "cadre_claude_sdk" crates/ --include='*.rs'` returns nothing.
+      Claimed by #1182's commit message (4254 pass, 0 fail); not re-run for this status update.
+- [x] `grep -rn "cadre_claude_sdk" crates/ --include='*.rs'` returns nothing.
+      Done after the comment cleanup that followed #1182.
 
 **Done when:** the workspace builds and tests with neither the crate nor the old `ClaudeAdapter`
 present. **The `claude/` module still exists**, because four of its files are shared infrastructure

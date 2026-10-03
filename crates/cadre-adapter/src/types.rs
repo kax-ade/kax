@@ -107,7 +107,7 @@ pub struct SpawnOptions {
     /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy, applied to
     /// a request before any adapter sees it; passing `bypassPermissions` to the CLI instead would
     /// make it answer permissions itself, which is the state
-    /// [`crate::claude::adapter`]'s `PermissionGateDisabled` handler exists to shout about.
+    /// `crate::claude_host::session`'s `gate_disabled_report` exists to shout about.
     pub permission_mode: Option<String>,
     /// Terminal size for a `pty` binding (design §7.3). Ignored by every other mode. Typed for the
     /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
@@ -493,8 +493,9 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// alone. `ask` and `bypass` are answered by the daemon before a request ever reaches an
     /// adapter (`crates/cadre-daemon`'s gate), so they never arrive here — and they must not,
     /// because handing the CLI a permissive mode is what makes it answer tool permissions itself
-    /// and leaves CADRE's gate silent. That state has an error event of its own
-    /// (`Event::PermissionGateDisabled`) precisely so it is never entered quietly.
+    /// and leaves CADRE's gate silent. That state has an error event of its own (raised by
+    /// `crate::claude_host::session`'s `gate_disabled_report`) precisely so it is never entered
+    /// quietly.
     ///
     /// `Err` when this session cannot, for [`AgentSession::set_model`]'s reason and with a sharper
     /// edge: a picker left sitting on `plan` over a session that is not planning is a lie about
@@ -607,8 +608,8 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
     fn capabilities(&self) -> AdapterCapabilities;
 
     /// Start a session. The events stream is handed back beside it rather than fetched from it —
-    /// the shape `cadre_claude_sdk::Session::spawn` uses, so a caller reading both crates sees one
-    /// pattern, and so that ownership of the receiver is unambiguous (there is exactly one).
+    /// the shape `Session::spawn` used in `crates/cadre-claude-sdk` (deleted in #1182) — so that
+    /// ownership of the receiver is unambiguous (there is exactly one).
     async fn start(
         &self,
         opts: SpawnOptions,

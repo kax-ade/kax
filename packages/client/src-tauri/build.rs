@@ -1,5 +1,45 @@
 use std::path::Path;
 
+/// `tauri.conf.json` with the CLI's `--config` overlay applied, which is the configuration
+/// `tauri-build` itself acts on: the Tauri CLI hands the overlay to cargo as `TAURI_CONFIG`, and
+/// `tauri_build::try_build` merges it as a JSON merge patch (RFC 7396). Reading only the file would
+/// miss a resource `scripts/tauri.mjs` declares in the overlay — the Claude host's.
+fn read_config(manifest_dir: &Path) -> Option<serde_json::Value> {
+    let config = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")).ok()?;
+    let mut config = serde_json::from_str::<serde_json::Value>(&config).ok()?;
+    if let Some(overlay) = std::env::var("TAURI_CONFIG")
+        .ok()
+        .and_then(|overlay| serde_json::from_str::<serde_json::Value>(&overlay).ok())
+    {
+        merge_patch(&mut config, &overlay);
+    }
+    Some(config)
+}
+
+/// RFC 7396: objects merge key by key, `null` deletes, anything else replaces.
+fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    let serde_json::Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let serde_json::Value::Object(target) = target else {
+        return;
+    };
+    for (key, value) in patch {
+        if value.is_null() {
+            target.remove(key);
+        } else {
+            merge_patch(
+                target.entry(key.clone()).or_insert(serde_json::Value::Null),
+                value,
+            );
+        }
+    }
+}
+
 /// Tauri resolves `bundle.resources` even for `cargo test`. A clean checkout intentionally has no
 /// packed plugin bundle, so give debug builds the empty directory the bundler needs to proceed;
 /// release builds still fail unless `build:sidecar` populated the real resource first.
@@ -11,10 +51,7 @@ fn prepare_dev_resource_dirs() {
         return;
     };
     let manifest_dir = Path::new(&manifest_dir);
-    let Ok(config) = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")) else {
-        return;
-    };
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(&config) else {
+    let Some(config) = read_config(manifest_dir) else {
         return;
     };
     let Some(resources) = config["bundle"]["resources"].as_object() else {
@@ -60,10 +97,7 @@ fn check_external_bin() {
         return;
     };
     let manifest_dir = Path::new(&manifest_dir);
-    let Ok(config) = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")) else {
-        return;
-    };
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(&config) else {
+    let Some(config) = read_config(manifest_dir) else {
         return;
     };
     let Some(binaries) = config["bundle"]["externalBin"].as_array() else {
@@ -101,6 +135,45 @@ fn check_external_bin() {
     }
 }
 
+/// The Claude host's resource directory, `claude-host/`, is declared only when a build opted in
+/// (`CADRE_BUNDLE_CLAUDE_HOST=1`, which makes `scripts/tauri.mjs` add it to the overlay). When it
+/// is declared, a release build must find a non-empty `claude-host/host.mjs` or fail: an empty
+/// directory — which the debug branch of [`prepare_dev_resource_dirs`] creates — would install an
+/// app that has no Claude host in it while the build said it shipped one. A build
+/// that did not opt in declares nothing and is not checked.
+fn check_claude_host() {
+    let dev = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
+    let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let manifest_dir = Path::new(&manifest_dir);
+    let Some(config) = read_config(manifest_dir) else {
+        return;
+    };
+    let declared = config["bundle"]["resources"]
+        .as_object()
+        .is_some_and(|resources| resources.contains_key("claude-host/"));
+    if !declared {
+        return;
+    }
+    let host = manifest_dir.join("claude-host").join("host.mjs");
+    println!("cargo:rerun-if-changed={}", host.display());
+    let usable = std::fs::metadata(&host).is_ok_and(|meta| meta.len() > 0);
+    assert!(
+        dev || usable,
+        "`claude-host/` is declared as a resource but `claude-host/host.mjs` is missing or empty, \
+         so this installer would ship no Claude host. Run \
+         `CADRE_BUNDLE_CLAUDE_HOST=1 pnpm --filter @cadre/client build:sidecar` first (`tauri build` \
+         does it through `beforeBuildCommand` when the variable is set).",
+    );
+    if !usable {
+        println!(
+            "cargo:warning=`claude-host/host.mjs` is missing or empty, so this build bundles no \
+             Claude host. Run `CADRE_BUNDLE_CLAUDE_HOST=1 pnpm --filter @cadre/client build:sidecar`."
+        );
+    }
+}
+
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let probe = std::env::var_os("CARGO_FEATURE_GODOT_EMBED_PROBE").is_some();
@@ -123,5 +196,6 @@ fn main() {
     }
     prepare_dev_resource_dirs();
     check_external_bin();
+    check_claude_host();
     tauri_build::build()
 }

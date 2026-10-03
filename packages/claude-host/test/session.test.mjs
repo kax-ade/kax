@@ -107,6 +107,32 @@ describe("the settings boundary", () => {
     await expect(session.start({})).rejects.toThrow(/never searches/);
   });
 
+  it("hands the SDK a whole environment stamped as CADRE's, with the caller's env laid over it", async () => {
+    /*
+      The options half of the entrypoint fix; `host.test.mjs` reads the same thing back off the
+      spawned process. Whole, because the SDK's `env` replaces `process.env` rather than extending it.
+    */
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude", env: { ANTHROPIC_BASE_URL: "http://proxy" } });
+    expect(state.options.env.CLAUDE_CODE_ENTRYPOINT).toBe("sdk-rs");
+    expect(state.options.env.ANTHROPIC_BASE_URL).toBe("http://proxy");
+    expect(state.options.env.PATH).toBe(process.env.PATH);
+  });
+
+  it("forwards extraArgs when present and omits it when null", async () => {
+    const present = fakeQuery();
+    await new Session(collector().emit, present.query).start({
+      executable: "/usr/bin/claude",
+      extraArgs: { "strict-mcp-config": null },
+    });
+    expect(present.state.options.extraArgs).toEqual({ "strict-mcp-config": null });
+
+    const absent = fakeQuery();
+    await new Session(collector().emit, absent.query).start({ executable: "/usr/bin/claude", extraArgs: null });
+    expect("extraArgs" in absent.state.options).toBe(false);
+  });
+
   it("forwards resume, fork and the mid-transcript cut", async () => {
     // The takeover path. Verified against sdk.d.ts; this holds the wiring.
     const { query, state } = fakeQuery();

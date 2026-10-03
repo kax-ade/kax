@@ -382,8 +382,9 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
 ///    completes a turn with the ambient credentials removed from this process.
 /// 2. **The same file with a wrong token does not**, which is what makes (1) mean something.
 /// 3. **A file that says `"defaultMode": "bypassPermissions"` does not ungate the session.** This
-///    is the case that could not be skipped. `cadre_claude_sdk` passes an empty `--setting-sources`
-///    precisely because that key, read ambiently, made the CLI approve a tool on its own and never
+///    is the case that could not be skipped. A session starts with an empty `settingSources`
+///    (`packages/claude-host/src/session.mjs`; `--setting-sources` on the CLI's argv) precisely
+///    because that key, read ambiently, made the CLI approve a tool on its own and never
 ///    send `can_use_tool`. Re-admitting the file to satisfy this mode would have restored that, so
 ///    CADRE reads the file *itself* and copies only credential variables out. The proof is a
 ///    tool-using turn that still produces a `permission_request`.

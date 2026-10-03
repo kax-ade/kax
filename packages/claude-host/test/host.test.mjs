@@ -10,14 +10,17 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { FrameReader, METHOD, encodeFrame, request, result } from "../src/frames.mjs";
 
 const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
+const FAKE_CLAUDE = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-claude.mjs");
 
-/** Spawn the host and give back a framed conversation with it. */
-function startHost() {
-  const child = spawn(process.execPath, [HOST], { stdio: ["pipe", "pipe", "pipe"] });
+/** Spawn the host and give back a framed conversation with it. `env` is the host's whole environment. */
+function startHost(env = process.env) {
+  const child = spawn(process.execPath, [HOST], { stdio: ["pipe", "pipe", "pipe"], env });
   const reader = new FrameReader();
   const heads = [];
   const waiters = [];
@@ -166,5 +169,86 @@ describe("the host process", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(running.heads.filter((h) => h.id === "perm-1")).toEqual([]);
     expect(running.stderr()).not.toMatch(/unsupported method/);
+  });
+});
+
+describe("the start frame, through the host and the real SDK, to the process it spawns", () => {
+  /*
+    **Read back off the spawned process, not off an options object.** `mcpServers` was once dropped
+    at exactly this layer while a test of the layer below it stayed green, so these assert at the
+    far end: `host.mjs` receives the frame, `Session` builds the options, the real SDK turns them
+    into an argv and an environment, and `fixtures/fake-claude.mjs` writes down what it got.
+  */
+  let scratch;
+  afterEach(() => {
+    if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+    scratch = undefined;
+  });
+
+  /**
+   * Start a session against the fake and return the host's reply and what the fake recorded.
+   * `hostEnv` is the host process's own environment — what a daemon would have handed it.
+   */
+  async function startAgainstFake(params, hostEnv = process.env) {
+    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    const recordPath = join(scratch, "launch.json");
+    running = startHost(hostEnv);
+    await running.next((h) => h.method === "ready");
+    running.send(
+      request(1, METHOD.START, {
+        executable: FAKE_CLAUDE,
+        ...params,
+        env: { ...params.env, CADRE_FAKE_CLAUDE_RECORD: recordPath },
+      }),
+    );
+    const reply = await running.next((h) => h.id === 1, 30_000);
+    return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
+  }
+
+  it("forwards extraArgs onto the spawned claude's argv, a null value as a bare flag", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({
+      extraArgs: { "strict-mcp-config": null, "append-system-prompt": "be brief" },
+      mcpServers: { probe: { type: "stdio", command: "probe-server" } },
+    });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.argv).toContain("--strict-mcp-config");
+    const at = launch.argv.indexOf("--append-system-prompt");
+    expect(at, `argv: ${JSON.stringify(launch.argv)}`).toBeGreaterThanOrEqual(0);
+    expect(launch.argv[at + 1]).toBe("be brief");
+    // The field this layer once dropped, held at the same end.
+    expect(launch.argv.join(" ")).toContain("probe-server");
+  });
+
+  it("adds no flag when extraArgs is null, which is what the Rust side sends for none", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({ extraArgs: null });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.argv).not.toContain("--strict-mcp-config");
+    expect(launch.argv).not.toContain("--append-system-prompt");
+  });
+
+  it("stamps the spawned claude as CADRE's over an inherited entrypoint, keeping the host's environment", { timeout: 60_000 }, async () => {
+    /*
+      Three properties of one environment. The entrypoint is what `mirror/spawn_source.rs` reads to
+      tell CADRE's sessions from somebody else's SDK program — the SDK on its own would stamp
+      `sdk-ts`, which that table files as automation. The host is started with an inherited `cli`,
+      which is what a daemon launched from a Claude Code shell carries. And the only per-spawn
+      variable is the record path, while the SDK treats a supplied `env` as the *whole*
+      environment — so the inherited marker and `PATH` arriving is the proof the host merged rather
+      than substituted.
+    */
+    const { reply, launch } = await startAgainstFake(
+      {},
+      { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", CADRE_FAKE_CLAUDE_MARKER: "inherited" },
+    );
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.env.CLAUDE_CODE_ENTRYPOINT).toBe("sdk-rs");
+    expect(launch.env.CADRE_FAKE_CLAUDE_MARKER).toBe("inherited");
+    expect(launch.env.PATH).toBe(process.env.PATH);
+  });
+
+  it("lets an entrypoint the caller set for this spawn win", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({ env: { CLAUDE_CODE_ENTRYPOINT: "custom" } });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.env.CLAUDE_CODE_ENTRYPOINT).toBe("custom");
   });
 });

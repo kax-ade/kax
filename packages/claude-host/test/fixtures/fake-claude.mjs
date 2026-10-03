@@ -1,0 +1,63 @@
+/**
+ * A stand-in `claude` that records how it was launched, then answers the SDK's handshake.
+ *
+ * # Why a process and not an injected `query`
+ *
+ * `session.test.mjs` injects `query` and reads the options object, which proves what the host
+ * *hands* the SDK. It cannot prove what the SDK *does* with it — and the two have differed: the
+ * SDK's `env` option replaces `process.env` rather than extending it, which no options-object
+ * assertion can see. This is what the SDK spawns when `pathToClaudeCodeExecutable` names it (a
+ * `.mjs` path is run with `node`), so its argv and environment are the real ones.
+ *
+ * # What it records
+ *
+ * Its argv and the environment variables the tests ask about, written synchronously to the file
+ * named by `CADRE_FAKE_CLAUDE_RECORD` **before** it reads a byte — so the record exists by the time
+ * the SDK's handshake can have completed.
+ *
+ * # What it answers
+ *
+ * `control_request/initialize` with a one-model list, which is enough for `initializationResult()`
+ * to resolve and the host's `start` to reply. Every other control request is acknowledged with an
+ * empty success. It never emits a message and never runs a turn.
+ */
+
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const RECORDED_ENV = ["CLAUDE_CODE_ENTRYPOINT", "CADRE_FAKE_CLAUDE_MARKER", "PATH"];
+
+const record = process.env.CADRE_FAKE_CLAUDE_RECORD;
+if (record !== undefined && record !== "") {
+  writeFileSync(
+    record,
+    JSON.stringify({
+      argv: process.argv.slice(2),
+      env: Object.fromEntries(RECORDED_ENV.map((key) => [key, process.env[key] ?? null])),
+    }),
+  );
+}
+
+const reply = (requestId, response) =>
+  process.stdout.write(
+    `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response } })}\n`,
+  );
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  let frame;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (frame?.type !== "control_request") return;
+  if (frame.request?.subtype === "initialize") {
+    reply(frame.request_id, {
+      commands: [],
+      models: [{ value: "fake-model", displayName: "Fake", description: "a stand-in" }],
+      account: { tokenSource: "none" },
+    });
+    return;
+  }
+  reply(frame.request_id, {});
+});

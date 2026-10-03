@@ -166,8 +166,9 @@ impl GitRunner for RealGitRunner {
 
                 `tokio::process::Command` has its own inherent `creation_flags` on Windows, so the
                 `CommandExt` import a `std::process::Command` needs is not merely unnecessary here
-                -- it warns as unused. Same flag and same reason as `cadre-claude-sdk`'s session
-                spawn, which already carried it.
+                -- it warns as unused. The same flag, for the same reason, is on the vendor spawns
+                that are still live: `claude_host/adapter.rs`'s `spawn_host` and
+                `codex_app_server/adapter.rs`'s.
             */
             command.creation_flags(0x0800_0000);
         }

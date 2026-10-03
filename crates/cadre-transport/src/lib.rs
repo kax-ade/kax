@@ -41,9 +41,9 @@
 //! `src/bin/emit_rust_frames.rs` plus `tests/vectors/check-rust-frames.mjs`; see the port report
 //! for the run.
 
-// `forbid` rather than `deny`, matching `cadre-crypto` and `cadre-claude-sdk`: nothing in a
-// transport needs to reach past the type system, and a crate that has never needed `unsafe` should
-// not leave the door ajar for the first person in a hurry.
+// `forbid` rather than `deny`, matching `cadre-crypto` and `cadre-claude-sdk` (deleted in #1182,
+// which also forbade it): nothing in a transport needs to reach past the type system, and a crate
+// that has never needed `unsafe` should not leave the door ajar for the first person in a hurry.
 #![forbid(unsafe_code)]
 // The two lints the sibling crates chose, for the two reasons they chose them: an undocumented
 // public item in a wire-format crate is a decision nobody wrote down, and a type without `Debug` is

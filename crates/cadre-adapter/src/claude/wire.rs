@@ -1,37 +1,36 @@
 //! The Claude Code stdio wire format, as one file.
 //!
-//! # Why this module is written the way it is
+//! # What this file is now, and what it lost
 //!
-//! This protocol is a **vendor-internal contract**. It is not published, not versioned, and not
-//! promised to anybody: `@anthropic-ai/claude-agent-sdk` and the `claude` binary ship together and
-//! are free to change it in lockstep at any release. CADRE is taking ownership of it anyway
-//! (`docs/superpowers/specs/2026-08-06-rust-engine-port-evaluation.md` §4.6, option 1) because it
-//! is the only route under which "no Node" is true. The price of that decision is drift, and the
-//! whole shape of this module is an attempt to make drift **loud** instead of silent.
+//! **The vocabulary, without the fences that used to guard it.** This module was
+//! `crates/cadre-claude-sdk/src/wire.rs` until #1182 (2026-10-03) deleted that crate, when the
+//! hand-written Rust control-protocol driver was replaced by a Node host driving the vendor's own
+//! Agent SDK. The *vocabulary* moved here because surviving code reads it — `subagents`, the host
+//! driver's `claude_host::session` (which parses each relayed message with [`Inbound::from_value`]
+//! to feed the subagent tracker), and `version`'s `CLAUDE_RECORDED_AGAINST` — and the crate could
+//! not be deleted while it did. The rest of the crate did not survive.
 //!
-//! Three mechanisms, and they do different jobs — conflating them is how a corpus of fixtures ends
-//! up proving nothing:
+//! **Three mechanisms used to make drift loud, and none of them came across.** Each lived in the
+//! deleted crate's `tests/`; stated plainly here rather than left as a promise this file cannot
+//! keep:
 //!
-//! 1. **[`CONTRACT`]** — a machine-readable list of every frame this crate claims to understand,
-//!    each tagged [`Provenance::Recorded`] or [`Provenance::Inferred`]. `tests/contract.rs` asserts
-//!    that every `Recorded` entry actually occurs in the fixture corpus, so a frame cannot be
-//!    *claimed* as verified without a recording that shows it. This is the fence against our own
-//!    optimism.
+//! 1. **`tests/contract.rs`** asserted that every `Recorded` entry in [`CONTRACT`] actually occurs
+//!    in the fixture corpus, so a frame could not be *claimed* as verified without a recording.
+//!    **Gone.** [`CONTRACT`] is now a claim with no check behind it, which is exactly the state
+//!    that test existed to prevent.
 //! 2. **Recorded fixtures** (`tests/fixtures/recorded/*.jsonl`) — real bytes from a real binary,
-//!    replayed through the real parser. These catch **us** breaking the parser. They cannot catch
-//!    the vendor changing the protocol: a frozen file never changes.
-//! 3. **`tests/live.rs`** — the only thing that can detect vendor drift, because it re-runs the
-//!    real binary and asserts the same invariants against whatever it says today. Every test there
-//!    is `#[ignore]`d and gated on `CADRE_CLAUDE_PATH`, so **a green `cargo test` still does not
-//!    mean the protocol is unchanged**; it means our parser agrees with the last recording. Say
-//!    that out loud rather than letting a green suite imply more than it proves.
+//!    replayed through the real parser. **Gone.**
+//! 3. **`tests/live.rs`** — the only thing that could detect *vendor* drift, by re-running the real
+//!    binary. **Gone.** Its replacement is `packages/claude-host/test/live.test.mjs`, which
+//!    exercises the protocol through the SDK rather than by speaking it — so it can notice a
+//!    session breaking, and cannot notice a control frame this module misreads, because no control
+//!    frame reaches this module any more: the SDK consumes them, and what it relays is messages.
 //!
-//!    What *has* changed is that "nothing runs it" is no longer true.
-//!    `.github/workflows/vendor-drift.yml` runs the two credential-free ones weekly against
-//!    `@anthropic-ai/claude-code@latest`: measured, the CLI does the whole `initialize` /
-//!    `set_model` / `interrupt` / unknown-subtype control surface and emits `system/init` with a
-//!    resolved `permissionMode` on an account-less runner, so the only part that needs a
-//!    credential is a turn. The two that spend one stay manual. See issue #146.
+//! So the honest account: what remains of `wire.rs` is the message vocabulary and the parse posture
+//! below, both still read in production — and a contract table, capability list and argv/env
+//! helpers whose verification apparatus, and whose only callers, were deleted with the crate.
+//! **What still detects a vendor move** is the "Does the Agent SDK still match the claude it
+//! drives?" step of `.github/workflows/vendor-drift.yml`, one layer up.
 //!
 //! # Parsing posture: permissive inbound, exact outbound
 //!
@@ -41,7 +40,10 @@
 //! most common kind, observed twice in the recordings as `caller` on `tool_use` and `stop_details`
 //! on `message` — into a hard session failure. A parse that *does* fail becomes
 //! [`Inbound::Unmodelled`] rather than an error: a frame we cannot read must not kill a session
-//! whose other frames we can, and the caller gets a drift event it can log.
+//! whose other frames we can. **Nothing logs it any more** — the deleted Rust driver turned it into
+//! a `WireDrift` event; the host driver treats it as "normalize the raw value and move on", so an
+//! unreadable frame is survived silently. That is [`Inbound::Unmodelled`]'s own doc's point and this
+//! line used to contradict it.
 //!
 //! The one exception, called out because "carried through" would otherwise overstate it:
 //! [`ContentBlock`] keeps no `extra`, so a recognised block's unmodelled siblings are dropped. Its
@@ -62,9 +64,16 @@ use serde_json::{Map, Value};
 /// The binary every [`Provenance::Recorded`] claim in this file was measured against.
 ///
 /// Recorded on 2026-08-15, Windows 11 x64, from
-/// `…/WinGet/Packages/Anthropic.ClaudeCode_…/claude.exe`. Bump this **and re-record** when the
-/// live test is run against a newer build; a stale string here is worse than none, because it
-/// makes an old measurement look current.
+/// `…/WinGet/Packages/Anthropic.ClaudeCode_…/claude.exe`. The recordings and the live test that
+/// could re-take them were deleted with `cadre-claude-sdk` in #1182, so nothing re-measures this any
+/// more: it dates the last measurement. A stale string here is worse than none, because it makes an
+/// old measurement look current — do not bump it without a measurement behind the new value.
+///
+/// **`version::CLAUDE_RECORDED_AGAINST` re-exports this, but the host driver does not report it.**
+/// [`crate::claude_host::adapter`] carries its own `claude 2.1.x`, which dates an *evaluation*
+/// rather than a recording — see that constant. So a reader who takes this for the string a user
+/// sees in `daemon.info` would be wrong, and the first version of this comment implied exactly that.
+/// (Raised by an independent review.)
 pub const RECORDED_AGAINST: &str = "claude 2.1.218 (Claude Code)";
 
 /// **A vendor contract, expressed as English.** The CLI's wording for "this build does not know
@@ -72,28 +81,23 @@ pub const RECORDED_AGAINST: &str = "claude 2.1.218 (Claude Code)";
 ///
 /// There is no error code behind it: a `control_response` with `subtype: "error"` carries
 /// `{request_id, error: "<string>"}` and nothing machine-readable, so a substring match on this
-/// prefix is the only way to tell "unavailable on this build" from "failed this time". Measured
-/// against [`RECORDED_AGAINST`] and re-measured against `@anthropic-ai/claude-code@latest` by
-/// `.github/workflows/vendor-drift.yml`, which runs
-/// `cadre-claude-sdk`'s `live_handshake_and_control_surface` weekly.
+/// prefix was the only way to tell "unavailable on this build" from "failed this time". Measured
+/// against [`RECORDED_AGAINST`]; `.github/workflows/vendor-drift.yml` re-measured it weekly until
+/// #1182 deleted the Rust test that did so, and its replacement cannot see the string (the SDK does
+/// not surface it — that workflow's own comments record the loss).
 ///
-/// It lives here, as one constant, because it is used in **two directions** and the two must not
-/// drift apart: [`crate::ClaudeError::is_unsupported`] matches it on the way in, and the pump sends
-/// it on the way out for an inbound control subtype this crate cannot serve. Two independent
-/// literals were how a reword could have been half-applied.
-///
-/// A reword by the vendor is therefore one edit here — and the weekly job is what turns that from
-/// "someone notices in an incident" into "a red run names the build that did it".
+/// **Nothing reads this constant today.** Both of its users — `ClaudeError::is_unsupported` on the
+/// way in, and the Rust driver's pump on the way out — went with `crates/cadre-claude-sdk`.
 pub const UNSUPPORTED_SUBTYPE_MARKER: &str = "Unsupported control request subtype";
 
 /// The build [`CAPABILITIES`] was measured against — **not** the build the fixtures came from.
 ///
 /// The two are separate constants because they are separate claims, and #255 is what happens when
-/// one is used for both. [`RECORDED_AGAINST`] says "these five `.jsonl` files came out of this
-/// binary"; bumping it without re-recording would make five frozen 2.1.218 files look like a
-/// measurement of a build they never saw. This one says "the capability list below is what this
-/// binary advertises", which can be re-measured without touching a fixture — so it moves on its
-/// own schedule and carries its own date.
+/// one is used for both. [`RECORDED_AGAINST`] says "the five `.jsonl` fixtures (deleted in #1182)
+/// came out of this binary"; bumping it without re-recording would have made five frozen 2.1.218
+/// files look like a measurement of a build they never saw. This one says "the capability list
+/// below is what this binary advertises", which could be re-measured without touching a fixture —
+/// so it moved on its own schedule and carries its own date.
 ///
 /// Measured 2026-08-18, Windows 11 x64, **credential-free**: `npm i @anthropic-ai/claude-code`
 /// into a scratch directory, every `ANTHROPIC_*` / `CLAUDE_CODE_*` variable unset,
@@ -158,9 +162,12 @@ pub struct CapabilitySpec {
 /// removal is the dangerous direction: it silently withdraws something a future feature was
 /// planned on, and it is invisible to every offline test because a frozen fixture still has it.
 ///
-/// So `tests/contract.rs` pins this list against the fixtures offline, and `tests/live.rs` fails
-/// only on a *missing* entry — while still printing a GitHub `::warning` for anything advertised
-/// that is not listed here, so the weekly run names a new capability without going red.
+/// So the deleted crate's `tests/contract.rs` pinned this list against the fixtures offline, and
+/// its `tests/live.rs` failed only on a *missing* entry. **Both went in #1182, and nothing in Rust
+/// checks this list now.** A live check in `packages/claude-host` cannot read this constant, so it
+/// has to keep its own copy of the record, and the two can drift apart. The notes below are
+/// measurements of the deleted Rust driver, kept as a record; where one names a type or a call
+/// site, that is the deleted crate's.
 pub const CAPABILITIES: &[CapabilitySpec] = &[
     CapabilitySpec {
         name: "interrupt_receipt_v1",
@@ -209,8 +216,9 @@ pub const CAPABILITIES: &[CapabilitySpec] = &[
 /// How a frame in [`CONTRACT`] is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// Observed on the wire of a real `claude` process, and present in
-    /// `tests/fixtures/recorded/`. `tests/contract.rs` fails if the fixture is missing.
+    /// Observed on the wire of a real `claude` process, and present in the deleted crate's
+    /// `tests/fixtures/recorded/`. Its `tests/contract.rs` failed if the fixture was missing; both
+    /// went in #1182, so this tag is now a record of a past check rather than a live one.
     Recorded,
     /// Read out of the vendor's own TypeScript SDK (`sdk.d.ts` / `sdk.mjs`, v0.3.224) but never
     /// seen on the wire here. Believed correct because the SDK is a second implementation of the
@@ -238,7 +246,11 @@ pub struct FrameSpec {
     pub note: &'static str,
 }
 
-/// Every frame this crate understands, with its provenance.
+/// Every frame the deleted Rust driver understood, with its provenance.
+///
+/// **A record, not a live contract.** Nothing reads this table and nothing checks it (see the
+/// module docs); the `note`s that name `Session::…` or `ClaudeOptions::…` name the deleted
+/// `crates/cadre-claude-sdk` types, readable in git history before #1182.
 ///
 /// Ordered by direction then importance, not alphabetically — the reading order is the order you
 /// would meet them in a session.
@@ -494,9 +506,11 @@ pub enum Inbound {
     /// A line that is valid JSON but does not fit any shape above, or fits it badly enough that
     /// the typed parse failed.
     ///
-    /// **This variant is the runtime drift alarm.** It is deliberately not an error: one
-    /// unreadable frame must not end a session whose other frames are fine. The reader turns it
-    /// into an [`crate::Event::WireDrift`] so the daemon can log exactly what it could not read.
+    /// It is deliberately not an error: one unreadable frame must not end a session whose other
+    /// frames are fine. In the deleted Rust driver this was the runtime drift alarm, turned into an
+    /// `Event::WireDrift` the daemon logged. **Nothing raises that alarm now**: the host driver's
+    /// `claude_host::session::normalize_with_subagents` treats a non-`Message` parse as "use
+    /// `normalize_claude` on the raw value" and logs nothing.
     Unmodelled { reason: String, raw: Value },
 }
 
@@ -872,10 +886,11 @@ fn unmodelled(raw: Value, reason: String) -> Inbound {
     Inbound::Unmodelled { reason, raw }
 }
 
-/// The argv this crate hands the `claude` binary, minus the caller's extras.
+/// The argv the deleted Rust driver handed the `claude` binary, minus the caller's extras.
 ///
-/// Kept as a function rather than inlined into the spawn so that the contract test can assert its
-/// exact contents without spawning anything. The list is the vendor SDK's own base argv
+/// **No caller since #1182**: the vendor's Agent SDK builds the argv now, inside
+/// `packages/claude-host`. Kept as a function so the deleted contract test could assert its exact
+/// contents without spawning anything. The list is the vendor SDK's own base argv
 /// (`sdk.mjs`, `ProcessTransport.initialize`) in the vendor's own order.
 ///
 /// **`--print` is deliberately absent**, even though `claude --help` says stream-json "only works
@@ -899,6 +914,12 @@ pub fn base_args() -> Vec<String> {
 }
 
 /// The environment the vendor SDK forces on the child, as (key, value-or-unset) pairs.
+///
+/// **No caller since #1182.** The deleted Rust driver applied these. The Node host keeps the one
+/// that matters to CADRE itself — `CLAUDE_CODE_ENTRYPOINT=sdk-rs`, the value `mirror::spawn_source`
+/// classifies as CADRE's own — as its own constant (`CADRE_ENTRYPOINT` and `childEnv` in
+/// `packages/claude-host/src/session.mjs`), because the vendor SDK otherwise stamps `sdk-ts`. The
+/// bullets describe what the deleted driver did:
 ///
 /// - `CLAUDE_CODE_ENTRYPOINT` tells the binary who is driving it; the vendor sets `sdk-ts`. We set
 ///   `sdk-rs` so a vendor-side telemetry or bug report can tell the two apart — a value the vendor

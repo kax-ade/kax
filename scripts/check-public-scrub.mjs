@@ -116,11 +116,9 @@ const RECORDED = [
     "alice",
     "the same fixture, in the error boundary's diagnostics test (#855)",
   ],
-  [
-    "crates/cadre-claude-sdk/tests/fixtures/recorded/",
-    "ADMIN",
-    "captured from a real CLI and documented as byte-identical (tests/fixtures.rs); `ADMIN` is a generic account name",
-  ],
+  // There was an `ADMIN` entry for `crates/cadre-claude-sdk/tests/fixtures/recorded/` here. #1182
+  // deleted that crate and its recordings, and a prefix that matches no tracked file exempts
+  // nothing while reading as if it still guarded something, so it was removed rather than kept.
 ];
 
 const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.]*\d)/g;

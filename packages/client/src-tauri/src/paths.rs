@@ -31,6 +31,11 @@ pub struct Paths {
     /// used to pair with was the wrong shape as well as too large -- Node has to exist where the
     /// *daemon* runs, which is not always where the app is installed.
     pub plugin_root: Option<String>,
+    /// The bundled Claude host's resource directory, handed to the daemon as `CADRE_CLAUDE_HOST`.
+    /// `null` in dev (the daemon finds the checkout's `packages/claude-host/src/host.mjs` itself)
+    /// and in any build packed without `CADRE_BUNDLE_CLAUDE_HOST` — see
+    /// [`resolve_claude_host_bundle`] for why that is opt-in rather than the default.
+    pub claude_host: Option<String>,
 }
 
 /// §7.1: one state root, `CADRE_CONFIG_DIR ?? ~/.cadre` — the *same* directory a contributor's
@@ -157,6 +162,12 @@ pub fn resolve_native_cli(
 /// the manifests itself.
 pub const PLUGIN_BUNDLES_DIR: &str = "plugin-bundles";
 
+/// The bundled Claude host's own resource directory. See [`resolve_claude_host_bundle`].
+pub const CLAUDE_HOST_DIR: &str = "claude-host";
+
+/// The host script inside [`CLAUDE_HOST_DIR`], the path the daemon's `discover` looks for.
+pub const CLAUDE_HOST_SCRIPT: &str = "host.mjs";
+
 /// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one package's
 /// `manifest.json` is there -- which is what proves the directory is a real bundle rather than the
 /// empty placeholder `build.rs` creates for a debug build. `None` in dev (the daemon reads the
@@ -175,6 +186,31 @@ pub fn resolve_plugin_bundle(
     }
     let root = without_verbatim_prefix(resource_dir?).join(PLUGIN_BUNDLES_DIR);
     has_manifest(&root).then_some(root)
+}
+
+/// The bundled Claude host, or `None` when this build did not ship one.
+///
+/// **Its own resource directory, not `plugin-bundles/`.** Three reasons, and each is load-bearing:
+/// `plugin-bundles/` is a third-party roster that `pack-sidecar.mjs` wipes and rebuilds from what
+/// the plugin registry lists; the host is CADRE's own code and must not be replaceable by an
+/// installed plugin id; and the host wants a non-empty check of its own on a release build.
+///
+/// The switch is `CADRE_BUNDLE_CLAUDE_HOST` at pack time rather than a default, because shipping the
+/// vendor's SDK inside an installer is a **redistribution decision** —
+/// `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its Commercial Terms. The bundle
+/// script builds it and `pack-sidecar.mjs` copies it when asked; until the owner decides, the
+/// default is not to ship it, and this returns `None` so the daemon reports a missing host rather
+/// than a host that is silently absent.
+///
+/// `is_dev` returns `None` for [`resolve_plugin_bundle`]'s reason: in a checkout the daemon finds
+/// `packages/claude-host/src/host.mjs` itself and a stale bundle beside the binary would shadow it.
+#[must_use]
+pub fn resolve_claude_host_bundle(is_dev: bool, resource_dir: Option<&Path>) -> Option<PathBuf> {
+    if is_dev {
+        return None;
+    }
+    let root = without_verbatim_prefix(resource_dir?).join(CLAUDE_HOST_DIR);
+    root.join(CLAUDE_HOST_SCRIPT).is_file().then_some(root)
 }
 
 /// Whether any immediate child of `root` is a package: a directory with a `manifest.json` in it.

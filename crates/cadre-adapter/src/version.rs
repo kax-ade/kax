@@ -183,7 +183,7 @@ impl VendorVersion {
 
 /// How a probed version relates to the build the modelling was recorded against.
 ///
-/// The vocabulary is [`cadre_claude_sdk::wire`]'s, on purpose: that module already calls the
+/// The vocabulary is [`crate::claude::wire`]'s, on purpose: that module already calls the
 /// recorded build `RECORDED_AGAINST` and already treats an unmodelled observation as drift rather
 /// than as an error. A second vocabulary for the same idea is a second thing to keep true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +220,7 @@ pub struct VersionReport {
     /// because this also names an executable, and the two need not stay the same word.
     pub vendor: &'static str,
     pub found: VendorVersion,
-    /// The verbatim string from the recording — `cadre_claude_sdk::wire::RECORDED_AGAINST` for
+    /// The verbatim string from the recording — [`crate::claude::wire::RECORDED_AGAINST`] for
     /// Claude, [`crate::codex_app_server::contract::RECORDED_AGAINST`] for Codex.
     pub recorded_against: &'static str,
     pub drift: Drift,
@@ -638,9 +638,9 @@ pub fn version_probe() -> &'static VersionProbe {
 /// The build the Claude wire contract was recorded against, re-exported so the two vendors read the
 /// same way at the call sites.
 ///
-/// Points at [`crate::claude::wire`] now rather than through `cadre_claude_sdk`: the vocabulary
-/// moved into this crate when the Rust control-protocol driver was replaced by the Node host, and a
-/// re-export of a re-export is how a constant ends up with two homes.
+/// Points at [`crate::claude::wire`] directly: the vocabulary moved into this crate when the Rust
+/// control-protocol driver's crate was deleted (#1182), and a re-export of a re-export is how a
+/// constant ends up with two homes. Nothing re-measures the value any more; see its own docs.
 pub const CLAUDE_RECORDED_AGAINST: &str = crate::claude::wire::RECORDED_AGAINST;
 
 /// `claude --version`, compared against the recording.
@@ -932,8 +932,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "spawns the real vendor CLI; run with --ignored on a machine that has one"]
     async fn the_real_binaries_answer_the_real_probe() {
-        // The only test here that can notice the vendor changing its `--version` format. Gated the
-        // same way `cadre-claude-sdk`'s live test is, and for the same reason.
+        // The only test here that can notice the vendor changing its `--version` format.
+        // `#[ignore]`d because it needs a real vendor binary; a vendor whose `CADRE_*_PATH` is
+        // unset is skipped silently, so a green run without both set proves nothing about it.
+        // `vendor-drift.yml` runs it weekly with both set.
         for (var, vendor) in [
             ("CADRE_CODEX_PATH", "codex"),
             ("CADRE_CLAUDE_PATH", "claude"),

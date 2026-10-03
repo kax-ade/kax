@@ -128,12 +128,17 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         resource_dir.as_deref(),
         &paths::any_child_has_manifest,
     );
+    // The bundled Claude host, if this build shipped one. `None` in dev and in a build packed
+    // without `CADRE_BUNDLE_CLAUDE_HOST`, and `None` is the honest answer: the daemon then reports
+    // a missing host rather than a host that is silently absent.
+    let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
         state_dir: state_dir.to_string_lossy().into_owned(),
         is_dev,
         plugin_root: plugin_root.map(|root| root.to_string_lossy().into_owned()),
+        claude_host: claude_host.map(|root| root.to_string_lossy().into_owned()),
     })
 }
 
@@ -164,17 +169,25 @@ fn cadre_exec(
         .native_cli
         .as_deref()
         .ok_or_else(|| cli_missing(resolved.is_dev))?;
-    // The one thing handed down: where the packaged plugin bundles are. `cadre up` detaches a
-    // daemon that inherits this environment, which is how the daemon finds each bundled package
-    // (`<plugin id>/manifest.json`, and its `service/` where there is one) without a path baked
-    // into either binary. Absent in dev, where the daemon walks up from its own executable to the
-    // checkout's `plugins/`. Which *Node* runs a service is the daemon's own business -- found on
-    // the machine, or chosen or downloaded from Settings -- and no longer travels in this
-    // environment.
-    let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match &resolved.plugin_root {
-        Some(root) => vec![("CADRE_PLUGIN_ROOT".into(), root.into())],
-        None => Vec::new(),
-    };
+    // The two things handed down: where the packaged plugin bundles are, and where the bundled
+    // Claude host is. `cadre up` detaches a daemon that inherits this environment, which is how the
+    // daemon finds each bundled package (`<plugin id>/manifest.json`, and its `service/` where there
+    // is one) without a path baked into either binary. Absent in dev, where the daemon walks up from
+    // its own executable to the checkout's `plugins/` and `packages/claude-host/`. Which *Node* runs
+    // a service is the daemon's own business -- found on the machine, or chosen or downloaded from
+    // Settings -- and no longer travels in this environment.
+    //
+    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a build packed without
+    // `CADRE_BUNDLE_CLAUDE_HOST` ships none, and setting the variable to a directory that does not
+    // exist would send `discover` looking in the wrong place instead of falling through to its own
+    // candidates and reporting a clean "not found".
+    let mut plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+    if let Some(root) = &resolved.plugin_root {
+        plugin_env.push(("CADRE_PLUGIN_ROOT".into(), root.into()));
+    }
+    if let Some(root) = &resolved.claude_host {
+        plugin_env.push(("CADRE_CLAUDE_HOST".into(), root.into()));
+    }
     exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
 }
 

@@ -1,7 +1,7 @@
 //! `claude_host` — the Claude driver, over the Node Agent SDK host.
 //!
 //! This is the replacement for [`crate::claude`], which drove the vendor's control protocol from
-//! Rust with `cadre-claude-sdk`. That crate owned an undocumented, unversioned wire and carried a
+//! Rust with the deleted `cadre-claude-sdk`. That crate owned an undocumented, unversioned wire and carried a
 //! permanent maintenance tax; this driver owns none of it, because the vendor's own SDK does the
 //! speaking
 //! (`docs/superpowers/plans/2026-10-02-node-claude-agent-sdk-migration.md`).
@@ -30,6 +30,7 @@
 //! is ignored rather than crashing a host.
 
 pub mod adapter;
+pub mod cli_args;
 pub mod script;
 pub mod session;
 
