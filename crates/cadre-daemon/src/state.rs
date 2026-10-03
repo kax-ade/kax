@@ -1325,6 +1325,40 @@ impl State {
         out
     }
 
+    /// Take an archived (`done`) conversation back out of the archive because somebody wrote in it,
+    /// and say whether it was archived at all.
+    ///
+    /// **Sending a message is the recovery gesture**, so a person who opens a filed conversation
+    /// and types into it does not also have to find Unarchive first: the session comes back into
+    /// the chat list the moment the message is accepted. Called from `session.input` only once
+    /// every refusal has had its chance -- unknown session, occupied, observer -- so a send the
+    /// daemon turned down leaves the archive exactly as it was.
+    ///
+    /// The same three writes `SessionManager::set_done` performs for `done: false` (the set, the
+    /// wire summary, the lifecycle broadcast), minus the gates that send has already run. Clearing
+    /// `done` needs no liveness check: design D4 allows it in every state, because it is the
+    /// recovery path. The caller persists the set after the state lock drops, when this answers
+    /// `true`.
+    pub fn unfile_on_write(&mut self, session_id: &str) -> bool {
+        // Either copy can say "filed": the set is what persists, the summary is what viewers were
+        // shown. Reading both means a summary whose record the bounded set has since evicted is
+        // still taken back out, rather than staying archived with no way for a send to clear it.
+        let in_summary = self
+            .summaries
+            .get(session_id)
+            .is_some_and(|summary| summary.done == Some(true));
+        if !in_summary && self.session_meta.flag(session_id) != Some(true) {
+            return false;
+        }
+        let now = self.now();
+        self.session_meta.set_done(session_id, false, &now);
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.done = None;
+        }
+        self.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+        true
+    }
+
     /// `session.lifecycle` with the current publishable summary. `created` rather than a
     /// state-specific change: the roster's contract is that a `created` carries the current summary,
     /// and inventing a new `change` value would break every client that switches on the three it

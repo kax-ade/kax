@@ -1541,6 +1541,9 @@ impl SessionManager {
                 });
                 return;
             }
+            // Whether this send took the conversation back out of the archive, so the set can be
+            // persisted once the state lock has dropped. See `State::unfile_on_write`.
+            let mut unfiled = false;
             let next = self.inner.with_state(|state| {
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
@@ -1666,6 +1669,9 @@ impl SessionManager {
                             state.emit_mention_state(&session_id);
                         }
                     }
+                    // A held message is still somebody writing in the conversation, so it brings an
+                    // archived one back exactly as a delivered one does.
+                    unfiled = state.unfile_on_write(&session_id);
                     // No `agent.send`, and no `Operation::Send` fed to the lifecycle: nothing is
                     // executing, so a session that was idle stays idle rather than showing a turn
                     // that will never settle.
@@ -1715,6 +1721,7 @@ impl SessionManager {
                                 // out-of-band state instead, which is also why it is broadcast
                                 // rather than replied — see `State::emit_queue_state`.
                                 state.emit_queue_state(&session_id);
+                                unfiled = state.unfile_on_write(&session_id);
                                 return Next::Done;
                             }
                             // Refused, never silently dropped. A cap that discarded the oldest
@@ -1850,6 +1857,9 @@ impl SessionManager {
                         state.reply_error(ctx, &session_id, &denied, Some(&msg_id));
                         return Next::Done;
                     }
+                    // The last refusal this path can meet before the write, so from here the send
+                    // counts as somebody continuing the conversation. See the `sdk` path's copy.
+                    unfiled = state.unfile_on_write(&session_id);
                     // §7.2 R2: **no optimistic rendering in PTY mode.** The PTY echoes the keystrokes
                     // to every terminal view and the CLI then writes the user turn to the transcript,
                     // which the tail normalizes — so emitting one here would put the same turn in the
@@ -2039,8 +2049,17 @@ impl SessionManager {
                 // No queue to restore on the `sdk` path: `emit_queued` above put every drained
                 // message in the numbered stream, so a refusal leaves them readable rather than
                 // lost, exactly as it leaves this message's own `user_message`.
+                // **Every refusal this send can meet before delivery has now run**, so this is the
+                // point at which it counts as somebody writing in the conversation: an archived one
+                // comes back into the list as its message goes to the agent. A failure *after* here
+                // (the agent refusing the turn) leaves it unarchived, which is the honest result --
+                // the person did try to continue it, and their message is on screen.
+                unfiled = state.unfile_on_write(&session_id);
                 Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken)
             });
+            if unfiled {
+                self.persist_session_meta(&session_id).await;
+            }
             match next {
                 Next::Done => {}
                 Next::Deliver(agent, started_the_turn, to_send, carried_queue, seed_taken) => {
