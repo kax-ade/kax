@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
@@ -10,7 +10,7 @@ import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { AddFolderToProjectDialog, useOpenAddFolder } from "./project/AddFolderToProjectDialog.js";
@@ -164,6 +164,69 @@ export function SessionGroup({
   const [addFolderOpen, setAddFolderOpen] = useState(false);
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
+  /*
+    The project card: **hover-triggered, like a session row's**, and interactive, unlike one.
+
+    It used to open on click only (a `PopoverTrigger`), below the heading, so it was the one card in
+    the sidebar a reader had to know to click for. It now uses `SessionRow`'s mechanism -- open after
+    `CARD_DELAY_MS` of resting on the heading or of keyboard focus arriving there, close on leave,
+    blur and Escape -- and opens to the right of the heading like the session card, so it never
+    covers the rows under it.
+
+    Two things the session card does not need, because this one has buttons (Pin, the health fix,
+    Edit project):
+
+    - **A grace period on leave.** The card is portalled and sits `sideOffset` px away, so the
+      pointer crosses a gap and leaves the heading on its way to a button. Closing at once would take
+      the card away under it; instead leaving schedules the close, and entering the card cancels it.
+      Leaving the card schedules it again.
+    - **The click still opens it, at once, with focus inside.** Hover opens leave the keyboard where
+      it is (`onOpenAutoFocus` prevented, as on the session row). A click or Enter on the heading is
+      a request for the card's controls, so it opens without the delay and moves focus to the first
+      of them -- the keyboard route to Pin and Edit project, which a portalled card is otherwise
+      outside the Tab order for.
+  */
+  const cardId = useId();
+  const [cardOpen, setCardOpen] = useState(false);
+  const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const cardTriggerRef = useRef<HTMLButtonElement>(null);
+  /** Set by a click so the opening moves focus into the card; a hover or focus opening does not. */
+  const focusIntoCard = useRef(false);
+  const openCardSoon = () => {
+    clearTimeout(cardTimer.current);
+    if (cardOpen) return;
+    cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
+  };
+  const closeCardSoon = () => {
+    clearTimeout(cardTimer.current);
+    cardTimer.current = setTimeout(() => setCardOpen(false), CARD_CLOSE_GRACE_MS);
+  };
+  const keepCard = () => clearTimeout(cardTimer.current);
+  const closeCard = () => {
+    clearTimeout(cardTimer.current);
+    setCardOpen(false);
+  };
+  const openCardNow = () => {
+    clearTimeout(cardTimer.current);
+    if (cardOpen) {
+      cardRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+      return;
+    }
+    focusIntoCard.current = true;
+    setCardOpen(true);
+  };
+  /**
+   * Focus leaving the heading *and* its card, as opposed to moving between them or about inside
+   * either. The same test `SessionRow` makes, widened to the card because the card is portalled out
+   * of the heading's subtree and focus moving into it is not a leave.
+   */
+  const focusLeftCardArea = (next: EventTarget | null): boolean =>
+    !(next instanceof Node)
+    || (headingRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
+  useEffect(() => () => clearTimeout(cardTimer.current), []);
+
   return (
     /*
       A **named group**, not a bare `<div>`. The heading labels it for a sighted reader, but the
@@ -179,36 +242,56 @@ export function SessionGroup({
         so the hierarchy reads the same way round: the thing that owns the block is louder than the
         rows in it, without either of them growing the row.
       */}
-      <h3 className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}>
-        <Popover>
-          <PopoverTrigger
-            aria-label={t("session.chatList.projectCardAria", { name: group.name })}
-            className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
-          >
-            <Icon className="h-3 w-3 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">{group.name}</span>
-            {/* The pin is on the heading as well as in the card, because a pinned group needs to
-                say so while the card is closed — otherwise the order looks arbitrary. */}
-            {pinned ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
-            {/*
-              A checkout that cannot be driven, marked while the card is shut.
+      <Popover open={cardOpen} onOpenChange={(open) => { if (!open) closeCard(); }}>
+      {/*
+        Anchored to the **whole heading row**, as the session card is to its whole row, so the card
+        lands beside the sidebar rather than beside the name and over the rows below it.
+      */}
+      <PopoverAnchor asChild>
+      <h3
+        ref={headingRef}
+        className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}
+        onPointerEnter={openCardSoon}
+        onPointerLeave={closeCardSoon}
+        onFocusCapture={(event) => {
+          // Only an arrival from outside: a move between the heading's own controls, or back from
+          // the card, is not a new visit.
+          if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
+        }}
+        onBlurCapture={(event) => {
+          if (focusLeftCardArea(event.relatedTarget)) closeCard();
+        }}
+      >
+        <button
+          ref={cardTriggerRef}
+          type="button"
+          aria-label={t("session.chatList.projectCardAria", { name: group.name })}
+          aria-expanded={cardOpen}
+          aria-controls={cardOpen ? cardId : undefined}
+          className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
+          onClick={openCardNow}
+        >
+          <Icon className="h-3 w-3 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{group.name}</span>
+          {/* The pin is on the heading as well as in the card, because a pinned group needs to
+              say so while the card is closed — otherwise the order looks arbitrary. */}
+          {pinned ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
+          {/*
+            A checkout that cannot be driven, marked while the card is shut.
 
-              The *fix* lives in the card (`ProjectHealthAction`); a mark is what makes anybody open
-              the card to find it. Without this, "why is nothing working in this project" has an
-              answer reachable only by hovering a heading you had no reason to hover -- which is how
-              the health affordance came to be unreachable altogether when `ProjectSwitcher`, its
-              previous home, was retired.
-            */}
-            {group.entry && group.entry.health !== "ok" ? (
-              <span className="shrink-0 rounded bg-destructive/10 px-1 text-2xs normal-case tracking-normal text-destructive">
-                {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
-              </span>
-            ) : null}
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-72 p-0 text-xs">
-            <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => setSettingsOpen(true)} />
-          </PopoverContent>
-        </Popover>
+            The *fix* lives in the card (`ProjectHealthAction`); a mark is what makes anybody open
+            the card to find it. Without this, "why is nothing working in this project" has an
+            answer reachable only by hovering a heading you had no reason to hover -- which is how
+            the health affordance came to be unreachable altogether when `ProjectSwitcher`, its
+            previous home, was retired.
+          */}
+          {group.entry && group.entry.health !== "ok" ? (
+            <span className="shrink-0 rounded bg-destructive/10 px-1 text-2xs normal-case tracking-normal text-destructive">
+              {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
+            </span>
+          ) : null}
+        </button>
+
         <span className="flex-1" />
         {/* Both controls are revealed on hover and on focus, like the session row's own menu: a
             heading that carries two permanent glyphs per group is a column of chrome down a sidebar
@@ -280,6 +363,46 @@ export function SessionGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </h3>
+      </PopoverAnchor>
+      {/*
+        `side="right"`, like the session card: the sidebar is on the left, and a card below the
+        heading covered the very rows a reader was scanning.
+      */}
+      <PopoverContent
+        ref={cardRef}
+        id={cardId}
+        side="right"
+        align="start"
+        sideOffset={8}
+        role="dialog"
+        aria-label={t("session.chatList.projectCardLabel", { name: group.name })}
+        className="w-72 p-0 text-xs"
+        onOpenAutoFocus={(event) => {
+          if (!focusIntoCard.current) event.preventDefault();
+          focusIntoCard.current = false;
+        }}
+        onCloseAutoFocus={(event) => {
+          // Back to the heading when focus was in the card; otherwise leave it where it is (a
+          // hover close must not pull the keyboard anywhere).
+          event.preventDefault();
+          if (cardRef.current?.contains(document.activeElement) === true || document.activeElement === document.body) {
+            cardTriggerRef.current?.focus();
+          }
+        }}
+        onPointerDownOutside={(event) => {
+          // A press on the heading is handled by its own click; letting Radix dismiss first
+          // would close and reopen the card in one gesture.
+          if (event.target instanceof Node && headingRef.current?.contains(event.target)) event.preventDefault();
+        }}
+        onPointerEnter={keepCard}
+        onPointerLeave={closeCardSoon}
+        onBlurCapture={(event) => {
+          if (focusLeftCardArea(event.relatedTarget)) closeCard();
+        }}
+      >
+        <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => { closeCard(); setSettingsOpen(true); }} />
+      </PopoverContent>
+      </Popover>
       {pluginError ? (
         <p role="alert" className="flex items-start gap-1 px-2 text-xs text-destructive">
           <span className="min-w-0 flex-1">{pluginError}</span>
@@ -429,3 +552,15 @@ function ProjectCard({
     </>
   );
 }
+
+/**
+ * How long a pointer must rest on a project heading before its card opens: the session row's delay
+ * (`ChatList.tsx`), so the two cards in one sidebar answer a hover in the same time.
+ */
+const CARD_DELAY_MS = 700;
+
+/**
+ * How long the card waits after the pointer leaves the heading (or the card) before closing: long
+ * enough to cross the `sideOffset` gap into the card, short enough that moving on reads as moving on.
+ */
+const CARD_CLOSE_GRACE_MS = 200;
