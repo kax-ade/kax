@@ -173,10 +173,32 @@ fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
     Some(NormalizedEvent::new(
         EventKind::Error,
         json!({ "message": format!(
-            "this Claude session resolved permission mode {mode}, so the CLI answers tool \
-             permissions itself and CADRE cannot gate them"
+            "this Claude session resolved permission mode {mode}, so {}",
+            ungated_consequence(mode)
         )}),
     ))
+}
+
+/// What a reader loses under one ungated mode, said precisely.
+///
+/// **The deleted crate said "CADRE cannot gate them" for all three, and that overstates two of
+/// them** — carried over faithfully at first, then corrected here. An independent review caught it:
+/// `acceptEdits` auto-approves *file edits* while other tools still reach `canUseTool`, so a reader
+/// told the gate is gone would mis-read what they were looking at. A security message that
+/// overstates is one a reader learns to discount, which costs exactly the session it was written
+/// for. The imprecision is now per-mode rather than a blanket sentence.
+fn ungated_consequence(mode: &str) -> &'static str {
+    match mode {
+        "bypassPermissions" => "the CLI approves every tool call itself and CADRE cannot gate them",
+        "acceptEdits" => {
+            "the CLI approves file edits itself — the tools CADRE most wants a human on — while \
+             other tools still reach CADRE's gate"
+        }
+        // The classifier's `auto`, and the arm a newer ungated mode would land in. Deliberately
+        // general: naming behaviour this build has not measured would be the same overstatement in
+        // the other direction.
+        _ => "the CLI approves tool calls itself and CADRE may not be able to gate them",
+    }
 }
 
 pub struct ClaudeHostSession {
@@ -533,10 +555,31 @@ mod tests {
             assert_eq!(report.kind, EventKind::Error, "{mode}");
             let message = report.data["message"].as_str().unwrap_or_default();
             // The mode is named, and so is the consequence: a reader has to be able to tell what
-            // happened and why it matters without knowing the vendor's vocabulary.
+            // happened without knowing the vendor's vocabulary.
             assert!(message.contains(mode), "{message}");
-            assert!(message.contains("cannot gate"), "{message}");
+            assert!(
+                message.contains(ungated_consequence(mode)),
+                "the report must say what this mode actually costs: {message}"
+            );
         }
+    }
+
+    /// **`acceptEdits` does not mean the gate is gone**, and saying so was an overstatement the
+    /// deleted crate made too. It auto-approves file edits while other tools still reach CADRE's
+    /// gate — so a reader told the gate is gone would mis-read what they were looking at, and a
+    /// security message that overstates is one readers learn to discount.
+    #[test]
+    fn accept_edits_reports_a_partial_bypass() {
+        let message = gate_disabled_report(&init("acceptEdits")).expect("reported");
+        let text = message.data["message"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("file edits"),
+            "it must name what is auto-approved: {text}"
+        );
+        assert!(
+            text.contains("still reach"),
+            "and say the gate is not entirely gone: {text}"
+        );
     }
 
     /// The other direction, and it is what keeps the report worth reading: every mode under which
