@@ -444,6 +444,9 @@ const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "panelView", "pan
  * (`MACHINE_PLUGINS_UNREADABLE_MAX`), which a peer can fill.
  */
 const UNREADABLE_SHOWN = 20;
+
+/** How many `broken` rows "Not loaded" draws before offering the rest behind an expander (#1196). */
+const BROKEN_SHOWN = 20;
 type KindFilter = Contribution["kind"] | "all";
 
 /** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
@@ -1401,6 +1404,15 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   // one lists package directories the daemon found and could not load at all, so there is nothing to
   // install or enable. Provenance and enablement are different questions about the same package.
   const notLoaded = machine?.pluginsBroken ?? [];
+  // A window with an expander, not a cut (#1196): every row here carries a Delete, so hiding rows
+  // for good would hide the only control that removes those packages. The wire bound
+  // (`MACHINE_PLUGINS_BROKEN_MAX`) is what caps the expanded list.
+  // Keyed to the machine it was opened for, so switching machines starts collapsed again rather than
+  // carrying one machine's expansion onto another's list (found in review).
+  const [brokenExpandedFor, setBrokenExpandedFor] = useState<string>();
+  const showAllBroken = machineId !== undefined && brokenExpandedFor === machineId;
+  const notLoadedShown = showAllBroken ? notLoaded : notLoaded.slice(0, BROKEN_SHOWN);
+  const notLoadedHidden = notLoaded.length - notLoadedShown.length;
   // The same reading, from the other side: entries this *client* could not read out of a roster the
   // daemon sent -- a contribution kind newer than this build. Kept beside `notLoaded` rather than
   // merged, because the two answer different questions (a directory to remove vs. a package that
@@ -1836,7 +1848,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                   {t("workspace.pluginStore.unreadableMore", { count: unreadableHidden })}
                 </li>
               ) : null}
-              {notLoaded.map((entry) => (
+              {notLoadedShown.map((entry) => (
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
                   {/* The category first, in the reader's language, when the daemon gave one -- then its
@@ -1866,6 +1878,19 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                   </div>
                 </li>
               ))}
+              {notLoadedHidden > 0 ? (
+                <li className="px-4">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2.5 text-xs"
+                    data-testid="plugin-store-broken-more"
+                    onClick={() => setBrokenExpandedFor(machineId)}
+                  >
+                    {t("workspace.pluginStore.brokenMore", { count: notLoadedHidden })}
+                  </Button>
+                </li>
+              ) : null}
             </ul>
           </section>
         ) : null}

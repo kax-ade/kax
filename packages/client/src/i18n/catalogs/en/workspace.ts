@@ -309,6 +309,9 @@ export const workspace = {
     /** The rows past the Store's window (#1118). `_one`/`_other` are i18next's plural suffixes. */
     unreadableMore_one: "And 1 more entry that could not be read.",
     unreadableMore_other: "And {{count}} more entries that could not be read.",
+    /** The expander under the not-loaded packages (#1196); each hidden row has a Delete. */
+    brokenMore_one: "Show 1 more package that could not be loaded",
+    brokenMore_other: "Show {{count}} more packages that could not be loaded",
     filterAria: "Filter by contribution type",
     filterAll: "All",
     catalogSection: "Official plugins",

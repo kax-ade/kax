@@ -865,6 +865,13 @@ export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
  */
 export const MACHINE_PLUGINS_UNREADABLE_MAX = 256;
 
+/**
+ * The most rows `MachinePluginsResult.broken` carries (#1196). A daemon builds this list from its
+ * own package directories, so a real one is nowhere near it; the bound is for a relayed peer. The
+ * Rust reader holds the same number (`frame.rs` `BROKEN_MAX`), checked against the artifact.
+ */
+export const MACHINE_PLUGINS_BROKEN_MAX = 256;
+
 export const MachinePluginsResult = z.object({
   type: z.literal("machine.plugins.result"),
   /**
@@ -888,7 +895,12 @@ export const MachinePluginsResult = z.object({
    * `supportsProjectContext` (`["project", "session"]` when true), else assume `["session"]`.
    */
   supportedLevels: z.array(PluginScopeLevel).optional(),
-  broken: z.array(MachinePluginBroken).optional(),
+  /**
+   * **Bounded** ({@link MACHINE_PLUGINS_BROKEN_MAX}, #1196) for the reason `unreadable` is: each row
+   * is a peer's to send, and a long list of valid ones passed every reader whole. The readers keep
+   * the first rows up to the bound and fold the rest into the one `other` trace in `unreadable`.
+   */
+  broken: z.array(MachinePluginBroken).max(MACHINE_PLUGINS_BROKEN_MAX).optional(),
   /**
    * Entries a **reader** could not read, when it read this roster per entry rather than refusing the
    * list ({@link MachinePluginUnreadable}). Filled by the side that did the tolerant read: a client
