@@ -46,6 +46,12 @@ test("moving off the heading to somewhere else closes the card", async ({ page }
   await expect(card).toBeVisible();
   await page.mouse.move(5, 700);
   await expect(card).toHaveCount(0);
+  // A hover close takes the keyboard nowhere: nothing was focused, and nothing is now. Focusing the
+  // heading would also start its focus timer and bring the card straight back.
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.waitForTimeout(900);
+  await expect(card).toHaveCount(0);
 });
 
 test("a click still opens the card at once with focus inside, and Escape returns to the heading", async ({ page }) => {
@@ -61,4 +67,7 @@ test("a click still opens the card at once with focus inside, and Escape returns
   await page.keyboard.press("Escape");
   await expect(card).toHaveCount(0);
   await expect(heading).toBeFocused();
+  // Focus coming back to the heading is not a new visit: the card stays shut.
+  await page.waitForTimeout(1000);
+  await expect(card).toHaveCount(0);
 });

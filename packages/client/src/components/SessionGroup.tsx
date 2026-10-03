@@ -194,13 +194,25 @@ export function SessionGroup({
   const cardTriggerRef = useRef<HTMLButtonElement>(null);
   /** Set by a click so the opening moves focus into the card; a hover or focus opening does not. */
   const focusIntoCard = useRef(false);
+  /** Set when Escape closes the card, cleared after the restoration completes, so the focus arriving
+   *  back at the heading after `onCloseAutoFocus` does not reopen it. */
+  const restoringFocusAfterEscape = useRef(false);
+  /**
+   * Whether the keyboard was in the card during this opening. Read on close to decide whether focus
+   * goes back to the heading: by then the card has unmounted and `document.activeElement` is
+   * `<body>` either way, so the DOM cannot say whether focus was ever inside.
+   */
+  const cardHadFocus = useRef(false);
   const openCardSoon = () => {
     clearTimeout(cardTimer.current);
-    if (cardOpen) return;
+    if (cardOpen || restoringFocusAfterEscape.current) return;
     cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
   };
   const closeCardSoon = () => {
     clearTimeout(cardTimer.current);
+    // Don't close if focus is inside the card - a click opened it and moved focus there, and the
+    // pointer leaving the heading for elsewhere should not dismiss what the keyboard is using.
+    if (cardRef.current?.contains(document.activeElement)) return;
     cardTimer.current = setTimeout(() => setCardOpen(false), CARD_CLOSE_GRACE_MS);
   };
   const keepCard = () => clearTimeout(cardTimer.current);
@@ -222,6 +234,8 @@ export function SessionGroup({
    * either. The same test `SessionRow` makes, widened to the card because the card is portalled out
    * of the heading's subtree and focus moving into it is not a leave.
    */
+  const inHeading = (target: EventTarget | null): boolean =>
+    target instanceof Node && headingRef.current?.contains(target) === true;
   const focusLeftCardArea = (next: EventTarget | null): boolean =>
     !(next instanceof Node)
     || (headingRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
@@ -254,11 +268,16 @@ export function SessionGroup({
         onPointerEnter={openCardSoon}
         onPointerLeave={closeCardSoon}
         onFocusCapture={(event) => {
+          // Only the heading's own DOM. The `...` menu is portalled but still a React child of this
+          // heading, so its items' focus events bubble here too; moving between them is not a visit
+          // to the heading, and treating it as one opened the card behind the open menu.
+          if (!inHeading(event.target)) return;
           // Only an arrival from outside: a move between the heading's own controls, or back from
           // the card, is not a new visit.
           if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
         }}
         onBlurCapture={(event) => {
+          if (!inHeading(event.target)) return;
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
       >
@@ -266,6 +285,7 @@ export function SessionGroup({
           ref={cardTriggerRef}
           type="button"
           aria-label={t("session.chatList.projectCardAria", { name: group.name })}
+          aria-haspopup="dialog"
           aria-expanded={cardOpen}
           aria-controls={cardOpen ? cardId : undefined}
           className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
@@ -378,15 +398,27 @@ export function SessionGroup({
         aria-label={t("session.chatList.projectCardLabel", { name: group.name })}
         className="w-72 p-0 text-xs"
         onOpenAutoFocus={(event) => {
+          cardHadFocus.current = false;
           if (!focusIntoCard.current) event.preventDefault();
           focusIntoCard.current = false;
+        }}
+        onFocusCapture={() => { cardHadFocus.current = true; }}
+        onFocusOutside={(event) => {
+          // Focus moving back to the heading (Shift+Tab from the card's first control) is still the
+          // card's own area; Radix would otherwise dismiss on it, since the heading is not a trigger.
+          if (event.target instanceof Node && headingRef.current?.contains(event.target)) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
           // Back to the heading when focus was in the card; otherwise leave it where it is (a
           // hover close must not pull the keyboard anywhere).
           event.preventDefault();
-          if (cardRef.current?.contains(document.activeElement) === true || document.activeElement === document.body) {
+          const hadFocus = cardHadFocus.current || cardRef.current?.contains(document.activeElement) === true;
+          cardHadFocus.current = false;
+          if (hadFocus) {
+            restoringFocusAfterEscape.current = true;
             cardTriggerRef.current?.focus();
+            // Clear after the focus event completes, so onFocusCapture sees it and doesn't reopen.
+            queueMicrotask(() => { restoringFocusAfterEscape.current = false; });
           }
         }}
         onPointerDownOutside={(event) => {
