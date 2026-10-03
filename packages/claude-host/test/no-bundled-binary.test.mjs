@@ -19,7 +19,7 @@
  * (`createRequire` on its module), none of the platform packages resolves.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,9 @@ function sdkNpmInstalls() {
   for (const step of steps) {
     // Any spelling that ends in the host's directory: bare, `./`-prefixed, or under
     // `${{ github.workspace }}/`. An exact-match regex let a differently-spelled step slip by.
-    const inHost = step.some((l) => /^\s*working-directory:\s*["']?(?:\S*\/)?packages\/claude-host\/?["']?\s*$/.test(l));
+    // `.*`, not `\S*`: `${{ github.workspace }}` contains spaces, and an independent review showed
+    // the first version of this widening still missed exactly the spelling it claimed to cover.
+    const inHost = step.some((l) => /^\s*working-directory:\s*["']?(?:.*\/)?packages\/claude-host\/?["']?\s*$/.test(l));
     for (const line of step) {
       if (isNpmInstall(line) && (inHost || line.includes(SDK))) {
         commands.push(`vendor-drift.yml: ${line.trim()}`);
@@ -153,5 +155,21 @@ describe("the SDK's bundled claude binary", () => {
       }
     }
     expect(resolvable, `the SDK can reach its bundled claude; ${FIX}`).toEqual([]);
+  });
+
+  /*
+    **On disk, not only out of reach.** Resolution is what matters for *running* the binary, but the
+    weight is the other half of the constraint: a platform package left in the virtual store with
+    its link gone passes the case above and still holds ~217 MB. An independent review pointed out
+    the workspace comment claimed this was checked when only resolution was.
+  */
+  it("leaves no platform package in the workspace's virtual store", () => {
+    const store = join(REPO_ROOT, "node_modules", ".pnpm");
+    // pnpm writes `@scope/name@ver` as `@scope+name@ver`; the platform packages are
+    // `@anthropic-ai+claude-agent-sdk-<platform>@…`, distinct from the SDK's own `…-sdk@…`.
+    const prefix = `${PLATFORM_PREFIX.replace("/", "+")}`;
+    expect(existsSync(store), `no pnpm virtual store at ${store}`).toBe(true);
+    const left = readdirSync(store).filter((entry) => entry.startsWith(prefix));
+    expect(left, `platform packages still on disk; ${FIX}`).toEqual([]);
   });
 });
