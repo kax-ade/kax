@@ -36,9 +36,7 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.153.4`, re-recorded for MCP tool events and turn interruption (#646), and again
-//!    at the same build for `thread/fork` (#1027) and for reasoning summaries and command
-//!    durations (#1029).
+//!    `codex-cli 0.160.0`, re-recorded for attachment methods and OAuth methods (#794).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
