@@ -214,6 +214,61 @@ describe("decodeDaemonEventTolerant", () => {
     expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
     expect(broken[0]!.reason).toHaveLength(2_000);
     expect(broken[0]!.category).toBe("malformed-manifest");
+    // The entry that was no refusal leaves a trace a person can see (#1123).
+    expect(unreadableOf(event)).toContainEqual({ reason: "other" });
+  });
+
+  /**
+   * **A dropped diagnosis row is never silent, and never multiplied** (#1123, #1118). Mirrors
+   * `roster_tolerance.rs`'s `a_dropped_diagnosis_row_leaves_exactly_one_trace`, so both readers
+   * leave the same roster behind for the next one.
+   */
+  it("leaves exactly one trace for any number of dropped diagnosis rows", () => {
+    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    const traces = (event: unknown) => unreadableOf(event).filter((row) => row.reason === "other" && row.pluginId === undefined).length;
+
+    expect(traces(decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0", reason: "unreadable manifest" }] })))).toBe(0);
+
+    const missingReason = decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0" }] }));
+    expect((missingReason as { broken: unknown[] }).broken).toEqual([]);
+    expect(traces(missingReason)).toBe(1);
+
+    const flood = decodeDaemonEventTolerant(roster([future], {
+      broken: new Array(100_000).fill(null),
+      unreadable: new Array(100_000).fill(null),
+    }));
+    // The whole answer, not a count of one kind of row: the named diagnostic is kept beside the trace.
+    expect((flood as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(flood)).toEqual([
+      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+      { reason: "other" },
+    ]);
+  });
+
+  it("leaves a trace for a dropped carried row on its own, with no broken list involved", () => {
+    const event = decodeDaemonEventTolerant(roster([], { unreadable: [{ pluginId: "cadre.kept", reason: "missing-file" }, null] }));
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+  });
+
+  /**
+   * **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+   * review). Same input and same complete answer as `roster_tolerance.rs`'s
+   * `a_carried_row_the_next_reader_would_refuse_is_dropped_here_too`; when the Rust reader kept the
+   * empty-`name` row, this reader dropped it on a second pass and added a second trace.
+   */
+  it("drops exactly the carried rows the Rust reader drops", () => {
+    const event = decodeDaemonEventTolerant(roster([], {
+      broken: [null],
+      unreadable: [
+        { name: "", reason: "missing-file" },
+        { pluginId: "Not.A.Plugin", reason: "missing-file" },
+        { pluginId: "cadre.kept", reason: "missing-file" },
+      ],
+    }));
+    expect((event as { broken: unknown[] }).broken).toEqual([]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+    // And a second reader takes the first one's answer as it stands: one trace, not two.
+    expect(decodeDaemonEventTolerant(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
 
   /**

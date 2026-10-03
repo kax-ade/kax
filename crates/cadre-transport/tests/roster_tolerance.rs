@@ -349,6 +349,9 @@ fn carries_forward_an_unreadable_list_a_reader_upstream_already_wrote() {
                 Some("From The Future".to_string()),
                 PluginUnreadableReason::UnknownContribution
             ),
+            // The three malformed rows are dropped -- there is nothing in them to show -- but not
+            // silently: one trace row stands for all of them (#1123).
+            (None, None, PluginUnreadableReason::Other),
         ]
     );
 }
@@ -490,6 +493,91 @@ fn clamps_a_daemon_refusal_that_runs_past_its_bound_and_drops_one_that_is_no_ref
     );
     assert_eq!(broken[0].1.encode_utf16().count(), 2_000);
     assert_eq!(broken[0].2, Some(PluginUnreadableReason::MalformedManifest));
+    // The entry that was no refusal leaves a trace a person can see (#1123).
+    assert!(
+        unreadable_of(&event).contains(&(None, None, PluginUnreadableReason::Other)),
+        "{:?}",
+        unreadable_of(&event)
+    );
+}
+
+/// **A dropped diagnosis row is never silent, and never multiplied** (#1123, #1118).
+///
+/// A `broken` entry missing its `reason` is the case the issue names. It cannot be shown -- there
+/// is no reason to show -- so it is dropped, and one `other` row with no id says something was. A
+/// hundred thousand of them are still one row: two bytes of `null` must not buy a full row each.
+#[test]
+fn a_dropped_diagnosis_row_leaves_exactly_one_trace() {
+    let clean = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": [{ "directory": "fine/1.0.0", "reason": "unreadable manifest" }] }),
+    ));
+    assert!(
+        !unreadable_of(&clean).contains(&(None, None, PluginUnreadableReason::Other)),
+        "nothing was dropped, so nothing is reported as dropped"
+    );
+
+    let missing_reason = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": [{ "directory": "fine/1.0.0" }] }),
+    ));
+    assert!(broken_of(&missing_reason).is_empty());
+    assert_eq!(
+        unreadable_of(&missing_reason)
+            .iter()
+            .filter(|row| **row == (None, None, PluginUnreadableReason::Other))
+            .count(),
+        1
+    );
+
+    let flood = decoded(&roster(
+        vec![with_a_future_package()],
+        json!({ "broken": vec![Value::Null; 100_000], "unreadable": vec![Value::Null; 100_000] }),
+    ));
+    assert!(broken_of(&flood).is_empty());
+    assert_eq!(
+        unreadable_of(&flood),
+        [
+            (
+                Some("cadre.from-the-future".to_string()),
+                Some("F".to_string()),
+                PluginUnreadableReason::UnknownContribution
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ],
+        "the named diagnostic is kept, and the flood is one row"
+    );
+}
+
+/// **The two readers drop the same carried rows, so a chain of them leaves one trace** (#1123
+/// review). The generated type checks shape only, so an empty `name` used to be kept here and
+/// dropped by the TypeScript reader, which then added a second trace. Mirrored, with the same input
+/// and the same complete answer, by `envelope.test.ts`.
+#[test]
+fn a_carried_row_the_next_reader_would_refuse_is_dropped_here_too() {
+    let event = decoded(&roster(
+        vec![],
+        json!({
+            "broken": [null],
+            "unreadable": [
+                { "name": "", "reason": "missing-file" },
+                { "pluginId": "Not.A.Plugin", "reason": "missing-file" },
+                { "pluginId": "cadre.kept", "reason": "missing-file" },
+            ],
+        }),
+    ));
+    assert!(broken_of(&event).is_empty());
+    assert_eq!(
+        unreadable_of(&event),
+        [
+            (
+                Some("cadre.kept".to_string()),
+                None,
+                PluginUnreadableReason::MissingFile
+            ),
+            (None, None, PluginUnreadableReason::Other),
+        ]
+    );
 }
 
 /// Entries are repaired, shapes are not: a present `broken` or `unreadable` that is not an array --
