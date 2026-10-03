@@ -15,6 +15,7 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildLoaderFrame, buildPluginPackages } from "./build-plugin-packages.mjs";
+import { CLAUDE_HOST_RESOURCES, claudeHostOptedIn } from "./bundle-claude-host.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 
@@ -31,6 +32,14 @@ const extra = [];
 if (args[0] === "dev" || args[0] === "build") {
   if (args[0] === "dev") buildPluginPackages();
   else buildLoaderFrame();
-  extra.push("--config", JSON.stringify({ app: { security: { csp: shippedCsp() } } }));
+  const overlay = { app: { security: { csp: shippedCsp() } } };
+  // The Claude host is opt-in until its redistribution is decided (see `bundle-claude-host.mjs`),
+  // so its resource is declared here rather than in `tauri.conf.json`: a declaration there would
+  // make every release build require the directory. The overlay is a JSON merge patch, so this
+  // adds one key beside `plugin-bundles/` rather than replacing the map. `beforeBuildCommand`
+  // builds the directory under the same variable; `src-tauri/build.rs` refuses a release build
+  // that declares it with no host inside.
+  if (args[0] === "build" && claudeHostOptedIn()) overlay.bundle = { resources: CLAUDE_HOST_RESOURCES };
+  extra.push("--config", JSON.stringify(overlay));
 }
 runPnpm(["exec", "tauri", ...args, ...extra]);

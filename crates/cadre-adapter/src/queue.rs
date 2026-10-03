@@ -100,7 +100,7 @@ impl EventSink<NormalizedEvent> {
 ///
 /// Not a `Stream` implementation by inheritance: [`Events::into_stream`] is offered for callers
 /// that compose several sessions, and `recv` is offered for the ones that do not — the same split
-/// `cadre-claude-sdk`'s `Events` settled on, so a caller reading both crates sees one shape.
+/// the `Events` of `crates/cadre-claude-sdk` (deleted in #1182) settled on.
 #[derive(Debug)]
 pub struct Events<T = NormalizedEvent> {
     rx: tokio::sync::mpsc::UnboundedReceiver<T>,

@@ -121,7 +121,7 @@ pub(crate) struct AskedQuestions {
 /// to answer and cannot — and the vendor renaming a field would reach a user as a blank box rather
 /// than as an error naming the field.
 ///
-/// Measured shape (`crates/cadre-claude-sdk/tests/live_questions.rs`):
+/// Measured shape (`crates/cadre-claude-sdk/tests/live_questions.rs`, deleted in #1182):
 ///
 /// ```json
 /// { "questions": [ { "question": "Which auth method should we use?",
@@ -258,7 +258,7 @@ pub(crate) fn agent_question_data(request_id: &str, asked: &AskedQuestions) -> s
 /// Build the vendor's `updated_input` for an answered question.
 ///
 /// Every value here was measured against a live CLI rather than read off the tool schema; see
-/// `crates/cadre-claude-sdk/tests/live_questions.rs`.
+/// `crates/cadre-claude-sdk/tests/live_questions.rs` (deleted in #1182, readable in git history).
 ///
 /// - `answers` is keyed by question **text** and valued by option **label**. CADRE's synthetic ids
 ///   never leave this function.
@@ -332,9 +332,9 @@ mod tests {
     /// The measured `AskUserQuestion` input, as one ask.
     ///
     /// Field-for-field what a live CLI sent on 2026-09-04 (see
-    /// `cadre-claude-sdk/tests/live_questions.rs`), including the absence of any `preview` — an
-    /// invented one here would make the translation look proven against a shape the vendor does not
-    /// actually send.
+    /// `cadre-claude-sdk/tests/live_questions.rs`, deleted in #1182), including the absence of any
+    /// `preview` — an invented one here would make the translation look proven against a shape the
+    /// vendor does not actually send.
     fn measured_ask() -> serde_json::Value {
         json!({
             "tool_name": "AskUserQuestion",
@@ -453,7 +453,9 @@ mod tests {
             notes: None,
         };
         let out = answered_input(&asked.input, &asked, &answer);
-        assert_eq!(out["answers"]["Which?"], json!(["SSO", "and SCIM via Okta"]));
+        assert_eq!(
+            out["answers"]["Which?"],
+            json!(["SSO", "and SCIM via Okta"])
+        );
     }
 }
-

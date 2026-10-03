@@ -92,6 +92,9 @@ async function main() {
               was not. An end-to-end assertion is the only thing that catches the second half.
             */
             mcpServers: params.mcpServers,
+            // Forwarded for the same reason, and pinned by the same kind of test: `host.test.mjs`
+            // reads it back off the argv of the process the SDK spawned.
+            extraArgs: params.extraArgs,
           });
           reply(id, { ok: true, init });
         } catch (err) {

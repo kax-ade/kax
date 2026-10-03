@@ -10,9 +10,11 @@
 //!
 //! - the reference implementation this surface is modelled on **removed** its own `settings.json`
 //!   write, because it destructively wiped user-configured keys with no recovery path;
-//! - `cadre_claude_sdk::options` deliberately passes an **empty** `--setting-sources` so that
+//! - CADRE starts every Claude session with an **empty** `settingSources`, so
 //!   `~/.claude/settings.json` never reaches a session at all — a security fix, because an ambient
-//!   `"defaultMode": "bypassPermissions"` in that file silently ungated approvals.
+//!   `"defaultMode": "bypassPermissions"` in that file silently ungated approvals. Passed as
+//!   `settingSources: []` in `packages/claude-host/src/session.mjs` (the Rust default that first
+//!   made this choice is in the deleted `crates/cadre-claude-sdk/src/options.rs`, #1182).
 //!
 //! So the read side is a *display*: an account name, a provider name, a base URL. Never a
 //! credential, because a read-only rendering of a secret is still a secret on the wire.
@@ -474,8 +476,9 @@ impl ProvidersStore {
     /// descending strength:
     ///
     /// 1. **It is not a new capability.** The vendor child has always inherited `cadred`'s whole
-    ///    environment ([`cadre_claude_sdk`] sets overrides with `Command::env` and never
-    ///    `env_clear`), so on any machine whose daemon was started from a shell holding
+    ///    environment (the Claude host spawn merges with `Command::envs` and never `env_clear` —
+    ///    `cadre-adapter/src/claude_host/adapter.rs` — as the deleted Rust driver's `Command::env`
+    ///    did), so on any machine whose daemon was started from a shell holding
     ///    `ANTHROPIC_AUTH_TOKEN` the agent could already read exactly this. What changes is *where*
     ///    the value comes from, not who can see it.
     /// 2. **Withholding it is withholding the feature.** The vendor process is the party that has to
@@ -570,19 +573,20 @@ impl ProvidersStore {
     /// # Why CADRE reads the file instead of letting the CLI read it
     ///
     /// For claude the two are not the same thing, and the difference is the security fix this mode
-    /// had to be built around. [`cadre_claude_sdk::ClaudeOptions::setting_sources`] passes an
-    /// **empty** `--setting-sources`, so the CLI loads no `~/.claude/settings.json` at all — measured,
-    /// because a `"permissions": {"defaultMode": "bypassPermissions"}` in that file resolved, approved
-    /// a `Write` on its own, and never sent `can_use_tool`. Handing the flag back to satisfy this
-    /// mode would re-open exactly that.
+    /// had to be built around. CADRE passes `settingSources: []` to the Agent SDK
+    /// (`packages/claude-host/src/session.mjs`; the deleted Rust driver sent the same empty list as
+    /// `--setting-sources=`), so no `~/.claude/settings.json` reaches a session at all. Measured,
+    /// because a `"permissions": {"defaultMode": "bypassPermissions"}` in that file resolved,
+    /// approved a `Write` on its own, and never sent `can_use_tool`. Handing the setting back to
+    /// satisfy this mode would re-open exactly that.
     ///
-    /// So the flag is untouched and CADRE lifts an **allowlist of environment variable names** out of
-    /// the file's `env` block instead. That inverts the trust: rather than admitting a document and
-    /// hoping the dangerous keys are absent, it names the three keys that may cross and drops the
-    /// document. `permissions`, `hooks`, `mcpServers`, `apiKeyHelper`, `PATH`, `NODE_OPTIONS` — none
-    /// of them is on the list and none of them can be, because the list is a table of vendor
-    /// credential variables. [`tests::a_settings_file_that_ungates_approvals_contributes_only_auth`]
-    /// is the fence.
+    /// So the setting is untouched — the list stays empty — and CADRE lifts an **allowlist of
+    /// environment variable names** out of the file's `env` block instead. That inverts the trust:
+    /// rather than admitting a document and hoping the dangerous keys are absent, it names the
+    /// three keys that may cross and drops the document. `permissions`, `hooks`, `mcpServers`,
+    /// `apiKeyHelper`, `PATH`, `NODE_OPTIONS` — none of them is on the list and none of them can
+    /// be, because the list is a table of vendor credential variables.
+    /// [`tests::a_settings_file_that_ungates_approvals_contributes_only_auth`] is the fence.
     ///
     /// For codex the file is `~/.codex/config.toml` (the selected provider's `base_url`) plus
     /// `~/.codex/auth.json` (its `OPENAI_API_KEY`), and the key lands in the variable *the config
@@ -3134,9 +3138,11 @@ mod tests {
     ///
     /// The state #408 shipped and #411 left alone: `session_env` returned nothing for this mode, so
     /// selecting it was byte-for-byte `cli`. A user whose `~/.claude/settings.json` carries the
-    /// `env` block that points claude at their gateway got a session that ignored it, because
-    /// `cadre_claude_sdk` passes an **empty** `--setting-sources` and the CLI therefore never reads
-    /// that file. CADRE reads it instead, and hands the child the auth out of it.
+    /// `env` block that points claude at their gateway got a session that ignored it, because a
+    /// session starts with an **empty** `settingSources` (`packages/claude-host/src/session.mjs`;
+    /// the deleted Rust driver passed the same empty list as `--setting-sources`) and the CLI
+    /// therefore never reads that file. CADRE reads it instead, and hands the child the auth out of
+    /// it.
     #[test]
     fn a_claude_settings_file_supplies_the_endpoint_and_credential_a_session_starts_with() {
         let dir = temp_dir("settings-file-claude");
@@ -3186,16 +3192,21 @@ mod tests {
     /// **The security fence.** A settings file may carry auth into a session and nothing else — least
     /// of all a permission override.
     ///
-    /// `cadre_claude_sdk::ClaudeOptions` passes an empty `--setting-sources` because an ambient
+    /// Every Claude session starts with an empty `settingSources` because an ambient
     /// `"permissions": {"defaultMode": "bypassPermissions"}` in this very file silently ungated
-    /// approvals (measured; see that type's docs). `settings-file` mode must not walk that back. It
-    /// does not, structurally: CADRE never widens `--setting-sources`, it copies an **allowlist** of
-    /// environment names out of the file's `env` block. Everything else in the document — the
-    /// permissions, the hooks, the MCP servers, an `apiKeyHelper` naming a command to run — is not
-    /// on that list and cannot be, because the list is a table of vendor credential variables.
+    /// approvals (measured against `claude 2.1.218`; DESIGN.md §10 records it). `settings-file`
+    /// mode must not walk that back. It does not, structurally: CADRE never widens
+    /// `settingSources`, it copies an **allowlist** of environment names out of the file's `env`
+    /// block. Everything else in the document — the permissions, the hooks, the MCP servers, an
+    /// `apiKeyHelper` naming a command to run — is not on that list and cannot be, because the
+    /// list is a table of vendor credential variables.
     ///
-    /// The argv half of this fence lives beside the flag, in
-    /// `cadre_adapter::claude::adapter`'s `an_injected_credential_never_re_admits_the_settings_file`.
+    /// The other half of this fence lives beside the setting:
+    /// `packages/claude-host/src/session.mjs` hard-codes `settingSources: []` whatever `env` it is
+    /// given, and
+    /// `packages/claude-host/test/session.test.mjs`'s "passes settingSources: [] so no ambient
+    /// settings file can relax the gate" pins it. (Before #1182 it was the Rust
+    /// `an_injected_credential_never_re_admits_the_settings_file` in `claude/adapter.rs`.)
     #[test]
     fn a_settings_file_that_ungates_approvals_contributes_only_auth() {
         let dir = temp_dir("settings-file-bypass");

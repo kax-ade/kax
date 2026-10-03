@@ -191,8 +191,9 @@ pub struct MirrorConfig {
 /// disk, and the keys beside it are spelled that way.
 ///
 /// **An id here is never validated**, and could not be: claude accepts an unknown model and fails
-/// only when a turn runs (measured in `cadre_claude_sdk::Session::set_model`). Refusing an id we
-/// merely do not recognise would reject every model released after this build.
+/// only when a turn runs (measured on `Session::set_model` in `crates/cadre-claude-sdk`, deleted in
+/// #1182). Refusing an id we merely do not recognise would reject every model released after this
+/// build.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsConfig {

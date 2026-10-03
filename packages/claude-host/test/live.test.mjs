@@ -1,16 +1,38 @@
 /**
- * The tests that need a **real** `claude` on this machine.
+ * The tests that need a **real** `claude` on this machine — and no Anthropic account.
  *
  * # Why these are separate, and why they are skipped rather than deleted
  *
  * Everything else in this package runs against a scripted stand-in, which proves the framing, the
  * permission map and the settings boundary — but cannot prove that the SDK accepts what this host
- * passes it. Only a real binary does that, and `Cadre`'s own convention for that distinction is
- * `crates/cadre-claude-sdk/tests/live.rs`: guard on an environment variable, skip with a reason,
+ * passes it. Only a real binary does that. The convention is the one the deleted
+ * `crates/cadre-claude-sdk/tests/live.rs` kept: guard on an environment variable, skip with a reason,
  * and never let a skip read as a pass.
  *
- * A **skip is not a green**: each case here announces that it did not run, so a suite that "passed"
- * on a machine with no Claude Code says so rather than implying coverage it does not have.
+ * A **skip is not a green**: each gated case calls `ctx.skip()`, so vitest reports it as skipped
+ * rather than passed, and `.github/workflows/vendor-drift.yml` runs this file through
+ * `scripts/assert-vitest-ran.mjs`, which fails the job on any skipped case and requires the drift
+ * cases below by name.
+ *
+ * # Every case here runs without an account — which is not the same as free
+ *
+ * That is the rule for this file, because the drift job runs **all** of it on a runner with no
+ * credential and requires that nothing skipped. The one case that needs an account — a real
+ * approval round trip — is in `live-account.test.mjs` for that reason. Add a case here only if it
+ * passes with every `ANTHROPIC_*` credential unset and `CLAUDE_CONFIG_DIR` pointed at an empty
+ * directory.
+ *
+ * What a case costs depends on the machine, and the gates say so:
+ *
+ * - **No gate beyond `CADRE_CLAUDE_PATH`** — the handshake and control cases start no turn, so they
+ *   spend nothing anywhere.
+ * - **`CADRE_LIVE_TURN=1`** — the case sends one prompt, because `system/init` (the frame carrying
+ *   `permissionMode` and `capabilities`) is emitted only when a turn starts. Measured 2026-10-03,
+ *   claude 2.1.280 with no credential: the init frame arrives, then the turn ends as a synthetic
+ *   result with `input_tokens: 0` and `total_cost_usd: 0`. On an **authenticated** machine the same
+ *   case starts a real turn and bills at least a prefill.
+ * - **`CADRE_LIVE_SETTINGS_PROBE=1`** — additionally writes a `settings.json` into
+ *   `CLAUDE_CONFIG_DIR`, so point that at a throwaway directory.
  *
  * # Running them
  *
@@ -21,108 +43,21 @@
  * `CADRE_CLAUDE_PATH` is the variable `cadre-adapter`'s own resolver honours, so a developer
  * configures the path once for the whole repository.
  *
- * `--turn` cases cost a real API call; the handshake ones do not.
+ * # What the deleted Rust live suite checked that this cannot
+ *
+ * `live_handshake_and_control_surface` sent an unknown control subtype and asserted the CLI's own
+ * English refusal. The SDK does not let a caller send an arbitrary subtype, so the case below asserts
+ * the **host's** refusal of an unknown control, which never reaches the CLI. A vendor rewording that
+ * refusal is now invisible here — and nothing in CADRE reads that string any more.
  */
 
 import { describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
-import { FrameReader, encodeFrame, request, result } from "../src/frames.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { request } from "../src/frames.mjs";
+import { CLAUDE, nextFrom, startHost, withRealClaude } from "./live-support.mjs";
+import { RECORDED_CAPABILITIES, checkCapabilities } from "./capabilities.mjs";
 
-const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
-const CLAUDE = process.env.CADRE_CLAUDE_PATH;
-
-/** Spawn the host and speak frames to it, with a `next` that rejects rather than hanging. */
-function startHost() {
-  const child = spawn(process.execPath, [HOST], { stdio: ["pipe", "pipe", "pipe"] });
-  const reader = new FrameReader();
-  const heads = [];
-  let stderr = "";
-  child.stdout.on("data", (chunk) => {
-    for (const frame of reader.push(chunk)) heads.push(frame.head);
-  });
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk.toString();
-  });
-  const wait = (predicate, ms) =>
-    new Promise((res, rej) => {
-      const deadline = Date.now() + ms;
-      const poll = () => {
-        const found = heads.find(predicate);
-        if (found !== undefined) return res(found);
-        if (Date.now() > deadline) {
-          return rej(new Error(`timed out; saw ${JSON.stringify(heads)}\nstderr: ${stderr}`));
-        }
-        setTimeout(poll, 25);
-      };
-      poll();
-    });
-  return {
-    child,
-    heads,
-    stderr: () => stderr,
-    send: (head) => child.stdin.write(encodeFrame(head)),
-    next: wait,
-  };
-}
-
-/**
- * Run `body` with a started host, or **skip the case for real**.
- *
- * # Why this takes the test context
- *
- * The first version logged a warning and returned, which is a *passing test body* — so a suite that
- * exercised none of these boundaries reported the same green as one that exercised all of them, and
- * the drift job would have gone quiet without anyone noticing. This file's own header says "a skip
- * is not a green"; `ctx.skip()` is what makes that true, because vitest reports the case as skipped
- * and the drift job can count it. (Raised by an independent review.)
- */
-async function withRealClaude(ctx, body) {
-  if (CLAUDE === undefined || CLAUDE === "") {
-    return ctx.skip();
-  }
-  if (!existsSync(CLAUDE)) {
-    throw new Error(`CADRE_CLAUDE_PATH names ${CLAUDE}, which does not exist`);
-  }
-  const host = startHost();
-  try {
-    await host.next((h) => h.method === "ready", 10_000);
-    await body(host);
-  } finally {
-    host.child.kill("SIGKILL");
-  }
-}
-
-/**
- * Wait for a frame that arrives **after** `from` frames have already been seen.
- *
- * `startHost().next()` searches the whole retained history, which is what makes an assertion after
- * an action meaningless on its own: the predicate "any event" is already satisfied by the
- * handshake, so deleting the code under test would still pass. This is the fix for that — call it
- * with `host.heads.length` taken *before* the action, and only frames that arrive afterwards can
- * satisfy it. (Raised by an independent review.)
- */
-function nextFrom(host, from, predicate, ms = 60_000) {
-  return new Promise((resolve, reject) => {
-    const deadline = Date.now() + ms;
-    const poll = () => {
-      const found = host.heads.slice(from).find(predicate);
-      if (found !== undefined) return resolve(found);
-      if (Date.now() > deadline) {
-        return reject(
-          new Error(
-            `timed out waiting for a frame after index ${from}; saw ${JSON.stringify(host.heads)}\n` +
-              `stderr: ${host.stderr()}`,
-          ),
-        );
-      }
-      setTimeout(poll, 25);
-    };
-    poll();
-  });
-}
 
 describe("the host against a real claude", () => {
   it("opens a session against the machine's claude", { timeout: 90_000 }, async (ctx) => {
@@ -136,6 +71,12 @@ describe("the host against a real claude", () => {
       */
       expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
       expect(reply.result).toMatchObject({ ok: true });
+
+      // The half of the one-session guard `host.test.mjs` cannot reach: it needs a start that
+      // succeeded, and only a real `claude` gives one.
+      host.send(request(2, "start", { executable: CLAUDE, cwd: process.cwd() }));
+      const second = await host.next((h) => h.id === 2, 30_000);
+      expect(second.error?.message).toMatch(/already been started/);
     });
   });
 
@@ -247,25 +188,144 @@ describe("the host against a real claude", () => {
     });
   });
 
-  it("settles a permission through the frame the daemon would send", { timeout: 240_000 }, async (ctx) => {
-    // Needs a turn, so it is opt-in: an approval only exists once a tool call has been made.
-    if (process.env.CADRE_LIVE_TURN !== "1") {
-      return ctx.skip();
-    }
+
+  /*
+    The two cases below are the port of the deleted crate's credential-free pair, which
+    `vendor-drift.yml` ran weekly by name. They are required by name there again, through
+    `assert-vitest-ran.mjs --require`: renaming either one is a change to that workflow too.
+  */
+
+  it("drift: the handshake lists models, takes set_model and interrupt, and an unknown control is unsupported", { timeout: 90_000 }, async (ctx) => {
+    /*
+      `live_handshake_and_control_surface`, ported. No turn, so this spends nothing on any machine.
+
+      1. The handshake carries a non-empty model list — the only source CADRE's model picker has.
+      2. `set_model` with a model **from that list** is accepted. Not a full model id: measured on
+         claude 2.1.280 with no credential, `claude-haiku-4-5-20251001` is refused with "Unable to
+         validate model: Could not resolve authentication method", while a value the handshake itself
+         offered (`haiku`, `default`) is accepted. The deleted crate used the full id against 2.1.233,
+         where validation did not need an account; using the list's own value is also what CADRE's
+         picker sends.
+      3. `interrupt` with no turn under way is accepted.
+      4. An unknown control comes back `unsupported` rather than as an error — the host's refusal,
+         not the CLI's (see the header), and the shape the Rust side reads to degrade instead of fail.
+    */
     await withRealClaude(ctx, async (host) => {
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
-      await host.next((h) => h.id === 1, 60_000);
-      host.send(request(2, "input", { text: "Run the shell command: echo hello" }));
-      await host.next((h) => h.id === 2, 60_000);
-      // The CLI blocks on the approval, and the host asks.
-      const asked = await host.next((h) => h.method === "permission", 120_000);
-      expect(asked.id).toBeDefined();
-      expect(asked.params.tool).toBeTypeOf("string");
-      // Answer the way `cadre-adapter`'s session does: a JSON-RPC response on the same id.
-      host.send(result(asked.id, { allow: false }));
-      // The turn continues after a denial rather than wedging — the property the Rust crate's
-      // `PermissionResult::Deny` semantics rest on.
-      await host.next((h) => h.method === "event", 60_000);
+      const started = await host.next((h) => h.id === 1, 60_000);
+      expect(started.error, `start failed: ${started.error?.message}`).toBeUndefined();
+      const models = started.result?.init?.models;
+      expect(Array.isArray(models), `the handshake carries no model list: ${JSON.stringify(started.result)}`).toBe(true);
+      expect(models.length, "the handshake's model list is empty").toBeGreaterThan(0);
+
+      const offered = models.map((m) => m?.value).filter((v) => typeof v === "string" && v !== "");
+      expect(offered.length, `no model in the list has a string \`value\`: ${JSON.stringify(models)}`).toBeGreaterThan(0);
+      const pick = offered.find((v) => v !== "default") ?? offered[0];
+
+      host.send(request(2, "control", { control: "setModel", value: pick }));
+      const setModel = await host.next((h) => h.id === 2, 30_000);
+      expect(setModel.error, `set_model ${pick} failed: ${setModel.error?.message}`).toBeUndefined();
+      expect(setModel.result).toEqual({ ok: true });
+
+      host.send(request(3, "control", { control: "interrupt" }));
+      const interrupt = await host.next((h) => h.id === 3, 30_000);
+      expect(interrupt.error, `interrupt failed: ${interrupt.error?.message}`).toBeUndefined();
+      expect(interrupt.result).toEqual({ ok: true });
+
+      host.send(request(4, "control", { control: "definitely_not_a_real_control" }));
+      const unknown = await host.next((h) => h.id === 4, 30_000);
+      expect(unknown.error).toBeUndefined();
+      expect(unknown.result).toMatchObject({ ok: false, unsupported: true });
     });
+  });
+
+  it("drift: system/init states the resolved permission mode and every recorded capability", { timeout: 240_000 }, async (ctx) => {
+    /*
+      `live_init_frame_states_the_resolved_permission_mode`, ported, with the capability check
+      (#255) it carried.
+
+      **Needs a turn**, because `system/init` is the only frame carrying either field and the CLI
+      emits it only when a turn starts — and `capabilities` is on no frame that arrives without one:
+      measured 2026-10-03 (claude 2.1.280, SDK 0.3.287), the SDK's `initializationResult()` has no
+      `capabilities` key. Hence the `CADRE_LIVE_TURN` gate. With no credential that turn costs
+      nothing (see the header), which is why the drift job sets the gate and requires this case.
+
+      What is asserted about the mode is that it is **present and a string**, not a value: the CLI
+      resolves the mode it was asked for into another (`manual` came back `default` on 2.1.233), and
+      a build that changed that would be a change, not a regression. The Rust side reads this field
+      to tell a session whose approval gate is off, so its disappearance is the failure that matters.
+    */
+    await withRealClaude(ctx, async (host) => {
+      if (process.env.CADRE_LIVE_TURN !== "1") {
+        return ctx.skip();
+      }
+      host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd(), permissionMode: "default" }));
+      const started = await host.next((h) => h.id === 1, 60_000);
+      expect(started.error, `start failed: ${started.error?.message}`).toBeUndefined();
+
+      const before = host.heads.length;
+      host.send(request(2, "input", { text: "Reply with the single word: ok" }));
+      const event = await nextFrom(
+        host,
+        before,
+        (h) => h.method === "event" && h.params?.message?.type === "system" && h.params?.message?.subtype === "init",
+        120_000,
+      );
+      const init = event.params.message;
+
+      expect(init.permissionMode, "system/init no longer states the permission mode it resolved").toBeTypeOf("string");
+
+      const unrecorded = checkCapabilities(init);
+      for (const name of unrecorded) {
+        // A GitHub workflow command, so the drift run's summary names it while staying green: an
+        // addition is the harmless direction. Record it in `capabilities.mjs`.
+        console.log(
+          `::warning title=New Claude capability::\`${name}\` is advertised by claude ` +
+            `${init.claude_code_version} but is not in packages/claude-host/test/capabilities.mjs.`,
+        );
+      }
+    });
+  });
+});
+
+/*
+  The capability check's refusals, exercised on synthetic frames with no `claude` at all — so they run
+  everywhere and are never skipped. The guards exist to stop a green live run from meaning nothing;
+  leaving their only exercise inside a live case would make them the one thing nobody ever sees
+  working. `1.0.0` is older than every entry in the record: the interleaving where the per-entry loop
+  excuses everything and a missing field would otherwise sail through.
+*/
+describe("the capability check refuses to pass vacuously", () => {
+  const everything = RECORDED_CAPABILITIES.map((spec) => spec.name);
+
+  it("passes a frame advertising the whole record, and returns an unrecorded addition rather than failing", () => {
+    expect(checkCapabilities({ claude_code_version: "9.9.9", capabilities: [...everything, "brand_new_v1"] })).toEqual([
+      "brand_new_v1",
+    ]);
+  });
+
+  it("fails a frame with no capabilities array, even on a build older than every entry", () => {
+    expect(() => checkCapabilities({ claude_code_version: "1.0.0" })).toThrow(/no longer carries a `capabilities` array/);
+  });
+
+  it("fails capabilities that are not strings rather than reading them as a wholesale removal", () => {
+    expect(() =>
+      checkCapabilities({ claude_code_version: "1.0.0", capabilities: [{ name: "interrupt_receipt_v1" }] }),
+    ).toThrow(/entries that are not strings/);
+  });
+
+  it("requires every capability when the version is unreadable, rather than excusing them", () => {
+    expect(() => checkCapabilities({ capabilities: [] })).toThrow(/no longer advertised/);
+    expect(() => checkCapabilities({ claude_code_version: "v2.1.280", capabilities: [] })).toThrow(/no longer advertised/);
+  });
+
+  it("fails a removal on a build not older than the entry, and excuses it on one that is", () => {
+    const withoutCancel = everything.filter((name) => name !== "interrupt_cancel_queued_v1");
+    expect(() => checkCapabilities({ claude_code_version: "2.1.280", capabilities: withoutCancel })).toThrow(
+      /interrupt_cancel_queued_v1/,
+    );
+    // 2.1.232 predates the 2.1.233 the entry was first seen on — but not the 2.1.280 entries, so
+    // those are advertised here to isolate the one being excused.
+    expect(checkCapabilities({ claude_code_version: "2.1.232", capabilities: withoutCancel })).toEqual([]);
   });
 });

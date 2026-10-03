@@ -11,11 +11,11 @@
 //! platform package cannot be the answer either: its `claude.exe` is **272 MiB**, three times the
 //! bundled `node.exe`, for a program CADRE exists to *drive* and the user installs themselves.
 //!
-//! So CADRE resolves the executable itself. In this port that is not merely still true, it is the
-//! only possibility: [`cadre_claude_sdk::ClaudeOptions::new`] takes the path as a **mandatory**
-//! argument and that crate never searches (`src/options.rs`). This module is the search the two
-//! halves of the repo share, and `CADRE_CLAUDE_PATH` is deliberately the same variable
-//! `cadre-claude-sdk`'s live tests honour, so a developer configures the path once.
+//! So CADRE resolves the executable itself, and since the Node host replaced the Rust driver it is
+//! the only resolution there is: `packages/claude-host/src/session.mjs` passes the path it is given
+//! as `pathToClaudeCodeExecutable` and never searches. This module is the search the two halves of
+//! the repo share, and `CADRE_CLAUDE_PATH` is deliberately the same variable
+//! `packages/claude-host/test/live.test.mjs` reads, so a developer configures the path once.
 //!
 //! # What did not port, and why that is a *reduction* in surface
 //!
@@ -38,7 +38,7 @@ use crate::path_search::{
 };
 
 /// The override. Same spelling as `packages/adapter/src/claude/executable.ts` and as
-/// `cadre-claude-sdk`'s live tests, on purpose.
+/// `packages/claude-host/test/live.test.mjs`, on purpose.
 pub const CLAUDE_PATH_ENV: &str = "CADRE_CLAUDE_PATH";
 
 /// Resolution order, most explicit first:

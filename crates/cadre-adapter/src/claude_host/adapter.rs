@@ -147,9 +147,20 @@ impl ClaudeHostAdapter {
         let mut command = tokio::process::Command::new(&node);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
+        /*
+          **`current_dir` only when there is one.** `SpawnOptions::default().cwd` is `""`, and
+          `current_dir("")` fails the spawn outright (`os error 123` on Windows) rather than
+          inheriting the daemon's directory. The deleted Rust Claude driver guarded this, and so does
+          `codex_app_server`'s spawn next door — whose own comment records that the Claude side "had
+          exactly one and it cost every model refresh on that platform". That guard was lost in this
+          port: an empty `cwd` would now fail before the handshake, and the reader would see a spawn
+          failure rather than a session. (Raised by an independent review.)
+        */
+        if !opts.cwd.is_empty() {
+            command.current_dir(&opts.cwd);
+        }
         command
             .arg(&self.host_script)
-            .current_dir(&opts.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             // Inherited, not piped: the host writes diagnostics there and the supervision layer
@@ -172,7 +183,7 @@ impl ClaudeHostAdapter {
     /// The harvest's whole procedure. It does **not** go through [`AgentAdapter::start`]: that
     /// returns a `Box<dyn AgentSession>`, and the handshake result would then have to be read back
     /// out through the trait, which has no method for it. Spawning here keeps the value where it is
-    /// produced — `cadre-claude-sdk` did the same, waiting for the `initialize` response and
+    /// produced — the deleted `cadre-claude-sdk` did the same, waiting for the `initialize` response and
     /// dropping the session around it.
     ///
     /// Bounded by [`START_TIMEOUT`], the same as a real spawn: a harvest that hung would hold a
@@ -280,7 +291,7 @@ impl AgentAdapter for ClaudeHostAdapter {
     ///
     /// **A `start` with the session discarded**, which is what makes this cheap: the host returns
     /// the handshake's own result on `start`, so this spawns a host, reads `init` off the reply, and
-    /// kills it. No second code path through the SDK and no new protocol — `cadre-claude-sdk` did
+    /// kills it. No second code path through the SDK and no new protocol — the deleted `cadre-claude-sdk` did
     /// the same thing, waiting for the `initialize` response and dropping the session.
     ///
     /// It deliberately does **not** go through [`AgentAdapter::start`]: that returns a
@@ -354,6 +365,13 @@ impl AgentAdapter for ClaudeHostAdapter {
         opts: SpawnOptions,
     ) -> Result<(Box<dyn AgentSession>, crate::queue::Events), AdapterError> {
         /*
+          **`cliArgs` is mapped before anything else is resolved or spawned**, because a request
+          whose argv cannot be expressed as the SDK's `extraArgs` is wrong on every machine. The
+          whole spawn is refused, never a reduced command line; see `cli_args`' header.
+        */
+        let extra_args =
+            super::cli_args::extra_args_for_spawn(&opts.args).map_err(AdapterError::BadRequest)?;
+        /*
           Resolved **before** the spawn, so a machine with no `claude` hears that rather than
           getting a host process that starts and then fails its handshake. The refusal names the
           resolver's own fix, which is the convention `AdapterError::Unavailable` documents.
@@ -394,27 +412,7 @@ impl AgentAdapter for ClaudeHostAdapter {
           caller reads it here — rather than the session being handed back and failing on the first
           turn, which would look like a broken conversation instead of a broken spawn.
         */
-        let start = json!({
-            "executable": executable,
-            "cwd": opts.cwd,
-            "env": opts.env,
-            "model": opts.model,
-            "permissionMode": opts.permission_mode,
-            // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
-            // a different instruction from "use the defaults".
-            "mcpServers": if mcp_servers.is_empty() {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::Object(mcp_servers)
-            },
-            /*
-              The takeover trio, read from the untyped passthrough exactly as `claude_options` reads
-              them: a resume wins over a pin, and a fork is a resume that says so.
-            */
-            "resume": opts.arg_str("resume"),
-            "forkSession": opts.arg_str("forkSession").is_some(),
-            "resumeSessionAt": opts.arg_str("resumeSessionAt"),
-        });
+        let start = start_frame(&opts, &executable, mcp_servers, extra_args);
         let init =
             match tokio::time::timeout(START_TIMEOUT, client.request(START, start)).await {
                 Ok(Ok(reply)) => reply,
@@ -454,12 +452,59 @@ impl AgentAdapter for ClaudeHostAdapter {
         };
         sink.emit(
             EventKind::Status,
-            crate::version::VersionReport::new("claude", found, CLAUDE_RECORDED_AGAINST)
+            crate::version::VersionReport::new("claude", found, CLAUDE_EVALUATED_AGAINST)
                 .status_event(),
         );
 
+        /*
+          Said before the first turn, like the resolved-mode report: a flag that lets the CLI
+          approve tool calls itself is the owner's to pass, but a session carrying one must not
+          look like a session whose every tool call CADRE gated (#893).
+        */
+        if let Some(message) = super::cli_args::self_approving_cli_args_message(&opts.args) {
+            sink.emit(EventKind::Error, json!({ "message": message }));
+        }
+
         Ok((Box::new(session), events))
     }
+}
+
+/// The `start` request's params: everything the host needs to open one session.
+///
+/// Lifted out of [`ClaudeHostAdapter::start`] so the frame can be asserted without a process.
+fn start_frame(
+    opts: &SpawnOptions,
+    executable: &str,
+    mcp_servers: serde_json::Map<String, serde_json::Value>,
+    extra_args: Option<serde_json::Map<String, serde_json::Value>>,
+) -> serde_json::Value {
+    json!({
+        "executable": executable,
+        "cwd": opts.cwd,
+        "env": opts.env,
+        "model": opts.model,
+        "permissionMode": opts.permission_mode,
+        // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
+        // a different instruction from "use the defaults".
+        "mcpServers": if mcp_servers.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::Value::Object(mcp_servers)
+        },
+        /*
+          The takeover trio, read from the untyped passthrough exactly as `claude_options` read
+          them: a resume wins over a pin, and a fork is a resume that says so.
+        */
+        "resume": opts.arg_str("resume"),
+        "forkSession": opts.arg_str("forkSession").is_some(),
+        "resumeSessionAt": opts.arg_str("resumeSessionAt"),
+        /*
+          `args.cliArgs`, mapped to the SDK's `extraArgs` record by `cli_args`. `null` when the
+          spawn carried no array. Reaching the SDK is the host's half (`packages/claude-host`),
+          which no test in this crate exercises.
+        */
+        "extraArgs": extra_args.map_or(serde_json::Value::Null, serde_json::Value::Object),
+    })
 }
 
 /// The `claude` build this driver's mapping was last evaluated against.
@@ -467,7 +512,15 @@ impl AgentAdapter for ClaudeHostAdapter {
 /// Carried into the status event so a machine reporting an unexpected version has something to
 /// compare it to. It names the *vendor* build rather than any SDK version, because the protocol the
 /// normalizer reads is the CLI's own — the SDK is a transport for it.
-const CLAUDE_RECORDED_AGAINST: &str = "claude 2.1.x";
+///
+/// **`2.1.x` and not `crate::claude::wire::RECORDED_AGAINST`'s `2.1.218`, and the difference is the
+/// point rather than an oversight.** That constant dates a *measurement*: the recorded fixtures and
+/// the live test that produced them, both deleted in #1182. This line dates an *evaluation* — this
+/// driver was exercised against the 2.1 line through the SDK, and no recording pins a patch version
+/// of it. Reporting `2.1.218` here would copy a precision this driver does not have, which is the
+/// overstatement the repo's conventions forbid. An independent review caught the two constants
+/// sharing a name; they are named apart now so a reader cannot take one for the other.
+const CLAUDE_EVALUATED_AGAINST: &str = "claude 2.1.x";
 
 /// The `mcpServers` map the SDK should be given: the CLI's own for this directory, with the
 /// session's laid over them.
@@ -713,6 +766,56 @@ mod tests {
             merge_session_over(ambient, session)["weather"]["command"],
             "new"
         );
+    }
+
+    /// `cliArgs` reaches the start frame as the SDK's `extraArgs` record.
+    #[test]
+    fn cli_args_reach_the_start_frame_as_extra_args() {
+        let mut opts = SpawnOptions::new(".");
+        opts.args
+            .insert("cliArgs".into(), json!(["--verbose", "--model", "-x"]));
+        let extra = super::super::cli_args::extra_args_for_spawn(&opts.args).expect("mappable");
+        let frame = start_frame(&opts, "claude", serde_json::Map::new(), extra);
+        assert_eq!(
+            frame["extraArgs"],
+            json!({ "verbose": null, "model": "-x" })
+        );
+
+        // No `cliArgs`: the key is `null`, not an empty record.
+        let frame = start_frame(
+            &SpawnOptions::new("."),
+            "claude",
+            serde_json::Map::new(),
+            None,
+        );
+        assert_eq!(frame["extraArgs"], serde_json::Value::Null);
+    }
+
+    /// **The whole spawn is refused, and before anything runs.** The Node resolver counts its
+    /// calls: a refusal that came after it would have spawned a host for a request that was wrong
+    /// from the start.
+    #[tokio::test]
+    async fn an_unmappable_cli_arg_refuses_the_spawn_before_a_host_starts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let node: NodeResolver = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err("no node in this test".to_string())
+        });
+        let adapter =
+            ClaudeHostAdapter::new("/nonexistent/host.mjs", node).with_executable("claude");
+        let mut opts = SpawnOptions::new(".");
+        opts.args.insert(
+            "cliArgs".into(),
+            json!(["--add-dir", "a", "--add-dir", "b"]),
+        );
+        let Err(err) = adapter.start(opts).await else {
+            panic!("a repeated flag must refuse the spawn");
+        };
+        assert!(matches!(err, AdapterError::BadRequest(_)), "{err:?}");
+        assert!(err.to_string().contains("--add-dir"), "{err}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was started");
     }
 
     /// A caller with no servers still gets whatever the CLI has for this directory — those are not

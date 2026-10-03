@@ -282,9 +282,10 @@ pub fn permission_mode_supported(vendor: Vendor, mode: &PermissionMode) -> bool 
 /// The vendor's own `--permission-mode` value a **spawn** should pass for this mode, if any.
 ///
 /// `None` for everything CADRE's own gate handles, and `None` is not the same as "the default":
-/// it means *pass no flag at all*. The CLI renames what it receives — `ClaudeOptions::
-/// permission_mode` records `manual` coming back as `default` on `system/init` — so sending a mode
-/// we did not mean to change is one of the ways to change it.
+/// it means *pass no flag at all*. The CLI renames what it receives —
+/// `ClaudeOptions::permission_mode` in the deleted `crates/cadre-claude-sdk` recorded `manual`
+/// coming back as `default` on `system/init` — so sending a mode we did not mean to change is one
+/// of the ways to change it.
 #[must_use]
 pub fn vendor_spawn_permission_mode(mode: &PermissionMode) -> Option<&'static str> {
     match mode {
@@ -570,11 +571,14 @@ pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
             // neither. `binding.ts` should gain the same row, and until it does the two
             // implementations disagree — recorded in the header rather than left to be found.
             "--bare",
-            // **The SDK path's approval gate, by name** (#893). `cadre_claude_sdk::ClaudeOptions`
-            // routes every permission prompt to CADRE with `--permission-prompt-tool stdio`, and
-            // `cliArgs` is appended after it. A caller-supplied one would be a second occurrence
-            // naming some other handler — an MCP tool that answers "allow", say — and whichever
-            // the CLI honours, the answer must not be "the caller's": prompts would stop reaching
+            // **The SDK path's approval gate, by name** (#893). CADRE's Claude sessions route
+            // every permission prompt through `canUseTool`
+            // (`packages/claude-host/src/session.mjs`), and the vendor's Agent SDK turns that
+            // callback into `--permission-prompt-tool stdio` on the child's argv (`sdk.mjs`,
+            // 0.3.287). `cliArgs` reaches that CLI as the SDK's `extraArgs`, which the SDK writes
+            // after its own flags. A caller-supplied one would be a second occurrence naming some
+            // other handler — an MCP tool that answers "allow", say — and whichever the CLI
+            // honours, the answer must not be "the caller's": prompts would stop reaching
             // `can_use_tool` while the resolved mode still reads `default`, so the report that
             // covers a self-answering mode would never fire. **Not measured**: reserved in the
             // fail-closed direction, as `--setting-sources` first was, because the flag is CADRE's

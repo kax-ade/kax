@@ -10,10 +10,10 @@
 //! `--version` needs a process. A model list does not:
 //!
 //! - **claude** answers `control_request/initialize` with a `models[]` array carrying `value`,
-//!   `resolvedModel`, `displayName`, `description` and the effort flags — and
-//!   [`cadre_claude_sdk::Session::spawn`] already sends that handshake on every session, before
-//!   `system/init`, with no credential required. CADRE has been receiving this list since the SDK
-//!   crate was written and reading none of it.
+//!   `resolvedModel`, `displayName`, `description` and the effort flags — and the vendor's Agent
+//!   SDK sends that handshake on every session, before `system/init`, with no credential required.
+//!   `packages/claude-host/src/session.mjs` returns `initializationResult()` from `start`, so the
+//!   list arrives on the same round trip that opens the session.
 //! - **codex** answers `model/list`, which is one round trip on a connection the driver has already
 //!   opened.
 //!
@@ -34,10 +34,10 @@
 //! structural failure. A model list is a menu. A stale entry produces a vendor-side error the
 //! moment a turn runs, which is precisely what typing an unknown id does today: measured on claude
 //! 2.1.218, `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn
-//! fails (`cadre_claude_sdk::Session::set_model` records the measurement). So the worst a stale
-//! entry costs is the error the user would have had anyway. Stated here as well as on the schema
-//! because this is where the harvest lives, and a reviewer arriving at either one should not have
-//! to work it out alone.
+//! fails (recorded on `Session::set_model` in `crates/cadre-claude-sdk`, deleted in #1182). So the
+//! worst a stale entry costs is the error the user would have had anyway. Stated here as well as on
+//! the schema because this is where the harvest lives, and a reviewer arriving at either one should
+//! not have to work it out alone.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -213,7 +213,8 @@ impl SubagentTracker {
             }
             "background_tasks_changed" => {
                 // A level, used only to learn that an agent is now in the background: pruning on it
-                // could end an agent whose edge has not arrived (`cadre_claude_sdk::tasks`).
+                // could end an agent whose edge has not arrived (`cadre-claude-sdk/src/tasks.rs`,
+                // deleted in #1182, recorded why).
                 let listed = extra.get("tasks").and_then(Value::as_array)?;
                 let mut out = Vec::new();
                 for entry in listed {

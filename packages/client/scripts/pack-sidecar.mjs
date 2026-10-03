@@ -34,6 +34,12 @@ import { copyFile, cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listPackages, verifyServiceFiles } from "./build-plugin-packages.mjs";
+import {
+  CLAUDE_HOST_RESOURCE_DIR,
+  CLAUDE_HOST_SWITCH,
+  bundleClaudeHost,
+  claudeHostOptedIn,
+} from "./bundle-claude-host.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
@@ -224,3 +230,20 @@ async function packPlugins(tripleName) {
 }
 
 await packPlugins(triple);
+
+// ---------------------------------------------------------------------------------------------
+// The Claude host: `packages/claude-host` bundled into `claude-host/host.mjs`, its own resource
+// directory rather than a `plugin-bundles/` entry. **Opt-in** (`CADRE_BUNDLE_CLAUDE_HOST=1`) until
+// the owner decides whether the installer may redistribute the Agent SDK it inlines; see
+// `scripts/bundle-claude-host.mjs`. Without the switch the directory is removed, so a host bundled
+// by an earlier opted-in run is not left looking like this build's output.
+// ---------------------------------------------------------------------------------------------
+
+const CLAUDE_HOST_DIR = join(TAURI_DIR, CLAUDE_HOST_RESOURCE_DIR);
+if (claudeHostOptedIn()) {
+  const size = await bundleClaudeHost(join(CLAUDE_HOST_DIR, "host.mjs"));
+  process.stdout.write(`claude host packaged: ${(size / 1024 / 1024).toFixed(2)} MiB\n  to   ${CLAUDE_HOST_DIR}\n`);
+} else {
+  await rm(CLAUDE_HOST_DIR, { recursive: true, force: true });
+  process.stdout.write(`claude host not packaged: set ${CLAUDE_HOST_SWITCH}=1 to bundle it\n`);
+}

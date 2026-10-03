@@ -18,7 +18,7 @@
 //!
 //! An approval may arrive minutes later from another person on another machine. Nothing here
 //! expires a pending request: the host holds the SDK promise open and this holds the correlation.
-//! `cadre-claude-sdk` asserted the same property with a paused clock, and the model proceeding on a
+//! the deleted `cadre-claude-sdk` asserted the same property with a paused clock, and the model proceeding on a
 //! decision nobody made is the failure that test existed to prevent.
 //!
 //! # The maps are `std::sync::Mutex`, not tokio's
@@ -36,11 +36,11 @@ use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
+use crate::claude::normalize::normalize_claude;
+use crate::claude::subagents::SubagentTracker;
 use crate::claude::support::{
     agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
 };
-use crate::claude::normalize::normalize_claude;
-use crate::claude::subagents::SubagentTracker;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
 use crate::queue::EventSink;
 use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope, NormalizedEvent};
@@ -55,6 +55,14 @@ const PERMISSION: &str = "permission";
 const INPUT: &str = "input";
 const CONTROL: &str = "control";
 const CLOSE: &str = "close";
+
+/// How long a `control` round trip may take before the host is treated as wedged.
+///
+/// The deleted control-protocol driver bounded its control requests at 120 s; this restores that
+/// bound. Without it a host that stops answering holds a `set_model` or an `interrupt` — and the
+/// daemon task awaiting it — for ever. The value is generous because an interrupt waits for the
+/// CLI to acknowledge, which can follow a tool call that is still running.
+const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The event data the daemon keys a pending approval on.
 ///
@@ -80,7 +88,7 @@ fn permission_request_data(tool_use_id: &str, tool: &str, input: Value) -> Value
 /// dropping it would leave a subagent's tool calls attributed to its **parent** — which is worse
 /// than losing the rows, because it silently rewrites the conversation.
 ///
-/// `cadre-claude-sdk`'s typed `Message` is what the tracker reads, and it is reached here from the
+/// the deleted `cadre-claude-sdk`'s typed `Message` is what the tracker reads, and it is reached here from the
 /// `Value` the host relays, through the same `Inbound::from_value` the crate's own tests use. That
 /// keeps the plan's contract — the host relays values, the normalizer does not change — while
 /// restoring the half of the old pump that lived above it.
@@ -373,6 +381,21 @@ impl ClaudeHostSession {
         )
     }
 
+    /// One `control` round trip, bounded by [`CONTROL_TIMEOUT`].
+    ///
+    /// The error names the subtype that went unanswered, so a reader can tell a wedged `interrupt`
+    /// from a wedged `setModel`. On timeout the request future is dropped, which removes its entry
+    /// from the client's pending map; a reply that arrives later finds nothing waiting.
+    async fn control(&self, subtype: &str, params: Value) -> Result<Value, AdapterError> {
+        match tokio::time::timeout(CONTROL_TIMEOUT, self.client.request(CONTROL, params)).await {
+            Ok(outcome) => outcome.map_err(AdapterError::Other),
+            Err(_) => Err(AdapterError::Other(format!(
+                "the Claude host did not answer the {subtype} control within {} s",
+                CONTROL_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
     /// The executable this session drives — the model catalog's key.
     #[must_use]
     pub fn executable(&self) -> &str {
@@ -473,10 +496,8 @@ impl AgentSession for ClaudeHostSession {
 
     async fn set_model(&self, model: &str) -> Result<(), AdapterError> {
         let outcome = self
-            .client
-            .request(CONTROL, json!({ "control": "setModel", "value": model }))
-            .await
-            .map_err(AdapterError::Other)?;
+            .control("setModel", json!({ "control": "setModel", "value": model }))
+            .await?;
         /*
           **`unsupported` is a refusal, not a failure.** An older `claude` that does not know the
           call leaves the session running on its previous model; reporting that as a broken session
@@ -491,24 +512,20 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
-        self.client
-            .request(
-                CONTROL,
-                json!({ "control": "setPermissionMode", "value": mode }),
-            )
-            .await
-            .map_err(AdapterError::Other)?;
+        self.control(
+            "setPermissionMode",
+            json!({ "control": "setPermissionMode", "value": mode }),
+        )
+        .await?;
         Ok(())
     }
 
     async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
-        self.client
-            .request(CONTROL, json!({ "control": "interrupt" }))
-            .await
-            .map_err(AdapterError::Other)?;
+        self.control("interrupt", json!({ "control": "interrupt" }))
+            .await?;
         /*
           `Confirmed`, and the distinction is the SDK's rather than ours: `query.interrupt()`
-          resolves once the CLI has acknowledged, and `cadre-claude-sdk` reported `AlreadyIdle` only
+          resolves once the CLI has acknowledged, and the deleted `cadre-claude-sdk` reported `AlreadyIdle` only
           when its own `interrupt_receipt_v1` said nothing was running. The SDK exposes no such
           receipt here, so claiming `AlreadyIdle` would be asserting something this driver did not
           learn — and a caller acts on it (it decides whether to wait for a turn to settle).
@@ -550,8 +567,8 @@ mod tests {
     #[test]
     fn a_self_answering_mode_is_reported() {
         for mode in ["bypassPermissions", "acceptEdits", "auto"] {
-            let report =
-                gate_disabled_report(&init(mode)).unwrap_or_else(|| panic!("{mode} must be reported"));
+            let report = gate_disabled_report(&init(mode))
+                .unwrap_or_else(|| panic!("{mode} must be reported"));
             assert_eq!(report.kind, EventKind::Error, "{mode}");
             let message = report.data["message"].as_str().unwrap_or_default();
             // The mode is named, and so is the consequence: a reader has to be able to tell what
@@ -620,6 +637,73 @@ mod tests {
 
         let other_system = json!({ "type": "system", "subtype": "task_started", "permissionMode": "bypassPermissions" });
         assert!(gate_disabled_report(&other_system).is_none());
+    }
+
+    /// A session over a host that reads every frame and answers none.
+    fn wedged_session() -> (ClaudeHostSession, Arc<crate::jsonrpc::ScriptedTransport>) {
+        let transport = crate::jsonrpc::ScriptedTransport::new(None);
+        let client =
+            JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn crate::jsonrpc::Transport>);
+        let (sink, _events) = crate::queue::channel();
+        let (session, handlers) =
+            ClaudeHostSession::new(Arc::clone(&client), sink, "claude".into(), Arc::default());
+        client.start(handlers);
+        (session, transport)
+    }
+
+    /// **A wedged host cannot hold `set_model` for ever.** The deleted driver bounded its control
+    /// round trips; the port did not, so a host that stopped answering hung the caller — and the
+    /// daemon task behind it — indefinitely. Paused clock: the 120 s pass in no real time.
+    #[tokio::test(start_paused = true)]
+    async fn set_model_is_bounded_and_names_the_control() {
+        let (session, transport) = wedged_session();
+        let started = tokio::time::Instant::now();
+        let err = session
+            .set_model("opus")
+            .await
+            .expect_err("a host that never answers must not hang the caller");
+        assert!(started.elapsed() >= CONTROL_TIMEOUT, "it gave up early");
+        assert!(err.to_string().contains("setModel"), "{err}");
+        // The request was written: the bound is on the reply, not on reaching the host.
+        assert_eq!(transport.sent()[0]["params"]["control"], "setModel");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupt_is_bounded_and_names_the_control() {
+        let (session, _transport) = wedged_session();
+        let err = session
+            .interrupt()
+            .await
+            .expect_err("a host that never answers must not hang the caller");
+        assert!(err.to_string().contains("interrupt"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_permission_mode_is_bounded_and_names_the_control() {
+        let (session, _transport) = wedged_session();
+        let err = session
+            .set_permission_mode("plan")
+            .await
+            .expect_err("a host that never answers must not hang the caller");
+        assert!(err.to_string().contains("setPermissionMode"), "{err}");
+    }
+
+    /// The other direction: a host that answers inside the bound is answered, so the bound is not
+    /// simply refusing every control.
+    #[tokio::test(start_paused = true)]
+    async fn an_answered_control_still_succeeds() {
+        let (session, transport) = wedged_session();
+        let feeder = Arc::clone(&transport);
+        let answer = tokio::spawn(async move {
+            assert!(feeder.wrote(1).await, "the control was never written");
+            let id = feeder.sent()[0]["id"].clone();
+            feeder.feed(json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }));
+        });
+        session
+            .set_model("opus")
+            .await
+            .expect("an answered control");
+        answer.await.expect("the feeder task");
     }
 
     /// An init frame with no mode is not a report. The SDK may omit it on some builds, and
