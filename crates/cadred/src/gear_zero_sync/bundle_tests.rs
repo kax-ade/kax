@@ -23,9 +23,14 @@ fn groups_follow_manifest_order_skip_reused_and_isolate_large_files() {
         group(&sized(&[0, 0]), &HashSet::new(), 50, 10),
         vec![vec![0, 1]]
     );
-    // An empty file never starts a bundle that would hold nothing else.
+    // An empty file never joins an oversized file: the server refuses a
+    // multi-file bundle over the limit. It may still join a bundle within it.
     assert_eq!(
         group(&sized(&[100, 0, 100]), &HashSet::new(), 50, 10),
+        vec![vec![0], vec![1], vec![2]]
+    );
+    assert_eq!(
+        group(&sized(&[50, 0, 1]), &HashSet::new(), 50, 10),
         vec![vec![0, 1], vec![2]]
     );
     assert_eq!(

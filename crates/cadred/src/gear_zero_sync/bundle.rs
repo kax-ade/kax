@@ -34,8 +34,8 @@ pub(super) fn snapshot_file(op: &Path, file: &Value) -> Result<PathBuf> {
 }
 
 /// Manifest order, minus what the cloud reuses, cut at `limit` raw bytes or
-/// `max_files` files. A single larger file travels alone; an empty file joins
-/// the previous bundle so no bundle is empty unless every file in it is.
+/// `max_files` files. A single larger file travels alone, and nothing joins it:
+/// the server refuses a multi-file bundle over the limit, even by empty files.
 pub(super) fn group(
     files: &[Value],
     reusable: &HashSet<usize>,
@@ -50,9 +50,7 @@ pub(super) fn group(
         }
         let bytes = file["size"].as_u64().unwrap_or(0);
         match groups.last_mut() {
-            Some(last)
-                if last.len() < max_files.max(1) && (bytes == 0 || size + bytes <= limit) =>
-            {
+            Some(last) if last.len() < max_files.max(1) && size + bytes <= limit => {
                 last.push(index)
             }
             _ => {
