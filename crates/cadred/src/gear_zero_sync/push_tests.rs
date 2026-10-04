@@ -88,8 +88,8 @@ impl crate::asset_studio::SessionWorkspaces for NoSessions {
     }
 }
 pub(super) struct Cloud {
-    calls: Mutex<Vec<String>>,
-    manifest: Mutex<Value>,
+    pub(super) calls: Mutex<Vec<String>>,
+    pub(super) manifest: Mutex<Value>,
     head: Mutex<Option<String>>,
     ready: AtomicBool,
     lose_reply: AtomicBool,
@@ -99,8 +99,14 @@ pub(super) struct Cloud {
     first_wasm_received: AtomicBool,
     reject_gzip: Mutex<Option<&'static str>>,
     signed: AtomicBool,
-    uploads: Mutex<Vec<HttpRequest>>,
+    pub(super) uploads: Mutex<Vec<HttpRequest>>,
     edit: PathBuf,
+    /// Advertise bundled upload; these manifest paths count as already stored.
+    pub(super) bundle: Mutex<Option<Vec<&'static str>>>,
+    pub(super) declared: Mutex<Value>,
+    /// Chunk numbers the server reports as received for bundle 0.
+    pub(super) received: Mutex<Value>,
+    pub(super) fail_bundle_chunk: AtomicBool,
 }
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
@@ -185,8 +191,33 @@ impl HttpTransport for Cloud {
                             }
                         }
                     }
-                    json!({"status":"uploading","uploaded":uploaded})
+                    let mut value = json!({"status":"uploading","uploaded":uploaded});
+                    if let Some(paths) = self.bundle.lock().unwrap().as_ref() {
+                        let reusable: Vec<usize> = self.manifest.lock().unwrap()["files"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| paths.contains(&f["path"].as_str().unwrap()))
+                            .map(|(i, _)| i)
+                            .collect();
+                        value["reusable"] = json!(reusable);
+                        value["bundle"] = json!({"version":1,"maxBytes":64 * 1024 * 1024,"chunkBytes":4 * 1024 * 1024});
+                    }
+                    value
                 }
+            }
+            ("POST", "/imports/job_source/bundles") => {
+                let body: Value = serde_json::from_slice(r.body.as_ref().unwrap()).unwrap();
+                let previous = self.declared.lock().unwrap().clone();
+                assert!(
+                    previous.is_null() || previous == body,
+                    "bundles are declared once"
+                );
+                let count = body["bundles"].as_array().unwrap().len();
+                *self.declared.lock().unwrap() = body;
+                let received = self.received.lock().unwrap().clone();
+                json!({"status":"uploading","bundles":(0..count).map(|b| json!({"received": if b == 0 { received.clone() } else { json!([]) }})).collect::<Vec<_>>()})
             }
             ("POST", p) if p.ends_with("/url") => {
                 let mut value = if self.signed.load(Ordering::SeqCst) {
@@ -198,6 +229,15 @@ impl HttpTransport for Cloud {
                     value["chunkEncodings"] = self.encodings.lock().unwrap().clone();
                 }
                 value
+            }
+            ("PUT", p)
+                if p.contains("/bundles/")
+                    && self.fail_bundle_chunk.swap(false, Ordering::SeqCst) =>
+            {
+                return Ok(HttpResponse {
+                    status: 503,
+                    body: vec![],
+                });
             }
             ("PUT", _) => {
                 if r.headers
@@ -267,6 +307,10 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
         signed: AtomicBool::new(false),
         uploads: Mutex::new(vec![]),
         edit: root.join("index.html"),
+        bundle: Mutex::new(None),
+        declared: Mutex::new(Value::Null),
+        received: Mutex::new(json!([])),
+        fail_bundle_chunk: AtomicBool::new(false),
     });
     let auth = StudioAuthorizer::new(
         Arc::new(NoSessions),
@@ -291,7 +335,7 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
     (router, cloud, root, dir, state)
 }
 
-async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut State) {
+pub(super) async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut State) {
     state.ignore_supported = true;
     router.workflow(root, dir, state, false).await.unwrap();
     assert_eq!(state.phase, "scope");

@@ -1681,22 +1681,22 @@ impl Router {
                 ..Default::default()
             });
             phase(dir, state, "uploading", "上传源码与试玩产物")?;
+            // Servers that split bundles skip both the files they already own
+            // and the per-file round trips; older ones keep the loop below.
+            let bundled = current["bundle"]["version"] == 1;
+            if bundled {
+                self.upload_bundled(dir, state, op, &manifest, &current)
+                    .await?;
+            }
             for (index, file) in manifest["files"]
                 .as_array()
                 .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?
                 .iter()
                 .enumerate()
+                .filter(|_| !bundled)
             {
                 let path = text(file, "path")?;
-                project::safe(path)?;
-                let data = std::fs::read(if file["kind"] == "source" {
-                    merged.join(path)
-                } else if file["kind"] == "reference" {
-                    op.join("reference").join(path)
-                } else {
-                    op.join("playable").join(path)
-                })
-                .map_err(io)?;
+                let data = std::fs::read(bundle::snapshot_file(op, file)?).map_err(io)?;
                 if project::digest(&data) != text(file, "sha256")? {
                     return Err(fail("SNAPSHOT_CHANGED", "上传快照已变化。"));
                 }
