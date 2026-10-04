@@ -846,7 +846,12 @@ export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
  *
  * Design: `docs/superpowers/specs/2026-09-04-agent-questions-design.md`. Every vendor detail
  * below was **measured** against a live `claude` rather than read off a schema —
- * `crates/cadre-claude-sdk/tests/live_questions.rs` is what keeps it measured.
+ * `crates/cadre-claude-sdk/tests/live_questions.rs`, which kept it measured, was deleted in #1182
+ * and **has not been replaced**: `packages/claude-host/test/live.test.mjs` drives a real `claude`
+ * but never reaches an `AskUserQuestion` turn, and the round-trip cases below run against a
+ * recorded fixture. So a vendor change to the question schema would not be caught by anything
+ * today. Stated rather than implied — an unverified claim here is indistinguishable from a stale
+ * one, which is the failure mode this note previously had.
  * ------------------------------------------------------------------ */
 
 /**

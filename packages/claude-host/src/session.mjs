@@ -48,6 +48,24 @@ import { METHOD, notification, request } from "./frames.mjs";
 export const CADRE_ENTRYPOINT = "sdk-rs";
 
 /**
+ * The subtype each control op is sent as — the SDK's own names, not ours.
+ *
+ * Needed because the vendor's refusal sentence **names the subtype**, and matching any suffix would
+ * accept a failure that merely quotes the marker plus some unrelated cause (an independent review
+ * demonstrated `"Unsupported control request subtype: set_model: database unavailable"` being
+ * classified as a refusal). Comparing against the subtype this call actually sent is exact.
+ */
+const SUBTYPES = {
+  setModel: "set_model",
+  interrupt: "interrupt",
+  setPermissionMode: "set_permission_mode",
+};
+
+/** The refusal the SDK throws for exactly `subtype`, and nothing else. */
+const unsupportedFor = (subtype) =>
+  `Unsupported control request subtype: ${subtype}`;
+
+/**
  * The environment the SDK hands `claude`.
  *
  * **The SDK's `env` option replaces `process.env`; it does not extend it** (`sdk.mjs`:
@@ -359,26 +377,54 @@ export class Session {
     return { accepted: true };
   }
 
-  /** `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim. */
+  /**
+   * `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim.
+   *
+   * **A vendor rejection is classified, not passed through.** The CLI answers a control it does not
+   * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
+   * throws that string as a plain `Error`. Left alone it reaches the Rust side as a generic failure,
+   * which is the wrong story: an older `claude` that cannot change model mid-session is a refusal
+   * CADRE can name. There is no error code to read — a `control_response` with `subtype: "error"`
+   * carries `{request_id, error: "<string>"}` and nothing machine-readable — so the sentence is the
+   * only evidence there is. It is the vendor's: the SDK throws exactly `"Unsupported control
+   * request subtype: " + subtype` for an inbound control it does not know (`sdk.mjs`), which is why
+   * this is the string an SDK caller actually sees. Measured against `claude 2.1.218`.
+   *
+   * **The whole sentence is matched, not a substring of it.** An independent review showed that
+   * `includes(marker)` also accepts an unrelated failure that merely *quotes* the marker — a
+   * `model validation failed: … Unsupported control request subtype` would have been reported as a
+   * build that cannot rebind, and the real diagnosis thrown away. The vendor builds this string as
+   * a fixed prefix plus the subtype and nothing else, so both ends are anchored: see `SUBTYPES`.
+   */
   async control(op, value) {
-    switch (op) {
-      case "setModel":
-        await this.#started.setModel(value ?? undefined);
-        return { ok: true };
-      case "interrupt":
-        await this.#started.interrupt();
-        return { ok: true };
-      case "setPermissionMode":
-        await this.#started.setPermissionMode(value);
-        return { ok: true };
-      default:
-        /*
-          **An unknown control is a refusal, not a failure.** The Rust side distinguishes
-          "unsupported" from "broken" (`cadre-claude-sdk/src/error.rs`) so an older `claude`
-          degrades instead of erroring, and this side keeps that: an op it does not know is
-          reported as unsupported and the session carries on.
-        */
-        return { ok: false, unsupported: true, reason: `unsupported control: ${op}` };
+    try {
+      switch (op) {
+        case "setModel":
+          await this.#started.setModel(value ?? undefined);
+          return { ok: true };
+        case "interrupt":
+          await this.#started.interrupt();
+          return { ok: true };
+        case "setPermissionMode":
+          await this.#started.setPermissionMode(value);
+          return { ok: true };
+        default:
+          /*
+            **An unknown op is a refusal too**, and it is the other half of the same distinction:
+            this host does not know the control at all, so nothing was sent.
+          */
+          return { ok: false, unsupported: true, reason: `unsupported control: ${op}` };
+      }
+    } catch (err) {
+      const message = String(err?.message ?? err);
+      // Exact equality with the sentence for *this* subtype, not a pattern: a longer message that
+      // merely starts with it is some other failure that quoted the marker, and reporting that as
+      // "this build cannot" would discard the real diagnosis. See `SUBTYPES`.
+      const subtype = SUBTYPES[op];
+      if (subtype !== undefined && message === unsupportedFor(subtype)) {
+        return { ok: false, unsupported: true, reason: message };
+      }
+      throw err;
     }
   }
 

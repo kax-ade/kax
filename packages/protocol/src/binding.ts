@@ -31,8 +31,9 @@ export type SessionMode = z.infer<typeof SessionMode>;
  * **How much of CADRE's own approval gate a person has switched off.**
  *
  * CADRE does not hand tool permissions to the vendor. A session is started with the gate on
- * (`cadre_claude_sdk::ClaudeOptions::gate_tools`), every request becomes a `permission_request`
- * event, and a human answers it — which is what makes a decision auditable and what lets somebody
+ * (the deleted Rust driver's `ClaudeOptions::gate_tools`, #1182; the Node host passes no
+ * permission mode of its own and every request still becomes a `permission_request` event), and a
+ * human answers it — which is what makes a decision auditable and what lets somebody
  * on another machine answer it. That is the default and it is `ask`.
  *
  * - `ask` — every request goes to a person. The default, and the only value a daemon that predates
@@ -713,9 +714,10 @@ export type ProviderProfileInput = z.infer<typeof ProviderProfileInput>;
  *
  * - the reference implementation removed its own `settings.json` write because it destructively
  *   wiped user-configured keys with no recovery path;
- * - `crates/cadre-claude-sdk/src/options.rs` deliberately passes an empty `--setting-sources` to
- *   keep `~/.claude/settings.json` out of sessions, because an ambient
- *   `"defaultMode": "bypassPermissions"` there silently ungated approvals.
+ * - `crates/cadre-claude-sdk/src/options.rs` (deleted in #1182) passed an empty `--setting-sources`
+ *   to keep `~/.claude/settings.json` out of sessions, because an ambient
+ *   `"defaultMode": "bypassPermissions"` there silently ungated approvals. The Node host keeps that
+ *   boundary as the SDK's `settingSources: []` (`packages/claude-host/src/session.mjs`).
  *
  * Deliberately shapeless — a list of key/value pairs rather than a per-vendor union. The keys are
  * vendor-specific (`oauthAccount.emailAddress`, `model_provider`, `base_url`) and a client maps the
@@ -1214,9 +1216,12 @@ export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
  *
  * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
  *   starting. Asking again costs one request.
- * - `claude` reports its roster once, on the `init` frame, and the SDK's control surface
- *   (`crates/cadre-claude-sdk/src/wire.rs`) has no subtype that would ask for another. The only way
- *   to learn anything new about a claude session's MCP servers is to start the process again.
+ * - `claude` reports its roster once, on the `init` frame. The SDK **does** expose a re-query —
+ *   `mcpServerStatus()`, over `subtype: "mcp_status"` (`sdk.d.ts`, 0.3.287) — but CADRE's host
+ *   (`packages/claude-host/src/session.mjs`) does not relay it, and only `init`'s list reaches the
+ *   adapter today. So this is CADRE's limitation rather than the vendor's: a re-query is available
+ *   to build, and until it is, the only way to learn anything new about a claude session's MCP
+ *   servers is to start the process again.
  *
  * A re-query is **not** a reconnect on either vendor: it reports where the servers stand, and a
  * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.

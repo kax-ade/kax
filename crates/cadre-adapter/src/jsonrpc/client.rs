@@ -1,4 +1,11 @@
-//! `codex-app-server/client.ts` — request/response correlation over a line-delimited JSON transport.
+//! Request/response correlation over a line-delimited JSON transport.
+//!
+//! **Vendor-neutral by construction, and both drivers use it**: `codex_app_server` (which is where
+//! it came from, ported from that driver's TypeScript) and `claude_host`. Nothing here names a
+//! vendor, because a vendor name in a shared transport's error text is how a Claude session ends up
+//! reporting that "the codex app-server" closed — see
+//! [`Transport::failure`] and the two `unwrap_or` fallbacks below, whose wording is deliberately
+//! about the transport rather than about who is on the other end.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -100,7 +107,7 @@ impl JsonRpcClient {
                             Some(error) => Err(error
                                 .get("message")
                                 .and_then(Value::as_str)
-                                .unwrap_or("the codex app-server returned an error")
+                                .unwrap_or("the peer returned an error")
                                 .to_string()),
                             None => Ok(result.unwrap_or(Value::Null)),
                         });
@@ -120,7 +127,7 @@ impl JsonRpcClient {
             let reason = client
                 .transport
                 .failure()
-                .unwrap_or_else(|| "the codex app-server transport closed".to_string());
+                .unwrap_or_else(|| "the transport closed".to_string());
             let drained: Vec<_> = client
                 .pending
                 .lock()
@@ -152,7 +159,7 @@ impl JsonRpcClient {
         self.transport
             .send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         rx.await
-            .unwrap_or_else(|_| Err("the codex app-server transport closed".to_string()))
+            .unwrap_or_else(|_| Err("the transport closed".to_string()))
     }
 
     pub fn notify(&self, method: &str, params: Value) {

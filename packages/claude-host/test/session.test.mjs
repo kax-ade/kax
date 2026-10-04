@@ -23,12 +23,16 @@ import { Session } from "../src/session.mjs";
  * makes the no-deadline cases fail for a reason that has nothing to do with the session — which is
  * exactly what happened the first time these ran.
  */
-function fakeQuery({ messages = [] } = {}) {
-  const state = { options: undefined, messages, returned: false };
+function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
+  const state = { options: undefined, messages, returned: false, controlFailure };
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
   });
+  /** Throw what the SDK would throw for this control, when the case names a failure. */
+  const fail = () => {
+    if (controlFailure !== undefined) throw new Error(controlFailure);
+  };
   const query = (params) => {
     state.options = params.options;
     return {
@@ -37,9 +41,9 @@ function fakeQuery({ messages = [] } = {}) {
         // Like a live session: open until something ends it.
         await gate;
       },
-      setModel: vi.fn(async () => {}),
-      interrupt: vi.fn(async () => {}),
-      setPermissionMode: vi.fn(async () => {}),
+      setModel: vi.fn(async () => fail()),
+      interrupt: vi.fn(async () => fail()),
+      setPermissionMode: vi.fn(async () => fail()),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
       /*
         The handshake. `start` awaits it so a bad `claude` is refused there rather than becoming a
@@ -302,6 +306,37 @@ describe("controls", () => {
     const { session } = await started();
     const outcome = await session.control("setVibes", "chaotic");
     expect(outcome).toMatchObject({ ok: false, unsupported: true });
+  });
+
+  /**
+   * **The vendor's refusal is matched whole, not as a substring.**
+   *
+   * The CLI rejects an unknown subtype with `Unsupported control request subtype: <subtype>`, and
+   * the SDK throws that string. A bare `includes` also accepts an *unrelated* failure that merely
+   * quotes the marker, and the Rust side would then report "this build cannot change model" while
+   * discarding the real diagnosis. Both halves are here: the vendor's own sentence is classified,
+   * and one that only contains it is not.
+   */
+  it("classifies the vendor's unknown-subtype rejection", async () => {
+    const { query } = fakeQuery({ controlFailure: "Unsupported control request subtype: set_model" });
+    const { emit } = collector();
+    const session = new Session(emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+
+    const outcome = await session.control("setModel", "claude-opus-5");
+    expect(outcome).toMatchObject({ ok: false, unsupported: true });
+    expect(outcome.reason).toContain("set_model");
+  });
+
+  it("does not classify an unrelated failure that merely quotes the marker", async () => {
+    const { query } = fakeQuery({
+      controlFailure: "model validation failed: invalid model Unsupported control request subtype",
+    });
+    const { emit } = collector();
+    const session = new Session(emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+
+    await expect(session.control("setModel", "nope")).rejects.toThrow("model validation failed");
   });
 
   it("answers the model harvest without running a turn", async () => {

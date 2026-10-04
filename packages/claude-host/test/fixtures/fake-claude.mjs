@@ -27,6 +27,13 @@
  * the handshake is answered — the CLI asking for a permission — and writes the SDK's answer to the
  * file named by `CADRE_FAKE_CLAUDE_ANSWER`. That is the far end of the approval path: what the CLI
  * itself would receive, after the daemon's reply has crossed the host and the SDK.
+ *
+ * # What it refuses, when told to
+ *
+ * With `CADRE_FAKE_CLAUDE_REJECT` set to a control subtype, that subtype is answered the way a CLI
+ * too old to know it does: a `control_response` of `subtype: "error"` whose `error` carries the
+ * vendor's wording. That is the far end of the mid-session model-change path, and the only way to
+ * reach it offline — a build that has the subtype cannot be made to forget it.
  */
 
 import { renameSync, writeFileSync } from "node:fs";
@@ -64,6 +71,23 @@ const reply = (requestId, response) =>
 const ASK_ID = "fake-claude-ask-1";
 const ask = process.env.CADRE_FAKE_CLAUDE_ASK;
 const answerPath = process.env.CADRE_FAKE_CLAUDE_ANSWER;
+/** A control subtype to answer as an unknown one. See the header. */
+const reject = process.env.CADRE_FAKE_CLAUDE_REJECT ?? "";
+/**
+ * The rejection's text, when it should *not* be the vendor's "unsupported" wording — a control that
+ * failed for some other reason, which must stay an error rather than being classified as a refusal.
+ */
+const rejectWith = process.env.CADRE_FAKE_CLAUDE_REJECT_WITH ?? "";
+
+/**
+ * The vendor's own wording for a subtype the build does not know, matched on the prefix by
+ * `src/session.mjs`. Reproduced here rather than imported: this file is a stand-in for a `claude`
+ * binary, and a real one would not import CADRE's source.
+ */
+const errorReply = (requestId, error) =>
+  process.stdout.write(
+    `${JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: requestId, error } })}\n`,
+  );
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   let frame;
@@ -88,6 +112,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         `${JSON.stringify({ type: "control_request", request_id: ASK_ID, request: { subtype: "can_use_tool", ...JSON.parse(ask) } })}\n`,
       );
     }
+    return;
+  }
+  if (reject !== "" && frame.request?.subtype === reject) {
+    errorReply(
+      frame.request_id,
+      rejectWith !== "" ? rejectWith : `Unsupported control request subtype: ${frame.request.subtype}`,
+    );
     return;
   }
   reply(frame.request_id, {});
