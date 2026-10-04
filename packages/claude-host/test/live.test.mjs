@@ -48,7 +48,14 @@
  * `live_handshake_and_control_surface` sent an unknown control subtype and asserted the CLI's own
  * English refusal. The SDK does not let a caller send an arbitrary subtype, so the case below asserts
  * the **host's** refusal of an unknown control, which never reaches the CLI. A vendor rewording that
- * refusal is now invisible here — and nothing in CADRE reads that string any more.
+ * refusal is invisible here.
+ *
+ * **And production does depend on one of those strings**, which is why this note is not merely
+ * informational: `src/session.mjs` matches the SDK's `Unsupported control request subtype: …` to
+ * tell a CLI that cannot rebind the model from one that failed at it. That wording is therefore
+ * load-bearing and unverified against a real `claude` — the fixture supplies it in the test. A
+ * vendor reword turns "an older build cannot change model" into a generic failure, which is a
+ * degraded message rather than a broken feature, but it is a drift nothing here would report.
  */
 
 import { describe, expect, it } from "vitest";

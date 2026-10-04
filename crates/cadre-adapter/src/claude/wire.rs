@@ -27,8 +27,10 @@
 //!    frame reaches this module any more: the SDK consumes them, and what it relays is messages.
 //!
 //! So the honest account: what remains of `wire.rs` is the message vocabulary and the parse posture
-//! below, both still read in production — and a contract table, capability list and argv/env
-//! helpers whose verification apparatus, and whose only callers, were deleted with the crate.
+//! below, both still read in production — and a contract table whose verification apparatus, and
+//! whose only callers, were deleted with the crate. The capability list, the argv/env helpers and
+//! the outbound frame types have since gone too: nothing read them, and the live capability record
+//! is `packages/claude-host/test/capabilities.mjs`, which the drift job checks against the real CLI.
 //! **What still detects a vendor move** is the "Does the Agent SDK still match the claude it
 //! drives?" step of `.github/workflows/vendor-drift.yml`, one layer up.
 //!
@@ -139,8 +141,8 @@ pub const CONTRACT: &[FrameSpec] = &[
         note: "Answered with `{\"still_queued\": []}` on this build (capability \
                `interrupt_receipt_v1`). Also fires a `control_cancel_request` for any permission \
                request still in flight. Sent bare: `cancel_queued` is deliberately not sent, even \
-               though newer builds advertise `interrupt_cancel_queued_v1` for it — see \
-               `CAPABILITIES`.",
+               though newer builds advertise `interrupt_cancel_queued_v1` for it — see the live \
+               record, `packages/claude-host/test/capabilities.mjs`.",
     },
     FrameSpec {
         name: "control_request/set_model",
@@ -218,7 +220,8 @@ pub const CONTRACT: &[FrameSpec] = &[
         provenance: Provenance::Recorded,
         note: "Session id, cwd, tool list, `permissionMode` as the CLI actually resolved it, \
                `claude_code_version`, and a `capabilities` array — enumerated, dated and \
-               explained in `CAPABILITIES` rather than named here, because a parenthesis in a \
+               explained in `packages/claude-host/test/capabilities.mjs` rather than named here, \
+               because a parenthesis in a \
                frame note is what drifted silently in #255. It is also the *only* place the array \
                appears: the `initialize` control response does not carry one, which is why a live \
                capability check has to ride on this frame.",

@@ -65,6 +65,16 @@ export const CADRE_ENTRYPOINT = "sdk-rs";
 const UNSUPPORTED_SUBTYPE_MARKER = "Unsupported control request subtype";
 
 /**
+ * The **whole** sentence the SDK throws for an unknown subtype, which is the vendor's fixed prefix,
+ * a colon and the subtype — and nothing else.
+ *
+ * Anchored at both ends deliberately: a plain `includes` also accepts an unrelated failure that
+ * happens to quote the marker, and reporting *that* as "this build cannot change model" would
+ * discard the real diagnosis. See {@link Session.control}.
+ */
+const UNSUPPORTED_CONTROL = new RegExp(`^${UNSUPPORTED_SUBTYPE_MARKER}: .+$`);
+
+/**
  * The environment the SDK hands `claude`.
  *
  * **The SDK's `env` option replaces `process.env`; it does not extend it** (`sdk.mjs`:
@@ -383,12 +393,16 @@ export class Session {
    * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
    * throws that string as a plain `Error`. Left alone it reaches the Rust side as a generic failure,
    * which is the wrong story: an older `claude` that cannot change model mid-session is a refusal
-   * CADRE can name, and the deleted Rust driver distinguished the two by matching on this exact
-   * prefix (its `UNSUPPORTED_SUBTYPE_MARKER`). That constant went with the crate; the *fact* it
-   * encoded is still the vendor's, so it lives here now, where the response is actually read.
+   * CADRE can name, and the deleted Rust driver distinguished the two by matching on this prefix
+   * (its `UNSUPPORTED_SUBTYPE_MARKER`). That constant went with the crate; the *fact* it encoded is
+   * still the vendor's, so it lives here now, where the response is actually read.
    *
-   * See `crates/cadre-adapter/src/claude_host/session.rs`'s `set_model`, which turns this into a
-   * message naming the cause rather than a broken session.
+   * **The whole sentence is matched, not a substring of it.** An independent review showed that
+   * `includes(marker)` also accepts an unrelated failure that merely *quotes* the marker — a
+   * `model validation failed: … Unsupported control request subtype` would have been reported as a
+   * build that cannot rebind, and the real diagnosis thrown away. The vendor builds this string as
+   * a fixed prefix plus the subtype and nothing else (`sdk.mjs`: `"Unsupported control request
+   * subtype: " + subtype`), so the pattern is anchored at both ends.
    */
   async control(op, value) {
     try {
@@ -411,7 +425,7 @@ export class Session {
       }
     } catch (err) {
       const message = String(err?.message ?? err);
-      if (message.includes(UNSUPPORTED_SUBTYPE_MARKER)) {
+      if (UNSUPPORTED_CONTROL.test(message)) {
         return { ok: false, unsupported: true, reason: message };
       }
       throw err;

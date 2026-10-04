@@ -1216,11 +1216,12 @@ export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
  *
  * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
  *   starting. Asking again costs one request.
- * - `claude` reports its roster once, on the `init` frame, and the SDK's control surface
- *   (`packages/claude-host/src/session.mjs`, which relays it; the deleted
- *   `crates/cadre-claude-sdk/src/wire.rs` is where this was first recorded) has no subtype that
- *   would ask for another. The only way
- *   to learn anything new about a claude session's MCP servers is to start the process again.
+ * - `claude` reports its roster once, on the `init` frame. The SDK **does** expose a re-query —
+ *   `mcpServerStatus()`, over `subtype: "mcp_status"` (`sdk.d.ts`, 0.3.287) — but CADRE's host
+ *   (`packages/claude-host/src/session.mjs`) does not relay it, and only `init`'s list reaches the
+ *   adapter today. So this is CADRE's limitation rather than the vendor's: a re-query is available
+ *   to build, and until it is, the only way to learn anything new about a claude session's MCP
+ *   servers is to start the process again.
  *
  * A re-query is **not** a reconnect on either vendor: it reports where the servers stand, and a
  * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.
