@@ -116,24 +116,24 @@ describe("WorkspacePageHost", () => {
   });
 
   /*
-    Back, not close. The header carries one `<` on its left and no `x` at all: the editor area shows
-    the one thing you opened, so there is no window to shut - dismissing a page puts the conversation
-    back. Both halves are asserted, because a `<` added beside a surviving `x` would pass on the first
-    half alone and leave the affordance this replaced still on screen.
+    Close, not back. The header carries one `x` on its right and no `<` on its left, the format the
+    session panel beside it uses: the editor area shows the one thing you opened, so closing puts
+    the conversation back. Both halves are asserted, because an `x` added beside a surviving `<`
+    would pass on the first half alone and leave the old affordance still on screen.
   */
-  it("goes back to the conversation, and offers no close", async () => {
+  it("closes to the conversation, and offers no back chevron", async () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
     act(() => openWorkspacePage("settings", "members"));
 
-    expect(screen.queryByLabelText("close Workspace settings")).toBeNull();
-    await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
+    expect(screen.queryByLabelText("back to the conversation")).toBeNull();
+    await userEvent.setup().click(screen.getByLabelText("close, back to the conversation"));
 
     expect(page()).toBe("none");
   });
 
   /*
-    With no conversation and no draft open, closing a page shows home again, so the `<` names home
+    With no conversation and no draft open, closing a page shows home again, so the `x` names home
     -- "This machine" in a local workspace, "Start" in a shared one -- rather than a conversation that
     is not there. Opening Search from the Start page is the ordinary way to arrive here.
   */
@@ -141,7 +141,7 @@ describe("WorkspacePageHost", () => {
     mount();
     act(() => openWorkspacePage("search"));
 
-    await userEvent.setup().click(screen.getByLabelText("back to this machine's page"));
+    await userEvent.setup().click(screen.getByLabelText("close, back to this machine's page"));
     expect(page()).toBe("none");
   });
 
@@ -149,17 +149,17 @@ describe("WorkspacePageHost", () => {
     mount({ shared: true });
     act(() => openWorkspacePage("search"));
 
-    expect(screen.getByLabelText("back to Start")).toBeDefined();
+    expect(screen.getByLabelText("close, back to Start")).toBeDefined();
   });
 
-  // A draft keeps home away just as a conversation does (`AppShell`), so the `<` names it.
+  // A draft keeps home away just as a conversation does (`AppShell`), so the `x` names it.
   it("names the conversation while only a draft is open", () => {
     const store = mount();
     act(() => store.getState().setActiveDraft("m-1"));
     expect(store.getState().activeDraftMachineId).toBe("m-1");
     act(() => openWorkspacePage("search"));
 
-    expect(screen.getByLabelText("back to the conversation")).toBeDefined();
+    expect(screen.getByLabelText("close, back to the conversation")).toBeDefined();
   });
 
   // A file or plugin tab keeps home away too, which only `AppShell` can see; it says so.
@@ -167,53 +167,38 @@ describe("WorkspacePageHost", () => {
     mount({ underneath: "editor" });
     act(() => openWorkspacePage("search"));
 
-    expect(screen.getByLabelText("back to the editor")).toBeDefined();
+    expect(screen.getByLabelText("close, back to the editor")).toBeDefined();
   });
 
   /*
-    One machine's settings is the single page reachable *from another page*, so its back goes up to
-    the section it came from rather than past it to the chat. The label moves with the destination:
-    a `<` that said "back to the conversation" and landed on the settings page would be the one
-    failure a shared header invites.
+    One machine's settings used to be the page that went *up* rather than to the chat, because it is
+    the only one reachable from another page. The chrome is one format now, so it closes like the
+    rest: the opener's section is not consulted and the conversation comes back.
   */
-  it("goes back up to the settings section a machine page was opened from", async () => {
-    mount();
+  it("closes a machine page to the conversation, whichever section opened it", async () => {
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
     act(() =>
       openMachineSettings({
         machineId: "m-1",
         machineName: "Studio",
         section: "permissions",
-        returnTo: "machines",
       }),
     );
 
-    await userEvent.setup().click(screen.getByLabelText("back to workspace settings"));
-
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "machines" });
-  });
-
-  /** And a machine page nobody arrived at from Settings has the chat underneath, like the other three. */
-  it("goes back to the conversation from a machine page that names no return", async () => {
-    const store = mount();
-    act(() => store.getState().setActiveSession("s-1"));
-    act(() =>
-      openMachineSettings({ machineId: "m-1", machineName: "Studio", section: "general" }),
-    );
-
-    await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
+    await userEvent.setup().click(screen.getByLabelText("close, back to the conversation"));
 
     expect(page()).toBe("none");
   });
 
-  /** Escape is the same gesture, so it takes the same one step - up to Settings, not past it. */
-  it("takes Escape back up to the settings section too", () => {
+  /** Escape is the same gesture as the close button, so it does the same thing. */
+  it("closes a machine page on Escape too", () => {
     mount();
     act(() =>
       openMachineSettings({
         machineId: "m-1",
         machineName: "Studio",
         section: "permissions",
-        returnTo: "machines",
       }),
     );
 
@@ -221,7 +206,7 @@ describe("WorkspacePageHost", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
 
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "machines" });
+    expect(getWorkspaceRoute()).toBeUndefined();
   });
 
   it("closes on Escape", () => {

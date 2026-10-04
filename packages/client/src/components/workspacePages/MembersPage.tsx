@@ -9,9 +9,9 @@
  *
  * "Who can do what here" is the question a person opens this app with when access is the problem,
  * and inside the old settings dialog it was two clicks deep. It was a page of its own for a while;
- * it is the Members section of the workspace settings page now, behind the rail's last row, and the
- * sidebar's Members row still opens it in one click. The name stayed `MembersPage` because it is
- * still the whole of what that section shows.
+ * it is the Members section of the workspace settings page now, behind the rail's last row, reached
+ * through the sidebar's one Settings row. The name stayed `MembersPage` because it is still the
+ * whole of what that section shows.
  *
  * # Why adding by name is not the invite path
  *

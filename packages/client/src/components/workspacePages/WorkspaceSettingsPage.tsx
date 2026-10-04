@@ -14,8 +14,8 @@
  * cheaper affordance. A caller that used to *scroll* to a heading (Invite people…, the machine
  * page's way back to Machines) now *selects* it; `section` is the same contract with a better name.
  *
- * Members keeps its nav row in the sidebar, which opens this page on its section - see
- * `WorkspaceNav`.
+ * Members is the rail's last entry, reached from inside the page. It had a nav row of its own while it
+ * was a page; the sidebar's Settings row opens this page now, and the roster is one rail click down.
  *
  * ## Two things it is not
  *
@@ -30,8 +30,9 @@
  * row down, is the answer to "whom".
  *
  * In a local (direct-daemon) context there is no workspace at all, so General and Invite are not
- * merely disabled but absent. Members stays, to say there is nobody here, because the sidebar's
- * Members row still leads to it and a row that landed on a different section would be lying.
+ * merely disabled but absent. Members stays, to say there is nobody here, because it is still a
+ * section of the one settings page and a page that dropped it would be a smaller page than a local
+ * workspace deserves.
  */
 
 import { useState } from "react";
@@ -119,7 +120,7 @@ export function WorkspaceSettingsPage({
 
   function choose(next: WorkspaceSettingsSection): void {
     setChosen(next);
-    // Tell the route too, so the sidebar's Settings/Members rows mark the half that is showing.
+    // Tell the route too, so the sidebar's Settings row stays marked while the rail moves about.
     selectWorkspaceSettingsSection(next);
   }
 

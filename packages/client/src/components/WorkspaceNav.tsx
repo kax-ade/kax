@@ -3,10 +3,10 @@
  *
  * # Why it sits there
  *
- * Search, Settings and Members are all *about the workspace named directly above them* - even
- * search, which spans every machine in it. Below the title and above the chat list is the one spot
- * that reads as "this scope, these things"; below the chat list it would read as a footer, and in
- * the dropdown (where two of the three used to live) it reads as nowhere at all.
+ * Search and Settings are all *about the workspace named directly above them* - even search, which
+ * spans every machine in it. Below the title and above the chat list is the one spot that reads as
+ * "this scope, these things"; below the chat list it would read as a footer, and in the dropdown
+ * (where two of the three used to live) it reads as nowhere at all.
  *
  * # Why the rows are toggles
  *
@@ -14,9 +14,16 @@
  * press of a control that is visibly already on is a request to turn it off in every other part of
  * this app. `aria-current="page"` marks the open one, which is the affordance the retired workspace
  * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
+ *
+ * # Why Settings is one row and not two
+ *
+ * Settings and Members used to be two rows for two pages. The pages are one (the roster is the rail
+ * entry down its left side), so the rows are one: two rows opening one page put two marks on it
+ * depending only on which of the two was pressed, and a reader who had opened it from Members would
+ * find the sidebar saying Settings. Members is reached from inside the page now, one rail click deep.
  */
 
-import { Archive, Puzzle, Search, Settings, Users } from "lucide-react";
+import { Archive, Puzzle, Search, Settings } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -32,41 +39,28 @@ import {
 } from "./workspacePages/route.js";
 
 /**
- * Where a row goes: a page by name, or `members`, which is not a page of its own any more.
+ * Where a row goes: a page by name.
  *
- * The roster is a section of the workspace settings page (its rail's last entry), but it keeps its
- * row here: "who can do what" is what a person opens this app with when access is the problem, and
- * one click to it is the reason it was split out of the old settings dialog in the first place.
- * Merging the pages was about having one place, not about burying the roster a click deeper again.
- *
- * `PlainWorkspacePageId` otherwise, so this list cannot grow a row for the machine page: that one
- * needs a machine, and the nav is a list of destinations that are reached by name alone. A machine's
- * settings are reached from the machine.
+ * `PlainWorkspacePageId` rather than a wider union, so this list cannot grow a row for the machine
+ * page: that one needs a machine, and the nav is a list of destinations that are reached by name
+ * alone. A machine's settings are reached from the machine.
  */
-type NavTarget = PlainWorkspacePageId | "members";
+type NavTarget = PlainWorkspacePageId;
 
 /**
  * Is this row's destination the one on screen?
  *
- * Settings and Members are one page, told apart by the rail's position - which the page writes back
- * into the route as the reader moves it, so a rail click from Members to General moves the mark from
- * the Members row to the Settings row as well. Without that, the row marked "you are here" would be
- * the one the page was *opened* from rather than the one it now shows.
+ * Settings is one page, so it is marked whenever it is open - whichever rail entry is selected. The
+ * row is the page, not a section of it; drawing the roster a rail click down left the page's own
+ * name at the top of the rail as the thing the reader was looking at, and the row a fair name for it.
  */
 function isOpen(route: WorkspaceRoute | undefined, target: NavTarget): boolean {
-  if (target === "members") return route?.page === "settings" && route.section === "members";
-  if (target === "settings") return route?.page === "settings" && route.section !== "members";
   return route?.page === target;
 }
 
-/** A second press closes, as before; a press on the *other* half of the settings page switches to it. */
+/** A second press closes, as before. */
 function toggle(route: WorkspaceRoute | undefined, target: NavTarget): void {
   if (isOpen(route, target)) closeWorkspacePage();
-  else if (target === "members") openWorkspacePage("settings", "members");
-  /*
-    Opened outright rather than toggled by page: a page-only comparison would read Settings pressed
-    while Members is showing as "already open" and close the page it was asked to switch.
-  */
   else openWorkspacePage(target);
 }
 
@@ -74,7 +68,6 @@ const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
   { id: "search", icon: Search, label: "workspace.nav.search" },
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
-  { id: "members", icon: Users, label: "workspace.nav.members" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
 

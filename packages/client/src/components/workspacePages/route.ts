@@ -19,9 +19,12 @@
  * the chat list, which never left the screen. A stack would need a rule for what happens when the
  * workspace changes underneath it, for a cost nobody asked to pay.
  *
- * `machine` bends that once, and only once: it is the single page reachable *from another page*
- * (workspace settings > Machines > permissions), so it carries a `returnTo` naming the section to go
- * back to. One optional field, not a history - see {@link MachineSettingsRoute.returnTo}.
+ * `machine` used to bend that once: it is the single page reachable *from another page* (workspace
+ * settings > Machines > permissions), so it carried a `returnTo` naming the section to go back to,
+ * and the header's `<` went up there rather than to the chat. The chrome is one format now - an `x`
+ * on the right that reveals the conversation, like the session panel's - so the field is gone and
+ * this page closes to the chat like every other. The roster it was opened from is one click away
+ * again through the sidebar.
  *
  * # Why the route is a union
  *
@@ -55,8 +58,8 @@ export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" |
  *
  * `members` is one of them. The roster used to be a page of its own beside settings, with its own
  * nav row and its own title; it is a rail entry of the one page now, so "who is here" and "what is
- * this workspace" are one place with two rows rather than two places. The nav's Members row still
- * exists and opens this page on this section - see `WorkspaceNav`.
+ * this workspace" are one place with two rows rather than two places. The sidebar's single Settings
+ * row opens the page, and the roster is a rail click from there - see `WorkspaceNav`.
  */
 export type WorkspaceSettingsSection = "general" | "invite" | "connection" | "machines" | "members";
 
@@ -96,11 +99,6 @@ export interface MachineSettingsRoute extends RouteCommon {
   readonly section: MachineSettingsSection;
   /** Which agent's page is open under Providers. Meaningless for the other sections. */
   readonly vendor?: Vendor;
-  /**
-   * The settings-page section to offer a way back to, for the one caller that opens this from
-   * another page. Absent for every other route in, where the way back is the chat underneath.
-   */
-  readonly returnTo?: WorkspaceSettingsSection;
 }
 
 /**
@@ -249,17 +247,15 @@ export function openMachineSettings(options: {
   machineName: string;
   section: MachineSettingsSection;
   vendor?: Vendor;
-  returnTo?: WorkspaceSettingsSection;
 }): void {
   nonce += 1;
-  const { machineId, machineName, section, vendor, returnTo } = options;
+  const { machineId, machineName, section, vendor } = options;
   route = {
     page: "machine",
     machineId,
     machineName,
     section,
     ...(vendor === undefined ? {} : { vendor }),
-    ...(returnTo === undefined ? {} : { returnTo }),
     nonce,
   };
   emit();

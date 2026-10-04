@@ -446,8 +446,8 @@ per person, just before you send it.
 Workspace settings is one page with a list of sections down its left side — **General**, **Invite**,
 **Connection**, **Machines** and **Members**. **Members** lists everyone in the workspace, what their
 role lets them do, and which of your machines they can reach; the owner and admins can change a
-person's role or remove them there. The sidebar's **Members** entry opens the same page with
-**Members** already selected.
+person's role or remove them there. The sidebar has one **Settings** entry for the whole page; open
+it and pick **Members** from the list on the left.
 
 ### Sharing a machine
 

@@ -3231,7 +3231,8 @@ function WorkbenchBoot({
           reporting the wrong thing.
         */
         const { openWorkspacePage } = await import("../components/workspacePages/route.js");
-        // Members is a section of the settings page, not a page: the nav row opens it the same way.
+        // The roster is a rail entry of the settings page, so a scenario that wants Members open
+        // asks for the section rather than for a page that no longer exists.
         if (workspacePage === "members") openWorkspacePage("settings", "members");
         else openWorkspacePage("settings");
         const framed = (): boolean => document.querySelector("[data-cadre-workspace-page]") !== null;
@@ -15401,12 +15402,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "workspace-nav-members",
-    title: "The workspace nav's Members row, landing on the settings page's Members section",
+    title: "The settings page's Members section, with the one Settings row marked",
     description:
-      "**Members** pressed in the nav. Members is not a page of its own any more: it is the last row "
-      + "of the workspace settings rail, and the nav row opens that page with it selected - so the "
-      + "*Members* row is the one marked, not *Settings*, and the rail beside the roster says the "
-      + "same thing. In this local shell the roster says there is nobody to list.",
+      "**Settings** pressed in the nav, then the rail's last row, **Members**. Members is not a page "
+      + "of its own any more, and it is not a nav row either: the page is one place, the sidebar has "
+      + "one row for it, and the roster is a rail click down. So the *Settings* row is the one "
+      + "marked, not a *Members* row - which no longer exists - and the rail beside the roster says "
+      + "which section is showing. In this local shell the roster says there is nobody to list.",
     render() {
       return workbenchScenario({
         themeMode: "light",
