@@ -560,8 +560,8 @@ export const machine = {
       modeSettingsFile: "Settings file",
       /**
        * Worded as *credentials out of* the file rather than "hand the file to the CLI", because the
-       * second is something CADRE deliberately prevents: `cadre-claude-sdk` passes an empty
-       * `--setting-sources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
+       * second is something CADRE deliberately prevents: the Claude host passes an empty
+       * `settingSources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
        * approvals. What this mode does is copy an allowlist of credential variables out of the file
        * -- and the second sentence is there so nobody reads the first as "and obeys the rest of it".
        */

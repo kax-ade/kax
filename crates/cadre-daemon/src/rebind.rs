@@ -41,7 +41,7 @@ use cadre_protocol::binding::{
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
     PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionLifecycleChange,
-    SessionMode, SessionState, SessionSummary, Vendor,
+    SessionMode, SessionState, SessionSummary, Vendor, Viewer,
 };
 use serde_json::Value;
 
@@ -54,6 +54,17 @@ struct T0Plan {
     agent: Arc<dyn AgentSession>,
     /// Only set when a turn was interrupted, which is the one case a T0 has to interrupt by hand.
     interrupted_turn: bool,
+    /// The lease the planner released, when it released one — holder and connection, which is what
+    /// {@link State::arm_turn} needs to put it back.
+    ///
+    /// **Carried so a refused interrupt can be undone.** The planner drops the lease before this
+    /// runs, on the strength of `interrupt` being the explicit confirmation §4.2 asks for. That was
+    /// safe while `interrupt()` could not fail for a reason the caller ignored; now that a host
+    /// refusal is an error (see `ClaudeHostSession::control`), a refused interrupt returns here with
+    /// the lease already gone and the vendor turn still running — so a later rebind would see an
+    /// idle conversation and move the model mid-turn. Restoring it is the only honest thing to do
+    /// with a turn nobody stopped. (Raised by an independent review.)
+    interrupted_lease: Option<(Viewer, String)>,
     from: BindingSpec,
     next: BindingSpec,
     conversation_id: String,
@@ -489,6 +500,8 @@ impl SessionManager {
             // turn lease, which `session.input` arms — so a held lease is treated as busy.
             // `interrupt` is the explicit confirmation the rule calls for.
             let holder = state.turns.get(session_id).map(|t| t.holder.name.clone());
+            // Kept so a refused interrupt can put it back: see `T0Plan::interrupted_lease`.
+            let mut interrupted_lease: Option<(Viewer, String)> = None;
             if let Some(holder) = &holder {
                 if !interrupt {
                     state.reply_error(
@@ -500,6 +513,7 @@ impl SessionManager {
                     return Plan::Done;
                 }
                 if let Some(lease) = state.turns.remove(session_id) {
+                    interrupted_lease = Some((lease.holder.clone(), lease.connection_id.clone()));
                     (lease.cancel)();
                 }
                 state.emit_turn(session_id, None);
@@ -515,6 +529,7 @@ impl SessionManager {
                 return Plan::T0(Box::new(T0Plan {
                     agent,
                     interrupted_turn: holder.is_some(),
+                    interrupted_lease,
                     from,
                     next,
                     conversation_id,
@@ -621,6 +636,23 @@ impl SessionManager {
                 .interrupt_agent(session_id, Arc::clone(&plan.agent), ctx)
                 .await
         {
+            /*
+              **The turn is still running, so its lease goes back.** The planner dropped it on the
+              strength of this interrupt, and `interrupt_agent` has just reported that it did not
+              happen — a refusal the adapter now surfaces rather than swallowing. Leaving the lease
+              gone would let the next rebind read the conversation as idle and move the model under a
+              turn nobody stopped, which is the exact thing §4.2's rule exists to prevent.
+              (Raised by an independent review.)
+            */
+            if let Some((holder, connection_id)) = plan.interrupted_lease {
+                self.inner.with_state(|state| {
+                    state.arm_turn(session_id, holder, &connection_id);
+                    // `arm_turn` takes the lease but does not announce it, and the planner already
+                    // broadcast `holder: null` when it released it — so without this every viewer
+                    // would still see an idle conversation while the daemon holds a lease.
+                    state.emit_turn(session_id, None);
+                });
+            }
             return;
         }
         /*
@@ -657,6 +689,18 @@ impl SessionManager {
                 vendor_permission_mode_change(plan.from.permission_mode.as_ref(), &to)
             {
                 if let Err(err) = plan.agent.set_permission_mode(vendor_mode).await {
+                    /*
+                      **Nothing has landed, so nothing is applied.** No path can reach this branch
+                      with *both* a model and a permission mode in the target, so the model half
+                      above did not send. The fence is `manager.rs`'s, and it is on the mode: a
+                      `session.rebind` is refused outright when its target names one, so the two
+                      remaining doors each name a single field — `session.setModel` sends
+                      `permissionMode: None`, `session.setPermissionMode` sends `model: None`. (A
+                      model-only `session.rebind` is still allowed, which is why the invariant is
+                      about the pair and not about the model: it carries no mode, so it cannot
+                      reach this branch either.) A repair pass that also wrote the binding was
+                      written and then removed for being unreachable.
+                    */
                     self.inner.with_state(|state| {
                         // Named as the mode it failed to reach rather than as "a rebind failed":
                         // the picker has to go back to what the session is really in, and the

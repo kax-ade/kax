@@ -386,14 +386,41 @@ impl ClaudeHostSession {
     /// The error names the subtype that went unanswered, so a reader can tell a wedged `interrupt`
     /// from a wedged `setModel`. On timeout the request future is dropped, which removes its entry
     /// from the client's pending map; a reply that arrives later finds nothing waiting.
-    async fn control(&self, subtype: &str, params: Value) -> Result<Value, AdapterError> {
-        match tokio::time::timeout(CONTROL_TIMEOUT, self.client.request(CONTROL, params)).await {
-            Ok(outcome) => outcome.map_err(AdapterError::Other),
-            Err(_) => Err(AdapterError::Other(format!(
-                "the Claude host did not answer the {subtype} control within {} s",
-                CONTROL_TIMEOUT.as_secs()
-            ))),
+    ///
+    /// **A host-side refusal is an error here, once, for every control.** The host reports a control
+    /// this build does not know as `{ok: false, unsupported: true}` rather than as a JSON-RPC error,
+    /// so a caller that only looked at `?` would take a refused rebind or interrupt for a success.
+    /// An independent review caught exactly that: the flag was checked in `set_model` alone, while
+    /// the host sets it for all three. `what` names the capability for the message, so the operator
+    /// reads what did not happen rather than a bare "unsupported".
+    async fn control(
+        &self,
+        subtype: &str,
+        params: Value,
+        what: &str,
+    ) -> Result<Value, AdapterError> {
+        let outcome =
+            match tokio::time::timeout(CONTROL_TIMEOUT, self.client.request(CONTROL, params)).await
+            {
+                Ok(outcome) => outcome.map_err(AdapterError::Other)?,
+                Err(_) => {
+                    return Err(AdapterError::Other(format!(
+                        "the Claude host did not answer the {subtype} control within {} s",
+                        CONTROL_TIMEOUT.as_secs()
+                    )))
+                }
+            };
+        if outcome.get("unsupported").and_then(Value::as_bool) == Some(true) {
+            // The host's own sentence when it has one (it carries the vendor's wording), else ours.
+            let reason = outcome
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("this claude build does not support it");
+            return Err(AdapterError::Other(format!(
+                "this claude build cannot {what} mid-session — {reason}"
+            )));
         }
+        Ok(outcome)
     }
 
     /// The executable this session drives — the model catalog's key.
@@ -495,19 +522,12 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn set_model(&self, model: &str) -> Result<(), AdapterError> {
-        let outcome = self
-            .control("setModel", json!({ "control": "setModel", "value": model }))
-            .await?;
-        /*
-          **`unsupported` is a refusal, not a failure.** An older `claude` that does not know the
-          call leaves the session running on its previous model; reporting that as a broken session
-          would end working work over a rebind that simply did not take.
-        */
-        if outcome.get("unsupported").and_then(Value::as_bool) == Some(true) {
-            return Err(AdapterError::Other(
-                "this claude build cannot change model mid-session".to_string(),
-            ));
-        }
+        self.control(
+            "setModel",
+            json!({ "control": "setModel", "value": model }),
+            "change model",
+        )
+        .await?;
         Ok(())
     }
 
@@ -515,20 +535,30 @@ impl AgentSession for ClaudeHostSession {
         self.control(
             "setPermissionMode",
             json!({ "control": "setPermissionMode", "value": mode }),
+            "change permission mode",
         )
         .await?;
         Ok(())
     }
 
     async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
-        self.control("interrupt", json!({ "control": "interrupt" }))
+        self.control("interrupt", json!({ "control": "interrupt" }), "interrupt")
             .await?;
         /*
           `Confirmed`, and the distinction is the SDK's rather than ours: `query.interrupt()`
-          resolves once the CLI has acknowledged, and the deleted `cadre-claude-sdk` reported `AlreadyIdle` only
-          when its own `interrupt_receipt_v1` said nothing was running. The SDK exposes no such
-          receipt here, so claiming `AlreadyIdle` would be asserting something this driver did not
-          learn — and a caller acts on it (it decides whether to wait for a turn to settle).
+          resolves once the CLI has acknowledged, and the deleted `cadre-claude-sdk` reported
+          `AlreadyIdle` only when its own `interrupt_receipt_v1` said nothing was running.
+
+          **The receipt does exist on this side** — `interrupt()` in the pinned SDK resolves to
+          `SDKControlInterruptResponse`, whose `still_queued` lists the commands that survived — and
+          the host discards it (`packages/claude-host/src/session.mjs`'s `control`). So
+          `AlreadyIdle` is unavailable because CADRE drops the receipt, not because the vendor withholds
+          it. Whether `still_queued: []` would *establish* idleness is a separate question this driver
+          has not answered: the plugin's own doc says the list covers only uuid-stamped main-thread
+          messages, so an empty list does not mean nothing will run. Confirming that is what a future
+          feature would have to do before claiming `AlreadyIdle` — and a caller acts on the outcome
+          today (it decides whether to wait for a turn to settle), so guessing would be worse than
+          the honest `Confirmed`.
         */
         Ok(cadre_protocol::lifecycle::InterruptOutcome::Confirmed)
     }
@@ -691,6 +721,68 @@ mod tests {
             .await
             .expect_err("a host that never answers must not hang the caller");
         assert!(err.to_string().contains("setPermissionMode"), "{err}");
+    }
+
+    /// **Every control, not just `set_model`, refuses a host-side "unsupported".**
+    ///
+    /// The host reports a control this build does not know as `{ok: false, unsupported: true}`
+    /// rather than as a JSON-RPC error. Only `set_model` used to look, so a refused permission-mode
+    /// change — or a refused interrupt — was taken for a success and the daemon's binding moved
+    /// anyway. An independent review found it.
+    ///
+    /// The three controls CADRE has are named here individually, deliberately. A fourth added
+    /// later is **not** covered by this case — the array and the dispatch are both hand-written, so
+    /// there is nothing to enumerate (an earlier version of this comment claimed otherwise, which
+    /// an independent review corrected). What it does guarantee is that the three that exist are
+    /// right, and that a regression in the shared `control` is caught.
+    #[tokio::test]
+    async fn a_host_refusal_is_an_error_for_every_control() {
+        for (name, control) in [("setModel", 0), ("setPermissionMode", 1), ("interrupt", 2)] {
+            let (session, transport) = wedged_session();
+            // Answer the request the client is about to make, in the refusal shape the host sends.
+            let answering = tokio::spawn({
+                let transport = Arc::clone(&transport);
+                async move {
+                    for _ in 0..1_000 {
+                        // The request the session just wrote: take its id and reply on it.
+                        if let Some(id) = transport
+                            .sent()
+                            .last()
+                            .and_then(|frame| frame.get("id"))
+                            .cloned()
+                        {
+                            transport.feed(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "ok": false,
+                                    "unsupported": true,
+                                    "reason": "the build said no",
+                                },
+                            }));
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                }
+            });
+            let outcome = match control {
+                0 => session.set_model("opus").await.map(|()| String::new()),
+                1 => session
+                    .set_permission_mode("plan")
+                    .await
+                    .map(|()| String::new()),
+                _ => session.interrupt().await.map(|o| format!("{o:?}")),
+            };
+            answering.abort();
+            let err = outcome
+                .err()
+                .unwrap_or_else(|| panic!("{name} took a refusal for a success"));
+            assert!(
+                err.to_string().contains("the build said no"),
+                "{name}: the refusal's own reason must reach the caller: {err}"
+            );
+        }
     }
 
     /// The other direction: a host that answers inside the bound is answered, so the bound is not

@@ -278,7 +278,7 @@ export const RESULT_PHASE = "result";
  *
  * `claude` streams `system { subtype: "thinking_tokens" }` while it reasons - a running token
  * estimate and nothing else - and the adapter passes every system subtype through as a phase. Five
- * to nine of them per turn were measured in `cadre-claude-sdk`'s recorded fixtures, so left alone
+ * to nine of them per turn were measured in the deleted `cadre-claude-sdk`'s recorded fixtures, so left alone
  * they are five to nine `[status] thinking_tokens` rows in the chat: the wall this view was cleaned
  * up to remove, arriving from the one code path the clean-up never covered.
  *

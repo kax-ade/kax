@@ -1,6 +1,7 @@
 # `cadre-adapter` — `packages/adapter/src`, ported, minus the Claude SDK driver
-# (`cadre-claude-sdk` owns that protocol) and minus `codex-sdk`, a driver that was deliberately
-# skipped here and has since been retired on the TypeScript side too (see `src/lib.rs`).
+# (`crates/cadre-claude-sdk`, deleted in #1182; the Claude driver is now `src/claude_host/`) and
+# minus `codex-sdk`, a driver that was deliberately skipped here and has since been retired on the
+# TypeScript side too (see `src/lib.rs`).
 #
 # Dependencies are few and each one earns its place. Notably **absent**:
 #

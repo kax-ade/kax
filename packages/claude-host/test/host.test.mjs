@@ -226,6 +226,64 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv).not.toContain("--append-system-prompt");
   });
 
+  /**
+   * **A control the build does not know is reported as unsupported, not as a failure.**
+   *
+   * The vendor answers an unknown subtype with `{subtype: "error", error: "Unsupported control
+   * request subtype: …"}`, and the SDK throws that string. The Rust side reads `unsupported` off
+   * this reply to tell "an older `claude` cannot rebind the model" from "the session broke" —
+   * and until this test, nothing on this side ever set the flag for the case it exists for: the
+   * only producer was an unknown *op name*, which the Rust side never sends. A CLI that has the
+   * subtype cannot be made to forget it, so the far end is a fake that refuses on purpose.
+   */
+  it("reports a control the CLI refuses as unsupported, naming no failure", { timeout: 60_000 }, async () => {
+    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    running = startHost();
+    await running.next((h) => h.method === "ready");
+    running.send(
+      request(1, METHOD.START, {
+        executable: FAKE_CLAUDE,
+        // `set_model` is the subtype the SDK sends for `setModel`; see `session.mjs`'s `control`.
+        env: { CADRE_FAKE_CLAUDE_REJECT: "set_model" },
+      }),
+    );
+    const started = await running.next((h) => h.id === 1, 30_000);
+    expect(started.error, `start failed: ${started.error?.message}`).toBeUndefined();
+
+    running.send(request(2, METHOD.CONTROL, { control: "setModel", value: "opus" }));
+    const reply = await running.next((h) => h.id === 2, 30_000);
+    // A reply, not an error frame: an error would reach the Rust side as a failure rather than the
+    // refusal this is, and it would end a session whose model merely did not change.
+    expect(reply.error).toBeUndefined();
+    expect(reply.result.ok).toBe(false);
+    expect(reply.result.unsupported).toBe(true);
+    expect(reply.result.reason).toContain("Unsupported control request subtype");
+  });
+
+  it("still fails a control that broke for another reason", { timeout: 60_000 }, async () => {
+    /*
+      The other half of the distinction, and the one a classifier gets wrong by matching too much:
+      a rejection that is *not* the vendor's "unsupported" wording must stay an error, or a broken
+      host would be reported to the operator as a build that cannot do something.
+    */
+    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    running = startHost();
+    await running.next((h) => h.method === "ready");
+    running.send(
+      request(1, METHOD.START, {
+        executable: FAKE_CLAUDE,
+        env: { CADRE_FAKE_CLAUDE_REJECT: "set_permission_mode", CADRE_FAKE_CLAUDE_REJECT_WITH: "permission mode is locked" },
+      }),
+    );
+    const started = await running.next((h) => h.id === 1, 30_000);
+    expect(started.error, `start failed: ${started.error?.message}`).toBeUndefined();
+
+    running.send(request(2, METHOD.CONTROL, { control: "setPermissionMode", value: "plan" }));
+    const reply = await running.next((h) => h.id === 2, 30_000);
+    expect(reply.error?.message).toContain("permission mode is locked");
+    expect(reply.result).toBeUndefined();
+  });
+
   it("stamps the spawned claude as CADRE's over an inherited entrypoint, keeping the host's environment", { timeout: 60_000 }, async () => {
     /*
       Three properties of one environment. The entrypoint is what `mirror/spawn_source.rs` reads to
