@@ -42,8 +42,6 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
     ["Search", "search"],
     ["Plugin Store", "plugins"],
     ["Settings", "settings"],
-    // Members is a section of the settings page now, so its row frames the settings page.
-    ["Members", "settings"],
   ] as const) {
     await openRow(page, label, id);
     // One page at a time: the rows move between pages rather than stacking them.
@@ -88,7 +86,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
  */
 test("clicking the conversation you are already in puts it back", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Members", "settings");
+  await openRow(page, "Settings", "settings");
 
   await page.getByRole("button", { name: /^open session /i }).first().click();
 
@@ -100,24 +98,29 @@ test("clicking the conversation you are already in puts it back", async ({ page 
 });
 
 /**
- * **Members and Settings are one page**, and the two nav rows are two doors into it.
+ * **Settings and Members are one page**, reached by one nav row.
  *
- * The unit suites pin the route each row writes and the rail each section draws; what they cannot see
- * is the two agreeing on one screen - the nav's mark and the page's rail both saying Members, and
- * then both moving when the reader clicks the rail instead of the nav.
+ * Members was a second row for a second page; both are inside the settings page now, so the row is
+ * Settings and the roster is the rail's last entry. What this pins is the mark: the row says Settings
+ * while the rail sits on any section, including Members - a reader who opened the page and clicked
+ * down to the roster has not left it.
  */
-test("the Members row opens the settings page on Members, and the rail and the nav agree", async ({ page }) => {
+test("the Settings row marks the whole settings page, rail on Members or anywhere else", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Members", "settings");
+  await openRow(page, "Settings", "settings");
+
+  // Settings is the only row for this page, and it is the one marked.
+  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await expect(nav(page).getByRole("button", { name: "Members" })).toHaveCount(0);
 
   const rail = page.getByRole("navigation", { name: "workspace settings sections" });
-  await expect(rail.getByRole("button", { name: "Members" })).toHaveAttribute("aria-current", "page");
+  await rail.getByRole("button", { name: "Members" }).click();
   await expect(anyPage(page).locator("[data-workspace-section='members']")).toBeVisible();
-  await expect(nav(page).getByRole("button", { name: "Members" })).toHaveAttribute("aria-current", "page");
+  // The row is the page, so it stays marked - the roster is a section of it, not another place.
+  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 
-  // The rail moves the nav's mark too: Connection is a settings section, so Settings is now current.
+  // And a rail click to another section does not move the mark either; there is nowhere else to move it.
   await rail.getByRole("button", { name: "Connection", exact: true }).click();
   await expect(anyPage(page).locator("[data-workspace-section='connection']")).toBeVisible();
   await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-  await expect(nav(page).getByRole("button", { name: "Members" })).not.toHaveAttribute("aria-current", "page");
 });

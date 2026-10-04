@@ -107,10 +107,9 @@ export function MachinesSection() {
                   the controls in this list would be a second thing to keep in step with the rule
                   they encode.
 
-                  This is the one caller that opens machine settings from *another page*, so it is
-                  the one that passes `returnTo`: the workspace settings page it replaces is not
-                  underneath the way a chat is, and dismissing to the editor would strand a reader
-                  who came here to check one machine in a roster of six. */}
+                  It used to pass `returnTo: "machines"`, so the header's `<` went back up to this
+                  section. The header is an `x` on the right that reveals the conversation now, like
+                  every other page's, so there is nowhere to send it and the field is gone. */}
               <Button
                 type="button"
                 size="xs"
@@ -122,7 +121,6 @@ export function MachinesSection() {
                     machineId: machine.machineId,
                     machineName: machine.name,
                     section: "permissions",
-                    returnTo: "machines",
                   })
                 }
               >

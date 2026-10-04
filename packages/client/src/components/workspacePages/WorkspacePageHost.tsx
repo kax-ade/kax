@@ -14,34 +14,40 @@
  *
  * The chat underneath is never unmounted, so going back to it costs nothing and keeps its scroll.
  *
- * # Back, not close
+ * # Close, not back
  *
- * The editor area is not a window manager: it shows the one thing you opened, and there is nothing
- * to be "closed" out of it - dismissing a page puts the conversation back, which is somewhere rather
- * than nowhere. So the chrome says that instead of pretending otherwise: a `<` on the **left** of the
- * header, where a reader looks for the way back, and no `x` on the right, which read as "shut this
- * window" and had no window to shut.
+ * The editor area is not a window manager: it shows the one thing you opened, and closing puts back
+ * whatever was underneath - which is somewhere rather than nowhere, and is usually the conversation.
+ * The chrome says that the way the session panel beside it does: an `x` on the **right**, where a
+ * tab's own close sits (#975), and no `<` on the left.
+ *
+ * It said the opposite once - a `<` on the left and no `x`, on the reading that "back" named a
+ * destination where "close" pretended at a window. What settled it is that the destination is not a
+ * place the page came *from*: every workspace page is opened from the sidebar with the chat still
+ * underneath, so `<` and `x` were always the same gesture. The shared panel chrome is the stronger
+ * signal, and a reader who has just closed a chat tab reads `x` on the right without being taught.
  *
  * Three ways back, and the third is the interesting one:
  *
- * - the back button,
+ * - the close button,
  * - `Escape`, which is the same gesture on the keyboard and therefore the *same* handler - not a
  *   second one that happens to agree today,
  * - **the active session changing.** One rule covering every route into a conversation - a chat-list
  *   row, a search hit, a restored session - rather than a close call at each of those call sites,
  *   which is a list that would go out of date the first time a fourth route was added.
  *
- * Where back *goes* is one step, never a stack: `route.ts` has no history, and the only page reachable
- * from another page carries a `returnTo` naming where it came from. See {@link backOf}.
+ * What close *reveals* is whatever is underneath, which is not always a conversation - see
+ * {@link closeOf}, which names it in the label. It is no longer a step back *up* to a page the reader
+ * came through: the machine page opened from the Machines section used to carry a `returnTo` and send
+ * its `<` there, and with one gesture for every page that field is gone.
  */
 
 import { useEffect, useRef } from "react";
-import { ChevronLeft } from "lucide-react";
+import { X } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import {
   closeWorkspacePage,
-  openWorkspacePage,
   takeProjectPanelOpener,
   useWorkspaceRoute,
   type PlainWorkspacePageId,
@@ -243,7 +249,7 @@ export function WorkspacePageHost({
   const revealed =
     underneathProp ?? (activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : "home");
   const underneath: Underneath = revealed === "home" ? (local ? "home" : "start") : revealed;
-  const back = backOf(route, underneath);
+  const close = closeOf(route, underneath);
 
   return (
     <div
@@ -261,30 +267,30 @@ export function WorkspacePageHost({
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
           opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
       <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2">
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
         {/*
-          First in the row, and therefore first in the tab order too: the way out of a page is the
-          control a reader reaches for before they have read anything in it.
+          Last in the row, where a tab's own close sits (#975) and where the session panel beside
+          this one draws its `x` - the format the instruction asked these pages to match.
 
-          The label names the *destination* rather than the page being left, because a bare `<` cannot
-          say which of the two backs this is - the machine page opened from Machines goes up to the
-          settings page, and every other route in goes to the conversation.
+          The label names what closing *reveals*, which is the conversation, because a bare `x`
+          cannot say it and the page under it is the thing a reader wants back.
 
           **Absent on home**, which is the one page with nowhere underneath it: a local workspace with
           no session open has home *as* its empty editor, so dismissing it would land on a blank pane
-          and the effect that opens it would put it straight back. A `<` that visibly does nothing is
-          worse than no `<`. See {@link backOf}.
+          and the effect that opens it would put it straight back. An `x` that visibly does nothing is
+          worse than no `x`. See {@link closeOf}.
         */}
-        {back === null ? null : (
+        {close === null ? null : (
           <button
             type="button"
-            aria-label={t(back.labelKey)}
+            data-testid="workspace-page-close"
+            aria-label={t(close.labelKey)}
             className={`shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
-            onClick={back.go}
+            onClick={close.go}
           >
-            <ChevronLeft className="h-4 w-4" aria-hidden />
+            <X className="h-4 w-4" aria-hidden />
           </button>
         )}
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
@@ -334,17 +340,15 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
 }
 
 /**
- * Where back goes from here, and what to call it.
+ * The close control: what it is called, and what pressing it does.
  *
- * One step, not a stack. `route.ts` keeps no history because it does not need one: three of the four
- * pages are opened from the sidebar with the conversation still on screen underneath, so back is
- * simply putting that conversation back. The fourth - one machine's settings, opened from the
- * Machines section of the workspace settings page - is the single page reachable from another page,
- * and it carries the section it came from rather than a history that would need a rule for what
- * happens when the workspace changes under it.
+ * There is one destination, so there is one pair. A machine page opened from the Machines section of
+ * the workspace settings page used to answer "up to workspace settings" and go there; it carries no
+ * `returnTo` any more and its `x` puts the conversation back like every other page's, which is what
+ * the reader asked for by choosing one shared panel format.
  *
- * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says
- * "back to workspace settings" and lands on the chat is worse than either.
+ * A pair rather than two functions, so the label and the action cannot disagree: an `x` that says
+ * "close" and lands somewhere the reader did not expect is worse than either.
  */
 /**
  * What dismissing a workspace page reveals, from the facts `AppShell` holds.
@@ -368,34 +372,29 @@ export function pageUnderneathOf(facts: {
 /**
  * What closing a page reveals, for the label to name. With no conversation, draft or content editor
  * open, `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
- * one -- so a `<` that said "back to the conversation" there named a conversation that is not open.
+ * one -- so an `x` that said "close" over a conversation that is not open would name the wrong thing.
+ * The label says what comes back, which is the one fact the reader needs from a control they are
+ * about to press.
  */
 type Underneath = "conversation" | "editor" | "home" | "start";
 
-function backOf(route: WorkspaceRoute, underneath: Underneath = "conversation"): { labelKey: MessageKey; go: () => void } | null {
+function closeOf(route: WorkspaceRoute, underneath: Underneath = "conversation"): { labelKey: MessageKey; go: () => void } | null {
   // Home has nowhere to go back *to*: it is the empty editor for a local workspace, so closing it
   // reveals nothing and `AppShell` reopens it on the next render. `null` rather than a no-op handler,
   // so the header can leave the control out entirely instead of drawing a dead one.
   if (route.page === "home") return null;
-  if (route.page === "machine" && route.returnTo !== undefined) {
-    const { returnTo } = route;
-    return {
-      labelKey: "workspace.page.backToSettingsAria",
-      go: () => openWorkspacePage("settings", returnTo),
-    };
-  }
   const labelKey: MessageKey =
     underneath === "home"
-      ? "workspace.page.backToHomeAria"
+      ? "workspace.page.closeToHomeAria"
       : underneath === "start"
-        ? "workspace.page.backToStartAria"
+        ? "workspace.page.closeToStartAria"
         : underneath === "editor"
-          ? "workspace.page.backToEditorAria"
-          : "workspace.page.backAria";
+          ? "workspace.page.closeToEditorAria"
+          : "workspace.page.closeAria";
   return { labelKey, go: () => closeWorkspacePage() };
 }
 
-/** The back gesture itself, for the keyboard route in. A page with no back ignores Escape. */
+/** The close gesture itself, for the keyboard route in. A page with no close ignores Escape. */
 function goBack(route: WorkspaceRoute): void {
-  backOf(route)?.go();
+  closeOf(route)?.go();
 }
