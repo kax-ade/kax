@@ -846,7 +846,8 @@ export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
  *
  * Design: `docs/superpowers/specs/2026-09-04-agent-questions-design.md`. Every vendor detail
  * below was **measured** against a live `claude` rather than read off a schema —
- * `crates/cadre-claude-sdk/tests/live_questions.rs` is what keeps it measured.
+ * `crates/cadre-claude-sdk/tests/live_questions.rs` (deleted in #1182) is what kept it measured;
+ * `packages/claude-host/test/live.test.mjs` is what does now.
  * ------------------------------------------------------------------ */
 
 /**

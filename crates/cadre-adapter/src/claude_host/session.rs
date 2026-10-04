@@ -502,6 +502,12 @@ impl AgentSession for ClaudeHostSession {
           **`unsupported` is a refusal, not a failure.** An older `claude` that does not know the
           call leaves the session running on its previous model; reporting that as a broken session
           would end working work over a rebind that simply did not take.
+
+          The flag is set by the host, which is the side that reads the vendor's answer: the CLI
+          rejects an unknown subtype with `Unsupported control request subtype: …`, and
+          `packages/claude-host/src/session.mjs` maps that string — and only that string — onto
+          `unsupported`. A host too old to know this flag reports neither, so a failed rebind still
+          surfaces as a failure rather than silently succeeding.
         */
         if outcome.get("unsupported").and_then(Value::as_bool) == Some(true) {
             return Err(AdapterError::Other(

@@ -48,6 +48,23 @@ import { METHOD, notification, request } from "./frames.mjs";
 export const CADRE_ENTRYPOINT = "sdk-rs";
 
 /**
+ * The CLI's wording for "this build does not know that control subtype".
+ *
+ * There is no error code behind it: a `control_response` with `subtype: "error"` carries
+ * `{request_id, error: "<string>"}` and nothing machine-readable, so a substring match is the only
+ * way to tell *unavailable on this build* from *failed this time*. The vendor's own SDK does the
+ * same match on the same prefix when it rejects an inbound control (`sdk.mjs`:
+ * `throw Error("Unsupported control request subtype: " + subtype)`), which is why this is the
+ * string an SDK caller actually sees.
+ *
+ * Measured against `claude 2.1.218`, and moved here from
+ * `crates/cadre-adapter/src/claude/wire.rs`'s `UNSUPPORTED_SUBTYPE_MARKER` when that constant's
+ * last reader went with the Rust driver (#1182). It belongs on this side now: this is where the
+ * response is read.
+ */
+const UNSUPPORTED_SUBTYPE_MARKER = "Unsupported control request subtype";
+
+/**
  * The environment the SDK hands `claude`.
  *
  * **The SDK's `env` option replaces `process.env`; it does not extend it** (`sdk.mjs`:
@@ -359,26 +376,45 @@ export class Session {
     return { accepted: true };
   }
 
-  /** `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim. */
+  /**
+   * `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim.
+   *
+   * **A vendor rejection is classified, not passed through.** The CLI answers a control it does not
+   * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
+   * throws that string as a plain `Error`. Left alone it reaches the Rust side as a generic failure,
+   * which is the wrong story: an older `claude` that cannot change model mid-session is a refusal
+   * CADRE can name, and the deleted Rust driver distinguished the two by matching on this exact
+   * prefix (its `UNSUPPORTED_SUBTYPE_MARKER`). That constant went with the crate; the *fact* it
+   * encoded is still the vendor's, so it lives here now, where the response is actually read.
+   *
+   * See `crates/cadre-adapter/src/claude_host/session.rs`'s `set_model`, which turns this into a
+   * message naming the cause rather than a broken session.
+   */
   async control(op, value) {
-    switch (op) {
-      case "setModel":
-        await this.#started.setModel(value ?? undefined);
-        return { ok: true };
-      case "interrupt":
-        await this.#started.interrupt();
-        return { ok: true };
-      case "setPermissionMode":
-        await this.#started.setPermissionMode(value);
-        return { ok: true };
-      default:
-        /*
-          **An unknown control is a refusal, not a failure.** The Rust side distinguishes
-          "unsupported" from "broken" (`cadre-claude-sdk/src/error.rs`) so an older `claude`
-          degrades instead of erroring, and this side keeps that: an op it does not know is
-          reported as unsupported and the session carries on.
-        */
-        return { ok: false, unsupported: true, reason: `unsupported control: ${op}` };
+    try {
+      switch (op) {
+        case "setModel":
+          await this.#started.setModel(value ?? undefined);
+          return { ok: true };
+        case "interrupt":
+          await this.#started.interrupt();
+          return { ok: true };
+        case "setPermissionMode":
+          await this.#started.setPermissionMode(value);
+          return { ok: true };
+        default:
+          /*
+            **An unknown op is a refusal too**, and it is the other half of the same distinction:
+            this host does not know the control at all, so nothing was sent.
+          */
+          return { ok: false, unsupported: true, reason: `unsupported control: ${op}` };
+      }
+    } catch (err) {
+      const message = String(err?.message ?? err);
+      if (message.includes(UNSUPPORTED_SUBTYPE_MARKER)) {
+        return { ok: false, unsupported: true, reason: message };
+      }
+      throw err;
     }
   }
 

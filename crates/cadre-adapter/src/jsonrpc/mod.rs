@@ -7,6 +7,12 @@
 //! and `JsonRpcMessage` is `Request`/`Notification`/`Response`. Nothing Codex-shaped crosses either
 //! one — the coupling was four error strings, and those are fixed.
 //!
+//! **Correction, and the reason this paragraph is not the whole story:** `protocol.rs` also carried
+//! the Codex approval vocabulary (`APPROVAL_METHODS` / `is_approval_method`), which only
+//! `codex_app_server` calls. It stays here rather than moving, because it *is* JSON-RPC method
+//! vocabulary and a second vendor's methods belong beside it; a Claude session never matches one,
+//! since its approvals arrive as `can_use_tool` on the host's own channel.
+//!
 //! It moved when the Claude host needed the same thing
 //! (`docs/superpowers/plans/2026-10-02-node-claude-agent-sdk-migration.md`, Task 4). Writing a
 //! second correlation layer would have meant re-deriving the parts that are easy to get wrong —

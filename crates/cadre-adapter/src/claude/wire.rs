@@ -56,8 +56,6 @@
 //! Outbound frames are the opposite: they are exact structs with no escape hatch, because the
 //! binary is the one validating them and a typo produces a hang, not a diagnostic.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -75,144 +73,6 @@ use serde_json::{Map, Value};
 /// sees in `daemon.info` would be wrong, and the first version of this comment implied exactly that.
 /// (Raised by an independent review.)
 pub const RECORDED_AGAINST: &str = "claude 2.1.218 (Claude Code)";
-
-/// **A vendor contract, expressed as English.** The CLI's wording for "this build does not know
-/// that control subtype".
-///
-/// There is no error code behind it: a `control_response` with `subtype: "error"` carries
-/// `{request_id, error: "<string>"}` and nothing machine-readable, so a substring match on this
-/// prefix was the only way to tell "unavailable on this build" from "failed this time". Measured
-/// against [`RECORDED_AGAINST`]; `.github/workflows/vendor-drift.yml` re-measured it weekly until
-/// #1182 deleted the Rust test that did so, and its replacement cannot see the string (the SDK does
-/// not surface it — that workflow's own comments record the loss).
-///
-/// **Nothing reads this constant today.** Both of its users — `ClaudeError::is_unsupported` on the
-/// way in, and the Rust driver's pump on the way out — went with `crates/cadre-claude-sdk`.
-pub const UNSUPPORTED_SUBTYPE_MARKER: &str = "Unsupported control request subtype";
-
-/// The build [`CAPABILITIES`] was measured against — **not** the build the fixtures came from.
-///
-/// The two are separate constants because they are separate claims, and #255 is what happens when
-/// one is used for both. [`RECORDED_AGAINST`] says "the five `.jsonl` fixtures (deleted in #1182)
-/// came out of this binary"; bumping it without re-recording would have made five frozen 2.1.218
-/// files look like a measurement of a build they never saw. This one says "the capability list
-/// below is what this binary advertises", which could be re-measured without touching a fixture —
-/// so it moved on its own schedule and carries its own date.
-///
-/// Measured 2026-08-18, Windows 11 x64, **credential-free**: `npm i @anthropic-ai/claude-code`
-/// into a scratch directory, every `ANTHROPIC_*` / `CLAUDE_CODE_*` variable unset,
-/// `CLAUDE_CONFIG_DIR` pointed at an empty directory, then one `--input-format stream-json` child
-/// driven far enough to emit `system/init` and read `capabilities` off it. `system/init` arrives
-/// when the turn *starts*, before the API answers, which is why an account-less machine can see it
-/// at all — the same property `.github/workflows/vendor-drift.yml` runs on. The advertised array
-/// is also readable straight out of the binary (`grep -a` finds the array literal the CLI builds
-/// it from), which is how a name absent from the vendor's published `sdk.d.ts` gets confirmed.
-pub const CAPABILITIES_MEASURED_AGAINST: &str = "claude 2.1.234 (Claude Code)";
-
-/// Whether CADRE's behaviour depends on what a capability gates.
-///
-/// The distinction is the whole value of the record. #255's first instinct was to assert only the
-/// capabilities CADRE *depends on*, which is a sound rule and, here, **vacuous**: that set is
-/// currently empty, so such an assertion asserts nothing at all. Recording the reliance explicitly
-/// is what makes that emptiness visible rather than something the next reader has to re-derive by
-/// grepping for each name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reliance {
-    /// Something in this crate or its callers reads, sends, or branches on what this capability
-    /// gates. Losing it changes CADRE's behaviour, so a build without it is a problem to fix and
-    /// not merely a fact to note.
-    DependedOn,
-    /// Advertised, understood, and deliberately unused. Recorded so that the next reader does not
-    /// investigate it a second time, and so that a *removal* is still noticed — a capability we do
-    /// not use today can still be the one a feature was going to be built on.
-    KnownUnused,
-}
-
-/// One capability the CLI advertises in `system/init`.
-#[derive(Debug, Clone, Copy)]
-pub struct CapabilitySpec {
-    /// The exact string in the `capabilities` array.
-    pub name: &'static str,
-    pub reliance: Reliance,
-    /// The **oldest** build this was seen advertised on, as a bare `x.y.z`.
-    ///
-    /// Load-bearing rather than trivia: it is the only thing that lets a live check tell "the
-    /// vendor removed it" from "you are running an older CLI". Without it, running the check
-    /// against any build older than the newest measurement reports every later addition as a
-    /// removal, and a check that cries wolf on a correct configuration gets switched off.
-    pub observed_on: &'static str,
-    /// What it gates, and what CADRE does about it.
-    pub note: &'static str,
-}
-
-/// Every capability the CLI advertises, what it gates, and whether CADRE relies on it.
-///
-/// # Why this exists at all
-///
-/// `system/init` carries a `capabilities` array and **nothing pinned it**, so a vendor addition
-/// went unnoticed until the weekly drift job printed a third name (#255). A frame-level record was
-/// not enough: the frame `system/init` was recorded, its `capabilities` field was recorded, and the
-/// *contents* of that field still drifted silently.
-///
-/// # The direction it guards, which is not symmetric
-///
-/// **Removals fail; additions are recorded and annotated.** An addition is almost always harmless
-/// — the vendor's own `sdk.d.ts` documents `capabilities` as an open set whose unknown values are
-/// to be ignored — and a test that reddens on every vendor release is a test somebody deletes. A
-/// removal is the dangerous direction: it silently withdraws something a future feature was
-/// planned on, and it is invisible to every offline test because a frozen fixture still has it.
-///
-/// So the deleted crate's `tests/contract.rs` pinned this list against the fixtures offline, and
-/// its `tests/live.rs` failed only on a *missing* entry. **Both went in #1182, and nothing in Rust
-/// checks this list now.** A live check in `packages/claude-host` cannot read this constant, so it
-/// has to keep its own copy of the record, and the two can drift apart. The notes below are
-/// measurements of the deleted Rust driver, kept as a record; where one names a type or a call
-/// site, that is the deleted crate's.
-pub const CAPABILITIES: &[CapabilitySpec] = &[
-    CapabilitySpec {
-        name: "interrupt_receipt_v1",
-        reliance: Reliance::KnownUnused,
-        observed_on: "2.1.218",
-        note: "`control_request/interrupt` answers with `{\"still_queued\": [<command_uuid>, …]}` \
-               instead of a bare acknowledgement. Parsed into `InterruptReceipt`, and **no caller \
-               reads it**: `cadre-adapter`'s Claude driver does `let _ = session.interrupt()`. It \
-               would also be structurally empty for CADRE, since only uuid-stamped commands can \
-               be listed and CADRE stamps none. An older build answering with no body is handled \
-               as an empty receipt rather than as a failure, so losing this is degradation and not \
-               breakage.",
-    },
-    CapabilitySpec {
-        name: "interrupt_cancel_queued_v1",
-        reliance: Reliance::KnownUnused,
-        observed_on: "2.1.233",
-        note: "`control_request/interrupt` honours `cancel_queued: true`, cancelling \
-               queued/pending-dispatch commands alongside the abort and listing them under \
-               `cancelled`. The vendor's own doc string names the use case as a remote UI's Stop \
-               button wanting one round-trip — which is exactly CADRE's Stop — but CADRE sends a \
-               bare `{\"subtype\": \"interrupt\"}`, so nothing changes today. The genuinely new \
-               name in the 2.1.233 drift report (#255), and the reason that report was real even \
-               though the issue mis-named which capability was new.",
-    },
-    CapabilitySpec {
-        name: "msg_lifecycle_v1",
-        reliance: Reliance::KnownUnused,
-        observed_on: "2.1.218",
-        note: "Top-level `command_lifecycle` frames tracking one queued user message through \
-               `queued → started → completed | cancelled`, keyed on the `uuid` the client put on \
-               its own `user` frame and echoed back as `command_uuid`. **CADRE observes none of \
-               it**: `UserInput` is `{message, parent_tool_use_id}` with no `uuid`, and measured, \
-               uuid-less input produces zero lifecycle frames. One that did arrive is harmless — \
-               `Inbound::from_value` has no arm for it, so it becomes `Message::Other` rather \
-               than `Unmodelled` (no `WireDrift`) and the normalizer maps it to no events. \
-               Unrelated to `cadre_protocol::lifecycle` (#239), which is a per-*session* state \
-               machine where this is per-*message*. Not new — present since 2.1.218 and in all \
-               five recorded fixtures, contrary to #255's original claim. The one use worth \
-               having is a feature rather than a fix: with uuids stamped, `cancelled` would let a \
-               viewer be told the line they typed was swept by somebody else's interrupt and \
-               never ran, which is silent today.",
-    },
-];
-
 /// How a frame in [`CONTRACT`] is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
@@ -418,21 +278,6 @@ pub const CONTRACT: &[FrameSpec] = &[
 // Outbound frames
 // ---------------------------------------------------------------------------------------------
 
-/// A frame written to the child's stdin.
-///
-/// Serialized with no `flatten` escape hatch on purpose: an outbound typo is not reported by the
-/// CLI, it just never answers, so the type system is the only place the mistake can be caught.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Outbound {
-    /// A user turn. See [`UserInput`].
-    User(UserInput),
-    /// A request *we* originate (`initialize`, `interrupt`, `set_model`, …).
-    ControlRequest { request_id: String, request: Value },
-    /// Our answer to a request the *CLI* originated (`can_use_tool`).
-    ControlResponse { response: OutboundControlResponse },
-}
-
 /// The body of a `user` frame.
 ///
 /// `parent_tool_use_id` is `Some` only for a message attributed to a subagent's tool call. CADRE
@@ -467,23 +312,6 @@ impl UserInput {
             parent_tool_use_id: None,
         }
     }
-}
-
-/// The `response` object of an outbound `control_response`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "subtype", rename_all = "snake_case")]
-pub enum OutboundControlResponse {
-    Success {
-        request_id: String,
-        /// Omitted entirely when there is nothing to say. The CLI treats an absent `response` as
-        /// a bare acknowledgement — verified in both directions.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        response: Option<Value>,
-    },
-    Error {
-        request_id: String,
-        error: String,
-    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -884,57 +712,4 @@ fn typed<T: serde::de::DeserializeOwned>(
 
 fn unmodelled(raw: Value, reason: String) -> Inbound {
     Inbound::Unmodelled { reason, raw }
-}
-
-/// The argv the deleted Rust driver handed the `claude` binary, minus the caller's extras.
-///
-/// **No caller since #1182**: the vendor's Agent SDK builds the argv now, inside
-/// `packages/claude-host`. Kept as a function so the deleted contract test could assert its exact
-/// contents without spawning anything. The list is the vendor SDK's own base argv
-/// (`sdk.mjs`, `ProcessTransport.initialize`) in the vendor's own order.
-///
-/// **`--print` is deliberately absent**, even though `claude --help` says stream-json "only works
-/// with --print". The vendor SDK does not pass it, and a real session recorded here without it
-/// worked end to end. Passing what the help text says instead of what the SDK does would be
-/// guessing against the only implementation that is kept in step with the binary.
-///
-/// `--verbose` is likewise not optional: it is in the SDK's base argv, and without it the CLI is
-/// free to collapse the per-block `assistant` frames the normalizer reads.
-pub fn base_args() -> Vec<String> {
-    [
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--input-format",
-        "stream-json",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
-}
-
-/// The environment the vendor SDK forces on the child, as (key, value-or-unset) pairs.
-///
-/// **No caller since #1182.** The deleted Rust driver applied these. The Node host keeps the one
-/// that matters to CADRE itself — `CLAUDE_CODE_ENTRYPOINT=sdk-rs`, the value `mirror::spawn_source`
-/// classifies as CADRE's own — as its own constant (`CADRE_ENTRYPOINT` and `childEnv` in
-/// `packages/claude-host/src/session.mjs`), because the vendor SDK otherwise stamps `sdk-ts`. The
-/// bullets describe what the deleted driver did:
-///
-/// - `CLAUDE_CODE_ENTRYPOINT` tells the binary who is driving it; the vendor sets `sdk-ts`. We set
-///   `sdk-rs` so a vendor-side telemetry or bug report can tell the two apart — a value the vendor
-///   does not know is strictly better than impersonating a client we are not. It is also how
-///   discovery recognises CADRE's own transcripts (#977), so it is set **even when the daemon
-///   inherited one** from the shell that started it; only an explicit per-spawn `env` beats it.
-/// - `NODE_OPTIONS` is unset because the vendor unsets it: an inherited `--inspect` or
-///   `--require` aimed at the *parent* would be applied to the child and can make it fail to
-///   start.
-/// - `DEBUG` is unset because the vendor unsets it; a truthy `DEBUG` in the caller's environment
-///   turns on chatter that is not part of this protocol.
-pub fn child_env_overrides() -> BTreeMap<&'static str, Option<&'static str>> {
-    BTreeMap::from([
-        ("CLAUDE_CODE_ENTRYPOINT", Some("sdk-rs")),
-        ("NODE_OPTIONS", None),
-        ("DEBUG", None),
-    ])
 }

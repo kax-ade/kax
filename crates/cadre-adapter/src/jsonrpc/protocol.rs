@@ -1,7 +1,10 @@
-//! A minimal hand-declared subset of the codex app-server JSON-RPC protocol.
+//! The JSON-RPC message shapes, and the Codex app-server's approval method literals.
 //!
-//! Method literals confirmed against `codex app-server generate-ts` (codex 0.133.0), inspecting the
-//! `ServerRequest` union in the generated `ServerRequest.ts`.
+//! **The shapes are vendor-neutral** — every driver using [`JsonRpcMessage`] goes through the same
+//! three arms. The method literals below are Codex's: they were confirmed against
+//! `codex app-server generate-ts` (codex 0.133.0), inspecting the `ServerRequest` union in the
+//! generated `ServerRequest.ts`, and only `codex_app_server` matches on them. They live here
+//! because this is where JSON-RPC method vocabulary belongs, not because the module is Codex's.
 //!
 //! Messages are carried as `serde_json::Value` rather than as a typed union, and that is the same
 //! decision the TypeScript makes. The vendor's own union has dozens of members and no version
