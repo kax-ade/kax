@@ -165,8 +165,9 @@ export type WorkspaceRoute =
        * Which rail entry is selected. `undefined` means the first one the context offers.
        *
        * Written by the caller that opens the page, and *also* by the page's own rail through
-       * {@link selectWorkspaceSettingsSection}, so the nav can tell whether Settings or Members is
-       * the row to mark while the page is open.
+       * {@link selectWorkspaceSettingsSection}, so the route records where the reader is rather than
+       * only where they arrived. The sidebar no longer reads it - one row marks the whole page now,
+       * whatever section it shows - so this is the honest state of the page, not a nav input.
        */
       readonly section?: WorkspaceSettingsSection;
     })
@@ -216,6 +217,10 @@ export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceS
  * *caller's* request from its own echo - a bump here would read as somebody asking to land on the
  * section the reader just clicked, which is harmless today and a loop the day the page reacts to
  * anything else. Same nonce, new object (`useSyncExternalStore` compares by identity).
+ *
+ * It kept the sidebar's mark honest while Settings and Members were two rows; the row marks the page
+ * now, so what this buys is a route that says which section is showing rather than only where the
+ * reader came in.
  *
  * A no-op unless the settings page is the one open, so a page rendered on its own (the scenario
  * registry, the unit suites) cannot conjure a route into existence by being clicked.

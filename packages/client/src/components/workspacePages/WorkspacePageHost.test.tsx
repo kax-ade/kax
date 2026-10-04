@@ -83,6 +83,27 @@ describe("WorkspacePageHost", () => {
     resetWorkspacePage();
   });
 
+  /*
+    `returnTo` is gone from the machine route, so there is no "up to the section I came from" left to
+    honour: a machine page closes to whatever is underneath like every other page.
+
+    The fence is a **type**, not a render, and deliberately: the caller that used to pass it
+    (`MachinesSection`'s permissions button) only ever passed it *through*, and the behaviour the
+    reader sees is asserted by "closes a machine page to the conversation" below. Restoring it would
+    take the field back on the route as well - which is what this fails on, the same way the section
+    fence above fails on a loosened signature rather than on a stray argument the body discards.
+  */
+  it("refuses a returnTo on a machine page", () => {
+    openMachineSettings({
+      machineId: "m-1",
+      machineName: "Studio",
+      section: "permissions",
+      // @ts-expect-error -- `returnTo` was retired with the `<`; the field is not on the route.
+      returnTo: "machines",
+    });
+    resetWorkspacePage();
+  });
+
   it("renders nothing at all until a page is asked for", () => {
     mount();
     expect(screen.queryByText("settings body")).toBeNull();
@@ -130,6 +151,29 @@ describe("WorkspacePageHost", () => {
     await userEvent.setup().click(screen.getByLabelText("close, back to the conversation"));
 
     expect(page()).toBe("none");
+  });
+
+  /*
+    The *icon* and its *side*, not just the label. The case above asserts the old name is gone, which
+    a `ChevronLeft` wearing the new label would also satisfy - and so would an `x` still drawn before
+    the title. Both halves of "the session panel's format" are what the instruction asked for, so
+    both are pinned: lucide's own class for the glyph, and `compareDocumentPosition` for the side.
+
+    `lucide-x`/`lucide-chevron-left` rather than a snapshot, which is the idiom `ui/select.test.tsx`
+    documents: what matters is which glyph drew, not its path data.
+  */
+  it("draws an x on the right of the title, not a chevron on the left", () => {
+    const store = mount();
+    // A conversation underneath, so the label is the plain one and not one of the home variants.
+    act(() => store.getState().setActiveSession("s-1"));
+    act(() => openWorkspacePage("settings"));
+
+    const close = screen.getByLabelText("close, back to the conversation");
+    expect(close.querySelector(".lucide-x")).toBeTruthy();
+    expect(close.querySelector(".lucide-chevron-left")).toBeNull();
+
+    const title = screen.getByRole("heading", { name: "Workspace settings" });
+    expect(title.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   /*

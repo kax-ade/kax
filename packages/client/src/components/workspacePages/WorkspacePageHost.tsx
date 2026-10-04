@@ -16,17 +16,16 @@
  *
  * # Close, not back
  *
- * The editor area is not a window manager: it shows the one thing you opened, and there is nothing
- * to be "closed" out of it - dismissing a page puts the conversation back, which is somewhere rather
- * than nowhere. The chrome says that the way the session panel beside it does: an `x` on the
- * **right**, where a tab's own close sits (#975), and no `<` on the left.
+ * The editor area is not a window manager: it shows the one thing you opened, and closing puts back
+ * whatever was underneath - which is somewhere rather than nowhere, and is usually the conversation.
+ * The chrome says that the way the session panel beside it does: an `x` on the **right**, where a
+ * tab's own close sits (#975), and no `<` on the left.
  *
  * It said the opposite once - a `<` on the left and no `x`, on the reading that "back" named a
- * destination where "close" pretended at a window. What settled it is that there is exactly one
- * destination: the conversation. A `<` implies the page came from somewhere and will return there,
- * and every workspace page is opened from the sidebar with the chat still underneath it, so the two
- * gestures were always the same one. The shared panel chrome is the stronger signal, and a reader
- * who has just closed a chat tab reads `x` on the right without being taught.
+ * destination where "close" pretended at a window. What settled it is that the destination is not a
+ * place the page came *from*: every workspace page is opened from the sidebar with the chat still
+ * underneath, so `<` and `x` were always the same gesture. The shared panel chrome is the stronger
+ * signal, and a reader who has just closed a chat tab reads `x` on the right without being taught.
  *
  * Three ways back, and the third is the interesting one:
  *
@@ -37,9 +36,10 @@
  *   row, a search hit, a restored session - rather than a close call at each of those call sites,
  *   which is a list that would go out of date the first time a fourth route was added.
  *
- * Close always reveals the conversation. A machine page opened from the Machines section of the
- * workspace settings page used to carry a `returnTo` and send the `<` up to that section; with one
- * destination the field is gone and `x` puts the chat back like every other page. See {@link closeOf}.
+ * What close *reveals* is whatever is underneath, which is not always a conversation - see
+ * {@link closeOf}, which names it in the label. It is no longer a step back *up* to a page the reader
+ * came through: the machine page opened from the Machines section used to carry a `returnTo` and send
+ * its `<` there, and with one gesture for every page that field is gone.
  */
 
 import { useEffect, useRef } from "react";

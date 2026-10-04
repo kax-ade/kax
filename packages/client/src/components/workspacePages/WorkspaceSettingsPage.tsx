@@ -11,8 +11,9 @@
  * So they are one page again, and the rail came back with them - this time the same rail the
  * machine page and the app/project settings already draw (`NAV_ROW`, `bg-accent`, `aria-current`),
  * because five sections of which one is a whole roster is past the size where stacking them is the
- * cheaper affordance. A caller that used to *scroll* to a heading (Invite people…, the machine
- * page's way back to Machines) now *selects* it; `section` is the same contract with a better name.
+ * cheaper affordance. A caller that used to *scroll* to a heading (Invite people…, a machine page's
+ * way back to Machines before that page got its own close) now *selects* it; `section` is the same
+ * contract with a better name.
  *
  * Members is the rail's last entry, reached from inside the page. It had a nav row of its own while it
  * was a page; the sidebar's Settings row opens this page now, and the roster is one rail click down.
