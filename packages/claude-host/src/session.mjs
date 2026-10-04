@@ -48,31 +48,22 @@ import { METHOD, notification, request } from "./frames.mjs";
 export const CADRE_ENTRYPOINT = "sdk-rs";
 
 /**
- * The CLI's wording for "this build does not know that control subtype".
+ * The subtype each control op is sent as — the SDK's own names, not ours.
  *
- * There is no error code behind it: a `control_response` with `subtype: "error"` carries
- * `{request_id, error: "<string>"}` and nothing machine-readable, so a substring match is the only
- * way to tell *unavailable on this build* from *failed this time*. The vendor's own SDK does the
- * same match on the same prefix when it rejects an inbound control (`sdk.mjs`:
- * `throw Error("Unsupported control request subtype: " + subtype)`), which is why this is the
- * string an SDK caller actually sees.
- *
- * Measured against `claude 2.1.218`, and moved here from
- * `crates/cadre-adapter/src/claude/wire.rs`'s `UNSUPPORTED_SUBTYPE_MARKER` when that constant's
- * last reader went with the Rust driver (#1182). It belongs on this side now: this is where the
- * response is read.
+ * Needed because the vendor's refusal sentence **names the subtype**, and matching any suffix would
+ * accept a failure that merely quotes the marker plus some unrelated cause (an independent review
+ * demonstrated `"Unsupported control request subtype: set_model: database unavailable"` being
+ * classified as a refusal). Comparing against the subtype this call actually sent is exact.
  */
-const UNSUPPORTED_SUBTYPE_MARKER = "Unsupported control request subtype";
+const SUBTYPES = {
+  setModel: "set_model",
+  interrupt: "interrupt",
+  setPermissionMode: "set_permission_mode",
+};
 
-/**
- * The **whole** sentence the SDK throws for an unknown subtype, which is the vendor's fixed prefix,
- * a colon and the subtype — and nothing else.
- *
- * Anchored at both ends deliberately: a plain `includes` also accepts an unrelated failure that
- * happens to quote the marker, and reporting *that* as "this build cannot change model" would
- * discard the real diagnosis. See {@link Session.control}.
- */
-const UNSUPPORTED_CONTROL = new RegExp(`^${UNSUPPORTED_SUBTYPE_MARKER}: .+$`);
+/** The refusal the SDK throws for exactly `subtype`, and nothing else. */
+const unsupportedFor = (subtype) =>
+  `Unsupported control request subtype: ${subtype}`;
 
 /**
  * The environment the SDK hands `claude`.
@@ -393,16 +384,17 @@ export class Session {
    * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
    * throws that string as a plain `Error`. Left alone it reaches the Rust side as a generic failure,
    * which is the wrong story: an older `claude` that cannot change model mid-session is a refusal
-   * CADRE can name, and the deleted Rust driver distinguished the two by matching on this prefix
-   * (its `UNSUPPORTED_SUBTYPE_MARKER`). That constant went with the crate; the *fact* it encoded is
-   * still the vendor's, so it lives here now, where the response is actually read.
+   * CADRE can name. There is no error code to read — a `control_response` with `subtype: "error"`
+   * carries `{request_id, error: "<string>"}` and nothing machine-readable — so the sentence is the
+   * only evidence there is. It is the vendor's: the SDK throws exactly `"Unsupported control
+   * request subtype: " + subtype` for an inbound control it does not know (`sdk.mjs`), which is why
+   * this is the string an SDK caller actually sees. Measured against `claude 2.1.218`.
    *
    * **The whole sentence is matched, not a substring of it.** An independent review showed that
    * `includes(marker)` also accepts an unrelated failure that merely *quotes* the marker — a
    * `model validation failed: … Unsupported control request subtype` would have been reported as a
    * build that cannot rebind, and the real diagnosis thrown away. The vendor builds this string as
-   * a fixed prefix plus the subtype and nothing else (`sdk.mjs`: `"Unsupported control request
-   * subtype: " + subtype`), so the pattern is anchored at both ends.
+   * a fixed prefix plus the subtype and nothing else, so both ends are anchored: see `SUBTYPES`.
    */
   async control(op, value) {
     try {
@@ -425,7 +417,11 @@ export class Session {
       }
     } catch (err) {
       const message = String(err?.message ?? err);
-      if (UNSUPPORTED_CONTROL.test(message)) {
+      // Exact equality with the sentence for *this* subtype, not a pattern: a longer message that
+      // merely starts with it is some other failure that quoted the marker, and reporting that as
+      // "this build cannot" would discard the real diagnosis. See `SUBTYPES`.
+      const subtype = SUBTYPES[op];
+      if (subtype !== undefined && message === unsupportedFor(subtype)) {
         return { ok: false, unsupported: true, reason: message };
       }
       throw err;

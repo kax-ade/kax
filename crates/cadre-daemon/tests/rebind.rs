@@ -1184,6 +1184,98 @@ async fn issue_646_a_failed_interrupt_does_not_change_the_model() {
     h.manager.stop_all().await;
 }
 
+/// **The lease the planner dropped comes back when the interrupt it was dropped for is refused.**
+///
+/// A T0 that interrupts a turn releases the lease on the strength of that interrupt, so that the
+/// in-place model change does not land under a turn nobody stopped (§4.2). When the adapter
+/// reports the interrupt did not happen, the premise is gone and the lease has to be restored —
+/// otherwise the conversation is left reading idle with a turn still running, and the *next*
+/// rebind sees an idle session and moves the model underneath it. That is exactly the corruption
+/// the interrupt requirement exists to prevent, reached by way of the refusal.
+///
+/// Both halves are asserted: the lease is genuinely held again (not merely that a `turn` event
+/// was broadcast, which a stateless reading could produce on its own), and the broadcast says so,
+/// because the planner already told every viewer `holder: null` on its way out.
+#[tokio::test]
+async fn issue_646_a_refused_interrupt_puts_the_turn_lease_back() {
+    let h = spawn_default().await;
+    h.manager
+        .handle(
+            ClientCommand::TurnAcquire(TurnAcquire {
+                r#type: TurnAcquire::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+            }),
+            &h.ctx,
+        )
+        .await;
+    let agent = &h.adapter.sessions()[0];
+    agent.fail_interrupt("interrupt refused");
+    h.out.clear();
+
+    h.manager
+        .handle(
+            rebind(
+                RebindTarget {
+                    model: Some("opus".to_string()),
+                    ..target()
+                },
+                RebindTier::T0,
+                true,
+            ),
+            &h.ctx,
+        )
+        .await;
+
+    assert!(
+        h.out
+            .errors()
+            .iter()
+            .any(|s| s.contains("interrupt refused")),
+        "the refusal is still reported: {:?}",
+        h.out.errors()
+    );
+    assert_eq!(
+        h.out
+            .turns()
+            .last()
+            .and_then(|t| t.holder.as_ref())
+            .map(|v| v.name.as_str()),
+        Some("U"),
+        "every viewer is told the turn is held again, not just left idle: {:?}",
+        h.out.turns()
+    );
+    // The lease is **really** held, not merely re-announced: a second rebind that does not offer
+    // an interrupt is refused for the reason it gives a busy conversation. `turns()` above could
+    // be satisfied by a broadcast that said `holder` with nothing behind it.
+    h.out.clear();
+    h.manager
+        .handle(
+            rebind(
+                RebindTarget {
+                    model: Some("sonnet".to_string()),
+                    ..target()
+                },
+                RebindTier::T0,
+                false,
+            ),
+            &h.ctx,
+        )
+        .await;
+    assert!(
+        h.out
+            .errors()
+            .iter()
+            .any(|s| s.contains("requires an idle conversation")),
+        "the lease is held again, so an un-interrupted rebind is refused as busy: {:?}",
+        h.out.errors()
+    );
+    assert!(
+        h.adapter.sessions()[0].models().is_empty(),
+        "and nothing reached the agent on that second attempt"
+    );
+    h.manager.stop_all().await;
+}
+
 /// A discovered conversation carries **no mode at all**: nothing of CADRE's is executing it, so
 /// there is no binding, so there is nothing to name.
 #[tokio::test]

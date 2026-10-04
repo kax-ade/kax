@@ -399,17 +399,17 @@ impl ClaudeHostSession {
         params: Value,
         what: &str,
     ) -> Result<Value, AdapterError> {
-        let outcome = match tokio::time::timeout(CONTROL_TIMEOUT, self.client.request(CONTROL, params))
-            .await
-        {
-            Ok(outcome) => outcome.map_err(AdapterError::Other)?,
-            Err(_) => {
-                return Err(AdapterError::Other(format!(
-                    "the Claude host did not answer the {subtype} control within {} s",
-                    CONTROL_TIMEOUT.as_secs()
-                )))
-            }
-        };
+        let outcome =
+            match tokio::time::timeout(CONTROL_TIMEOUT, self.client.request(CONTROL, params)).await
+            {
+                Ok(outcome) => outcome.map_err(AdapterError::Other)?,
+                Err(_) => {
+                    return Err(AdapterError::Other(format!(
+                        "the Claude host did not answer the {subtype} control within {} s",
+                        CONTROL_TIMEOUT.as_secs()
+                    )))
+                }
+            };
         if outcome.get("unsupported").and_then(Value::as_bool) == Some(true) {
             // The host's own sentence when it has one (it carries the vendor's wording), else ours.
             let reason = outcome
@@ -546,10 +546,19 @@ impl AgentSession for ClaudeHostSession {
             .await?;
         /*
           `Confirmed`, and the distinction is the SDK's rather than ours: `query.interrupt()`
-          resolves once the CLI has acknowledged, and the deleted `cadre-claude-sdk` reported `AlreadyIdle` only
-          when its own `interrupt_receipt_v1` said nothing was running. The SDK exposes no such
-          receipt here, so claiming `AlreadyIdle` would be asserting something this driver did not
-          learn — and a caller acts on it (it decides whether to wait for a turn to settle).
+          resolves once the CLI has acknowledged, and the deleted `cadre-claude-sdk` reported
+          `AlreadyIdle` only when its own `interrupt_receipt_v1` said nothing was running.
+
+          **The receipt does exist on this side** — `interrupt()` in the pinned SDK resolves to
+          `SDKControlInterruptResponse`, whose `still_queued` lists the commands that survived — and
+          the host discards it (`packages/claude-host/src/session.mjs`'s `control`). So
+          `AlreadyIdle` is unavailable because CADRE drops the receipt, not because the vendor withholds
+          it. Whether `still_queued: []` would *establish* idleness is a separate question this driver
+          has not answered: the plugin's own doc says the list covers only uuid-stamped main-thread
+          messages, so an empty list does not mean nothing will run. Confirming that is what a future
+          feature would have to do before claiming `AlreadyIdle` — and a caller acts on the outcome
+          today (it decides whether to wait for a turn to settle), so guessing would be worse than
+          the honest `Confirmed`.
         */
         Ok(cadre_protocol::lifecycle::InterruptOutcome::Confirmed)
     }
@@ -719,8 +728,13 @@ mod tests {
     /// The host reports a control this build does not know as `{ok: false, unsupported: true}`
     /// rather than as a JSON-RPC error. Only `set_model` used to look, so a refused permission-mode
     /// change — or a refused interrupt — was taken for a success and the daemon's binding moved
-    /// anyway. An independent review found it. All three are checked here so a fourth added later
-    /// without the check fails this test rather than shipping the same hole.
+    /// anyway. An independent review found it.
+    ///
+    /// The three controls CADRE has are named here individually, deliberately. A fourth added
+    /// later is **not** covered by this case — the array and the dispatch are both hand-written, so
+    /// there is nothing to enumerate (an earlier version of this comment claimed otherwise, which
+    /// an independent review corrected). What it does guarantee is that the three that exist are
+    /// right, and that a regression in the shared `control` is caught.
     #[tokio::test]
     async fn a_host_refusal_is_an_error_for_every_control() {
         for (name, control) in [("setModel", 0), ("setPermissionMode", 1), ("interrupt", 2)] {
@@ -754,7 +768,10 @@ mod tests {
             });
             let outcome = match control {
                 0 => session.set_model("opus").await.map(|()| String::new()),
-                1 => session.set_permission_mode("plan").await.map(|()| String::new()),
+                1 => session
+                    .set_permission_mode("plan")
+                    .await
+                    .map(|()| String::new()),
                 _ => session.interrupt().await.map(|o| format!("{o:?}")),
             };
             answering.abort();

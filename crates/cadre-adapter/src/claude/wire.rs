@@ -55,8 +55,10 @@
 //! disappeared becomes [`ContentBlock::Unknown`], not `ToolUse { id: "" }` — an empty id would flow
 //! into CADRE's approval routing and mismatch every prompt with total silence.
 //!
-//! Outbound frames are the opposite: they are exact structs with no escape hatch, because the
-//! binary is the one validating them and a typo produces a hang, not a diagnostic.
+//! The outbound half no longer lives here at all. It is the SDK's now: the host hands it options
+//! and it builds the argv and the frames, so the typed outbound structs that used to enforce
+//! "exact, no escape hatch" were deleted with them. What remains of this module is the inbound
+//! vocabulary and the contract table.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
