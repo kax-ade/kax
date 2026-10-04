@@ -12,16 +12,25 @@ fn sized(sizes: &[u64]) -> Vec<Value> {
 fn groups_follow_manifest_order_skip_reused_and_isolate_large_files() {
     let files = sized(&[10, 20, 30, 100, 5, 5]);
     assert_eq!(
-        group(&files, &HashSet::from([1]), 50),
+        group(&files, &HashSet::from([1]), 50, 10),
         vec![vec![0, 2], vec![3], vec![4, 5]]
     );
     assert_eq!(
-        group(&files, &(0..6).collect(), 50),
+        group(&files, &(0..6).collect(), 50, 10),
         Vec::<Vec<usize>>::new()
     );
     assert_eq!(
-        group(&sized(&[0, 0]), &HashSet::new(), 50),
+        group(&sized(&[0, 0]), &HashSet::new(), 50, 10),
         vec![vec![0, 1]]
+    );
+    // An empty file never starts a bundle that would hold nothing else.
+    assert_eq!(
+        group(&sized(&[100, 0, 100]), &HashSet::new(), 50, 10),
+        vec![vec![0, 1], vec![2]]
+    );
+    assert_eq!(
+        group(&sized(&[1, 1, 1]), &HashSet::new(), 50, 2),
+        vec![vec![0, 1], vec![2]]
     );
 }
 
@@ -144,7 +153,8 @@ async fn interrupted_bundled_upload_reuses_its_plan_and_bytes() {
         .await
         .expect_err("the first chunk fails");
     let op = operation_dir(&dir, &state).unwrap();
-    let plan: Vec<bundle::Bundle> = load(&op.join("bundles/plan.json")).unwrap();
+    let plan_path = op.join("bundles/job_source/plan.json");
+    let plan: Vec<bundle::Bundle> = load(&plan_path).unwrap();
     assert!(!plan.is_empty());
     std::fs::write(root.join("index.html"), b"local edit after packing").unwrap();
     router
@@ -152,6 +162,6 @@ async fn interrupted_bundled_upload_reuses_its_plan_and_bytes() {
         .await
         .unwrap();
     assert_eq!(state.phase, "ready");
-    let again: Vec<bundle::Bundle> = load(&op.join("bundles/plan.json")).unwrap();
+    let again: Vec<bundle::Bundle> = load(&plan_path).unwrap();
     assert_eq!(plan, again);
 }

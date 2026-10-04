@@ -202,7 +202,7 @@ impl HttpTransport for Cloud {
                             .map(|(i, _)| i)
                             .collect();
                         value["reusable"] = json!(reusable);
-                        value["bundle"] = json!({"version":1,"maxBytes":64 * 1024 * 1024,"chunkBytes":4 * 1024 * 1024});
+                        value["bundle"] = json!({"version":1,"maxBytes":64 * 1024 * 1024,"maxFiles":2000,"chunkBytes":4 * 1024 * 1024,"encodings":["gzip","identity"]});
                     }
                     value
                 }

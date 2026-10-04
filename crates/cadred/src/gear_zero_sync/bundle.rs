@@ -33,9 +33,15 @@ pub(super) fn snapshot_file(op: &Path, file: &Value) -> Result<PathBuf> {
     })
 }
 
-/// Manifest order, minus what the cloud reuses, cut at `limit` raw bytes.
-/// A single larger file travels alone.
-pub(super) fn group(files: &[Value], reusable: &HashSet<usize>, limit: u64) -> Vec<Vec<usize>> {
+/// Manifest order, minus what the cloud reuses, cut at `limit` raw bytes or
+/// `max_files` files. A single larger file travels alone; an empty file joins
+/// the previous bundle so no bundle is empty unless every file in it is.
+pub(super) fn group(
+    files: &[Value],
+    reusable: &HashSet<usize>,
+    limit: u64,
+    max_files: usize,
+) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut size = 0;
     for (index, file) in files.iter().enumerate() {
@@ -44,7 +50,11 @@ pub(super) fn group(files: &[Value], reusable: &HashSet<usize>, limit: u64) -> V
         }
         let bytes = file["size"].as_u64().unwrap_or(0);
         match groups.last_mut() {
-            Some(last) if size + bytes <= limit => last.push(index),
+            Some(last)
+                if last.len() < max_files.max(1) && (bytes == 0 || size + bytes <= limit) =>
+            {
+                last.push(index)
+            }
             _ => {
                 groups.push(vec![index]);
                 size = 0;
@@ -95,12 +105,20 @@ fn copy_files(
 }
 
 /// Write one bundle file, gzip unless that would not shrink it.
-fn pack(op: &Path, files: &[Value], indices: &[usize], target: &Path) -> Result<Bundle> {
+fn pack(
+    op: &Path,
+    files: &[Value],
+    indices: &[usize],
+    target: &Path,
+    gzip: bool,
+) -> Result<Bundle> {
     use sha2::Digest;
     use std::io::Write;
+    // A packer orphaned by an aborted task may still run; never share its file.
+    let temp = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     let write = |gzip: bool| -> Result<(u64, Bundle)> {
         let mut out = Hashing {
-            inner: std::io::BufWriter::new(std::fs::File::create(target).map_err(io)?),
+            inner: std::io::BufWriter::new(std::fs::File::create(&temp).map_err(io)?),
             hasher: sha2::Sha256::new(),
             written: 0,
         };
@@ -128,12 +146,13 @@ fn pack(op: &Path, files: &[Value], indices: &[usize], target: &Path) -> Result<
             },
         ))
     };
-    let (raw, bundle) = write(true)?;
-    if bundle.size < raw {
-        return Ok(bundle);
-    }
+    let (raw, mut bundle) = write(gzip)?;
     // Already-compressed assets (PNG, JPEG, packed Web builds) gain nothing.
-    Ok(write(false)?.1)
+    if gzip && bundle.size >= raw {
+        bundle = write(false)?.1;
+    }
+    std::fs::rename(&temp, target).map_err(io)?;
+    Ok(bundle)
 }
 
 impl Router {
@@ -156,7 +175,9 @@ impl Router {
             .filter(|n| *n > 0)
             .ok_or_else(|| fail("MANIFEST", "云端未提供分块大小。"))?
             as usize;
-        let folder = op.join("bundles");
+        // Keyed by job: a replaced import (new screenshot, failed job) has a new
+        // manifest and new reusable set, so it must never inherit this plan.
+        let folder = op.join("bundles").join(&job);
         let plan_path = folder.join("plan.json");
         // The plan and its bytes survive restarts, so a resumed upload sends
         // exactly the chunks the server already acknowledged a part of.
@@ -174,8 +195,16 @@ impl Router {
             let limit = current["bundle"]["maxBytes"]
                 .as_u64()
                 .unwrap_or(DEFAULT_BUNDLE_BYTES);
-            let groups = group(&files, &reusable, limit);
+            let max_files = current["bundle"]["maxFiles"]
+                .as_u64()
+                .map_or(usize::MAX, |n| n as usize);
+            let gzip = current["bundle"]["encodings"]
+                .as_array()
+                .is_some_and(|e| e.iter().any(|e| e == "gzip"));
+            let groups = group(&files, &reusable, limit, max_files);
             phase(dir, state, "uploading", "打包需要上传的文件")?;
+            // Earlier jobs' bundles in this operation are dead weight now.
+            let _ = std::fs::remove_dir_all(op.join("bundles"));
             std::fs::create_dir_all(&folder).map_err(io)?;
             let (op, folder, files) = (op.to_owned(), folder.clone(), files.clone());
             let plan = tokio::task::spawn_blocking(move || {
@@ -183,7 +212,7 @@ impl Router {
                     .iter()
                     .enumerate()
                     .map(|(b, indices)| {
-                        pack(&op, &files, indices, &folder.join(format!("{b}.bin")))
+                        pack(&op, &files, indices, &folder.join(format!("{b}.bin")), gzip)
                     })
                     .collect::<Result<Vec<_>>>()
             })
