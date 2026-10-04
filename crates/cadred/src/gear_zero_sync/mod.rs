@@ -1,6 +1,9 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
 mod admission;
 mod assistance;
+mod bundle;
+#[cfg(test)]
+mod bundle_tests;
 mod download;
 #[cfg(test)]
 mod download_tests;
