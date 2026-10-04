@@ -48,16 +48,16 @@ function mount(connection: ConnectionState = "connected") {
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers exactly the five pages, in reading order", () => {
+  it("offers exactly the four pages, in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
     // `Archived` is last deliberately: it is where conversations *went*, so it reads after the
-    // places a reader goes to do something.
+    // places a reader goes to do something. Members is not here: it is a rail entry *inside* the
+    // settings page, which is one row because it is one page.
     expect([...nav.querySelectorAll("button")].map((row) => row.textContent)).toEqual([
       "Search",
       "Plugin Store",
       "Settings",
-      "Members",
       "Archived",
     ]);
   });
@@ -66,8 +66,6 @@ describe("WorkspaceNav", () => {
     ["Search", "search"],
     ["Plugin Store", "plugins"],
     ["Settings", "settings"],
-    // Not a page of its own any more: the settings page, opened on its Members section.
-    ["Members", "settings#members"],
   ])("opens the %s page and marks its row as current", async (label, id) => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: label }));
@@ -81,11 +79,11 @@ describe("WorkspaceNav", () => {
   it("closes the page when the row that is already current is pressed again", async () => {
     mount();
     const user = userEvent.setup();
-    const members = screen.getByRole("button", { name: "Members" });
+    const settings = screen.getByRole("button", { name: "Settings" });
 
-    await user.click(members);
-    expect(page()).toBe("settings#members");
-    await user.click(members);
+    await user.click(settings);
+    expect(page()).toBe("settings");
+    await user.click(settings);
 
     expect(page()).toBe("none");
     expect(screen.queryByRole("button", { current: "page" })).toBeNull();
@@ -95,43 +93,28 @@ describe("WorkspaceNav", () => {
     mount();
     const user = userEvent.setup();
 
+    await user.click(screen.getByRole("button", { name: "Search" }));
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: "Members" }));
 
-    expect(page()).toBe("settings#members");
+    expect(page()).toBe("settings");
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
   });
 
   /*
-   * Settings and Members are one page, so the second press of *Settings* while Members is showing is
-   * not "the current row pressed again" - it is a request for the other half of the page. A nav that
-   * compared pages alone would close the page it was asked to switch.
+   * Settings stays marked while Members is the section showing. The row is the *page*, and a reader
+   * who opened it from Settings and clicked down to the roster in the rail has not left the page -
+   * marking anything else, or nothing, would say they had.
    */
-  it("switches from Members to the rest of the settings page rather than closing it", async () => {
-    mount();
-    const user = userEvent.setup();
-
-    await user.click(screen.getByRole("button", { name: "Members" }));
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-
-    expect(page()).toBe("settings");
-    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Settings");
-  });
-
-  /*
-   * The page's rail reports where the reader went, and the mark follows it: a reader who opened
-   * Settings and clicked down to Members is on Members, and the row saying "you are here" has to
-   * agree with the rail beside it. Pressing that row then closes, like any current row.
-   */
-  it("moves its mark to Members when the settings page's rail goes there", async () => {
+  it("keeps Settings marked while the settings page's rail moves to Members", async () => {
     mount();
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
     act(() => selectWorkspaceSettingsSection("members"));
 
-    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Members");
-    await user.click(screen.getByRole("button", { name: "Members" }));
+    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Settings");
+    // And the row is still one page, so pressing it closes rather than switching halves.
+    await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(page()).toBe("none");
   });
 
@@ -160,7 +143,7 @@ describe("WorkspaceNav", () => {
     await user.click(search);
     expect(takeSearchIntent()).toBeUndefined();
 
-    await user.click(screen.getByRole("button", { name: "Members" }));
+    await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(takeSearchIntent()).toBeUndefined();
   });
 

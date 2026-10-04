@@ -174,10 +174,9 @@ export function MachineSettingsPage({
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-4 py-2">
           {/*
-            No way back in here any more. `WorkspacePageHost` puts one `<` on the left of the page
-            header and points it at `returnTo` when a caller supplied one, so a second control in the
-            body would be two backs on one page - and the one further from the corner a reader looks
-            in. `route.returnTo` is still what decides where it goes; it is just read one level up.
+            No way back in here. `WorkspacePageHost` draws the page chrome, and it draws the shared
+            `x` on the right - the session panel's format - which reveals the conversation. A second
+            control in the body would be two ways out of one page.
           */}
           {/* A breadcrumb on the provider pages, because "Claude" alone would not say which of
               the three settings scopes this page is. */}

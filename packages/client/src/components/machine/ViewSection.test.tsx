@@ -129,6 +129,6 @@ describe("machine settings - view", () => {
 
 /*
   The way back used to be a link in this page's own body and now lives on the shared page header
-  (`WorkspacePageHost`'s `backOf`), where one `<` serves all four pages. Its cases moved with it, to
+  (`WorkspacePageHost`'s `closeOf`), where one `x` serves every page. Its cases moved with it, to
   `WorkspacePageHost.test.tsx` - a page mounted directly, as it is here, has no header to press.
 */

@@ -96,7 +96,6 @@ export const workspace = {
     search: "Search",
     plugins: "Plugin Store",
     settings: "Settings",
-    members: "Members",
     /**
      * Where archived conversations went.
      *
@@ -266,7 +265,7 @@ export const workspace = {
     searchLead: "Find a chat on any machine you can reach.",
   },
   page: {
-    /** The home page's chrome title. It has no back button; see `WorkspacePageHost`'s `backOf`. */
+    /** The home page's chrome title. It has no close button; see `WorkspacePageHost`'s `closeOf`. */
     homeTitle: "This machine",
     /** The same page in a shared workspace, where it is about the workspace rather than a machine. */
     startTitle: "Start",
@@ -277,19 +276,17 @@ export const workspace = {
     settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
     /**
-     * The `<` in the header names its destination, not the page it leaves.
+     * The `x` in the header names what closing reveals, not the act itself.
      *
-     * There is no `x` and no window to shut: dismissing a page puts the conversation back. Two
-     * strings rather than one interpolated with the page's title, because the two backs land in
-     * different places - see `WorkspacePageHost`'s `backOf`.
+     * It sits on the right, where the session panel's own close sits, and it puts the conversation
+     * back. Two strings rather than one interpolated with the page's title, because "the
+     * conversation" and "home" are different places - see `WorkspacePageHost`'s `closeOf`.
      */
-    backAria: "back to the conversation",
-    /** The same `<` when no conversation or draft is open, so closing the page shows home again. */
-    backToHomeAria: "back to this machine's page",
-    backToStartAria: "back to Start",
-    backToEditorAria: "back to the editor",
-    /** The one page reachable from another page goes up to it instead. */
-    backToSettingsAria: "back to workspace settings",
+    closeAria: "close, back to the conversation",
+    /** The same `x` when no conversation or draft is open, so closing the page shows home again. */
+    closeToHomeAria: "close, back to this machine's page",
+    closeToStartAria: "close, back to Start",
+    closeToEditorAria: "close, back to the editor",
   },
   pluginStore: {
     /** The page's own heading; the host chrome above it already says "Plugin Store". */
