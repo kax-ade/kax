@@ -25,7 +25,7 @@ test("a narrow strip folds them into the menu, and they still act", async ({ pag
   await page.setViewportSize({ width: 900, height: 800 });
   await gotoScenario(page, "buddy-worktree-session");
   const row = strip(page);
-  await expect(row.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect(row.getByTestId("session-header-more")).toBeVisible();
   await expect(row.getByRole("button", { name: "Merge", exact: true })).toHaveCount(0);
   // The title keeps its room: the whole point of folding.
   expect((await row.getByLabel("session name").boundingBox())!.width).toBeGreaterThan(100);
