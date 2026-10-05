@@ -65,7 +65,8 @@ test.describe("a machine only a session names", () => {
     await spawn.focus();
     await expect(spawn).toBeFocused();
     await expect(spawn).toHaveAttribute("aria-disabled", "true");
-    await expect(spawn).toHaveAttribute("title", "DESKTOP-2ULEA0L is not in this workspace's machine list");
+    // The reason, said to the ear as the row's description (and shown to the eye as its tooltip).
+    await expect(spawn).toHaveAccessibleDescription("DESKTOP-2ULEA0L is not in this workspace's machine list");
   });
 
   /*

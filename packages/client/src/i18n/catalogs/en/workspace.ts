@@ -93,6 +93,13 @@ export const workspace = {
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",
+    /**
+     * The nav's first row, which starts a chat on the machine the switcher names. Its tooltip is
+     * `project.projectActions.newChatTitle`, which names that machine.
+     */
+    newChat: "New chat",
+    /** Its reason when the roster has no machine at all to start one on. */
+    newChatNoMachine: "No machine to start a chat on",
     search: "Search",
     plugins: "Plugin Store",
     settings: "Settings",

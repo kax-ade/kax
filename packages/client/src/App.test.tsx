@@ -263,7 +263,8 @@ describe("App mount", () => {
     const trigger = screen.getByLabelText("Switch machine");
     expect(trigger.textContent).toContain("Studio");
     expect(trigger.textContent).not.toContain("proj");
-    expect(trigger.getAttribute("title")).toContain("Local");
+    // The workspace is the trigger's description (and its tooltip), not its visible text.
+    expect(document.getElementById(trigger.getAttribute("aria-describedby") ?? "")?.textContent).toContain("Local");
   });
 
   /**

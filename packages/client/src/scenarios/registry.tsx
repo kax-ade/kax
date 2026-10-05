@@ -113,6 +113,7 @@ import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { MachineSwitcher } from "../components/MachineSwitcher.js";
+import { WorkspaceNav } from "../components/WorkspaceNav.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { KeyTrustNotice } from "../components/KeyTrustNotice.js";
@@ -5972,6 +5973,9 @@ function SidebarPanes() {
   return (
     <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
       <MachineSwitcher />
+      {/* Under the switcher, as in `AppShell`. It carries New chat, which starts a chat on the machine
+          the switcher names, so a sidebar frame without it would have no way to start one. */}
+      <WorkspaceNav />
       {/* Where `AppShell` puts it, and unconditional for the same reason: it renders null unless
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
@@ -13292,6 +13296,7 @@ export const SCENARIOS: Scenario[] = [
         <>
           <RelayOfflineBar />
           <MachineSwitcher />
+          <WorkspaceNav />
           <ChatList onOpenSession={() => undefined} />
         </>,
       );

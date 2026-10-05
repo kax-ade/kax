@@ -2,6 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import { Tooltip } from "./ui/tooltip.js";
+import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
+import { CARD_EXEMPT, onCardExemptControl } from "./hoverCard.js";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -237,13 +240,43 @@ export function SessionGroup({
    * `<body>` either way, so the DOM cannot say whether focus was ever inside.
    */
   const cardHadFocus = useRef(false);
+  /** Whether `cardTimer` is the *open* countdown, so moving about the heading does not restart it. */
+  const openPending = useRef(false);
   const openCardSoon = () => {
+    // Back on a heading whose card is up: what is pending, if anything, is a close -- cancel it.
+    if (cardOpen) {
+      clearTimeout(cardTimer.current);
+      return;
+    }
+    if (restoringFocusAfterEscape.current || openPending.current) return;
     clearTimeout(cardTimer.current);
-    if (cardOpen || restoringFocusAfterEscape.current) return;
-    cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
+    openPending.current = true;
+    cardTimer.current = setTimeout(() => {
+      openPending.current = false;
+      setCardOpen(true);
+    }, CARD_DELAY_MS);
+  };
+  /*
+    The pointer on the heading: the card for the heading, **not** for its buttons.
+
+    `pointerover` rather than `pointerenter`, because it fires again as the pointer crosses from the
+    name onto the `+` or the `...` -- neither of which leaves the heading. On one of those the card is
+    closed and its countdown cancelled, since the button's own tooltip is what belongs there; back on
+    the name, it opens as before. See `hoverCard.ts`. The keyboard is left alone: a card the reader
+    has tabbed into stays up.
+  */
+  const onHeadingPointerOver = (event: React.PointerEvent) => {
+    if (!onCardExemptControl(event.target)) {
+      openCardSoon();
+      return;
+    }
+    clearTimeout(cardTimer.current);
+    openPending.current = false;
+    if (!cardRef.current?.contains(document.activeElement)) setCardOpen(false);
   };
   const closeCardSoon = () => {
     clearTimeout(cardTimer.current);
+    openPending.current = false;
     // Don't close if focus is inside the card - the reader tabbed or clicked into it, and the
     // pointer leaving the heading for elsewhere should not dismiss what the keyboard is using.
     if (cardRef.current?.contains(document.activeElement)) return;
@@ -253,9 +286,13 @@ export function SessionGroup({
       setCardOpen(false);
     }, CARD_CLOSE_GRACE_MS);
   };
-  const keepCard = () => clearTimeout(cardTimer.current);
+  const keepCard = () => {
+    clearTimeout(cardTimer.current);
+    openPending.current = false;
+  };
   const closeCard = () => {
     clearTimeout(cardTimer.current);
+    openPending.current = false;
     setCardOpen(false);
   };
   /**
@@ -294,7 +331,7 @@ export function SessionGroup({
       <h3
         ref={headingRef}
         className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}
-        onPointerEnter={openCardSoon}
+        onPointerOver={onHeadingPointerOver}
         onPointerLeave={closeCardSoon}
         onFocusCapture={(event) => {
           // Only the heading's own DOM. The `...` menu is portalled but still a React child of this
@@ -368,31 +405,31 @@ export function SessionGroup({
         {/* Both controls are revealed on hover and on focus, like the session row's own menu: a
             heading that carries two permanent glyphs per group is a column of chrome down a sidebar
             whose whole job is to be scanned. `focus:opacity-100` is what keeps them reachable by
-            keyboard, where there is no hover to trigger. */}
+            keyboard, where there is no hover to trigger. Each has a tooltip, and the heading's card
+            does not open over either (`CARD_EXEMPT`). */}
         {machine !== undefined ? (
-          <button
-            type="button"
-            aria-label={t("session.chatList.newChatIn", { name: group.name })}
-            title={t("session.chatList.newChatIn", { name: group.name })}
-            className={cn(
-              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100",
-              HIT_TARGET_24, FOCUS_RING,
-            )}
-            onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden />
-          </button>
+          <Tooltip label={t("session.chatList.newChatIn", { name: group.name })}>
+            <button
+              type="button"
+              {...CARD_EXEMPT}
+              aria-label={t("session.chatList.newChatIn", { name: group.name })}
+              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
+              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </Tooltip>
         ) : null}
         <DropdownMenu>
-          <DropdownMenuTrigger
-            aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
-            className={cn(
-              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100",
-              HIT_TARGET_24, FOCUS_RING,
-            )}
-          >
-            <MoreHorizontal className="h-3 w-3" aria-hidden />
-          </DropdownMenuTrigger>
+          <Tooltip label={t("session.chatList.projectMenuTitle")}>
+            <DropdownMenuTrigger
+              {...CARD_EXEMPT}
+              aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
+              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[state=open]:bg-accent data-[state=open]:opacity-100")}
+            >
+              <MoreHorizontal className="h-3 w-3" aria-hidden />
+            </DropdownMenuTrigger>
+          </Tooltip>
           <DropdownMenuContent
             align="end"
             className="w-56"
@@ -594,10 +631,10 @@ function ProjectCard({
       <div className="flex items-center gap-2 px-3 py-2">
         <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{group.name}</span>
+        <Tooltip label={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}>
         <button
           type="button"
           aria-label={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}
-          title={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}
           className={cn(
             "flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-accent",
             pinned ? "text-foreground" : "text-muted-foreground",
@@ -607,6 +644,7 @@ function ProjectCard({
         >
           <Pin className="h-3.5 w-3.5" aria-hidden />
         </button>
+        </Tooltip>
       </div>
       <div className="flex items-center gap-2 px-3 pb-2 text-muted-foreground">
         <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden />

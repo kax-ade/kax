@@ -1,5 +1,6 @@
 import * as React from "react";
-import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { createPortal } from "react-dom";
+import { autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react-dom";
 
 import { cn } from "@/lib/utils";
 
@@ -9,17 +10,26 @@ import { cn } from "@/lib/utils";
  * # Why this is not Radix's `Tooltip`
  *
  * The same argument `ChatList`'s session card makes for hovering a row, one surface down: Radix
- * ships a `Tooltip` and the repo does not depend on it, and adding a primitive for one surface is a
- * poor trade against `Popover` plus an anchor, which is already here. The visible difference is the
- * provider and the delay-grouping machinery, neither of which a two-button row needs.
+ * ships a `Tooltip` and the repo does not depend on it, and its provider and delay-grouping
+ * machinery are more than a row of icon buttons needs.
  *
- * What that buys, and why it is not merely "one less dependency": `PopoverContent` renders through
- * a **portal** with Floating UI underneath it. The transcript is a scroll container inside a card
- * inside a panel, so anything drawn inside the action row is clipped by an ancestor's `overflow` the
- * moment it is wider than the gutter -- which is the "tooltip cut off" bug this replaces the `title=`
- * attribute with, not a fix for it. A portal leaves that clipping chain entirely, and `side` +
- * `collisionPadding` hand Radix the job of flipping and shifting the box back into the window --
- * including on a narrow pane, and when the action row wraps under a long prompt.
+ * What matters is that the label renders through a **portal**, positioned by Floating UI. The
+ * transcript is a scroll container inside a card inside a panel, and the sidebar is a VS Code pane,
+ * so anything drawn inside a row is clipped by an ancestor's `overflow` the moment it is wider than
+ * the gutter -- which is the "tooltip cut off" bug this replaced the `title=` attribute to fix. A
+ * portal leaves that clipping chain entirely, and `flip` + `shift` move the box back into the window,
+ * including on a narrow pane.
+ *
+ * # Why not Radix's `Popover` either, which it was
+ *
+ * `PopoverContent` is a Radix **dismissable layer**, and Radix gives Escape to the topmost layer
+ * only, deciding which that is when the layers render. A label open inside *another* popover -- the
+ * project card's Pin, reached by keyboard -- was therefore the topmost layer, took the first Escape
+ * for itself, and left the card up for a second press; nothing the label did on closing could hand
+ * that Escape on, because the card re-arms its listener only after the event has finished. A label
+ * is a restatement of its button's name, not a layer anybody perceives, so it is now not one: Floating
+ * UI is the positioning Radix's popover used underneath, without the layer on top. Escape closes the
+ * label and goes on to whatever it sits in.
  *
  * # Why the delay is asymmetric
  *
@@ -35,16 +45,32 @@ import { cn } from "@/lib/utils";
 export const TOOLTIP_SHOW_DELAY_MS = 400;
 export const TOOLTIP_HIDE_DELAY_MS = 80;
 
+/** The gap between the control and its label, and the margin it keeps from the window's edge. */
+const GAP_PX = 6;
+const EDGE_PX = 8;
+/** The widest a label grows before it wraps (18rem), if the window has that much room. */
+const MAX_WIDTH_PX = 288;
+
 export function Tooltip({
   label,
   side = "top",
   className,
+  anchorClassName,
   children,
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
   label: string;
   side?: "top" | "right" | "bottom" | "left";
   className?: string;
+  /**
+   * Classes for the wrapping span, which is what the label is anchored to.
+   *
+   * For a control that is **positioned** (`absolute` over its row, as the sidebar's row actions are):
+   * the span is in flow and the control is not, so left alone the span is a zero-size box at the end
+   * of the row and the label points at nothing. Moving the positioning onto the span makes the span
+   * the box, and the control inside it goes back to ordinary flow.
+   */
+  anchorClassName?: string;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -58,10 +84,40 @@ export function Tooltip({
   */
   const hovering = React.useRef(false);
   const focused = React.useRef(false);
-  /** The span the control lives in: what the label is anchored to, and what is "inside" for dismissal. */
-  const anchorRef = React.useRef<HTMLSpanElement>(null);
   const showTimer = React.useRef<ReturnType<typeof setTimeout>>();
   const hideTimer = React.useRef<ReturnType<typeof setTimeout>>();
+  const anchor = React.useRef<HTMLSpanElement | null>(null);
+
+  const { refs, floatingStyles } = useFloating({
+    open,
+    placement: side,
+    // `fixed`, so the label is placed against the viewport and no scrolled ancestor can offset it.
+    strategy: "fixed",
+    middleware: [
+      offset(GAP_PX),
+      flip({ padding: EDGE_PX }),
+      shift({ padding: EDGE_PX }),
+      // Shrink to fit the text, but never past what the window can show: on a narrow pane the label
+      // wraps rather than running off the edge.
+      size({
+        padding: EDGE_PX,
+        apply({ availableWidth, elements }) {
+          elements.floating.style.maxWidth = `${Math.max(0, Math.min(MAX_WIDTH_PX, availableWidth))}px`;
+        },
+      }),
+    ],
+    // Follows the control while it moves -- a row reflowing, a pane being resized under it.
+    whileElementsMounted: autoUpdate,
+  });
+
+  const { setReference } = refs;
+  const setAnchor = React.useCallback(
+    (element: HTMLSpanElement | null) => {
+      anchor.current = element;
+      setReference(element);
+    },
+    [setReference],
+  );
 
   const clearTimers = React.useCallback(() => {
     clearTimeout(showTimer.current);
@@ -70,6 +126,37 @@ export function Tooltip({
   // A timer that fires after unmount would set state on a gone component, and the row unmounts
   // whenever the transcript virtualises it away.
   React.useEffect(() => clearTimers, [clearTimers]);
+
+  /*
+    Escape closes the label, and **only** the label: nothing is stopped or prevented, so the same
+    keypress goes on to dismiss the card, menu or dialog the control sits in -- see the header for why
+    that is the point. Listened for while open only, on the window, so it is heard wherever focus is.
+  */
+  React.useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      clearTimers();
+      setOpen(false);
+    };
+    /*
+      A press anywhere else closes it too, focus or not. A control that keeps focus from moving on
+      mousedown would otherwise leave `focused` set and the label up after the pointer has gone.
+    */
+    const onPointerDown = (event: PointerEvent) => {
+      if (anchor.current?.contains(event.target as Node)) return;
+      hovering.current = false;
+      focused.current = false;
+      clearTimers();
+      setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [open, clearTimers]);
 
   const openNow = () => {
     clearTimers();
@@ -88,120 +175,74 @@ export function Tooltip({
   };
 
   return (
-    <PopoverPrimitive.Root
-      open={open}
-      /*
-        Escape and a genuine outside interaction close **outright**, not through `closeIfIdle`: they
-        arrive while the control still holds focus, so the idle check would read them as "still
-        engaged" and refuse, and Escape would silently do nothing on a focused button.
-      */
-      onOpenChange={(next) => {
-        clearTimers();
-        setOpen(next);
-      }}
-    >
+    <>
       {/*
-        A span, not the button itself, so this primitive stays one component that any trigger can
-        be dropped into without the caller knowing about it -- and `Slot` here still merges the
-        anchor's ref onto whatever it wraps, which is what Radix positions against. `inline-flex`
-        keeps the box identical to the control inside it, so wrapping changes no layout; it is
-        deliberately not `contents`, which has no rect for Radix to anchor to.
+        A span, not the control itself, so this primitive stays one component that any trigger can be
+        dropped into without the caller knowing about it. `inline-flex` keeps the box identical to
+        the control inside it, so wrapping changes no layout; it is deliberately not `contents`, which
+        has no rect to anchor to.
       */}
-      <PopoverPrimitive.Anchor asChild>
-        <span
-          ref={anchorRef}
-          className="inline-flex"
-          onPointerEnter={() => {
-            hovering.current = true;
-            openSoon();
-          }}
-          onPointerLeave={() => {
-            hovering.current = false;
-            closeIfIdle();
-          }}
-          // React's `onFocus`/`onBlur` are focusin/focusout, so these fire for the button inside.
-          onFocus={() => {
-            focused.current = true;
-            // Immediate: a keyboard user who has arrived should not wait out a pointer's delay.
-            openNow();
-          }}
-          onBlur={() => {
-            focused.current = false;
-            closeIfIdle();
-          }}
-        >
-          {children}
-        </span>
-      </PopoverPrimitive.Anchor>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          /*
-            `role="tooltip"`, replacing the `role="dialog"` `PopoverContent` would otherwise draw.
-            Radix writes `role` before spreading the content's own props, so this wins.
+      <span
+        ref={setAnchor}
+        className={cn("inline-flex", anchorClassName)}
+        onPointerEnter={() => {
+          hovering.current = true;
+          openSoon();
+        }}
+        onPointerLeave={() => {
+          hovering.current = false;
+          closeIfIdle();
+        }}
+        // React's `onFocus`/`onBlur` are focusin/focusout, so these fire for the control inside.
+        onFocus={() => {
+          focused.current = true;
+          // Immediate: a keyboard user who has arrived should not wait out a pointer's delay.
+          openNow();
+        }}
+        onBlur={() => {
+          focused.current = false;
+          closeIfIdle();
+        }}
+      >
+        {children}
+      </span>
+      {open
+        ? createPortal(
+            <div
+              ref={refs.setFloating}
+              /*
+                No `aria-describedby` back to the trigger on purpose. Every caller already gives its
+                control the same string as its accessible name (or, for a refusal, as its
+                description), so pointing at the label would have a screen reader read it twice. The
+                tooltip is for the eye; the name is for the ear, and they come from one catalog key.
+              */
+              role="tooltip"
+              style={floatingStyles}
+              className={cn(
+                /*
+                  `pointer-events-none`, which is a deliberate trade rather than an oversight.
 
-            No `aria-describedby` back to the trigger on purpose. Every caller already gives its
-            control the same string as its accessible name, so describing it with the tooltip would
-            have a screen reader read the label twice. The tooltip is for the eye; the name is for
-            the ear, and they come from one catalog key.
-          */
-          role="tooltip"
-          side={side}
-          sideOffset={6}
-          collisionPadding={8}
-          /*
-            **Focus landing on our own control must not count as "outside".**
+                  WCAG 1.4.13 asks that content shown on hover be reachable by the pointer, and this
+                  label is not. It is rejected here because the label is a **restatement, not a
+                  disclosure**: nothing in it is available only by hovering -- unlike a hover card,
+                  which is why `ChatList`'s session card is a popover the pointer can enter. Making
+                  this one interactive would put a `z-50` box 6px from the trigger between the pointer
+                  and the button beside it, where it would swallow that button's click.
 
-            Radix exempts that case for a `PopoverTrigger`, by testing the event target against its
-            own trigger ref (`onInteractOutside`, in `@radix-ui/react-popover`). We use `Anchor`
-            instead -- a `Trigger` would claim the button's click, which belongs to Copy/Branch -- and
-            an `Anchor` leaves that ref null, so the exemption never applies and Radix reads *tabbing
-            onto the very control the label belongs to* as an interaction outside. The label then
-            closed while both hover and focus were still active, which is the one ordering the
-            delay/independence logic cannot recover from.
-
-            So the exemption is restored here against our own ref. It is deliberately narrow: only
-            interactions *inside* the control are stopped, so Escape and a real click away still
-            dismiss through `onOpenChange` above.
-          */
-          onInteractOutside={(event) => {
-            if (anchorRef.current?.contains(event.target as Node)) event.preventDefault();
-          }}
-          /*
-            Focus stays where the user put it. Without these two, opening would move focus into the
-            label (Radix's focus scope focuses the content on mount) and closing would pull it back
-            to the trigger -- so a keyboard user tabbing across the row would be dragged backwards
-            off the control they had just reached.
-          */
-          onOpenAutoFocus={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => event.preventDefault()}
-          className={cn(
-            /*
-              `pointer-events-none`, which is a deliberate trade rather than an oversight.
-
-              WCAG 1.4.13 asks that content shown on hover be reachable by the pointer, and this
-              label is not. It is rejected here because the label is a **restatement, not a
-              disclosure**: every caller gives its control the same string as its accessible name, so
-              nothing is available only by hovering -- unlike a hover card, which is why `ChatList`'s
-              session card is a popover the pointer can enter. Making this one interactive would put a
-              `z-50` box 6px above the trigger between the pointer and the button beside it, where it
-              would swallow that button's click.
-
-              Turned on, it would also flicker: a label that can sit under the pointer takes the
-              hover off the trigger, which closes it, which puts the pointer back on the trigger.
-            */
-            "surface-pop pointer-events-none z-50 w-max min-w-0 text-2xs",
-            // Shrink to fit the text, but never past what the window can show: on a narrow pane the
-            // label wraps rather than running off the edge. The same
-            // `--radix-popover-content-available-*` var the shared popover bounds its height with.
-            "max-w-[min(18rem,var(--radix-popover-content-available-width))]",
-            "rounded-md bg-popover px-2 py-1 text-popover-foreground shadow-md",
-            "data-[state=open]:animate-in data-[state=open]:fade-in-0",
-            className,
-          )}
-        >
-          {label}
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+                  Turned on, it would also flicker: a label that can sit under the pointer takes the
+                  hover off the trigger, which closes it, which puts the pointer back on the trigger.
+                */
+                "surface-pop pointer-events-none z-50 w-max min-w-0 text-2xs",
+                "rounded-md bg-popover px-2 py-1 text-popover-foreground shadow-md",
+                "animate-in fade-in-0",
+                className,
+              )}
+            >
+              {label}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }

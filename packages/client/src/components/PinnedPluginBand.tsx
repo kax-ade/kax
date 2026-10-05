@@ -8,7 +8,8 @@ import { pluginHeaderActions, type PluginHeaderAction } from "./pluginHeaderActi
 import { openPlugin } from "./openPlugin.js";
 import { pluginPinKey } from "../store/pins.js";
 import { EYEBROW } from "./ui/typography.js";
-import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The stored identity of a pinned plugin row: the contribution, not just the plugin.
@@ -83,19 +84,21 @@ export function PinnedPluginBand({ machineId }: { machineId?: string }) {
               {/* Unpinning is the only thing you can do to a row here, so it is a button on the row
                   rather than a menu of one item. Revealed on hover and focus, like the session row's
                   own menu trigger: a permanent glyph per row is a column of chrome. */}
-              <button
-                type="button"
-                aria-label={t("session.chatList.unpinPlugin")}
-                title={t("session.chatList.unpinPlugin")}
-                className={cn(
-                  "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100",
-                  HIT_TARGET_24_POSITIONED,
-                  FOCUS_RING,
-                )}
-                onClick={() => setPluginPinned(machineId, pluginContributionRef(action), false)}
-              >
-                <Pin className="h-3 w-3" aria-hidden />
-              </button>
+              {/* The tooltip's wrapper takes the placement over the row (`Tooltip`'s `anchorClassName`). */}
+              <Tooltip label={t("session.chatList.unpinPlugin")} anchorClassName="absolute right-1 top-1/2 -translate-y-1/2">
+                <button
+                  type="button"
+                  aria-label={t("session.chatList.unpinPlugin")}
+                  className={cn(
+                    "rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100",
+                    HIT_TARGET_24,
+                    FOCUS_RING,
+                  )}
+                  onClick={() => setPluginPinned(machineId, pluginContributionRef(action), false)}
+                >
+                  <Pin className="h-3 w-3" aria-hidden />
+                </button>
+              </Tooltip>
             </li>
           );
         })}
