@@ -542,7 +542,8 @@ for (const mode of MODES) {
       The *paint* under test is unchanged, which is the point of re-pointing rather than deleting:
       this token is the reason the badge is legible wherever it is drawn.
     */
-    await page.getByLabel("details for cadre").click();
+    // Hovered, not clicked: a click on the name folds the project, and the card opens on rest.
+    await page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]").first().hover();
     const badge = page.locator("button[aria-label^='reconnect']").first();
     await expect(badge).toBeVisible();
     const paint = await paintOf(badge);

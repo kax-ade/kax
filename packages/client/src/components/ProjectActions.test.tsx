@@ -416,19 +416,16 @@ describe("permissions", () => {
 });
 
 /**
- * **`ProjectHealthAction` is mounted by nothing in the running app, and these cases say so.**
+ * **The health fix: on the project card, and on the heading's `⋯` menu.**
  *
- * It hung under `ProjectSwitcher`'s trigger, and the 2026-09-12 inversion retired that control
- * without re-homing this half of `ProjectActions`: `SessionGroup` renders `ProjectActions` on the
- * project heading's `⋯`, but nothing renders `ProjectHealthAction`. The design's own table
- * (§"Controls that move") puts health on the project heading, so the gap is an unfinished move
- * rather than a decision -- and a reader whose checkout has gone unreachable currently has no
- * surface anywhere that says so or offers the reconnect.
+ * It hung under `ProjectSwitcher`'s trigger until the 2026-09-12 inversion retired that control, and
+ * for a while nothing re-homed it. The project card took it first (`SessionGroup` renders
+ * `ProjectHealthAction` there), but the card was reached by keyboard only through a click on the
+ * heading - and that click folds the project now. So the menu carries it too, as `ProjectActions`
+ * items, and the last case below goes through the menu a keyboard reader actually has.
  *
- * The cases are therefore mounted **directly on the component**, which is honest about what they
- * prove: the reconnect prompt still behaves, and it is still not on screen. Deleting them would have
- * removed the only description of the behaviour the re-home has to restore; pretending they run
- * through a menu would have been a test that could never fail for the right reason.
+ * The first cases are mounted **directly on the component** the card renders, which is what they
+ * prove: the prompt's own behaviour - its label, its Sign in variant, its silence when healthy.
  *
  * The other half of the original first case -- the `offline` badge inside `select project cadre` --
  * is gone rather than moved. It asserted on a row of `ProjectSwitcher`'s *project list*, and there
@@ -483,21 +480,25 @@ describe("health", () => {
     expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
   });
 
-  /**
-   * The gap itself, fenced so that closing it is a deliberate act rather than an accident.
-   *
-   * Delete this case in the same change that re-homes the prompt -- that is what it is here to make
-   * impossible to forget.
-   */
-  it("is currently reachable from nowhere in the sidebar", async () => {
+  /*
+    The re-home the previous fence ("reachable from nowhere in the sidebar") was waiting for: the
+    heading's `⋯` menu offers the reconnect, and choosing it reaches the controller. Through the menu
+    because that is the keyboard's route now - the card no longer takes focus on a click.
+  */
+  it("is offered on the project heading's menu, and reconnects from there", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().setActiveMachineId("m-1");
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unreachable" })] });
-    renderSidebar(store);
+    const controller = stubController();
+    renderSidebar(store, controller);
 
     await screen.findByLabelText("actions for cadre");
-    expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
+    await openProjectMenu(user, "cadre");
+    await user.click(screen.getByRole("menuitem", { name: "reconnect cadre" }));
+
+    expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
   });
 });
 
@@ -656,7 +657,7 @@ describe("project settings", () => {
     });
     renderSidebarWithPages(store, { ...stubController(), renameOrgProject } as unknown as Controller);
 
-    expect(screen.getByLabelText("details for cadre")).toBeDefined();
+    expect(screen.getByRole("button", { name: "cadre", expanded: true })).toBeDefined();
 
     await openProjectMenu(user, "cadre");
     await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
@@ -666,7 +667,7 @@ describe("project settings", () => {
     await user.click(screen.getByLabelText("rename project"));
 
     await waitFor(() => expect(renameOrgProject).toHaveBeenCalledWith("org-1", "Ledger"));
-    await waitFor(() => expect(screen.getByLabelText("details for Ledger")).toBeDefined());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Ledger", expanded: true })).toBeDefined());
     // And the page that did it agrees, from the same entry rather than from what was typed.
     expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger");
   });

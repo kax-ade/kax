@@ -109,7 +109,6 @@ export const session = {
     loadMore_other: "还有 {{count}} 个对话",
     loadMoreAria_one: "在 {{name}} 中再显示 1 个对话",
     loadMoreAria_other: "在 {{name}} 中再显示 {{count}} 个对话",
-    projectCardAria: "{{name}} 的详情",
     projectCardLabel: "{{name}} 项目详情",
     addFolderToProject: "添加文件夹…",
     editProject: "编辑项目",

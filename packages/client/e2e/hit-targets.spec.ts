@@ -133,7 +133,9 @@ test("the group heading's two controls are each a 24px target, and they do not o
 
     The density constraint carried over unchanged: the row must still fit in 28.5px.
   */
-  const header = page.locator("h3:has(button[aria-label='details for cadre'])").first();
+  // The heading inside the `cadre` group: its name button carries no `aria-label` since it folds the
+  // project, so the group's own name is what finds it.
+  const header = page.locator("div[role='group'][aria-label='cadre'] h3").first();
   await expect(header).toBeVisible();
   // Both are revealed on hover. Their boxes exist either way -- `opacity: 0` is laid out and is still
   // hit-testable - but measuring them while they are on screen is measuring what a reader aims at.
@@ -209,7 +211,7 @@ test("the group heading's two controls are each a 24px target, and they do not o
     claim here is the one that applies: tall enough to hit, actually hit-testable at its centre rather
     than covered by the heading around it, and not overlapping the `+`.
   */
-  const nameControl = header.locator("button[aria-label^='details for ']");
+  const nameControl = header.locator("button[data-project-fold]");
   await expect(nameControl, "the project name is a button").toHaveCount(1);
   const nameBox = await hitBox(nameControl);
   expect(nameBox.height, `name target is ${nameBox.width}x${nameBox.height}`).toBeGreaterThanOrEqual(MIN_TARGET);

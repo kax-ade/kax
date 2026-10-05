@@ -213,8 +213,13 @@ switch the setting off again.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
 or *Started in CADRE by Ann*), when it began, and when it was last active. Hovering a project
-heading shows the same card that a click on the heading opens: the session count, the folder paths,
-and the buttons to pin the project and to edit it.
+heading shows its card: the session count, the folder paths, and the buttons to pin the project and
+to edit it.
+
+Clicking a project's name folds its chats away, and clicking it again brings them back. A folded
+project shows how many chats it is holding, and stays folded after the app restarts. Every button
+on the card — pin, edit, and reconnect or sign in when a checkout cannot be reached — is also on the
+project's **⋯** menu, which is the way to reach them from the keyboard.
 
 A mirrored session appears in the list with a line over a disabled composer:
 *"Another program outside CADRE is running this conversation (…) — click to take over."*
