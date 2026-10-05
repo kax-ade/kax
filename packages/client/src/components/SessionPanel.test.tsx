@@ -2282,6 +2282,32 @@ describe("SessionPanel - agent activity", () => {
     expect(screen.getByRole("button", { name: "Hide the chat summary" }).getAttribute("aria-expanded")).toBe("true");
   });
 
+  /*
+    One Git section, the plugin's. The card used to carry a built-in copy as well (#1063) and the two
+    drew side by side; git is the `cadre.git-panel` plugin's section now, so the panel neither draws
+    a built-in one nor asks the daemon for the session's git on the card's behalf - the plugin's
+    frame reads that itself, through the bridge.
+  */
+  it("draws no built-in git section in the Summary card, and reads no git for one", async () => {
+    const store = createSessionStore(); seed(store, "alive");
+    // Something for the card to show, so its toggle is offered (as in the plan case above).
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "plan", data: { entries: [{ content: "mount the strip", status: "in_progress", priority: "high" }] } },
+    });
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    // Opened if it is not already: whether the card is shown is remembered, so an earlier case can
+    // leave it open.
+    const show = screen.queryByRole("button", { name: "Show the chat summary" });
+    if (show !== null) fireEvent.click(show);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByTestId("summary-card")).toBeDefined();
+    expect(document.querySelector("[data-testid^='summary-git']")).toBeNull();
+    expect(controller.readVcsSummary).not.toHaveBeenCalled();
+  });
+
   it("draws no plan or agent frame above the composer", () => {
     const store = createSessionStore(); seed(store, "alive"); working(store);
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);

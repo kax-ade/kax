@@ -115,10 +115,9 @@ export function loadSummaryCardPrefs(raw: unknown): SummaryCardPrefs {
  * them here is what lets the loader drop a key that is no longer a section - a rename or a section
  * that is deleted would otherwise leave an unreadable entry in the document for ever.
  *
- * The git ids come from `GitSections.tsx` and are named here rather than imported: this module is
- * the card's derivation and holds no JSX, and `git/` is the boundary meant to move into a plugin
- * wholesale (`docs/design-system.md`, "The git sections are a plugin boundary"). A section id is a
- * string on both sides of that boundary; an import is not.
+ * No git ids: git is the `cadre.git-panel` plugin's section, which folds under its contribution id.
+ * The built-in copy's `git`/`git-*` ids went with it, and this list dropping them is what clears a
+ * fold an older build stored for them.
  */
 export const SUMMARY_SECTION_IDS = [
   "plan",
@@ -126,18 +125,6 @@ export const SUMMARY_SECTION_IDS = [
   "subagents",
   "shells",
   "outputs",
-  /**
-   * The git group (#1157): one title that folds Branch, Commits and Uncommitted changes together.
-   * It wraps the three `git-*` ids below rather than replacing them -- they keep their own folds --
-   * so it is a section id here for the same reason they are: `useSectionFold` persists a fold by
-   * id, and the loader drops any id this list does not name.
-   */
-  "git",
-  "git-branch",
-  "git-commits",
-  "git-changes",
-  "git-prs",
-  "git-issues",
   "sources",
 ] as const;
 

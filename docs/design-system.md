@@ -212,16 +212,15 @@ added to `SummaryBody`, not to a registry: the sections are not pluggable, the *
   pull requests and the issues the branch's commits reference sit **outside** the group: they are
   the forge's, best-effort, and are absent rather than empty when it cannot be asked.
 
-### The git sections are a plugin boundary
+### Git is a plugin section
 
-`components/git/GitSections.tsx` is one component taking a **session id** and reading the daemon
-through `useGitView.ts` (`vcs.summary`, `vcs.diff`, `vcs.remote`). It shares the card's kit and
-nothing else: no prop the card computes, no import of the card's internals, no store slice of its
-own, and the theme only through tokens. That is deliberate, so that moving the whole feature into a
-plugin later - `plugins/`, `@cadre/plugin-frame-runtime`, the plugin host - is a **move** rather
-than a rewrite. The card renders it through a `git` slot (`<GitSections sessionId={id} />`), which
-is the seam a plugin host would fill instead. Whether it *should* move is a separate question,
-raised on #1063.
+The Summary card's Git section is the **`cadre.git-panel` plugin's** `panelSection`
+(`plugins/git-panel`), drawn in the card through the plugin host like any other contributed
+section. The card has no built-in git of its own any more: `components/git/GitSections.tsx` was
+built as a plugin boundary so the feature could move, the plugin was written, and for a while both
+drew side by side (#1103) until the built-in copy and the card's `git` slot were removed.
+`useGitView.ts` and `gitModel.ts` stay, because the Review tab opens git diffs through them and the
+plugin bridge's `openReviewDiff` uses the same path.
 
 Data comes from the **daemon on the session's machine**, never from the webview: the daemon
 resolves the session's own directory and runs `git` there. Who may read it follows #867 - anyone

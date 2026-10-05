@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 
 const openedSubagent = vi.hoisted(() => vi.fn(async (_id: string) => {}));
@@ -15,7 +15,6 @@ import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js"
 import type { GalleryImage } from "../chatImages/source.js";
 import { SummaryCard, SummaryPopoverRoot, SummaryToggle, useSummaryContent } from "./SummaryCard.js";
 import { loadSummaryCardSections } from "./summaryModel.js";
-import { Section } from "./SectionKit.js";
 import { resetChatPanelRegistry, useSummaryCard } from "./useSummaryCard.js";
 
 const controller = {} as unknown as Controller;
@@ -68,7 +67,6 @@ function Panel({
   onOpenShell,
   onOpenDiff = () => {},
   onOpenImage = () => {},
-  git,
 }: {
   events: readonly SessionEventMsg[];
   onOpenMcp?: () => void;
@@ -76,8 +74,6 @@ function Panel({
   onOpenShell?: (id: string, task: string) => void;
   onOpenDiff?: (id: string, path: string) => void;
   onOpenImage?: (image: GalleryImage) => void;
-  /** The card's git slot, which the app fills with `<GitSections />`. */
-  git?: ReactNode;
 }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const content = useSummaryContent("s", events);
@@ -106,7 +102,6 @@ function Panel({
             onOpenMcp={onOpenMcp}
             onOpenDiff={onOpenDiff}
             onOpenImage={onOpenImage}
-            {...(git === undefined ? {} : { git })}
             {...(onOpenSubagent ? { onOpenSubagent } : {})}
             {...(onOpenShell ? { onOpenShell } : {})}
           />
@@ -722,14 +717,6 @@ describe("the card's remembered state", () => {
     expect(store.getState().summaryCardSections).toEqual({ outputs: true });
   });
 
-  it("folds a git section, whose id crosses the plugin boundary as a plain string", () => {
-    // The real `Section`, reached through the card's git slot exactly as `GitSections` reaches it.
-    mount({ git: <Section id="git-commits" title="Commits">the history</Section> });
-    expect(section("git-commits")).not.toBeNull();
-    expect(section("git-commits").textContent).toContain("the history");
-    fireEvent.click(sectionToggle("git-commits"));
-    expect(section("git-commits").getAttribute("data-folded")).toBe("");
-  });
 
   it("writes nothing while the card merely renders, and nothing on a fold that undoes itself", async () => {
     mount();

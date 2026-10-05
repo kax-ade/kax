@@ -1069,7 +1069,8 @@ describe("the card's folds and the subagents view", () => {
       summaryCardSections: { subagents: true, "git-changes": true, "not-a-section": true, outputs: false },
       summarySubagents: { "s-1": "all", "s-2": "nonsense", "s-3": "default", "s-4": 7 },
     }));
-    expect(parsed.summaryCardSections).toEqual({ subagents: true, "git-changes": true });
+    // `git-changes` is gone with the built-in git sections; the plugin's section folds under its own id.
+    expect(parsed.summaryCardSections).toEqual({ subagents: true });
     expect(parsed.summarySubagents).toEqual({ "s-1": "all" });
   });
 });
