@@ -61,6 +61,14 @@ export function useChatListModel(): ChatListModel {
     unit test of the model would still pass, because they call `buildChatListModel` directly.
   */
   const inferredFolders = inferredFoldersFor(useSessionState((s) => s.localKeptFolders));
+  /*
+    The names local projects were given (#914 follow-up). The daemon calls a project after its root
+    directory and has no field for anything else, so this is the only place a local project can be
+    *called* something. Only the name is read from here; the folders stay the daemon's filing, and an
+    empty map means every project is named after its directory -- what the model drew before this
+    existed. See `ChatListInput.localProjectNames`.
+  */
+  const localProjectNames = useSessionState((s) => s.localProjectNames);
   // Sessions scripts and agents started, hidden unless the setting says otherwise (#977).
   const automated = useAutomatedFilter();
   return useMemo(
@@ -79,7 +87,8 @@ export function useChatListModel(): ChatListModel {
       contextKind,
       inferredFolders,
       automated,
+      localProjectNames,
     }),
-    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders, automated],
+    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders, automated, localProjectNames],
   );
 }

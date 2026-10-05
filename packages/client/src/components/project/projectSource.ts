@@ -114,12 +114,12 @@ export interface ProjectFolder {
 }
 
 /**
- * A local project's own identity — **the `#914` filing, as this stage reads it**.
+ * A local project's own identity — **the `#914` filing, as the model reads it**.
  *
- * Deliberately the smallest thing that can answer "which daemon projects is this", because it is
- * temporary: the next stage replaces the daemon's filing with the client's own table
- * (`store/localProjects.ts`), which is what lets a local project be named and edited like a relay
- * one. Nothing outside this file and the model that builds it should hold one of these.
+ * Deliberately the smallest thing that can answer "which daemon projects is this": the root folder
+ * the project is named after. The *name* a user gives one lives elsewhere (`store/localProjects.ts`),
+ * keyed by this root's identity, because membership stays the daemon's and only the name is the
+ * client's. Nothing outside this file and the model that builds it should hold one of these.
  */
 export interface LocalProjectRecord {
   /** The root folder's daemon project id — the id every other folder is filed under. */
@@ -173,7 +173,11 @@ export function localRecord(local: LocalProjectRecord, name: string, folders: Pr
   return {
     key: local.projectId,
     name,
-    // No row, so no date. The next stage mints one when the table replaces this filing.
+    /*
+      No row, so no date, and no row to ever mint one: a local project's name lives in this client's
+      own map (`store/localProjects.ts`) rather than on a server, so there is no creation time for
+      anything to have recorded. Writing one here would be inventing a fact.
+    */
     createdAt: "",
     scope: LOCAL_SCOPE,
     local,

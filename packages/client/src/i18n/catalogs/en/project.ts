@@ -170,10 +170,11 @@ export const project = {
     renameErrorAria: "rename project error",
     renamed: "Renamed.",
     // The relay's gate is wider than a workspace role (a project manager may rename too), so this
-    // says both halves rather than only the one the org tree can see.
+    // says both halves rather than only the one the org tree can see. A local project has no members
+    // and no roles, so this sentence is never drawn for one.
     cannotRename: "Only this workspace's owner and admins, or a manager of the project, can rename it.",
     unnamedAria: "project settings unnamed",
-    unnamed: "{{name}} is a folder on a machine rather than a project in this workspace, so it is named after its directory. Add it to the workspace to give it a name of its own.",
+    unnamed: "{{name}} is a folder that no project holds yet, so it is named after its directory. Add it to a project to give it a name of its own.",
   },
 
   /**
