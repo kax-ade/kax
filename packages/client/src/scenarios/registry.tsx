@@ -2719,8 +2719,8 @@ function WorkbenchBoot({
   openSubagent,
   openShell,
   openReview,
-  openGitDiff,
   openToolDiff,
+  openGitDiff,
   openPlugin = false,
 }: {
   machineId: string;
@@ -2740,13 +2740,18 @@ function WorkbenchBoot({
   openShell?: { sessionId: string; taskId: string };
   /** Open this session's Review tab once the session is on screen, for `openSubagent`'s reason. */
   openReview?: { sessionId: string; path?: string; openScopeMenu?: boolean };
-  /** Click a git row in the Summary card and settle on its diff in the Review tab (#1063). */
-  openGitDiff?: "commit" | "worktree";
   /**
    * Open the last round's work, then the edit call whose header title contains `title`, and wait for
    * its inline diff to colour. With `openDiff`, press the row's "Open diff" button too.
    */
   openToolDiff?: { title: string; openDiff?: boolean };
+  /**
+   * Open one git diff of `session-editor`'s checkout in its Review tab: a commit, or the working
+   * tree's changes to one file. Through `setReviewTarget` + `openReviewEditor`, which is what the
+   * plugin bridge's `openReviewDiff` does - the card's built-in git rows that used to be the door
+   * are gone (#1103), and the Review tab drawing a git diff is still shipped.
+   */
+  openGitDiff?: "commit" | "worktree";
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -3045,35 +3050,22 @@ function WorkbenchBoot({
         }
       }
       if (openGitDiff !== undefined) {
-        /*
-          A git diff in the Review tab (#1063), through the card's own control rather than the
-          opener directly: the shot must show the card the reader clicked, and the section's rows are
-          the door. Waited on the *fetch* - the pane's file list is empty until `vcs.diff` answers -
-          which is the one difference from `openReview`, whose files come from the transcript.
-        */
-        const until = async (what: string, test: () => boolean): Promise<void> => {
-          for (let attempts = 0; attempts < 200 && !test(); attempts += 1) await sleep(25);
-          if (!test()) throw new Error(`openGitDiff: ${what}`);
-        };
-        const row = (): HTMLElement | undefined =>
-          document.querySelector<HTMLElement>(
-            openGitDiff === "commit" ? "[data-testid='summary-git-session-commit']" : "[data-testid='summary-git-change']",
-          ) ?? undefined;
-        /*
-          **The card first.** In buddy mode more than one panel is up, so the card starts behind the
-          header's list icon and its rows are not in the tree at all - an earlier cut clicked at a
-          selector that could never appear and hung the scenario. The toggle is the product's own
-          door, so opening it here is the same gesture a reader makes.
-        */
-        const toggle = document.querySelector<HTMLElement>("[data-testid='summary-toggle']");
-        if (toggle !== null && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-        // And the git read is a daemon round trip: the rows exist only once `vcs.summary` answers.
-        await until("the card's git section never drew a row", () => row() !== undefined);
-        row()!.click();
-        await until("the Review never listed the diff", () => {
+        const { setReviewTarget } = await import("../diff/reviewTarget.js");
+        const { openReviewEditor } = await import("../workbench/reviewPane.js");
+        const { commitTarget, worktreeTarget } = await import("../components/git/gitModel.js");
+        // The fixture's (`answerVcs`): this chat's newest commit, and its first changed file.
+        const target = openGitDiff === "commit"
+          ? commitTarget(GIT_FIXTURE_COMMIT_SHA)
+          : worktreeTarget(GIT_FIXTURE_CHANGED_PATH);
+        setReviewTarget("session-editor", { scope: { kind: "diff", target } });
+        await openReviewEditor("session-editor");
+        // Waited on the *fetch*: the pane's file list is empty until `vcs.diff` answers.
+        const listed = (): boolean => {
           const pane = document.querySelector("[data-cadre-review-pane] [data-review-file]");
           return pane !== null && pane.textContent !== "";
-        });
+        };
+        for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
+        if (!listed()) throw new Error("openGitDiff: the Review never listed the diff");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
         await nextFrame();
@@ -3796,8 +3788,6 @@ function workbenchScenario(
      * is how it shipped reading nothing at all (#1116). This is the harness.
      */
     gitPanelEnabled?: boolean;
-    /** With `vcs`, open a git diff in the Review tab before settling. */
-    openGitDiff?: "commit" | "worktree";
     /**
      * With `subagents`, open the running child's tab the way a strip row does. A session id opens
      * that child instead (the `subagentOutcomes` one, say).
@@ -3822,6 +3812,8 @@ function workbenchScenario(
     openReview?: boolean | { path?: string; openScopeMenu?: boolean };
     /** With `edits`, open one edit call's row (by header title) and optionally its "Open diff". */
     openToolDiff?: { title: string; openDiff?: boolean };
+    /** With `vcs`, open a git diff in the Review tab before settling. See `WorkbenchBoot`. */
+    openGitDiff?: "commit" | "worktree";
     /**
      * Seed two background shells of the primary session - one still running, one finished with
      * exit code 0 - so the board and the strip have shell rows, and answer `session.taskOutput`
@@ -7662,6 +7654,10 @@ function installPluginGitData(store: StoreApi<SessionState>, controller: Control
   });
 }
 
+/** The commit and the changed file `openGitDiff` opens: the first of each that `answerVcs` reports. */
+const GIT_FIXTURE_COMMIT_SHA = "4f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39";
+const GIT_FIXTURE_CHANGED_PATH = "packages/client/src/components/git/GitSections.tsx";
+
 function answerVcs(mock: MockSessionTransport, sessionId: string, options: boolean | VcsFixtureOptions = {}): void {
   const opts: VcsFixtureOptions = typeof options === "boolean" ? { notRepo: options } : options;
   const notRepo = opts.notRepo === true;
@@ -9441,29 +9437,6 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
-  /*
-    The git sections' four states (#1134), each a chat in a wide panel with the card pinned. The
-    screenshot spec captures every one in both themes and both locales.
-  */
-  ...([
-    ["session-git-own-commits", "the commits this chat made, and the issues they reference", { sessionCommits: 2, gh: "ok" }],
-    ["session-git-no-commits", "a chat that has not committed: said in words, the branch folded away", { sessionCommits: 0, gh: "ok" }],
-    ["session-git-no-gh", "gh absent: no PRs, and the commits' numbers shown as unchecked references", { sessionCommits: 2, gh: "absent" }],
-    ["session-git-not-repo", "a chat whose folder is not a repository: no git sections at all", { notRepo: true }],
-  ] as const).map(([id, what, options]): Scenario => ({
-    id,
-    title: `Session - the Summary card's git: ${what}`,
-    description:
-      `A wide chat with the Summary card pinned, its git sections answering for ${what}. `
-      + "The commits a chat made are read off its own transcript by the daemon; issues are the `#N` "
-      + "its branch's recent commit subjects reference, as GitHub resolves them.",
-    render() {
-      const { store, controller, mock } = createScenarioContext();
-      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
-      answerVcs(mock, sessionId, options);
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
-    },
-  })),
   {
     id: "session-subagents-three-states",
     title: "Session - the Subagents section's three states",
@@ -14788,35 +14761,44 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-git-summary",
-    title: "Buddy - a chat whose Summary card carries its git",
-    description:
-      "A chat in a repository, its Summary card pinned beside the conversation: the branch and the "
-      + "worktree it belongs to, the branch's recent commits, the files the working tree has changed "
-      + "with their counts, and the pull request open for this branch. Clicking a commit or a changed "
-      + "file opens its diff in the Review tab beside the chat.",
-    render() {
-      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true });
-    },
-  },
-  {
     /*
       **The same section in the real workbench layout**, which is the pairing worth having: the
       `session-*` pair above renders the card alone and wide, and this one shows the plugin section
-      in the app a person actually uses, beside the built-in git group it will replace (#1103).
+      in the app a person actually uses.
       It also exercises `gitPanelEnabled` on the *workbench* path -- the wiring there is separate
       from the session path's, and a flag only one of them honours is a fixture that rots.
     */
     id: "plugin-git-panel-workbench",
-    title: "Plugin - the git panel in the workbench, beside the built-in it replaces",
+    title: "Plugin - the git panel in the workbench",
     description:
       "The git panel plugin's Summary-card section in the real workbench layout, drawing the host's "
-      + "real plugin.data.* answers. The built-in git sections are drawn from the same fixture, so "
-      + "this is the duplication #1103 exists to remove, photographed.",
+      + "real plugin.data.* answers. It is the card's only Git section: the built-in copy that used "
+      + "to draw beside it (#1103) is gone.",
     render() {
       // `pluginEnabled` is the roster gate itself: every `*Enabled` flag below is read inside it, so
       // a scenario that named one without it would render no sections and say nothing about why.
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true });
+    },
+  },
+  {
+    id: "buddy-git-commit-review",
+    title: "Buddy - a commit's diff in the Review tab",
+    description:
+      "A chat with one of its commits open in the Review tab beside it: the commit's own files and "
+      + "patch, through the same renderer the agent's edits use. Opened the way the Git plugin's "
+      + "bridge opens one (`openReviewDiff`).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "commit" });
+    },
+  },
+  {
+    id: "buddy-git-change-review",
+    title: "Buddy - one file's uncommitted changes in the Review tab",
+    description:
+      "The same chat with one file's uncommitted changes open in the Review tab, opened the way the "
+      + "Git plugin's bridge opens one.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "worktree" });
     },
   },
   /*
@@ -14833,7 +14815,7 @@ export const SCENARIOS: Scenario[] = [
     sections draw from (`answerVcs`). Nothing here is a stand-in for the plugin: a fixture that
     faked the frame would have proved nothing about the seam that broke.
 
-    Wide and card-pinned, like the `session-git-*` pair beside them, because the Summary card only
+    Wide and card-pinned, because the Summary card only
     shows itself above its breakpoint -- and a narrow window would photograph the chat and not the
     thing under review.
   */
@@ -14860,26 +14842,6 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   })),
-  {
-    id: "buddy-git-commit-review",
-    title: "Buddy - a commit opened from the Summary card",
-    description:
-      "The same chat with a commit's diff open in the Review tab: the commit's own files and patch, "
-      + "through the same renderer the agent's edits use, reached from a commit row in the card.",
-    render() {
-      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "commit" });
-    },
-  },
-  {
-    id: "buddy-git-change-review",
-    title: "Buddy - an uncommitted file opened from the Summary card",
-    description:
-      "The same chat with one file's uncommitted changes open in the Review tab, reached from a row "
-      + "of the card's Uncommitted changes section.",
-    render() {
-      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "worktree" });
-    },
-  },
   {
     id: "buddy-subagent-open",
     title: "Buddy - a subagent open beside its parent",
@@ -15200,8 +15162,8 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    The `cadre.core` section. **One scenario, themed by the `mode` query**, which is the shape
-    `buddy-git-summary` uses: the screenshot block renders it twice rather than the roster carrying a
+    The `cadre.core` section. **One scenario, themed by the `mode` query**: the screenshot block
+    renders it twice rather than the roster carrying a
     second id, so the two shots cannot drift apart in anything but the palette.
 
     A **wide** chat with the card pinned, neither a buddy workbench nor a fixture: the section's data

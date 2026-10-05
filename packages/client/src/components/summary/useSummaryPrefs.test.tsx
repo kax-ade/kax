@@ -1,10 +1,10 @@
 /**
  * The card's remembered state where there is **no store** (#1077).
  *
- * `SectionKit` is the plugin boundary: `GitSections` reads nothing out of the store - only `useT`
- * and its own daemon hooks - so the moment it is lifted into a plugin (`docs/design-system.md`,
- * "The git sections are a plugin boundary") it renders `Section` under a widget host with no
- * `AppProvider` above it. The card's own unit tests are the other case.
+ * `SectionKit` is shared kit: a section that reads nothing out of the store can render `Section`
+ * under a host with no `AppProvider` above it, which is how the built-in git sections were built
+ * to move into a plugin before the `cadre.git-panel` plugin replaced them. The card's own unit
+ * tests are the other case.
  *
  * The store-less path is a `useState` fallback, and a `useState` on a component that can be reused
  * for a different section id or session id is where a leak would live: the value outlives the key it

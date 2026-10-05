@@ -75,8 +75,8 @@ describe("pluginDataReaders", () => {
  *
  * This one is a *pair* of calls rather than a single forward, and the order is the property that
  * matters: the Review tab is one per session, so a target set after the tab opens shows the
- * previous diff for a frame. `components/git/GitSections.tsx` carries the same order with the same
- * comment; this is the plugin-facing copy of it, and a copy is exactly where a step gets dropped.
+ * previous diff for a frame. The built-in git sections that once carried the same pair are gone, so
+ * this is now the only copy - which is all the more reason to pin its order.
  */
 describe("pluginOpeners", () => {
   it("sets the target before it opens the tab, and passes the session through", async () => {

@@ -126,8 +126,6 @@ export const SUMMARY_SECTION_ORDER = {
   subagents: 12,
   shells: 14,
   outputs: 20,
-  /** The git sections (#1063), between the session's own work and its tools. */
-  git: 30,
   /** MCP servers, last: the tools the session *has*, after everything it produced. */
   sources: 40,
 } as const;

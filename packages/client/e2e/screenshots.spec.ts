@@ -171,26 +171,15 @@ for (const mode of ["light", "dark"]) for (const [step, shot] of [
 }
 
 /*
-  The card's **git** sections (#1063), in both themes: the section list itself, and the two ways a
-  diff opens beside the chat - a commit from the branch's history, and one file's uncommitted
-  changes. Each of these is a workbench scenario with the card behind the header toggle, so the
-  capture opens it first (`e2e/_summary.ts` does the same for the specs).
+  A git diff in the Review tab, in both themes: a commit, and one file's uncommitted changes. Opened
+  the way the Git plugin's bridge opens one; the card's built-in git rows that used to lead here are
+  gone (#1103).
 */
-for (const mode of ["light", "dark"]) for (const id of ["buddy-git-summary", "buddy-git-commit-review", "buddy-git-change-review"] as const) {
+for (const mode of ["light", "dark"]) for (const id of ["buddy-git-commit-review", "buddy-git-change-review"] as const) {
   test(`captures ${id}-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await gotoScenario(page, id, { query: { mode } });
-    /*
-      What the shot is *of* differs by scenario, and asserting the wrong one is how a capture run
-      comes back red over a page that is exactly right: the summary shot is of the card, the two
-      review shots are of the diff the card opened in the right panel - where the card itself is
-      behind the toggle again because the click that opened the diff left focus there.
-    */
-    const wanted =
-      id === "buddy-git-summary"
-        ? "[data-testid='summary-card']"
-        : "[data-cadre-review-pane] [data-review-file]";
-    await expect(page.locator(wanted).first()).toBeVisible();
+    await expect(page.locator("[data-cadre-review-pane] [data-review-file]").first()).toBeVisible();
     await page.screenshot({ path: `screenshots/${id}-${mode}.png`, fullPage: false });
   });
 }

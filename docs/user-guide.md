@@ -244,34 +244,27 @@ can make you a collaborator.
 Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
-took). Then, when the chat's folder is a git repository, it adds a **Git** section you can collapse
-as a whole, holding:
+took). Then, when the chat's folder is a git repository and the **Git** plugin is installed (it
+comes with CADRE), the card has a **Git** section:
 
-- **Branch** - the branch the chat is working on, the repository and, for a linked worktree, the
-  checkout it belongs to, plus how far ahead of or behind its upstream it is, named against the
-  upstream it measured (`↑0 ↓62 to origin/main`).
-- **Commits by this chat** - the commits this chat made, newest first. Click one to open its diff
-  in the right-hand panel. A chat that has not committed says so. **Branch history** underneath
-  unfolds the branch's recent commits, whoever made them.
+- **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
+  behind its upstream it is, and how many files have uncommitted changes.
+- **Pull requests** - each one says where it came from: open on this branch (from the GitHub CLI,
+  `gh`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
+  section says the open ones could not be checked rather than claiming there are none. A pull
+  request's address is shown as text you can copy.
+- **Commits by this chat** - the commits this chat made, newest first. "Made by this chat" is read
+  off the chat's own record: a command the agent ran that wrote a commit (`git commit`,
+  `cherry-pick`, `revert`) and printed it. A commit made by hand in another terminal, by your editor,
+  or by a `git merge` is not counted - those are in the branch's history, folded underneath. On an
+  older engine that cannot read the chat's record, the section is titled **Commits** and lists the
+  branch's history.
 
-  "Made by this chat" is read off the chat's own record: a command the agent ran that wrote a
-  commit (`git commit`, `cherry-pick`, `revert`) and printed it. A commit made by hand in another
-  terminal, by your editor, or by a `git merge` is not counted, even while the chat is open - those
-  are in the branch history instead. On an older engine that cannot read the chat's record, the
-  section is titled **Commits** and lists the branch's history.
-- **Uncommitted changes** - the files the working tree has changed, with their added and removed
-  line counts. Click one to open its diff in the right-hand panel.
-- **Pull requests** - the open pull requests for the current branch, when the machine has the
-  GitHub CLI (`gh`) installed and signed in. It is left out otherwise, rather than shown empty.
-- **Issues referenced by commits** - the issues that the branch's recent commit messages mention as
-  `#123`, as GitHub reports them, with whether each is open or closed. A `#123` that turns out to be
-  a pull request is not listed. Without a signed-in `gh` the section is called **References in
-  commits** and shows the numbers only, with a line saying GitHub was not asked - each may be an
-  issue, a pull request, or neither.
+To see a diff, use the **Review** tab in the right-hand panel.
 
 Background commands, the files and images the agent wrote, and the MCP servers in use round it out.
-Click a subagent, a command, a file, a commit or a changed file to open it in the right-hand panel;
-click a server to open the MCP servers panel.
+Click a subagent, a command or a file to open it in the right-hand panel; click a server to open
+the MCP servers panel.
 
 **The card is there from the first message.** Goals, Subagents and Outputs are always present, with
 a quiet line each - "No plan yet", "No subagents", "No files written yet" - in a chat where nothing

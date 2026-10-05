@@ -102,9 +102,9 @@ export function pluginDataReaders(controller: Pick<Controller,
 /**
  * The `cadre-plugin-bridge.open` family's workbench half, as a named function so it can be tested.
  *
- * **The built-in git sections' own two calls, in their own order** (`components/git/GitSections.tsx`
- * `defaultOpenDiff`): set the target first, then open the tab — the tab is one per session, so
- * opening it first would show the previous diff for a frame.
+ * **Two calls, in this order**: set the target first, then open the tab — the tab is one per
+ * session, so opening it first would show the previous diff for a frame. (The built-in git sections
+ * that made the same pair of calls are gone; the `cadre.git-panel` plugin's section replaced them.)
  *
  * Deliberately **not** `components/openReview.ts`'s `openReview`, which does the same two things but
  * catches the failure and reports it into the workbench's own problem store. A plugin's click needs

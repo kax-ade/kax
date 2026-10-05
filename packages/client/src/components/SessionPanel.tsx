@@ -30,7 +30,6 @@ import {
 import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
-import { GitSections } from "./git/GitSections.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
@@ -1897,15 +1896,6 @@ export function SessionPanel({
             calls nothing itself.
           */
           onLoopStatus={(status) => controller.setLoopStatus(sessionId, status)}
-          /*
-            The git sections (#1063), behind their own boundary (`components/git/`): one component
-            taking the session id, reading the daemon's vcs commands, so moving the whole thing into
-            a plugin later is a move rather than a rewrite. Offered only where there is a machine to
-            read: a subagent's own pane and a session the roster does not hold (an archive rendered
-            without a daemon) have no checkout behind them, and `GitSections` renders nothing itself
-            when the session has no known machine.
-          */
-          git={readOnlyChild ? undefined : <GitSections sessionId={sessionId} enabled={known} />}
         />
         </div>
         {/*
