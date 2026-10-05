@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, Folder, X } from "lucide-react";
+import { FolderMinus, FolderPlus, Folder, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { addFolder } from "../addFolder.js";
-import { removeFolder } from "../removeFolder.js";
+import { removeFolder, unfileFolder, UnfileReAddError } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
 import { normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
@@ -27,10 +27,11 @@ import { useActiveWorkspace } from "../use-active-workspace.js";
  * Two halves, and only the first is editable:
  *
  * - **This machine** -- the folders the panel can act on: add one (typed, browsed, or, in the local
- *   workspace, picked from the folders sessions have run in), remove one. Every add goes through
- *   {@link addFolder} and every remove through {@link removeFolder}, the same two functions machine
- *   settings and "Add folder…" use, so the one-folder-one-project rule and the two-record removal
- *   (daemon project and org checkout) apply here exactly as they do there.
+ *   workspace, picked from the folders sessions have run in), take one out of the project, or remove
+ *   one from the machine. Every add goes through {@link addFolder} and every remove through
+ *   {@link removeFolder}, the same two functions machine settings and "Add folder…" use, so the
+ *   one-folder-one-project rule and the two-record removal (daemon project and org checkout) apply
+ *   here exactly as they do there. Taking a folder out keeps it on the machine ({@link unfileFolder}).
  * - **Other machines** -- read-only, grouped under each machine's name. A folder is registered with
  *   the daemon of the machine it is on, and acting on another box's registry from here would be a
  *   second, quieter route to a write that machine's own settings page already gates and explains. The
@@ -160,12 +161,60 @@ export function ProjectFoldersSection({
         },
         controller,
       ).catch(() => setError(t("machine.folders.checkoutNotRetracted")));
-      return;
     }
-    // A checkout this machine has not registered: the relay row is the whole record.
-    if (folder.checkoutId !== undefined) {
-      void controller.deleteCheckout(folder.checkoutId).catch((err: unknown) =>
-        setError(t("project.panel.removeFailed", { path: folder.path, message: err instanceof Error ? err.message : String(err) })));
+    // A checkout this machine has not registered is not offered this: the relay row is its whole
+    // record, so taking it out of the project (`unfile`) is all there is to do with it.
+  }
+
+  /*
+    **Out of the project, kept on the machine** -- see `unfileFolder`. Offered wherever it means
+    something different from the remove beside it:
+
+     - a workspace folder with a checkout to retract (a checkout-only row has nothing on the machine,
+       so its one control is this, and the remove is not drawn for it);
+     - a local folder in a project of more than one: the only folder of a local project *is* that
+       project, so taking it out of the project would leave it exactly where it is.
+  */
+  const unfilable = (folder: FootprintFolder): boolean => {
+    if (folder.unregistered || !writable) return false;
+    if (entry.orgProject !== undefined) return folder.checkoutId !== undefined || folder.projectId !== undefined;
+    return localContext && folder.projectId !== undefined && footprint.here.length > 1;
+  };
+
+  async function unfile(folder: FootprintFolder): Promise<void> {
+    if (machineId === undefined || !unfilable(folder)) return;
+    // The local arm is two awaited daemon writes, so a second click while the first is out would
+    // remove a folder the first is about to register again.
+    const key = normalizePath(folder.path);
+    if (inFlight.has(key)) return;
+    inFlight.add(key);
+    setBusy([...inFlight]);
+    setNotice(undefined);
+    setError(undefined);
+    try {
+      const outcome = await unfileFolder(
+        {
+          machineId: folder.machineId,
+          projectId: folder.projectId ?? "",
+          path: folder.path,
+          ...(folder.checkoutId === undefined ? {} : { checkoutId: folder.checkoutId }),
+          ...(entry.orgProject === undefined ? {} : { orgProject: entry.orgProject }),
+        },
+        controller,
+      );
+      if (outcome.kind === "own-project") setNotice(t("project.panel.unfiledLocal", { path: folder.path }));
+      // A checkout-only row had nothing on the machine, so "still registered" would be untrue of it.
+      else if (outcome.kind === "checkout") {
+        setNotice(t(folder.projectId === undefined ? "project.panel.unfiledOrgOnly" : "project.panel.unfiledOrg", { path: folder.path, project: entry.name }));
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(err instanceof UnfileReAddError
+        ? t("project.panel.unfileReAddFailed", { path: folder.path, message })
+        : t("project.panel.unfileFailed", { path: folder.path, message }));
+    } finally {
+      inFlight.delete(key);
+      setBusy([...inFlight]);
     }
   }
 
@@ -190,7 +239,10 @@ export function ProjectFoldersSection({
               <FolderRow
                 key={`${folder.machineId}:${folder.path}`}
                 folder={folder}
-                onRemove={folder.unregistered || !writable ? undefined : () => remove(folder)}
+                // A checkout-only row has nothing on the machine to remove, so the unfile is its one control.
+                onRemove={folder.unregistered || !writable || folder.projectId === undefined ? undefined : () => remove(folder)}
+                onUnfile={unfilable(folder) ? () => void unfile(folder) : undefined}
+                busy={busy.includes(normalizePath(folder.path))}
               />
             ))}
           </ul>
@@ -265,7 +317,17 @@ export function ProjectFoldersSection({
   );
 }
 
-function FolderRow({ folder, onRemove }: { folder: FootprintFolder; onRemove?: () => void }) {
+function FolderRow({
+  folder,
+  onRemove,
+  onUnfile,
+  busy = false,
+}: {
+  folder: FootprintFolder;
+  onRemove?: () => void;
+  onUnfile?: () => void;
+  busy?: boolean;
+}) {
   const t = useT();
   return (
     <li className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
@@ -274,10 +336,23 @@ function FolderRow({ folder, onRemove }: { folder: FootprintFolder; onRemove?: (
       <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>{folder.path}</span>
       {folder.root ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.rootFolder")}</span> : null}
       {folder.unregistered ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.unregistered")}</span> : null}
+      {onUnfile ? (
+        <button
+          type="button"
+          aria-label={t("project.panel.unfileAria", { path: folder.path })}
+          title={t("project.panel.unfile")}
+          disabled={busy}
+          className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-50", HIT_TARGET_24, FOCUS_RING)}
+          onClick={onUnfile}
+        >
+          <FolderMinus className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      ) : null}
       {onRemove ? (
         <button
           type="button"
           aria-label={t("project.panel.removeAria", { path: folder.path })}
+          disabled={busy}
           title={t("project.panel.remove")}
           className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
           onClick={onRemove}

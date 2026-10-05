@@ -178,6 +178,32 @@ export async function renameOrgProject(
   );
 }
 
+/**
+ * Delete a project: `DELETE /projects/{id}`.
+ *
+ * The relay removes the project, its checkouts and its members and unlinks its sessions in one
+ * transaction (`org.DeleteWorkspaceProject`), so there is nothing for the caller to retract first.
+ * It does **not** reach any machine: a daemon project a checkout stood for stays registered there,
+ * which is the same rule a move follows (`addFolder`) -- the relay's row is what files a folder under
+ * a project, and the machine's record is only what makes the folder usable.
+ *
+ * Gated by `canManageProject`, as {@link renameOrgProject} is, and for the same reason the caller
+ * must treat a refusal as the answer.
+ */
+export async function deleteOrgProject(
+  relayUser: RelayUser,
+  projectId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await jsonRequest<unknown>(
+    relayUser,
+    `/projects/${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+    "delete project",
+    fetchImpl,
+  );
+}
+
 export async function consumeWorkspaceInvite(
   relayUser: RelayUser,
   code: string,
