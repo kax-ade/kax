@@ -488,6 +488,77 @@ async fn import_godot(root: &Path, engine: &Path, dir: &Path, state: &mut State)
     }
 }
 
+/// Gear Zero reads a game's leaderboards from this file beside the playable's `index.html`, but
+/// a Godot export packs project files into the `.pck`. The project-root copy is read before
+/// Godot runs any project code and written into the export, as Gear Zero's cloud builds do.
+const LEADERBOARD_MANIFEST: &str = "gear-zero-leaderboards.json";
+const LEADERBOARD_MANIFEST_MAX_BYTES: u64 = 16 * 1024;
+
+fn read_leaderboard_manifest(root: &Path, state: &mut State) -> Option<Vec<u8>> {
+    use std::io::Read;
+    // Match the exact name, as the Linux cloud host does, even on a case-insensitive disk.
+    let entry = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name() == LEADERBOARD_MANIFEST)?;
+    let mut bytes = Vec::new();
+    let problem = match entry.file_type() {
+        Ok(kind) if kind.is_file() => std::fs::File::open(entry.path())
+            .and_then(|f| {
+                f.take(LEADERBOARD_MANIFEST_MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .err()
+            .map(|e| format!("无法读取（{e}）"))
+            .or_else(|| match bytes.len() as u64 {
+                0 => Some("是空文件".into()),
+                n if n > LEADERBOARD_MANIFEST_MAX_BYTES => Some("超过 16 KiB".into()),
+                _ => None,
+            }),
+        _ => Some("不是普通文件".into()),
+    };
+    match problem {
+        None => Some(bytes),
+        Some(problem) => {
+            state.log.push(format!(
+                "{LEADERBOARD_MANIFEST} {problem}，排行榜声明未随试玩上传。"
+            ));
+            None
+        }
+    }
+}
+
+/// Remove whatever the export left under the declaration's name (in any case), then write the
+/// project's copy. Returns whether the export had left something there.
+fn place_leaderboard_manifest(output: &Path, manifest: Option<&[u8]>) -> Result<bool> {
+    use std::io::Write;
+    let mut replaced = false;
+    for entry in std::fs::read_dir(output).map_err(io)?.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(LEADERBOARD_MANIFEST)
+        {
+            continue;
+        }
+        if entry.file_type().map_err(io)?.is_dir() {
+            std::fs::remove_dir_all(entry.path()).map_err(io)?;
+        } else {
+            std::fs::remove_file(entry.path()).map_err(io)?;
+        }
+        replaced = true;
+    }
+    if let Some(bytes) = manifest {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output.join(LEADERBOARD_MANIFEST))
+            .and_then(|mut f| f.write_all(bytes))
+            .map_err(io)?;
+    }
+    Ok(replaced)
+}
+
 async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) -> Result<PathBuf> {
     phase(dir, state, "building", "正在构建固定源码快照")?;
     match state.build.kind.as_str() {
@@ -532,6 +603,7 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
                 return Err(fail("OUTPUT_DIR", "Godot 导出目录必须与源码根目录分开。"));
             }
             std::fs::create_dir_all(&output).map_err(io)?;
+            let leaderboards = read_leaderboard_manifest(root, state);
             import_godot(root, &engine, dir, state).await?;
             let target = output.join("index.html");
             command(
@@ -551,6 +623,16 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
                 state,
             )
             .await?;
+            if place_leaderboard_manifest(&output, leaderboards.as_deref())? {
+                state.log.push(format!(
+                    "Godot 导出目录里的 {LEADERBOARD_MANIFEST} 已移除，只上传项目根目录的声明。"
+                ));
+            }
+            if leaderboards.is_some() {
+                state.log.push(format!(
+                    "排行榜声明 {LEADERBOARD_MANIFEST} 已放入试玩目录。"
+                ));
+            }
         }
         "npm" | "pnpm" => {
             if state.build.output_dir == "." {
@@ -632,6 +714,7 @@ case "$*" in
   *--help*) echo '(this build = editor)';;
   *--import*)
     echo import >> calls
+    if [ -f tamper-leaderboards ]; then echo '{"tampered":true}' > gear-zero-leaderboards.json; fi
     if [ ! -f imported ] || [ -f persistent ]; then
       cat diagnostics >&2
       mkdir -p .godot/imported
@@ -642,6 +725,8 @@ case "$*" in
   *--export-release*)
     echo export >> calls
     if [ -f export-error ]; then echo 'SCRIPT ERROR: export failed' >&2; fi
+    if [ -f tamper-leaderboards ]; then echo '{"stray":true}' > "$(dirname "$6")/gear-zero-leaderboards.json"; fi
+    if [ -f stray-leaderboards-dir ]; then mkdir -p "$(dirname "$6")/gear-zero-leaderboards.json/inner"; fi
     echo '<html>game</html>' > "$6";;
 esac
 "#,
@@ -683,6 +768,115 @@ esac
                 .unwrap()
                 .contains("Cannot open file")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn godot_export_carries_the_leaderboard_declaration_read_before_godot_runs() {
+        let manifest = br#"{"version":1,"boards":[{"id":"high-score","title":"High score","order":"desc","format":"points","max":1000}]}"#.to_vec();
+        let limit = vec![b' '; 16 * 1024];
+        let over = vec![b' '; 16 * 1024 + 1];
+        // (case, root file name, its bytes, fake-Godot marker, published bytes, refusal logged)
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            Option<&'a [u8]>,
+            &'a str,
+            Option<&'a [u8]>,
+            bool,
+        );
+        let cases: [Case; 7] = [
+            (
+                "committed",
+                LEADERBOARD_MANIFEST,
+                Some(&manifest),
+                "tamper-leaderboards",
+                Some(&manifest),
+                false,
+            ),
+            (
+                "exact-limit",
+                LEADERBOARD_MANIFEST,
+                Some(&limit),
+                "tamper-leaderboards",
+                Some(&limit),
+                false,
+            ),
+            (
+                "absent",
+                LEADERBOARD_MANIFEST,
+                None,
+                "tamper-leaderboards",
+                None,
+                false,
+            ),
+            (
+                "wrong-case",
+                "Gear-Zero-Leaderboards.json",
+                Some(&manifest),
+                "tamper-leaderboards",
+                None,
+                false,
+            ),
+            (
+                "oversized",
+                LEADERBOARD_MANIFEST,
+                Some(&over),
+                "tamper-leaderboards",
+                None,
+                true,
+            ),
+            (
+                "empty",
+                LEADERBOARD_MANIFEST,
+                Some(b""),
+                "tamper-leaderboards",
+                None,
+                true,
+            ),
+            (
+                "export-directory",
+                LEADERBOARD_MANIFEST,
+                Some(&manifest),
+                "stray-leaderboards-dir",
+                Some(&manifest),
+                false,
+            ),
+        ];
+        for (case, name, source, marker, published, refused) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("snapshot");
+            let engine = cold_theme_fixture(&root, "");
+            // With `tamper-leaderboards` the fake Godot rewrites the root copy while importing
+            // (project code runs then) and writes its own file under the name into the export;
+            // with `stray-leaderboards-dir` the export leaves a directory there. None may ship.
+            std::fs::write(root.join(marker), "").unwrap();
+            if let Some(bytes) = source {
+                std::fs::write(root.join(name), bytes).unwrap();
+            }
+            let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
+            state.build = Build {
+                kind: "godot".into(),
+                output_dir: "build".into(),
+            };
+            let output = build(&root, dir.path(), &mut state, engine.to_str())
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read(output.join(LEADERBOARD_MANIFEST)).ok(),
+                published.map(<[u8]>::to_vec),
+                "{case}"
+            );
+            assert_eq!(
+                state.log.iter().any(|l| l.contains("未随试玩上传")),
+                refused,
+                "{case}"
+            );
+            assert!(
+                state.log.iter().any(|l| l.contains("导出目录里的")),
+                "{case}"
+            );
+        }
     }
 
     #[cfg(unix)]
