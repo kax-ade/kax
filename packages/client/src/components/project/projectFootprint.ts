@@ -1,4 +1,5 @@
-import { LOCAL_MACHINE_SEED_ID, normalizePath } from "../machine-overview.js";
+import { normalizePath } from "../machine-overview.js";
+import { isHere as isHereRule } from "./projectSource.js";
 import type { ProjectEntry } from "../session-list.js";
 
 /** One folder of a project, on one machine. */
@@ -54,8 +55,10 @@ export function projectFootprint(
   here: string | undefined,
   { localSeed = false }: { localSeed?: boolean } = {},
 ): ProjectFootprint {
-  const isHere = (machineId: string) =>
-    here !== undefined && (machineId === here || (localSeed && machineId === LOCAL_MACHINE_SEED_ID));
+  // `localSeed` selects the local two-spelling rule; a workspace project has only one spelling of a
+  // machine id. `isHereRule` is that rule (see `projectSource.ts`) rather than a fifth copy of it.
+  const kind = localSeed ? "local" : "org";
+  const isHere = (machineId: string) => isHereRule(kind, here, machineId);
   const rows: FootprintFolder[] = [];
   const rootKey = entry.kind === "registered" ? entry.key : undefined;
 
