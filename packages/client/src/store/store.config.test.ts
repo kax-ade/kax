@@ -868,6 +868,64 @@ describe("local project names", () => {
     }));
     expect(parsed.localProjectNames).toEqual({ "local:p-root": "Cadre Platform" });
   });
+
+  /**
+   * **The whole point of the carry, end to end through the event path** — and it has to be this test
+   * rather than the pure one, because what it really pins is the *order*: the carry is read off the
+   * pre-event roster, so a call placed after the upsert below would find the promoted folder already
+   * stripped of its parent and carry nothing. That ordering is invisible in `carryPromotedName`.
+   */
+  const daemonProject = (projectId: string, machineId: string, path: string, parentProjectId?: string) => ({
+    projectId,
+    machineId,
+    name: path.split("/").pop() ?? path,
+    path,
+    ...(parentProjectId === undefined ? {} : { parentProjectId }),
+    vcs: {
+      kind: "git" as const,
+      refKind: "branch",
+      capabilities: { isolation: "none" as const, branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+    },
+    defaultRef: "main",
+    health: "ok" as const,
+  });
+
+  it("keeps the name when the daemon promotes another folder to root", () => {
+    const store = createSessionStore();
+    const root = daemonProject("p-root", "local", "/work/root");
+    const child = daemonProject("p-child", "local", "/work/child", "p-root");
+    store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: root });
+    store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: child });
+    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+
+    // The daemon removes the root and promotes the first folder filed under it -- `Removed` first,
+    // then the promoted folder with no parent (`ProjectRegistry::remove` -> `emit_refiled`).
+    store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project: root });
+    store.getState().applyEvent({
+      type: "project.lifecycle", change: "added",
+      project: daemonProject("p-child", "local", "/work/child"),
+    });
+
+    expect(projectName(store.getState().localProjectNames, { machineId: "local", projectId: "p-child" }))
+      .toBe("Cadre Platform");
+  });
+
+  it("writes the carried name, so it survives a relaunch", () => {
+    // The carry cannot be recomputed: it is read off the roster before the promoted folder lost its
+    // parent, and that state is gone next launch. So it is written like any other settled setting.
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "project.lifecycle", change: "added",
+      project: daemonProject("p-child", "local", "/work/child", "p-root"),
+    });
+    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+    store.getState().applyEvent({
+      type: "project.lifecycle", change: "added",
+      project: daemonProject("p-child", "local", "/work/child"),
+    });
+    expect(settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined).localProjectNames)
+      .toEqual({ [folderKey("local", "p-child")]: "Cadre Platform" });
+  });
 });
 
 /**
