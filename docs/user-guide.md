@@ -307,7 +307,6 @@ machine you have selected. It lists the archived chats as ordinary one-line rows
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.
 - **Unarchive** (on the row when you hover it, or in its **⋯** menu) puts it back in the sidebar.
-  The **Not done** button in an open chat's header does the same thing.
 - **Send a message** in an archived chat and it is unarchived for you. It goes back to the sidebar
   when the machine accepts the message. A message the machine refuses (for example, one from an
   observer) leaves the chat archived.
