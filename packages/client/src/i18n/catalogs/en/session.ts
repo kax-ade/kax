@@ -293,6 +293,8 @@ export const session = {
     unpinProject: "Unpin project",
     /** The project heading's own controls. */
     projectMenuAria: "actions for {{name}}",
+    /** The tooltip on that `...`. Shorter than its accessible name, which names the project. */
+    projectMenuTitle: "Project actions",
     /**
      * The card on a session row: what it is about, where it runs, and when it last moved.
      *

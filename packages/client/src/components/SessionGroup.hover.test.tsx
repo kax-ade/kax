@@ -87,6 +87,57 @@ describe("the project card", () => {
     expect(card()).not.toBeNull();
   });
 
+  /*
+    **The card is for the heading, not for its buttons** (`hoverCard.ts`). Each button has its own
+    tooltip, and a card opening over a pointer resting on `+` or `...` covered the label that says
+    what the button does. `pointerover`, because moving from the name onto a button never leaves the
+    heading.
+  */
+  it("does not open while the pointer rests on the heading's + or ...", () => {
+    mount();
+    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
+    advance(1000);
+    expect(card()).toBeNull();
+    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
+    advance(1000);
+    expect(card()).toBeNull();
+    // ...and the name itself still opens it.
+    fireEvent.pointerOver(heading());
+    advance(750);
+    expect(card()).not.toBeNull();
+  });
+
+  it("closes, and cancels a pending open, when the pointer moves onto a button", () => {
+    mount();
+    fireEvent.pointerOver(heading());
+    advance(750);
+    expect(card()).not.toBeNull();
+    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
+    expect(card()).toBeNull();
+
+    // A countdown already running is cancelled too, not left to fire under the button.
+    fireEvent.pointerOver(heading());
+    advance(400);
+    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
+    advance(1000);
+    expect(card()).toBeNull();
+  });
+
+  /*
+    Moving about the name -- glyph, text, pin mark -- fires `pointerover` at each child. The countdown
+    starts once and is not restarted by those, or a pointer resting on the heading but drifting a few
+    pixels would never see the card.
+  */
+  it("does not restart its countdown as the pointer moves within the name", () => {
+    mount();
+    const name = heading();
+    fireEvent.pointerOver(name);
+    advance(500);
+    fireEvent.pointerOver(name.querySelector("span")!);
+    advance(250);
+    expect(card()).not.toBeNull();
+  });
+
   it("does not open for a pointer that only passes over", () => {
     mount();
     const h3 = heading().closest("h3")!;
@@ -131,6 +182,18 @@ describe("the project card", () => {
     fireEvent.pointerLeave(h3);
     advance(300);
     expect(card()).toBeNull();
+  });
+
+  it("stays open when the pointer comes back to the heading before the close fires", () => {
+    mount();
+    const h3 = heading().closest("h3")!;
+    fireEvent.pointerOver(h3);
+    advance(750);
+    fireEvent.pointerLeave(h3);
+    advance(100);
+    fireEvent.pointerOver(h3);
+    advance(500);
+    expect(card()).not.toBeNull();
   });
 
   it("opens on keyboard focus without taking the keyboard, and closes when focus leaves", () => {

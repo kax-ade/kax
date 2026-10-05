@@ -1,8 +1,8 @@
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgProjectNode, OrgTree, ProjectInfo, SessionSummary, WorkspaceRole } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -12,7 +12,6 @@ import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { ChatList } from "./ChatList.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
-import { runAddProjectAction } from "../workbench/projectsViewActions.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 
@@ -26,9 +25,9 @@ import { resetWorkspacePage } from "./workspacePages/route.js";
  * re-pointed here rather than dropped; what the panel does with its folders is
  * `project/NewProjectPage.test.tsx`.
  *
- * Most cases render `ChatList` with its own heading, the frame where the button is a React child. The
- * workbench frame (`heading={false}`), where the view pane draws the title and the button is a VS Code
- * view-title action, is covered through `runAddProjectAction` -- the command's whole body -- below.
+ * Most cases render `ChatList` with its heading in place. The workbench frame draws the same heading
+ * into the view pane's title strip (`headingHost`), covered below with a host element standing in for
+ * the strip.
  */
 
 const webPlatform: Platform = {
@@ -112,12 +111,12 @@ function localMachine(store: ReturnType<typeof createSessionStore>) {
   store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
 }
 
-function mount(store = createSessionStore(), controller = stubController(), heading = true) {
+function mount(store = createSessionStore(), controller = stubController(), headingHost?: Element | null) {
   const view = render(
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
         <MachineSwitcher />
-        <ChatList onOpenSession={vi.fn()} heading={heading} />
+        <ChatList onOpenSession={vi.fn()} headingHost={headingHost} />
         <WorkspacePageHost />
       </AppProvider>
     </PlatformProvider>,
@@ -143,12 +142,40 @@ const panel = () => screen.findByRole("region", { name: "New project" });
 const noPanel = () => screen.queryByRole("region", { name: "New project" });
 
 describe("the PROJECTS header", () => {
-  it("is titled Projects and carries an Add project button with a tooltip", () => {
+  it("is titled Projects and carries an Add project button with a tooltip", async () => {
+    const user = userEvent.setup();
     mount();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeDefined();
     const button = addButton();
-    expect(button.getAttribute("title")).toBe("Add project");
     expect(button.getAttribute("aria-disabled")).toBeNull();
+    // The app's own tooltip rather than a native `title`, as on every sidebar icon button.
+    expect(button.getAttribute("title")).toBeNull();
+    await user.hover(button);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Add project");
+  });
+
+  /*
+    **The same control as a project heading's `+`**, which is the point of the change: the PROJECTS
+    `+` was VS Code's codicon in the workbench, a different glyph, box and visibility. Revealed on
+    hover like the project headings' -- except while nothing is listed, when the empty-state sentence
+    tells the reader to press it and it has to be there to be pressed.
+  */
+  it("is revealed on hover like a project heading's +, and always shown while there are no projects", () => {
+    const store = createSessionStore();
+    localMachine(store);
+    store.getState().setConnection("connected");
+    const empty = mount(store);
+    expect(screen.getByText(/No projects yet/)).toBeDefined();
+    expect(addButton().className).not.toContain("opacity-0");
+    empty.view.unmount();
+
+    const listed = createSessionStore();
+    localMachine(listed);
+    listed.getState().setConnection("connected");
+    listed.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    mount(listed);
+    expect(addButton().className).toContain("opacity-0");
+    expect(addButton().className).toContain("group-hover:opacity-100");
   });
 
   it("is keyboard-reachable and opens the panel", async () => {
@@ -190,6 +217,21 @@ describe("the PROJECTS header", () => {
     mount(store);
 
     await openAddProject(user);
+    await panel();
+    await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
+
+    await waitFor(() => expect(noPanel()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(addButton()));
+  });
+
+  it("returns focus to the + after a click that did not focus it", async () => {
+    // WebKit, the macOS app's webview, does not focus a button on click; `fireEvent` does not either.
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    localMachine(store);
+    mount(store);
+
+    fireEvent.click(addButton());
     await panel();
     await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
 
@@ -325,7 +367,8 @@ describe("Add project, relay context", () => {
 
     const button = addButton();
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("title")).toMatch(/loading workspaces/i);
+    // Said to the ear as the button's description, since the tooltip only shows on hover.
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(/loading workspaces/i);
 
     await user.click(button);
 
@@ -430,41 +473,31 @@ describe("Add project, relay context", () => {
 });
 
 /**
- * The workbench frame: the view pane draws PROJECTS, so the `+` is a VS Code view-title action whose
- * command body is `runAddProjectAction`. `ChatList` publishes what it does; these hold that wiring.
+ * The workbench frame: `ChatList` draws PROJECTS and its `+` into the view pane's title strip, which a
+ * plain element stands in for here. `null` is "the strip is not found yet" and draws nothing, so the
+ * heading never renders in the list and then jumps.
  */
-describe("Add project, as the pane's title action", () => {
-  let unmount: (() => void) | undefined;
-  afterEach(() => {
-    unmount?.();
-    unmount = undefined;
-  });
-
-  it("draws no header of its own, and the command opens the panel", async () => {
+describe("the PROJECTS header, drawn into the pane's title strip", () => {
+  it("draws into the host rather than the list, and its + opens the panel", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     localMachine(store);
-    ({ view: { unmount } } = mount(store, stubController(), false));
+    const strip = document.createElement("div");
+    document.body.append(strip);
+    mount(store, stubController(), strip);
 
-    expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "add project" })).toBeNull();
-
-    act(() => runAddProjectAction());
-
+    const chats = screen.getByRole("region", { name: "chats" });
+    expect(within(chats).queryByRole("heading", { name: "Projects" })).toBeNull();
+    expect(within(strip).getByRole("heading", { name: "Projects" })).toBeDefined();
+    await user.click(within(strip).getByRole("button", { name: "add project" }));
     expect(await panel()).toBeDefined();
+    strip.remove();
   });
 
-  it("does nothing where no project can be added, or once the list has gone", () => {
-    const store = createSessionStore();
-    seedRelayContext(store, orgTree("viewer"));
-    const mounted = mount(store, stubController(), false);
-
-    act(() => runAddProjectAction());
-    expect(noPanel()).toBeNull();
-
-    mounted.view.unmount();
-    // A command that outlived its component must not reach a dead tree (the registry itself is held
-    // to that with a spy in `workbench/projectsViewActions.test.ts`).
-    expect(() => runAddProjectAction()).not.toThrow();
+  it("draws nothing at all while the strip is still being found", () => {
+    mount(createSessionStore(), stubController(), null);
+    expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "add project" })).toBeNull();
   });
 });
 

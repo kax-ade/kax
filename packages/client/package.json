@@ -68,6 +68,7 @@
     "@codingame/monaco-vscode-views-service-override": "36.0.0",
     "@codingame/monaco-vscode-workbench-service-override": "36.0.0",
     "@codingame/monaco-vscode-yaml-default-extension": "36.0.0",
+    "@floating-ui/react-dom": "2.1.9",
     "@fontsource/figtree": "^5.2.10",
     "@fontsource/fraunces": "^5.2.9",
     "@fontsource/hanken-grotesk": "^5.2.8",

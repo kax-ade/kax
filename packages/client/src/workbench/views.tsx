@@ -42,13 +42,12 @@
  * nothing to show or hide.
  */
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
-import { registerProjectsViewActions } from "./projectsViewActions.js";
 import { i18next, t, useLocale } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import {
@@ -164,8 +163,9 @@ async function unhideChats(): Promise<void> {
  * by the layout enforcer and in `workbench` mode not at all - the existing rule,
  * not a new one.
  */
-function ChatsView() {
+function ChatsView({ body }: { body: HTMLElement }) {
   const controller = useController();
+  const headingHost = useOwnedPaneTitle(body);
   /*
     The pane's title, in the current language, from inside the pane. The `languageChanged` hook in
     `registerSidebarViews` retitles a pane that exists; this covers the one that did not yet -- a
@@ -204,16 +204,64 @@ function ChatsView() {
   return (
     <ChatList
       /*
-        The pane draws its own "PROJECTS", so ours would be a second one. The `+` beside it is the
-        pane's Add project action (`projectsViewActions.ts`), which `ChatList` publishes when it is
-        told not to draw a heading: it owns the dialog the button opens. (A different `+` sat there
-        once and inferred which machine to start a chat on; that one is gone for good -- a chat
-        starts from the machine that names its target, design 2026-08-28.)
+        PROJECTS and its `+` are drawn by `ChatList`, into the pane's own title strip, in place of
+        VS Code's label and its codicon `+` -- see `useOwnedPaneTitle`.
       */
-      heading={false}
+      headingHost={headingHost}
       onOpenSession={openSession}
     />
   );
+}
+
+/** Set on the pane's title strip while `ChatList` draws its heading into it; `styles.css` keys on it. */
+export const OWNED_TITLE_CLASS = "cadre-owned-title";
+
+/**
+ * The pane's title strip, taken over so `ChatList` can draw PROJECTS and its `+` there.
+ *
+ * Into a host `<div>` of ours appended to VS Code's `.composite.title`, rather than into the strip
+ * itself: VS Code owns that element's own children and rewrites them (a retitle replaces the label),
+ * and React would fight it for them. The strip is marked with {@link OWNED_TITLE_CLASS} so the
+ * stylesheet hides VS Code's label and actions beside ours. Both are undone on unmount, so a pane
+ * that is torn down and rebuilt does not inherit a hidden title with nothing in it.
+ *
+ * `null` until the strip is found. The body is handed to `renderBody` before VS Code has necessarily
+ * attached it, so the lookup runs after mount and retries for a few frames; if the strip never
+ * appears the heading is drawn nowhere -- the empty-state copy and the machine page's Create
+ * project still reach the same panel, so that is a lost shortcut rather than a lost feature, and it
+ * is said in the console.
+ */
+function useOwnedPaneTitle(body: HTMLElement): HTMLElement | null {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    let frame = 0;
+    let tries = 0;
+    let owned: { strip: Element; host: HTMLElement } | undefined;
+    const find = () => {
+      const strip = body.closest(".part.sidebar")?.querySelector(":scope > .composite.title");
+      if (!strip) {
+        if (++tries < 60) frame = requestAnimationFrame(find);
+        else console.warn("[cadre] the projects pane has no title strip to draw its heading into");
+        return;
+      }
+      const element = document.createElement("div");
+      element.className = "cadre-owned-title-host";
+      strip.classList.add(OWNED_TITLE_CLASS);
+      strip.append(element);
+      owned = { strip, host: element };
+      setHost(element);
+    };
+    find();
+    return () => {
+      cancelAnimationFrame(frame);
+      if (owned) {
+        owned.host.remove();
+        owned.strip.classList.remove(OWNED_TITLE_CLASS);
+      }
+      setHost(null);
+    };
+  }, [body]);
+  return host;
 }
 
 /**
@@ -343,7 +391,7 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
         for a toggle to *do*: a sidebar with one section does not have sections.
       */
       canToggleVisibility: false,
-      renderBody: (body) => addPortal(body, <ChatsView />),
+      renderBody: (body) => addPortal(body, <ChatsView body={body} />),
     });
   } finally {
     if (ownBefore) patched.registerViews = registerViews;
@@ -366,20 +414,6 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   i18next.on("languageChanged", onLanguageChanged);
   disposables.push({ dispose: () => i18next.off("languageChanged", onLanguageChanged) });
   if (t("session.chatList.heading") !== title) onLanguageChanged();
-
-  /*
-    The `+` in the pane's title bar: Add project. After the view is registered, so the `when` clause
-    naming it has something to match, and pushed onto the same list so one `dispose()` takes both.
-
-    Caught rather than propagated, like the memento repair above: this contributes one button, and
-    failing it should not cost the reader their sidebar. The machine's home page still offers
-    Create project, so the affordance is degraded rather than gone.
-  */
-  try {
-    disposables.push(await registerProjectsViewActions());
-  } catch (error) {
-    console.warn("[cadre] could not add the Add project action to the projects pane", error);
-  }
 
   /**
    * Drop VS Code's own views from this container, and **keep** dropping them.

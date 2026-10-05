@@ -10,9 +10,9 @@ import {
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
 import { openMachineSettings, openWorkspacePage } from "./workspacePages/route.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
+import { Tooltip } from "./ui/tooltip.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { CachedBadge } from "./MachineRowMarks.js";
-import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import { FOCUS_RING_INSET } from "./ui/focus.js";
 import type { HostGroup } from "./session-list.js";
@@ -100,11 +100,11 @@ export function MachineSwitcherView({
     <div className="p-2">
       <div className="flex min-w-0 items-center gap-1">
         <DropdownMenu>
+          <Tooltip label={scopeTooltip} side="bottom" anchorClassName="min-w-0 flex-1">
           <DropdownMenuTrigger
             aria-label={t("project.machineSwitcher.trigger")}
-            title={scopeTooltip}
             aria-describedby={scopeId}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent"
+            className="flex w-full min-w-0 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent"
           >
             {/* The access mark leads the trigger, where it led the machine row it replaces: a mark
                 saying whether you may *use* this machine belongs in front of its name. The fixed box
@@ -117,6 +117,7 @@ export function MachineSwitcherView({
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span id={scopeId} className="sr-only">{scopeTooltip}</span>
           </DropdownMenuTrigger>
+          </Tooltip>
           <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height,32rem))] w-72 overflow-y-auto">
             {/* Radio items: which machine is selected is said (aria-checked), not only drawn by a
                 hidden checkmark. Selecting still closes the menu - this is a choice, not a setting. */}
@@ -249,12 +250,10 @@ export function MachineSwitcherView({
           </DropdownMenuContent>
         </DropdownMenu>
         {/*
-          The `+` beside the trigger, not inside the menu: starting a chat is the most common thing
-          done to a machine and a menu would put two clicks in front of it. Every project heading
-          below carries its own `+` for a chat *in that project*; this one leaves the folder to the
-          composer, which is what a machine-level new chat has always meant.
+          No `+` here any more. It started a chat on this machine, and sat on the switcher's own row
+          where it read as part of the machine control; that is the nav's **New chat** row now
+          (`WorkspaceNav`), which names the machine in its tooltip.
         */}
-        {active ? <MachineNewChatButton machineId={active.machineId} name={active.name} known={active.known} /> : null}
       </div>
       {/* Outside the menu: Radix unmounts the menu content when an item is selected, which would
           take a dialog owned in there with it. */}
