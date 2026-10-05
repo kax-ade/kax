@@ -27,6 +27,7 @@ import {
   type ProjectFolder,
   type ProjectRecord,
 } from "./project/projectSource.js";
+import { projectName, type LocalProjectNames } from "../store/localProjects.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -419,6 +420,16 @@ export interface ChatListInput {
    * `inferredFolders` defaults to `"all"`: a caller that says nothing gets what it got before.
    */
   automated?: AutomatedFilter;
+  /**
+   * **Local project names** — the one thing the machine's registry has no field for
+   * (`store/localProjects.ts`).
+   *
+   * Optional and local-scoped: omitted — as it is for a relay context and for every existing test —
+   * a local project is named after its root directory, which is what the daemon calls it and what
+   * this drew before the map existed. Nothing else about the model changes: the folders a project
+   * holds are still the daemon's `parentProjectId` filing, which is the single writer of membership.
+   */
+  localProjectNames?: LocalProjectNames;
 }
 
 /**
@@ -907,7 +918,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
     machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
     contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
-    inferredFolders = "all", automated,
+    inferredFolders = "all", automated, localProjectNames,
   } = input;
   /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
   const listsInferred = (entry: ProjectEntry): boolean =>
@@ -960,6 +971,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    */
   const filed = new Map<string, ProjectEntry>();
   const localFiling = localRules;
+  /**
+   * **The local project name map, as the model reads it** — `undefined` for a relay context or a
+   * caller that has none, and then a project is named after its directory, as it was before.
+   *
+   * Nothing here re-derives which folders are in a project: that stays `parentOf` below, reading the
+   * daemon's filing, which is the machine's single writer of membership. The map is consulted for one
+   * thing only — what the project is *called* — and it is consulted by the **root** folder, which is
+   * the folder a name is stored under and the one a `ProjectEntry` is keyed by.
+   */
+  const names = localRules ? localProjectNames : undefined;
   const parentOf = (project: ProjectInfo): ProjectInfo | undefined => {
     if (!localFiling || project.parentProjectId === undefined) return undefined;
     // A parent on another machine, or one this client has not been told about, files nothing: the
@@ -967,6 +988,18 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     const parent = daemonProjects.get(`${project.machineId}:${project.parentProjectId}`);
     return parent === undefined || parent.projectId === project.projectId ? undefined : parent;
   };
+  /**
+   * **The name a project was given, or the one the daemon calls it.**
+   *
+   * A local project's name is not a property the machine can hold — `ProjectRegistry::add` calls one
+   * after its root folder's last segment — so a reader that has been given the map reads it from
+   * there and falls back to the daemon's name when it has no entry. The map is keyed by the folder
+   * the project is *named after*, which is the folder being listed on the branch this is called from
+   * (the registered pass skips everything `parentOf` files), so the lookup is by the project's own
+   * identity and cannot pick up a sibling's name.
+   */
+  const nameOf = (project: ProjectInfo, fallback: string): string =>
+    projectName(names, project) ?? fallback;
   const listProject = (project: ProjectInfo, entry: ProjectEntry): void => {
     attachCheckout(entry, { project });
     const path = normalizePath(project.path);
@@ -981,15 +1014,26 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    */
   const recordFor = (entry: ProjectEntry): ProjectRecord | undefined => {
     if (entry.kind !== "registered") return undefined;
+    if (entry.orgProject !== undefined) return orgRecord(entry.orgProject, entry.key);
+    /*
+      **A local record only where local rules apply.**
+
+      In a shared workspace `parentOf` files nothing, so a daemon project the org tree does not own
+      arrives here looking exactly like a local one -- and building a local record for it would offer
+      a rename control whose write goes to this client's own names map, which the workspace's project
+      list does not read. The rename would appear to succeed and change nothing. That folder is what
+      it was before the record existed: a bare directory, which the section explains rather than
+      offering a field for. `localFiling` is the same test the filing pass above uses.
+    */
+    if (!localFiling) return undefined;
+    const root = entry.checkouts[0];
+    if (root === undefined) return undefined;
     const folders: ProjectFolder[] = entry.checkouts.map((held) => ({
       machineId: held.project.machineId,
       path: held.checkout?.path ?? held.project.path,
       daemonProjectId: held.project.projectId,
       ...(held.checkout === undefined ? {} : { checkoutId: held.checkout.checkoutId }),
     }));
-    if (entry.orgProject !== undefined) return orgRecord(entry.orgProject, entry.key);
-    const root = entry.checkouts[0];
-    if (root === undefined) return undefined;
     return localRecord({ projectId: entry.key, rootPath: root.project.path }, entry.name, folders);
   };
   for (const project of projects) {
@@ -998,7 +1042,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     if (index && orgMatchForPath(index, project.path) !== undefined) continue;
     if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
     if (parentOf(project) !== undefined) continue;
-    const entry = entryFor(project.projectId, project.name, project.path, "registered");
+    const entry = entryFor(project.projectId, nameOf(project, project.name), project.path, "registered");
     registered.set(project.projectId, entry);
     listProject(project, entry);
   }
@@ -1010,7 +1054,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     if (entry === undefined) {
       // Filed under a folder that is itself filed (the daemon keeps one level; an older state file
       // might not): list it on its own rather than drop it.
-      const own = entryFor(project.projectId, project.name, project.path, "registered");
+      const own = entryFor(project.projectId, nameOf(project, project.name), project.path, "registered");
       registered.set(project.projectId, own);
       listProject(project, own);
       continue;

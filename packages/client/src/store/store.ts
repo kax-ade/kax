@@ -1,5 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
+import { loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -494,6 +495,18 @@ export interface SessionState {
    * replaces it. A setting the user changes still writes, exactly as before #944.
    */
   localKeptVolatile: boolean;
+  /**
+   * **Local project names** — the one thing the machine's registry has no field for. See
+   * `localProjects.ts`.
+   *
+   * The daemon stays the single writer of which folders are in a project; this holds only what a
+   * project is *called*, keyed by its root folder (`machineId:daemonProjectId`). Always an object,
+   * never `undefined`: there is nothing to migrate, and "no names" and "unreadable" are the same
+   * answer — the project is named after its directory.
+   *
+   * Local only. A shared workspace's projects are the relay's rows, and `org` is read instead.
+   */
+  localProjectNames: LocalProjectNames;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -1206,6 +1219,18 @@ export interface SessionState {
   setProjectPinned(entryKey: string, pinned: boolean): void;
   /** Keep these unclaimed local folders listed. See {@link SessionState.localKeptFolders}. */
   keepLocalFolders(entryKeys: readonly string[]): void;
+  /**
+   * Name a local project. The name is the one thing a local project has that the daemon's registry
+   * has no field for, and this is the only place it is written.
+   *
+   * A workspace project is not named here — the relay holds that name and `renameOrgProject` writes
+   * it — and this is a no-op for one, because the caller is expected to route by the record's scope
+   * (`ProjectGeneralSection`). It writes unconditionally rather than refusing an unknown key: a name
+   * is stored by the root folder's identity, which only the caller can know, so a refusal here could
+   * not tell "not a project" from "not this machine's" without re-deriving what it deliberately does
+   * not re-derive.
+   */
+  renameLocalProject(key: string, name: string): void;
   /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
   setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
   /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
@@ -1327,6 +1352,8 @@ interface PersistedSettings {
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
+  /** See {@link SessionState.localProjectNames}. Absent means none, which is also an unreadable map. */
+  localProjectNames?: LocalProjectNames;
 }
 
 /**
@@ -1428,6 +1455,7 @@ function defaultSettings(): PersistedSettings {
     // A launch with nothing stored is a fresh install: it infers no project (#944).
     localKeptFolders: [],
     localKeptBefore: undefined,
+    localProjectNames: {},
     drafts: emptyDrafts(),
     recentSearches: [],
   };
@@ -1908,6 +1936,8 @@ function parseSettings(raw: string | null | undefined): {
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
       keybindings: loadKeybindings(persistedFields.keybindings, fallback.keybindings),
+      // A map of project names, not a defaulted list: no names and an unreadable map are one answer.
+      localProjectNames: loadLocalProjectNames(parsed.localProjectNames),
       recentSearches: loadRecentSearches(parsed.recentSearches),
       // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
       // durability rule wrote folderless drafts to this document, and closing one deliberately does
@@ -2383,6 +2413,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     lastFolders: s.lastFolders,
     localKeptFolders: [...s.localKeptFolders],
     localKeptBefore: s.localKeptBefore,
+    localProjectNames: s.localProjectNames,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
       the boot path above, and it is deliberate (#438). The text cap belongs to the *write*: applied
@@ -2783,6 +2814,7 @@ export function createSessionStore(options: {
     lastFolders: initial.lastFolders,
     localKeptFolders: initial.localKeptFolders,
     localKeptBefore: initial.localKeptBefore,
+    localProjectNames: initial.localProjectNames ?? {},
     localKeptVolatile: initial.settingsUnreadable === true,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
@@ -4021,6 +4053,24 @@ export function createSessionStore(options: {
       if (next.length === get().localKeptFolders.length) return;
       set({ localKeptFolders: next });
       if (!get().localKeptVolatile) saveSettings(currentSettings(get));
+    },
+    /**
+     * Rename a local project, which is a write to this map and nothing else: a local project has no
+     * relay row, and the machine's registry has no name field -- it calls a project after its root
+     * folder's last segment (`ProjectRegistry::add`), which nothing here changes.
+     *
+     * The key is the project's **root folder** (`machineId:daemonProjectId`), which is what the chat
+     * list names a project by and therefore what the caller passes back.
+     *
+     * **Written even when the launch is volatile**, unlike `keepLocalFolders` above: that guard exists
+     * because a *promotion* is not something the user did and must not be the write that replaces a
+     * settings document boot could not parse. A rename is the user's own action, and every other
+     * user-changed setting (`setProjectPinned`, `setSessionPinned`) writes regardless -- so a rename
+     * that silently did not would be the one control that appears to work and loses the name.
+     */
+    renameLocalProject: (key, name) => {
+      set({ localProjectNames: renameLocalProject(get().localProjectNames, key, name) });
+      saveSettings(currentSettings(get));
     },
     setPluginPinned: (machineId, contributionRef, pinned) => {
       const key = pluginPinKey(machineId, contributionRef);

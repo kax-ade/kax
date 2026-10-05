@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_DOC, createLocalConfigStore, type ConfigStore } from "./configStore.js";
 import { MAX_REMEMBERED_SECTIONS } from "../components/summary/summaryModel.js";
 import { emptyContext } from "./context.js";
+import { folderKey, projectName } from "./localProjects.js";
 import {
   adoptConfig,
   adoptCredentials,
@@ -811,6 +812,61 @@ describe("the local workspace's kept folders", () => {
     const failing: ConfigStore = { ...machineStore().store, async read() { throw new Error("EACCES"); } };
     const resolved = await resolveSettings(failing);
     expect(resolved.settings.localKeptBefore).toBeDefined();
+  });
+});
+
+/**
+ * The names local projects were given.
+ *
+ * The machine's registry has no name field -- it calls a project after its root folder's last
+ * segment -- so the name lives here, keyed by that root folder's identity, which is what the chat
+ * list names a project by and what the rename control hands back.
+ */
+describe("local project names", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+  });
+
+  const ROOT = folderKey("local", "p-root");
+  const root = { machineId: "local", projectId: "p-root" };
+
+  it("stores a name and reads it back for the folder it was given for", () => {
+    const store = createSessionStore();
+    expect(projectName(store.getState().localProjectNames, root)).toBeUndefined();
+    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+    expect(projectName(store.getState().localProjectNames, root)).toBe("Cadre Platform");
+  });
+
+  it("reads the stored name back on the next launch", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ localProjectNames: { [ROOT]: "Cadre Platform" } }));
+    expect(projectName(createSessionStore().getState().localProjectNames, root)).toBe("Cadre Platform");
+  });
+
+  /**
+   * **A rename writes even from a launch whose settings document could not be read**, which is the one
+   * place this differs from keeping promoted folders, and the difference is the #944 rule itself: a
+   * promotion is not something the user did, so it must not be the write that replaces a document boot
+   * could not parse. A rename is the user's own action, like a pin, and those write regardless -- a
+   * rename that silently did not would look like it worked and lose the name on the next launch.
+   */
+  it("writes from a launch whose settings document could not be read", () => {
+    localStorage.setItem("cadre.settings", "{ \"themeId\": \"quiet-editorial\", }");
+    const store = createSessionStore();
+    expect(store.getState().localKeptVolatile).toBe(true);
+    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localProjectNames).toEqual({ [ROOT]: "Cadre Platform" });
+  });
+
+  it("drops a name that is not a string, or is blank, rather than reading it as one", () => {
+    const parsed = settingsFromDocument(JSON.stringify({
+      localProjectNames: { "local:p-root": "Cadre Platform", "local:p-blank": "  ", "local:p-num": 4 },
+    }));
+    expect(parsed.localProjectNames).toEqual({ "local:p-root": "Cadre Platform" });
   });
 });
 

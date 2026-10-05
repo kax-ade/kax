@@ -1,27 +1,35 @@
 import { useState } from "react";
-import { useController } from "../../react/context.js";
+import { useController, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import type { ProjectEntry } from "../session-list.js";
+import { ORG_SCOPE } from "./projectSource.js";
+import { folderKey } from "../../store/localProjects.js";
 import { describeProjectWriteError } from "./errors.js";
 
 /**
  * The project's name, and the one control that changes it.
  *
- * ## Where the name lives, and why this is the only place it can be written
+ * ## One control, two writers
  *
- * A project in a relay workspace **is** a row of `public."WorkspaceProject"` -- the org tree is what
- * names it (`session-list.ts`'s `indexOrg`), and every label the app draws for it is derived from
- * that one string. So the rename is a relay write and nothing here is cached: `renameOrgProject`
- * refetches the tree, the switcher re-derives the entry, and this page is handed the new one.
+ * A project's name lives in one of two places and this section writes to whichever one it is:
  *
- * An entry with **no `orgProject`** is a different kind of thing wearing the same word: a directory
- * the daemon registered, or one inferred from a session's cwd. Those have no stored name at all --
- * `ProjectRegistry::add` calls them after their folder's basename
- * (`crates/cadre-daemon-support/src/projects/registry.rs`) -- so there is nothing to write, and the
- * section says so rather than offering a field that could only fail.
+ *  - A **workspace project** *is* a row of `public."WorkspaceProject"` -- the org tree is what names
+ *    it (`session-list.ts`'s `projectIndex`), and every label the app draws for it is derived from
+ *    that one string. So its rename is a relay write and nothing here is cached: `renameOrgProject`
+ *    refetches the tree, the switcher re-derives the entry, and this page is handed the new one.
+ *  - A **local project** has no relay row and the machine's registry has no name field at all -- it
+ *    calls a project after its root folder's last segment (`ProjectRegistry::add`). The only place
+ *    the name exists is the client's own table (`store/localProjects.ts`), so that is what this
+ *    writes, and the sidebar re-derives from it.
+ *
+ * Both are reached through {@link ProjectEntry.record}, which is present for both kinds, so this is
+ * one control rather than two branches. An entry with **no record** is a bare directory -- an
+ * unclaimed folder inferred from a session's cwd, which is a project only until somebody registers
+ * it -- and there is nothing to write for one, so the section says so rather than offering a field
+ * that could only fail.
  *
  * ## The gate is the workspace role, and it is deliberately narrower than the relay's
  *
@@ -29,7 +37,9 @@ import { describeProjectWriteError } from "./errors.js";
  * `WorkspaceProjectMember`. An `OrgTree` carries only the first of those, so this cannot offer the
  * control to a project-scoped manager who is not also a workspace manager -- they are told to ask,
  * and the sentence names both routes so the ask is addressed to the right person. Widening it would
- * need a `GET /projects/{id}/members` read this page does not do today.
+ * need a `GET /projects/{id}/members` read this page does not do today. A local project has no
+ * members and no roles (`LOCAL_SCOPE.shared`), so there is nobody to ask and the role gate does not
+ * apply to it.
  *
  * Following `workspace/GeneralSection`: the control is **disabled with the reason on it** rather than
  * hidden, because somebody who cannot see that renaming exists has no way to know what to ask for.
@@ -37,14 +47,38 @@ import { describeProjectWriteError } from "./errors.js";
 export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
   const t = useT();
   const controller = useController();
+  const store = useStoreApi();
   const workspace = useActiveWorkspace();
   const orgProject = entry.orgProject;
-  const canRename = orgProject !== undefined && canManageWorkspace(workspace);
+  const record = entry.record;
+  /*
+    Which project this is, and whether this reader may rename it.
+
+    The record is the ordinary answer ({@link ProjectEntry.record} is set for every kind), but a
+    *hand-built* entry -- a fixture, and the projections in `projectFootprint.test.ts` -- has none and
+    puts the relay's node on `orgProject` instead. So the fallback is the reading this section had
+    before the record existed: a relay node means a workspace project, and `orgProject === undefined`
+    with no record means a bare directory.
+
+    The role is asked only about a **shared** project: a local one has no members and no roles
+    (`LOCAL_SCOPE.shared`), so `canManageWorkspace` would be answering about a workspace that is not
+    its -- and, on a local context, about a workspace that may not exist at all.
+  */
+  const scope = record?.scope ?? (orgProject === undefined ? undefined : ORG_SCOPE);
+  const permitted = scope !== undefined && (scope.shared ? canManageWorkspace(workspace) : true);
+  /*
+    The **root folder** of a local project, which is what its name is stored under. `recordFor` lists a
+    project's root before the folders filed under it, so the first checkout is the root -- and it is
+    read here rather than from `record` because the key a write needs is the folder's identity, not
+    the record's, and this is the one place that turns one into the other.
+  */
+  const localRoot = scope?.kind === "local" ? entry.checkouts[0]?.project : undefined;
 
   const [name, setName] = useState(entry.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const canRename = permitted;
 
   /**
    * The entry this field is currently synchronised to -- **which project, and which name of it**.
@@ -96,12 +130,21 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
   const changed = trimmed !== "" && trimmed !== entry.name;
 
   async function rename(): Promise<void> {
-    if (!orgProject || !canRename || !changed) return;
+    if (!canRename || !changed) return;
     setBusy(true);
     setError(undefined);
     setSaved(false);
     try {
-      await controller.renameOrgProject(orgProject.projectId, trimmed);
+      if (orgProject !== undefined) {
+        await controller.renameOrgProject(orgProject.projectId, trimmed);
+      } else if (localRoot !== undefined) {
+        /*
+          A local project's name is written against its **root folder**, which is the identity the
+          chat list names the project by and therefore the one the map is keyed on. The root is the
+          first checkout: `recordFor` lists a project's root before the folders filed under it.
+        */
+        store.getState().renameLocalProject(folderKey(localRoot.machineId, localRoot.projectId), trimmed);
+      }
       setSaved(true);
     } catch (err) {
       setError(describeProjectWriteError(err));
@@ -157,7 +200,12 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
         <p role="status" className="text-xs text-muted-foreground empty:hidden">{saved && !error ? t("project.settings.renamed") : ""}</p>
       </form>
 
-      {orgProject === undefined ? (
+      {/*
+        No record at all: a directory the daemon has not registered and no project claims -- a
+        project only until somebody registers it. That is the one case with no stored name to write,
+        and it says so here rather than beside a disabled field with no explanation.
+      */}
+      {record === undefined ? (
         <p aria-label={t("project.settings.unnamedAria")} className="text-xs text-muted-foreground">
           {t("project.settings.unnamed", { name: entry.name })}
         </p>

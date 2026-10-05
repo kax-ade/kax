@@ -122,6 +122,7 @@ import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "..
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
+import { folderKey } from "../store/localProjects.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { startI18nBootstrap } from "../i18n/bootstrap.js";
@@ -11917,6 +11918,29 @@ export const SCENARIOS: Scenario[] = [
       openProjectSettings({
         entryKey: "project-cadre",
         projectName: "cadre",
+        machineId: "machine-studio",
+        machineName: "Studio Workstation",
+      });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "project-edit-local-named",
+    title: "Edit project — a local project with a name of its own",
+    description: "A local project the user renamed: the box holds a name the machine's registry has no field for, and Rename is live with nobody to ask.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedSidebar(store);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [SIDEBAR_PROJECT],
+      });
+      // What a rename wrote: the name, against the key the model names a project by -- its root
+      // folder's identity, which is what `ProjectGeneralSection` passes back from the record.
+      store.getState().renameLocalProject(folderKey(SIDEBAR_PROJECT.machineId, SIDEBAR_PROJECT.projectId), "Cadre Platform");
+      openProjectSettings({
+        entryKey: "project-cadre",
+        projectName: "Cadre Platform",
         machineId: "machine-studio",
         machineName: "Studio Workstation",
       });
