@@ -342,6 +342,15 @@ export interface SessionState {
    */
   collapsedMachines: Record<string, true>;
   /**
+   * Project (or folder) headings whose chats are folded away in the chat list, by `SidebarGroup.key`.
+   *
+   * The same shape and the same persistence as {@link collapsedMachines}, one level down: sparse,
+   * so an absent key is "expanded" and the document holds only what the reader folded. Keyed by
+   * the heading rather than by machine, so a project folded on one machine's list reads folded on
+   * another's - it is the project the reader put away, not one box's view of it.
+   */
+  collapsedProjects: Record<string, true>;
+  /**
    * The plugins this app has installed -- the app-wide layer of plugin enablement, over the
    * per-machine `enabled` bit each daemon holds (spec §3, D5). An `app`-level contribution (a theme,
    * the pet) is offerable iff its plugin is here; a machine-level one iff it is here **and** enabled
@@ -1193,6 +1202,8 @@ export interface SessionState {
   /** Forget every past query. The list is a record of what the user typed, so it must be erasable. */
   clearRecentSearches(): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /** Fold or unfold one project heading's chats. Persists; `false` withdraws the entry. */
+  setProjectCollapsed(groupKey: string, collapsed: boolean): void;
   /** Enable or disable an installed app-level plugin without uninstalling it. Persists. */
   setAppPluginEnabled(pluginId: string, enabled: boolean): void;
   /** Add or remove one plugin from the app-wide installed set (spec §3). Persists. */
@@ -1343,6 +1354,7 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  collapsedProjects: Record<string, true>;
   installedPlugins?: string[];
   zeroPluginsSplitVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
@@ -1463,6 +1475,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    collapsedProjects: {},
     pluginWidgets: {},
     pluginConfirmationsOff: false,
     roundMemory: {},
@@ -1940,6 +1953,8 @@ function parseSettings(raw: string | null | undefined): {
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      // Validated the same way: it is the same shape, a record of `true`.
+      collapsedProjects: loadCollapsedMachines(parsed.collapsedProjects),
       installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
@@ -2419,6 +2434,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     recentSearches: s.recentSearches,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    collapsedProjects: s.collapsedProjects,
     installedPlugins: s.installedPlugins,
     zeroPluginsSplitVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
@@ -2821,6 +2837,7 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    collapsedProjects: initial.collapsedProjects,
     installedPlugins: initial.installedPlugins,
     disabledAppPlugins: initial.disabledAppPlugins,
     pluginWidgets: initial.pluginWidgets,
@@ -4017,6 +4034,15 @@ export function createSessionStore(options: {
       if (collapsed) next[machineId] = true;
       else delete next[machineId];
       set({ collapsedMachines: next });
+      saveSettings(currentSettings(get));
+    },
+    setProjectCollapsed: (groupKey, collapsed) => {
+      const current = get().collapsedProjects;
+      if ((current[groupKey] === true) === collapsed) return;
+      const next = { ...current };
+      if (collapsed) next[groupKey] = true;
+      else delete next[groupKey];
+      set({ collapsedProjects: next });
       saveSettings(currentSettings(get));
     },
     /**

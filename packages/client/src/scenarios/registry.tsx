@@ -1,3 +1,4 @@
+import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGroup.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { emptyConfigStore } from "../store/configStore.js";
@@ -4502,28 +4503,47 @@ function AutoFocusCard({ label, children }: { label: string; children: ReactNode
   );
 }
 
-function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
+/** The `cadre` project heading's name button, which carries no `aria-label` since it folds the project. */
+const PROJECT_HEADING_CADRE = 'div[role="group"][aria-label="cadre"] [data-project-fold]';
+
+function AutoOpenPopover({ label, selector, gesture = "click", children }: {
+  label: string;
+  /** A CSS selector for the trigger, for one with no `aria-label` to find it by. Defaults to the label. */
+  selector?: string;
+  /**
+   * How to open it. `"focus"` is for a popover that opens on focus arriving rather than on a click -
+   * the project card, whose heading's click folds the project - and waits out its open delay.
+   */
+  gesture?: "click" | "focus";
+  children: ReactNode;
+}) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     let cancelled = false;
     const alive = (): boolean => !cancelled;
-    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(selector ?? `[aria-label="${label}"]`);
 
     async function run(): Promise<void> {
       if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" popover trigger to mount`), alive))) {
         return;
       }
-      trigger()!.click();
-      // The open animation, waited out for the reason `AutoOpenMenu` gives.
-      await sleep(400);
+      if (gesture === "focus") {
+        trigger()!.focus();
+        // The card's own open delay, then the animation.
+        await sleep(PROJECT_CARD_DELAY_MS + 400);
+      } else {
+        trigger()!.click();
+        // The open animation, waited out for the reason `AutoOpenMenu` gives.
+        await sleep(400);
+      }
       if (!cancelled) setDone(true);
     }
 
     void run();
     return () => { cancelled = true; };
-  }, [label]);
+  }, [label, selector, gesture]);
 
   /*
     The marker is **transient**, exactly as `AutoOpenMenu`'s is, and that is what makes the page
@@ -16189,6 +16209,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "sidebar-project-folded",
+    title: "Sidebar - a project folded away",
+    description:
+      "The default sidebar with **cadre** folded by a click on its name. Its chats are gone, its "
+      + "chevron points right, and the heading carries how many it is holding, so a folded project "
+      + "still says whether it hides one conversation or forty. The fold is remembered "
+      + "(`collapsedProjects`), like a machine's.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // `project:` + the entry key, which for a local registered project is its `projectId`.
+      store.getState().setProjectCollapsed("project:project-cadre", true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
     /**
      * The moment a daemon is still working out what a machine's conversations are about.
      *
@@ -16637,7 +16673,7 @@ export const SCENARIOS: Scenario[] = [
         type: "project.list.result",
         projects: [SIDEBAR_PROJECT, { ...SIDEBAR_PROJECT, projectId: "project-api", name: "api", path: "D:/scratch/api", parentProjectId: "project-cadre" }],
       });
-      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+      return renderComponent(store, controller, <AutoOpenPopover label="the cadre project heading" selector={PROJECT_HEADING_CADRE} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
     },
   },
   {
@@ -16674,7 +16710,7 @@ export const SCENARIOS: Scenario[] = [
         machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
-      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+      return renderComponent(store, controller, <AutoOpenPopover label="the cadre project heading" selector={PROJECT_HEADING_CADRE} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
     },
   },
   {

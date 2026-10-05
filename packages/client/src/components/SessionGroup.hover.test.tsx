@@ -1,11 +1,12 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
-import { SessionGroup } from "./SessionGroup.js";
+import { CARD_DELAY_MS, SessionGroup } from "./SessionGroup.js";
 import type { HostGroup } from "./session-list.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
+import type { SessionSummary } from "@cadre/protocol";
 import { projectPinKey } from "../store/pins.js";
 
 /**
@@ -13,8 +14,11 @@ import { projectPinKey } from "../store/pins.js";
  *
  * It used to open on click only, below the heading. It now follows `SessionRow`: open after 700ms
  * resting on the heading or after keyboard focus arrives, close on leave/blur/Escape, to the right of
- * the heading. Unlike the session card it has buttons, so moving the pointer into it keeps it open,
- * and a click on the heading still opens it at once with focus inside (the keyboard route to them).
+ * the heading. Unlike the session card it has buttons, so moving the pointer into it keeps it open.
+ *
+ * A click on the heading **folds the project** rather than opening the card (see "folding" below), so
+ * every case here opens the card the way a reader now does - by resting on the heading - and moves
+ * the keyboard into it by hand where a case is about focus inside it.
  *
  * Fake timers, because the delay *is* the behaviour: a card that opened on the first pixel of hover
  * would chase the pointer down the list.
@@ -49,11 +53,28 @@ function mount() {
   return store;
 }
 
-const heading = () => screen.getByRole("button", { name: "details for cadre" });
+/*
+  By name *prefix*: while the project is folded its count is part of the accessible name ("cadre 3"),
+  which is deliberate - a folded heading should say how much it is holding.
+*/
+const heading = () => screen.getByRole("button", { name: /^cadre/ });
 const card = () => screen.queryByRole("dialog", { name: "cadre project details" });
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
-beforeEach(() => { vi.useFakeTimers(); });
+/** Open the card the way a reader does now: rest the pointer on the heading past the delay. */
+const openByHover = () => {
+  fireEvent.pointerEnter(heading().closest("h3")!);
+  advance(750);
+  expect(card()).not.toBeNull();
+};
+/** And put the keyboard on its first control, which a hover opening deliberately does not do. */
+const focusIntoCard = () => act(() => card()!.querySelector<HTMLElement>("button:not([disabled])")!.focus());
+
+/*
+  The fold persists through the settings document in `localStorage`, which outlives a case within a
+  file - so a heading folded in one case would start folded in the next without this.
+*/
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("the project card", () => {
@@ -123,18 +144,9 @@ describe("the project card", () => {
     expect(card()).toBeNull();
   });
 
-  it("a click opens it at once and moves focus to its controls", () => {
-    mount();
-    fireEvent.click(heading());
-    expect(card()).not.toBeNull();
-    advance(0);
-    expect(card()!.contains(document.activeElement)).toBe(true);
-  });
-
-  it("keeps every action the click card had", () => {
+  it("keeps every action it had", () => {
     const store = mount();
-    fireEvent.click(heading());
-    advance(0);
+    openByHover();
     fireEvent.click(screen.getByRole("button", { name: "Pin project" }));
     expect(store.getState().pinnedProjects[projectPinKey("p-1")]).toBe(true);
     expect(screen.getByRole("button", { name: "Edit project" })).toBeDefined();
@@ -142,8 +154,8 @@ describe("the project card", () => {
 
   it("closes on Escape", () => {
     mount();
-    fireEvent.click(heading());
-    advance(0);
+    openByHover();
+    focusIntoCard();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     advance(0);
     expect(card()).toBeNull();
@@ -151,10 +163,8 @@ describe("the project card", () => {
 
   it("closes on Escape and does not reopen when focus returns to the heading", () => {
     mount();
-    fireEvent.click(heading());
-    advance(0);
-    // The card opened and focus moved into it (first focusable element).
-    expect(card()).not.toBeNull();
+    openByHover();
+    focusIntoCard();
     const firstButton = card()!.querySelector("button");
     expect(firstButton).not.toBeNull();
     fireEvent.keyDown(firstButton!, { key: "Escape" });
@@ -166,10 +176,9 @@ describe("the project card", () => {
     expect(card()).toBeNull();
   });
 
-  it("stays open when focus is inside after a click, even if the pointer leaves", () => {
+  it("stays open when focus is inside, even if the pointer leaves", () => {
     mount();
-    fireEvent.click(heading());
-    advance(0);
+    openByHover();
     const editButton = screen.getByRole("button", { name: "Edit project" });
     act(() => editButton.focus());
     expect(card()!.contains(document.activeElement)).toBe(true);
@@ -216,23 +225,18 @@ describe("the project card", () => {
   // Shift+Tab from the card's first control lands on the heading: still the card's own area.
   it("focus moving from the card back to the heading keeps the card open", () => {
     mount();
-    fireEvent.click(heading());
-    advance(0);
+    openByHover();
+    focusIntoCard();
     expect(card()!.contains(document.activeElement)).toBe(true);
     act(() => heading().focus());
     advance(0);
     expect(card()).not.toBeNull();
   });
 
-  it("says the heading opens a dialog", () => {
-    mount();
-    expect(heading().getAttribute("aria-haspopup")).toBe("dialog");
-  });
-
   it("leaving the card for another control keeps focus on that control", () => {
     mount();
-    fireEvent.click(heading());
-    advance(0);
+    openByHover();
+    focusIntoCard();
     expect(card()!.contains(document.activeElement)).toBe(true);
     const elsewhere = screen.getByRole("button", { name: "elsewhere" });
     act(() => elsewhere.focus());
@@ -251,5 +255,122 @@ describe("the project card", () => {
     act(() => screen.getByRole("button", { name: "Edit project" }).focus());
     advance(500);
     expect(card()).not.toBeNull();
+  });
+});
+
+/**
+ * **A click on the project's name folds it.**
+ *
+ * The heading's name was the card's click trigger; it is the fold now, the way a machine heading
+ * folds its list. What is pinned: the rows go and come back, the state is said (`aria-expanded`, the
+ * count while folded), it is remembered (`collapsedProjects`, which persists), and it is per heading.
+ */
+describe("folding", () => {
+  const sessions = ["s-1", "s-2", "s-3"].map((sessionId) => ({ sessionId, name: sessionId }) as unknown as SessionSummary);
+  const withRows: SidebarGroup = { ...group, sessions, sessionCount: sessions.length };
+
+  function mountRows(store = createSessionStore()) {
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <SessionGroup
+          group={withRows}
+          machine={{ machineId: "m1", name: "Mac", online: true, paths: [], sessions: [], known: true, seeded: false } satisfies HostGroup}
+          pageSize={10}
+          renderRow={(session) => <li key={session.sessionId}>{session.name}</li>}
+        />
+      </AppProvider>,
+    );
+    return store;
+  }
+  const rows = () => screen.queryAllByRole("listitem").map((row) => row.textContent);
+
+  it("hides the chats under it on a click, and shows them again on the next", () => {
+    mountRows();
+    expect(rows()).toEqual(["s-1", "s-2", "s-3"]);
+    expect(heading().getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(heading());
+    expect(rows()).toEqual([]);
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
+    // How much is folded away, said on the heading while the rows are gone.
+    expect(heading().textContent).toContain("3");
+
+    fireEvent.click(heading());
+    expect(rows()).toEqual(["s-1", "s-2", "s-3"]);
+    expect(heading().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("does not open the card on a click any more", () => {
+    mountRows();
+    fireEvent.click(heading());
+    advance(0);
+    expect(card()).toBeNull();
+  });
+
+  /*
+    A *real* click focuses the button before it clicks, and focus arriving schedules the card. So a
+    fold must cancel that, or the card turns up 700ms after a click that asked for something else.
+    Focus and click are dispatched separately here because `fireEvent.click` alone does not focus -
+    which is how the case above passed while this was broken.
+  */
+  it("cancels the card a click's focus would have opened", () => {
+    mountRows();
+    act(() => heading().focus());
+    fireEvent.click(heading());
+    advance(CARD_DELAY_MS + 300);
+    expect(card()).toBeNull();
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes a card that was already open when the name is clicked", () => {
+    mountRows();
+    fireEvent.pointerEnter(heading().closest("h3")!);
+    advance(CARD_DELAY_MS + 50);
+    expect(card()).not.toBeNull();
+    fireEvent.click(heading());
+    advance(0);
+    expect(card()).toBeNull();
+  });
+
+  it("names the list it controls while open, and none while folded", () => {
+    mountRows();
+    const list = screen.getByRole("list");
+    expect(heading().getAttribute("aria-controls")).toBe(list.id);
+    fireEvent.click(heading());
+    expect(heading().hasAttribute("aria-controls")).toBe(false);
+  });
+
+  it("remembers the fold in the store, keyed by heading, so it persists like a machine's", () => {
+    const store = mountRows();
+    fireEvent.click(heading());
+    expect(store.getState().collapsedProjects).toEqual({ [withRows.key]: true });
+    fireEvent.click(heading());
+    // Unfolding withdraws the entry rather than storing `false`: expanded is the default.
+    expect(store.getState().collapsedProjects).toEqual({});
+  });
+
+  /*
+    Across a restart, which is the claim the user guide makes. A fresh store reads the settings
+    document the previous one saved, so this fails if either half - the save or the load - is lost.
+  */
+  it("is still folded in a fresh store, and still unfolded once unfolded", () => {
+    mountRows();
+    fireEvent.click(heading());
+    cleanup();
+    expect(createSessionStore().getState().collapsedProjects).toEqual({ [withRows.key]: true });
+
+    mountRows(createSessionStore());
+    expect(rows()).toEqual([]);
+    fireEvent.click(heading());
+    cleanup();
+    expect(createSessionStore().getState().collapsedProjects).toEqual({});
+  });
+
+  it("starts folded when the store says so", () => {
+    const store = createSessionStore();
+    store.getState().setProjectCollapsed(withRows.key, true);
+    mountRows(store);
+    expect(rows()).toEqual([]);
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
   });
 });
