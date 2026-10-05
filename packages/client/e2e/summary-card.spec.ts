@@ -51,26 +51,19 @@ test.describe("the Summary card", () => {
     await expect(page.locator("[data-machinery-row='cadre-plan']")).toHaveCount(0);
     /*
       The card is what is pinned, and it holds every section the seeded session has: goals,
-      subagents, the background command, outputs, the four git ones (branch, commits, changes, pull
-      requests) and sources. Asserted as an exact set rather than a count, so a section that stopped
-      drawing - or one that started - says which.
+      subagents, the background command, outputs and sources. Asserted as an exact set rather than a
+      count, so a section that stopped drawing - or one that started - says which.
+
+      **No built-in git.** Git is the `cadre.git-panel` plugin's section (not installed in this
+      scenario); the card's own copy drew beside it until #1103, and this is where it would show up
+      again.
     */
     expect(
       await page.locator(`${card} [data-summary-section]`).evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-summary-section")),
       ),
-    // `git-issues` (#1134): the fixture's commits reference #1063, which the fake forge resolves.
-    ).toEqual(["plan", "subagents", "shells", "outputs", "git-branch", "git-commits", "git-changes", "git-prs", "git-issues", "sources"]);
-    /*
-      The three git sections are wrapped in one **group** (#1157, the owner: "branch + commits +
-      changes should all belong to the 'Git' section ... and can be collapsed together"). Asserted
-      here as well as in the unit test so a screenshot or a regression that unwrapped them in the
-      real card - where the group is what the reader actually folds - says so.
-    */
-    const group = page.locator(`${card} [data-summary-group='git']`);
-    await expect(group).toBeVisible();
-    await expect(group.locator("[data-summary-section='git-branch']")).toHaveCount(1);
-    await expect(group.locator("[data-summary-section='git-issues']")).toHaveCount(0);
+    ).toEqual(["plan", "subagents", "shells", "outputs", "sources"]);
+    await expect(page.locator(`${card} [data-summary-group='git']`)).toHaveCount(0);
     await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
   });
 

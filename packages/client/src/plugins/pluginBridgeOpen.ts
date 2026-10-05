@@ -69,9 +69,8 @@ export interface PluginOpenDeps {
   /**
    * Open one git diff of `sessionId`'s checkout in that session's Review tab.
    *
-   * The same call the built-in git sections make (`components/git/GitSections.tsx`'s
-   * `defaultOpenDiff`), so a plugin row and a built-in row land on the same tab showing the same
-   * thing rather than on two surfaces that could disagree.
+   * The same `reviewTarget`/`openReview` path the Review tab already uses, so a plugin row lands on
+   * the tab the session's own edits open in, rather than on a second surface that could disagree.
    */
   openReviewDiff(sessionId: string, target: string): Promise<void>;
 }

@@ -176,12 +176,6 @@ export interface SummaryCardProps {
    * composer used to make for itself.
    */
   readonly onLoopStatus?: (status: "paused" | "active" | "cleared") => void;
-  /**
-   * The git sections (#1063), rendered by the caller - `<GitSections sessionId=… />` in the app. A
-   * slot rather than an import so the card does not depend on the git boundary, which is meant to be
-   * movable into a plugin wholesale (`docs/design-system.md`, "Summary card").
-   */
-  readonly git?: ReactNode;
 }
 
 /** The whole session's edits, scrolled to the file: the card lists files across every turn. */
@@ -334,7 +328,6 @@ function SummaryBody({
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
   onLoopStatus = () => {},
-  git,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -375,7 +368,8 @@ function SummaryBody({
     waiting for - the owner asked for the card to show even in a chat where nothing has happened yet,
     and an honest "No plan yet" is what that card says. Background commands and Sources have no
     useful empty state (most chats never start either) and keep appearing only when they have rows.
-    The git sections sit between the session's own work and its tools.
+    Git is not a built-in: it is the `cadre.git-panel` plugin's section, which joins this list as a
+    contribution. The card used to carry a built-in copy as well, and the two drew side by side.
 
     The built-ins are **descriptors in the registry** rather than a bare `ReactNode[]`, so a
     contributed section joins the same list and is drawn by the same order rule. Each carries its
@@ -432,10 +426,6 @@ function SummaryBody({
       ? <OutputsSection sessionId={sessionId} outputs={outputs} onOpenDiff={onOpenDiff} onOpenImage={onOpenImage} />
       : <EmptySection id="outputs" title={t("summary.outputs.title")} line={t("summary.outputs.empty")} />,
   });
-  // The git sections (#1063), a slot the caller fills: the card does not depend on the git boundary.
-  if (git !== undefined) {
-    builtinSections.push({ kind: "builtin", id: "git", order: SUMMARY_SECTION_ORDER.git, node: <Fragment>{git}</Fragment> });
-  }
   if (servers.length > 0) {
     builtinSections.push({ kind: "builtin", id: "sources", order: SUMMARY_SECTION_ORDER.sources, node: <SourcesSection servers={servers} onOpen={onOpenMcp} /> });
   }
