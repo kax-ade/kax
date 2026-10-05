@@ -360,15 +360,30 @@ To change a project, choose **Edit project** from its **⋯** menu or from the c
 you point at its heading. The **Edit project** panel opens in the editor area. Its **General** page
 has the project's name and its **Folders**:
 
-- **On** the machine selected in the sidebar: the project's folders there. Press **×** to remove one,
-  or type or browse a path and press **Add folder**. In the local workspace, **Choose from detected
-  folders…** lists the folders sessions have run in and the folders of other projects.
+- **On** the machine selected in the sidebar: the project's folders there, or type or browse a path
+  and press **Add folder**. In the local workspace, **Choose from detected folders…** lists the
+  folders sessions have run in and the folders of other projects.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
   so you can see the whole project. A machine that is offline is marked. You cannot change these
   folders here: select that machine in the sidebar and edit the project there.
 
-Removing a folder unregisters it from its machine. Removing the folder the project is named after
-does not delete the project if it has other folders: the next folder takes its place.
+Each folder on this machine has two ways to leave the project:
+
+- **Take out of the project** (the folder icon) keeps the folder on the machine. In a shared
+  workspace it stays registered on the machine and is no longer in the project. In the local
+  workspace it becomes a project of its own. A local project's only folder does not have this
+  button: that folder already is the project.
+- **Remove from this machine** (**×**) unregisters the folder from the machine as well.
+
+Neither one changes anything on disk. Taking out or removing the folder the project is named after
+does not delete the project if it has other folders: the next folder takes its place, and the
+project keeps its name.
+
+**Delete project**, below the folders, asks before it does anything. In a shared workspace it
+deletes the project for everyone in the workspace: its folder list and its members go, and its chats
+stay but are no longer in a project. No machine's folders are unregistered. Only the workspace's
+owners and admins can delete one. In the local workspace it removes all of the project's folders
+from this machine, along with the project's name. Either way, no file is touched.
 
 To group folders in the local workspace, you can also open a project's **⋯** menu and choose **Add
 folder…**: pick a folder sessions have run in, a folder that is in another project, or **Browse…**

@@ -81,9 +81,20 @@ export const project = {
     addFolderCta: "Add folder",
     detectedCta: "Choose from detected folders…",
     alreadyInProject: "{{path}} is already in {{project}}.",
-    remove: "Remove",
-    removeAria: "remove {{path}}",
-    removeFailed: "Could not remove {{path}}: {{message}}",
+    // Two removals, because a folder leaves a project in two ways: out of the project and kept on the
+    // machine (an unfile), or off the machine altogether. The second was the only one, and it was
+    // also how a folder left a project -- so taking it out meant the machine forgot it too.
+    remove: "Remove from this machine",
+    removeAria: "remove {{path}} from this machine",
+    unfile: "Take out of the project",
+    unfileAria: "take {{path}} out of the project",
+    unfileFailed: "Could not take {{path}} out of the project: {{message}}",
+    unfiledLocal: "{{path}} is a project of its own now.",
+    unfiledOrg: "{{path}} is no longer in {{project}}. It is still registered on this machine.",
+    unfiledOrgOnly: "{{path}} is no longer in {{project}}.",
+    // The removal landed and the re-registration did not, so the folder is now off the machine: said
+    // outright, with the way back, because its row has just disappeared from the list.
+    unfileReAddFailed: "{{path}} was removed from the project but could not be registered on this machine again: {{message}}. Add it again with Add folder.",
     otherMachines: "On other machines",
     noOtherMachines: "This project has no folders on any other machine.",
     machineGroupAria: "folders on {{machine}}",
@@ -175,6 +186,32 @@ export const project = {
     cannotRename: "Only this workspace's owner and admins, or a manager of the project, can rename it.",
     unnamedAria: "project settings unnamed",
     unnamed: "{{name}} is a folder that no project holds yet, so it is named after its directory. Add it to a project to give it a name of its own.",
+  },
+
+  /**
+   * Deleting a project: the panel's last section, and its confirm.
+   *
+   * Every sentence says what is **kept** as well as what goes, for `moveFolder`'s reason: a confirm
+   * that states only the destructive half gets declined, or accepted, for the wrong reason -- and what
+   * a delete keeps (the files, the chats, every machine's registration) is most of the answer.
+   */
+  delete: {
+    heading: "Delete project",
+    leadOrg: "Deletes {{name}} for everyone in {{workspace}}. Its folders stay on their machines and on disk, and its chats are kept.",
+    leadLocal: "Deletes {{name}} from this machine's projects. Its folders and their files stay on disk, and its chats are kept.",
+    cta: "Delete project…",
+    ctaAria: "delete project",
+    // The relay's gate is `canManageProject`, as for a rename, so this says both halves for the same
+    // reason `settings.cannotRename` does.
+    cannotDelete: "Only this workspace's owner and admins, or a manager of the project, can delete it.",
+    confirmTitle: "Delete {{name}}?",
+    confirmOrg: "The project, its folder list and its members are deleted for everyone in {{workspace}}. No machine's folders are unregistered, and no file is touched.",
+    confirmLocal_one: "Its folder is removed from this machine's projects. No file is touched, and chats that ran in it are kept.",
+    confirmLocal_other: "Its {{count}} folders are removed from this machine's projects. No file is touched, and chats that ran in them are kept.",
+    cancel: "Cancel",
+    confirm: "Delete project",
+    errorAria: "delete project error",
+    failed: "{{name}} was not deleted: {{message}}",
   },
 
   /**

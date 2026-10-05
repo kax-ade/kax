@@ -81,6 +81,21 @@ export function renameLocalProject(names: LocalProjectNames, key: string, name: 
 }
 
 /**
+ * The names without one project's, or the same map when it had none.
+ *
+ * For a **deleted** project. A name left behind would sit on a root nothing lists until that folder
+ * is registered again -- and then name the new project after the one the user deleted. Unlike the
+ * stale entries the note on this file leaves alone, this one is removed by the user's own action, so
+ * there is no listing it could be racing.
+ */
+export function forgetLocalProjectName(names: LocalProjectNames, key: string): LocalProjectNames {
+  if (names[key] === undefined) return names;
+  const next = { ...names };
+  delete (next as Record<string, string>)[key];
+  return next;
+}
+
+/**
  * **The name follows a promotion**: move it from a folder that is no longer the root of its project
  * onto the folder that has just become one.
  *

@@ -121,6 +121,91 @@ describe("controller fs.* correlator", () => {
     await expect(second).resolves.toMatchObject({ projectId: "pid-b" });
   });
 
+  /*
+    The awaited remove an unfile is built on. `project.remove` carries no request id, so it settles on
+    the broadcast `removed` for its project -- and not on anything earlier, because the next write
+    (re-adding the folder with no parent) must not leave until the daemon has really let go of it.
+  */
+  it("removeDaemonProject sends project.remove and settles only on that project's removal", async () => {
+    let settled = false;
+    const p = controller.removeDaemonProject("pid").then(() => { settled = true; });
+    const cmd = engine.send.mock.calls[0][0];
+    expect(cmd).toEqual({ type: "project.remove", projectId: "pid" });
+
+    const project = (projectId: string) => ({ projectId, machineId: "m1", path: "/p", vcs: { kind: "none", config: {}, capabilities: { isolation: "none", review: "none" } }, name: "p", createdAt: "t", health: { state: "ok" } });
+    // Another project's removal, and this one's *promoted* sibling being re-announced, are not it.
+    engine.emit({ type: "project.lifecycle", change: "removed", project: project("other") });
+    engine.emit({ type: "project.lifecycle", change: "added", project: project("pid") });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    engine.emit({ type: "project.lifecycle", change: "removed", project: project("pid") });
+    await p;
+    expect(settled).toBe(true);
+  });
+
+  it("removeDaemonProject rejects at once when the frame never left", async () => {
+    engine.send.mockReturnValue(false);
+    await expect(controller.removeDaemonProject("pid")).rejects.toThrow(/no connection/);
+  });
+
+  it("removeDaemonProject rejects on an uncorrelated refusal, and not on a correlated one", async () => {
+    const p = controller.removeDaemonProject("pid");
+    let rejected: unknown;
+    p.catch((err: unknown) => { rejected = err; });
+    const refusal = (requestId?: string) => ({
+      type: "session.event", sessionId: "vcs", seq: 0, ts: "t",
+      ...(requestId === undefined ? {} : { requestId }),
+      event: { kind: "error", data: { message: "only the machine's owner can change its projects and worktrees" } },
+    });
+    // An id names some other request -- an add, a worktree write -- and must not end this wait.
+    engine.emit(refusal("cli-someone-else"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rejected).toBeUndefined();
+
+    engine.emit(refusal());
+    await expect(p).rejects.toThrow(/only the machine's owner/);
+  });
+
+  /*
+    A rejected wait is what tells an unfile not to register the folder again, so a refusal that is
+    somebody else's -- a merge conflict, another project's unknown id -- must not end it: the removal
+    would land with nothing to follow it, and the folder would be forgotten. Found by review.
+  */
+  it("removeDaemonProject is not ended by a refusal that is about something else", async () => {
+    const mine = controller.removeDaemonProject("pid");
+    const theirs = controller.removeDaemonProject("gone");
+    const outcomes: string[] = [];
+    mine.then(() => outcomes.push("mine resolved"), () => outcomes.push("mine rejected"));
+    theirs.then(() => outcomes.push("theirs resolved"), () => outcomes.push("theirs rejected"));
+    const refusal = (message: string) => ({
+      type: "session.event", sessionId: "vcs", seq: 0, ts: "t", event: { kind: "error", data: { message } },
+    });
+
+    engine.emit(refusal("merge conflict in src/app.ts"));
+    engine.emit(refusal("unknown project gone"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(outcomes).toEqual(["theirs rejected"]);
+
+    engine.emit({ type: "project.lifecycle", change: "removed", project: { projectId: "pid", machineId: "m1", path: "/p", vcs: { kind: "none", config: {}, capabilities: { isolation: "none", review: "none" } }, name: "p", createdAt: "t", health: { state: "ok" } } });
+    await mine;
+    expect(outcomes).toEqual(["theirs rejected", "mine resolved"]);
+  });
+
+  it("removeDaemonProject shares one answer, and one deadline, between two callers", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = controller.removeDaemonProject("pid");
+      const second = controller.removeDaemonProject("pid");
+      // One frame: a second remove would be refused as unknown once the first landed.
+      expect(engine.send.mock.calls.filter(([cmd]) => cmd.type === "project.remove")).toHaveLength(1);
+      const both = Promise.allSettled([first, second]);
+      vi.advanceTimersByTime(10_000);
+      const settled = await both;
+      expect(settled.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("request ids stay distinct across controllers even on a frozen clock", async () => {
     // A `project.lifecycle` is a machine-wide *broadcast*, so `settleAdd` keys on an id two clients
     // must never both be waiting on. The id used to be clock + per-controller counter, so two

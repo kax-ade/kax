@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OrgCheckoutInfo, OrgProjectNode } from "@cadre/protocol";
-import { checkoutToRetract, removeFolder } from "./removeFolder.js";
+import { checkoutToRetract, removeFolder, unfileFolder, UnfileReAddError } from "./removeFolder.js";
 
 function checkout(over: Partial<OrgCheckoutInfo>): OrgCheckoutInfo {
   return {
@@ -137,5 +137,107 @@ describe("removing a folder", () => {
         orgProject: org([checkout({ checkoutId: "co-1", path: "", daemonProjectId: null })]),
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("unfiling a folder", () => {
+  /** Records the order the calls were made in, which is the property the local arm exists for. */
+  function unfileController() {
+    const calls: string[] = [];
+    let landRemove: () => void = () => {};
+    const removed = new Promise<void>((resolve) => { landRemove = resolve; });
+    return {
+      calls,
+      landRemove: () => landRemove(),
+      controller: {
+        removeDaemonProject: vi.fn(async (projectId: string) => { calls.push(`remove ${projectId}`); await removed; calls.push(`removed ${projectId}`); }),
+        addDaemonProject: vi.fn(async (machineId: string, path: string) => { calls.push(`add ${machineId} ${path}`); return { projectId: "dp-new", path }; }),
+        deleteCheckout: vi.fn(async (checkoutId: string) => { calls.push(`delete ${checkoutId}`); }),
+      },
+    };
+  }
+
+  /*
+    A workspace project files a folder with the relay's checkout row, so that row is the whole of an
+    unfile. The machine's record is what makes the folder usable and is kept -- the rule a move
+    between projects already follows.
+  */
+  it("retracts only the checkout of a workspace project's folder, and leaves the machine alone", async () => {
+    const { controller, calls } = unfileController();
+    const result = await unfileFolder(
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", orgProject: org([checkout({})]) },
+      controller,
+    );
+
+    expect(result).toEqual({ kind: "checkout", checkoutId: "co-1" });
+    expect(calls).toEqual(["delete co-1"]);
+  });
+
+  it("uses the checkout the caller names rather than matching one", async () => {
+    const { controller } = unfileController();
+    await unfileFolder(
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", checkoutId: "co-held", orgProject: org([checkout({})]) },
+      controller,
+    );
+    expect(controller.deleteCheckout).toHaveBeenCalledWith("co-held");
+  });
+
+  it("does nothing to a workspace folder no checkout files under the project", async () => {
+    const { controller, calls } = unfileController();
+    const result = await unfileFolder(
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", orgProject: org([]) },
+      controller,
+    );
+    expect(result).toEqual({ kind: "nothing" });
+    expect(calls).toEqual([]);
+  });
+
+  /*
+    A local project files a folder with the daemon's `parentProjectId`, which `add_filed(None)` will
+    not clear -- so the folder is removed and registered again with no parent.
+
+    **The add must wait for the removal to land.** The daemon runs each project command in its own
+    task, so an add sent alongside the remove could be handled first: answered "already registered",
+    and then the remove forgets the folder outright. Asserted on the order the calls were *made*, with
+    the removal held open, so a version that fired both at once goes red here.
+  */
+  it("re-registers a local folder as its own project, only once the daemon has removed it", async () => {
+    const { controller, calls, landRemove } = unfileController();
+    const pending = unfileFolder({ machineId: "m-1", projectId: "dp-filed", path: "/work/docs" }, controller);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual(["remove dp-filed"]);
+
+    landRemove();
+    await expect(pending).resolves.toEqual({ kind: "own-project", projectId: "dp-new" });
+    expect(calls).toEqual(["remove dp-filed", "removed dp-filed", "add m-1 /work/docs"]);
+    // No parent: that is what "a project of its own" is. A parent here would re-file it.
+    expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs");
+    expect(controller.deleteCheckout).not.toHaveBeenCalled();
+  });
+
+  // The removal has landed by then, so the folder is off the machine -- a different failure from the
+  // one below, and one a caller must be able to tell apart to say so. Found by review.
+  it("marks a failed re-registration as the folder now being off the machine", async () => {
+    const { controller, landRemove } = unfileController();
+    controller.addDaemonProject.mockRejectedValueOnce(new Error("no connection to this machine"));
+    landRemove();
+    const failure = await unfileFolder({ machineId: "m-1", projectId: "dp-filed", path: "/work/docs" }, controller)
+      .catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(UnfileReAddError);
+    expect((failure as Error).message).toBe("no connection to this machine");
+  });
+
+  it("does not re-register a local folder whose removal failed", async () => {
+    const { controller } = unfileController();
+    controller.removeDaemonProject.mockRejectedValueOnce(new Error("only the machine's owner can change its projects"));
+    await expect(unfileFolder({ machineId: "m-1", projectId: "dp-filed", path: "/work/docs" }, controller))
+      .rejects.toThrow(/machine's owner/);
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    await expect(unfileFolder({ machineId: "m-1", projectId: "dp-filed", path: "/work/docs" }, {
+      ...controller,
+      removeDaemonProject: vi.fn(async () => { throw new Error("refused"); }),
+    })).rejects.not.toBeInstanceOf(UnfileReAddError);
   });
 });

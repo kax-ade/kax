@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
-import { carryPromotedName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
+import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -1231,6 +1231,12 @@ export interface SessionState {
    * not re-derive.
    */
   renameLocalProject(key: string, name: string): void;
+  /**
+   * Drop a deleted local project's name, so a folder registered at the same root later starts from
+   * its directory's name rather than inheriting one from a project the user deleted. Written like a
+   * rename -- it is the user's own action -- so it persists even on a volatile launch.
+   */
+  forgetLocalProjectName(key: string): void;
   /**
    * Carry a local project's name across a **promotion** — the daemon re-rooting a project on a
    * different folder of its own, keeping every id. See `localProjects.ts` `carryPromotedName`.
@@ -4084,6 +4090,12 @@ export function createSessionStore(options: {
      */
     renameLocalProject: (key, name) => {
       set({ localProjectNames: renameLocalProject(get().localProjectNames, key, name) });
+      saveSettings(currentSettings(get));
+    },
+    forgetLocalProjectName: (key) => {
+      const next = forgetLocalProjectName(get().localProjectNames, key);
+      if (next === get().localProjectNames) return;
+      set({ localProjectNames: next });
       saveSettings(currentSettings(get));
     },
     adoptPromotedProjectName: (promoted, contextId) => {
