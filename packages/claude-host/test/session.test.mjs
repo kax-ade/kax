@@ -299,7 +299,7 @@ describe("controls", () => {
 
   it("reports an unknown control as unsupported rather than failing the session", async () => {
     /*
-      The distinction `cadre-claude-sdk/src/error.rs` draws: an older `claude` that does not know a
+      The distinction the deleted `cadre-claude-sdk/src/error.rs` drew (#1182): an older `claude` that does not know a
       subtype should degrade, not error. Marking it `unsupported` is what lets the daemon say "this
       build cannot" instead of "this broke".
     */

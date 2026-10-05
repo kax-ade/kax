@@ -552,9 +552,10 @@ describe("which vendors can run in a terminal", () => {
 
   it("re-queries an MCP roster for codex only, because claude reports one once and never again", () => {
     // Codex's driver already calls `mcpServerStatus/list` when a server finishes starting, so
-    // asking again costs a request. Claude's control surface (`cadre-claude-sdk/src/wire.rs`) has
-    // no subtype that would ask, and its roster arrives on the `init` frame — so the only way to
-    // learn anything new there is to start the process again, which is `restart` and costs T1.
+    // asking again costs a request. Claude's roster arrives once, on the `init` frame. The SDK does
+    // have a re-query (`mcpServerStatus()`, `subtype: "mcp_status"`), but CADRE's host does not relay
+    // it — see `VENDOR_REQUERIES_MCP` — so today the only way to learn anything new there is to start
+    // the process again, which is `restart` and costs T1.
     expect(vendorCanRequeryMcp("codex")).toBe(true);
     expect(vendorCanRequeryMcp("claude")).toBe(false);
     expect(vendorCanRequeryMcp("gemini")).toBe(false);
