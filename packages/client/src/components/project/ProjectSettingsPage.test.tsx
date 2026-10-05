@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import { emptyContext } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
+import { RelayOrgError } from "../../relay/org.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
 import { ProjectEditPanel, ProjectSettingsPage } from "./ProjectSettingsPage.js";
@@ -266,6 +267,8 @@ function folderController() {
   const stub = {
     renameOrgProject: vi.fn(async () => {}),
     removeProject: vi.fn(),
+    removeDaemonProject: vi.fn(async (_projectId: string) => {}),
+    deleteOrgProject: vi.fn(async (_projectId: string) => {}),
     deleteCheckout: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async (_machineId: string, path: string, parentProjectId?: string) => ({
       projectId: `d:${path}`,
@@ -303,7 +306,7 @@ describe("the edit-project panel: folders", () => {
 
     const here = screen.getByRole("list", { name: "folders on this machine" });
     expect(within(here).getByText("C:/work/cadre")).toBeTruthy();
-    expect(within(here).getByRole("button", { name: "remove C:/work/cadre" })).toBeTruthy();
+    expect(within(here).getByRole("button", { name: "remove C:/work/cadre from this machine" })).toBeTruthy();
 
     // The laptop's checkout is listed although the laptop never registered it: the relay's row is
     // enough to say the project is there.
@@ -331,7 +334,7 @@ describe("the edit-project panel: folders", () => {
   it("removes a folder on this machine from both records: the daemon's and the relay's", async () => {
     const { controller } = mountFolders(spannedEntry());
 
-    fireEvent.click(screen.getByRole("button", { name: "remove C:/work/cadre" }));
+    fireEvent.click(screen.getByRole("button", { name: "remove C:/work/cadre from this machine" }));
 
     expect(controller.removeProject).toHaveBeenCalledWith("d-1");
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
@@ -472,5 +475,213 @@ describe("the edit-project page", () => {
     });
 
     expect(screen.getByText(/root is no longer a project here/)).toBeTruthy();
+  });
+});
+
+/**
+ * Taking a folder out of its project, beside removing it from the machine. The two used to be one
+ * button, so taking a folder out of a project made the machine forget it.
+ */
+describe("the edit-project panel: taking a folder out of its project", () => {
+  function mountLocalPanel(projects: ProjectInfo[]) {
+    resetWorkspacePage();
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    store.getState().applyEvent({ type: "project.list.result", projects });
+    openProjectSettings({ entryKey: "p-root", projectName: "root", machineId: "m-1", machineName: "studio" });
+    const controller = folderController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+      </AppProvider>,
+    );
+    return { store, controller };
+  }
+
+  it("retracts only a workspace folder's checkout, and leaves the machine's record alone", async () => {
+    const controller = folderController();
+    const { store, view } = mount(spannedEntry(), controller);
+    store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <ProjectEditPanel entry={spannedEntry()} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "take C:/work/cadre out of the project" }));
+
+    await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
+    expect(controller.removeProject).not.toHaveBeenCalled();
+    expect(controller.removeDaemonProject).not.toHaveBeenCalled();
+    expect(await screen.findByText("C:/work/cadre is no longer in cadre. It is still registered on this machine.")).toBeTruthy();
+  });
+
+  /*
+    A checkout this machine never registered: the relay row is its whole record, so its one control is
+    the unfile, and the notice must not claim a registration that does not exist. Found by review.
+  */
+  it("takes a checkout-only folder out without claiming it is still on the machine", async () => {
+    const createdAt = "2026-06-25T00:00:00.000Z";
+    const checkoutOnly: ProjectEntry = {
+      ...spannedEntry(),
+      checkouts: [],
+      orgProject: {
+        projectId: "op-1", workspaceId: "w-1", name: "cadre", createdAt,
+        checkouts: [{ checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: null, createdAt }],
+      },
+    };
+    const controller = folderController();
+    const { store, view } = mount(checkoutOnly, controller);
+    store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <ProjectEditPanel entry={checkoutOnly} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+      </AppProvider>,
+    );
+    const here = screen.getByRole("list", { name: "folders on this machine" });
+    expect(within(here).queryByRole("button", { name: /from this machine/ })).toBeNull();
+
+    fireEvent.click(within(here).getByRole("button", { name: "take C:/work/cadre out of the project" }));
+
+    await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
+    expect(await screen.findByText("C:/work/cadre is no longer in cadre.")).toBeTruthy();
+  });
+
+  /*
+    The removal landed and the re-registration did not: the folder is off the machine now, and its row
+    has just disappeared. The error says so, and how to put it back. Found by review.
+  */
+  it("says a local folder is off the machine when it could not be registered again", async () => {
+    const { controller } = mountLocalPanel([
+      daemonProject("p-root", "m-1", "/work/root"),
+      daemonProject("p-docs", "m-1", "/work/docs", "p-root"),
+    ]);
+    controller.addDaemonProject.mockRejectedValueOnce(new Error("no connection to this machine"));
+
+    fireEvent.click(screen.getByRole("button", { name: "take /work/docs out of the project" }));
+
+    expect(await screen.findByText(
+      "/work/docs was removed from the project but could not be registered on this machine again: no connection to this machine. Add it again with Add folder.",
+    )).toBeTruthy();
+  });
+
+  /*
+    A local folder is filed by the daemon's `parentProjectId`, which the registry cannot clear -- so it
+    is removed and registered again with **no parent**, and only once the removal has landed.
+  */
+  it("makes a local project's filed folder a project of its own", async () => {
+    const { controller } = mountLocalPanel([
+      daemonProject("p-root", "m-1", "/work/root"),
+      daemonProject("p-docs", "m-1", "/work/docs", "p-root"),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "take /work/docs out of the project" }));
+
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs"));
+    expect(controller.removeDaemonProject).toHaveBeenCalledWith("p-docs");
+    expect(controller.removeDaemonProject.mock.invocationCallOrder[0])
+      .toBeLessThan(controller.addDaemonProject.mock.invocationCallOrder[0]!);
+    expect(controller.removeProject).not.toHaveBeenCalled();
+    expect(await screen.findByText("/work/docs is a project of its own now.")).toBeTruthy();
+  });
+
+  // The only folder of a local project *is* the project: taking it out would leave it where it is.
+  it("offers no way to take the only folder of a local project out of it", () => {
+    mountLocalPanel([daemonProject("p-root", "m-1", "/work/root")]);
+    const here = screen.getByRole("list", { name: "folders on this machine" });
+    expect(within(here).queryByRole("button", { name: /out of the project/ })).toBeNull();
+    expect(within(here).getByRole("button", { name: "remove /work/root from this machine" })).toBeTruthy();
+  });
+
+  it("says why a local folder could not be taken out, and does not re-register it", async () => {
+    const { controller } = mountLocalPanel([
+      daemonProject("p-root", "m-1", "/work/root"),
+      daemonProject("p-docs", "m-1", "/work/docs", "p-root"),
+    ]);
+    controller.removeDaemonProject.mockRejectedValueOnce(new Error("only the machine's owner can change its projects"));
+
+    fireEvent.click(screen.getByRole("button", { name: "take /work/docs out of the project" }));
+
+    expect(await screen.findByText(/Could not take \/work\/docs out of the project: only the machine's owner/)).toBeTruthy();
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+  });
+});
+
+describe("the edit-project panel: deleting the project", () => {
+  it("deletes a workspace project on the relay, after a confirm that says what is kept", async () => {
+    const controller = folderController();
+    mount(orgEntry(), controller);
+
+    fireEvent.click(screen.getByRole("button", { name: "delete project" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/No machine's folders are unregistered, and no file is touched\./)).toBeTruthy();
+    expect(controller.deleteOrgProject).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete project" }));
+
+    await waitFor(() => expect(controller.deleteOrgProject).toHaveBeenCalledWith("op-1"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("disables the delete for a workspace member, with the reason on the control", () => {
+    mount(orgEntry(), folderController(), "member");
+    const button = screen.getByRole("button", { name: "delete project" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    const why = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+    expect(why?.textContent).toMatch(/can delete it/);
+  });
+
+  it("reports a relay refusal as a permission, not as a missing project", async () => {
+    const controller = folderController();
+    controller.deleteOrgProject.mockRejectedValueOnce(new RelayOrgError("delete project", 401, { error: "unauthorized" }));
+    mount(orgEntry(), controller);
+
+    fireEvent.click(screen.getByRole("button", { name: "delete project" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete project" }));
+
+    const alert = await screen.findByRole("alert", { name: "delete project error" });
+    expect(alert.textContent).toMatch(/cadre was not deleted: Only this workspace's owner and admins/);
+  });
+
+  // An inferred folder is a project only until somebody registers it: there is nothing to delete.
+  it("offers nothing to delete for a folder no project holds", () => {
+    mount(inferredEntry());
+    expect(screen.queryByRole("button", { name: "delete project" })).toBeNull();
+  });
+
+  /*
+    A local project: its filed folders, then its root, each removal landed before the next, and then
+    its name -- so a folder registered at that root later is not named after a project the user
+    deleted. The panel then says the project has gone.
+  */
+  it("deletes a local project's folders and its name, and the panel says it has gone", async () => {
+    resetWorkspacePage();
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    const root = daemonProject("p-root", "m-1", "/work/root");
+    const docs = daemonProject("p-docs", "m-1", "/work/docs", "p-root");
+    store.getState().applyEvent({ type: "project.list.result", projects: [root, docs] });
+    store.getState().renameLocalProject("m-1:p-root", "Cadre Platform");
+    openProjectSettings({ entryKey: "p-root", projectName: "Cadre Platform", machineId: "m-1", machineName: "studio" });
+    const controller = folderController();
+    // The daemon's answer: the removal lands in the roster, as `project.lifecycle{removed}` does.
+    controller.removeDaemonProject.mockImplementation(async (projectId: string) => {
+      const gone = [root, docs].find((project) => project.projectId === projectId)!;
+      act(() => { store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project: gone }); });
+    });
+    render(
+      <AppProvider value={{ store, controller }}>
+        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "delete project" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Its 2 folders are removed from this machine's projects\./)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete project" }));
+
+    expect(await screen.findByText(/Cadre Platform is no longer a project here/)).toBeTruthy();
+    expect(controller.removeDaemonProject.mock.calls.map(([id]) => id)).toEqual(["p-docs", "p-root"]);
+    expect(store.getState().localProjectNames).toEqual({});
   });
 });

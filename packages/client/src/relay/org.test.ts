@@ -7,6 +7,7 @@ import {
   createOrgProject,
   createOrgWorkspace,
   deleteCheckout,
+  deleteOrgProject,
   fetchOrgTree,
   renameOrgProject,
 } from "./org.js";
@@ -174,6 +175,22 @@ describe("relay org REST", () => {
     });
   });
 
+  // The same two easy mistakes as the rename: the method, and an id put in the path unencoded.
+  it("deletes an org project with DELETE, an encoded id and a bearer token", async () => {
+    let request: { url?: string; auth?: string; method?: string } = {};
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      request = { url, auth: authHeader(init), method: init?.method };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }) as unknown as typeof fetch;
+
+    await expect(deleteOrgProject(relayUser, "p/1", fetchImpl)).resolves.toBeUndefined();
+    expect(request).toEqual({ url: "http://relay.test/projects/p%2F1", auth: "Bearer tok-1", method: "DELETE" });
+  });
+
   it("throws on non-2xx responses", async () => {
     const fetchImpl = fakeFetch({
       "/org": () => ({ status: 500, body: { error: "boom" } }),
@@ -181,6 +198,7 @@ describe("relay org REST", () => {
       "/checkouts/co-1": () => ({ status: 401, body: { error: "unauthorized" } }),
       "/workspaces": () => ({ status: 409, body: { error: "duplicate" } }),
       "/workspaces/w-1/projects": () => ({ status: 403, body: { error: "forbidden" } }),
+      "/projects/p-1": () => ({ status: 404, body: { error: "not found" } }),
     });
 
     await expect(fetchOrgTree(relayUser, fetchImpl)).rejects.toThrow(/fetch org tree failed \(500\)/);
@@ -188,6 +206,7 @@ describe("relay org REST", () => {
     await expect(deleteCheckout(relayUser, "co-1", fetchImpl)).rejects.toThrow(/delete checkout failed \(401\)/);
     await expect(createOrgWorkspace(relayUser, { name: "Core" }, fetchImpl)).rejects.toThrow(/create workspace failed \(409\)/);
     await expect(createOrgProject(relayUser, "w-1", { name: "App" }, fetchImpl)).rejects.toThrow(/create project failed \(403\)/);
+    await expect(deleteOrgProject(relayUser, "p-1", fetchImpl)).rejects.toThrow(/delete project failed \(404\)/);
   });
 
   /*

@@ -12,6 +12,7 @@ import {
 } from "../workspacePages/route.js";
 import { ProjectGeneralSection } from "./GeneralSection.js";
 import { ProjectFoldersSection } from "./ProjectFoldersSection.js";
+import { DeleteProjectSection } from "./DeleteProjectSection.js";
 import { WorktreesSection } from "./WorktreesSection.js";
 
 /**
@@ -148,6 +149,7 @@ export function ProjectEditPanel({
             <div className="flex max-w-2xl flex-col gap-4">
               <ProjectGeneralSection entry={entry} />
               <ProjectFoldersSection entry={entry} machineId={machineId} machineName={machineName} />
+              <DeleteProjectSection entry={entry} />
             </div>
           ) : null}
           {current.id === "worktrees" ? <WorktreesSection entry={entry} /> : null}

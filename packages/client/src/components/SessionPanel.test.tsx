@@ -140,6 +140,8 @@ function noop(): Controller {
     renameOrgProject: vi.fn(async () => {}),
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),
+    deleteOrgProject: vi.fn(async () => {}),
+    removeDaemonProject: vi.fn(async () => {}),
   };
 }
 

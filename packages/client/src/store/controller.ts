@@ -123,6 +123,7 @@ import {
   createWorkspaceInvite as createRelayWorkspaceInvite,
   consumeWorkspaceInvite,
   deleteCheckout as deleteRelayCheckout,
+  deleteOrgProject as deleteRelayOrgProject,
   fetchOrgTree,
   listWorkspaceMembers as listRelayWorkspaceMembers,
   removeWorkspaceMember as removeRelayWorkspaceMember,
@@ -678,6 +679,18 @@ export interface Controller {
   releaseTurn(sessionId: string): void;
   addProject(machineId: string, path: string): void;
   removeProject(projectId: string): void;
+  /**
+   * {@link removeProject}, **answered**: resolves once the daemon announces the project `removed`, and
+   * rejects when the frame could not be sent, the machine left, or nothing came back in time.
+   *
+   * For a caller whose *next* write depends on this one having landed. The daemon spawns a task per
+   * project command (`cadred`'s `host.rs`), so a `project.remove` and a `project.add` sent back to back
+   * may run in either order -- and for an unfile (remove, then re-add with no parent) the wrong order
+   * is the add answering "already registered" and the remove then forgetting the folder outright.
+   * `project.remove` carries no `requestId`, so the answer is the broadcast `removed` for the id; that
+   * is unambiguous because a project id is removed at most once.
+   */
+  removeDaemonProject(projectId: string): Promise<void>;
   reconnectProject(projectId: string): void;
   listProjects(): void;
   listWorktrees(projectId: string): void;
@@ -1202,6 +1215,12 @@ export interface Controller {
    * invitation to render the stale one.
    */
   renameOrgProject(projectId: string, name: string): Promise<void>;
+  /**
+   * Delete a workspace project -- `DELETE /projects/{id}`, the relay's whole cascade -- then refetch
+   * the tree, which is what makes it leave the switcher. Machines keep their daemon projects; see
+   * `relay/org.ts`'s `deleteOrgProject`.
+   */
+  deleteOrgProject(projectId: string): Promise<void>;
   createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
   deleteCheckout(checkoutId: string): Promise<void>;
   /**
@@ -3028,6 +3047,47 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const pendingWorktree = new Map<string, Pending<WorktreeInfo>>();
 
   /**
+   * The awaited `project.remove`s in flight, **by project id** -- the one handle the answer carries.
+   * See {@link Controller.removeDaemonProject}.
+   */
+  const pendingRemove = new Map<string, Pending<void>>();
+  /** The one promise every caller waiting on a project's removal shares. See `removeDaemonProject`. */
+  const removeWaits = new Map<string, Promise<void>>();
+  /**
+   * End the awaited removals a daemon refusal is **about** -- and only those.
+   *
+   * Not every uncorrelated refusal, which is what `failAdds` falls back to, because the cost here is
+   * of a different order. A rejected wait is what tells an unfile not to register the folder again,
+   * so a refusal that belonged to something else -- a merge conflict in another chat, a refused
+   * discard -- arriving while a removal was in flight would let that removal land with nothing to
+   * follow it: the folder forgotten by a control that promised to keep it. So a refusal ends a wait
+   * only when it is provably that wait's:
+   *
+   * - `unknown project <id>` is `require_project`'s refusal, and names the project (`manager.rs`);
+   * - the owner gate refuses by *caller* (`cadred`'s `RelayProjectHost`), so it is the answer to
+   *   every project write this caller has in flight, every removal included.
+   *
+   * Anything else leaves the wait to its broadcast or its deadline.
+   */
+  function failRemoves(reason: string) {
+    const unknown = /^unknown project (\S+)$/.exec(reason)?.[1];
+    const ownerOnly = reason.startsWith("only the machine's owner can change its projects");
+    for (const [projectId, entry] of [...pendingRemove]) {
+      if (!(ownerOnly || projectId === unknown)) continue;
+      pendingRemove.delete(projectId);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+  }
+  function settleRemove(projectId: string) {
+    const entry = pendingRemove.get(projectId);
+    if (!entry) return;
+    pendingRemove.delete(projectId);
+    clearTimeout(entry.timer);
+    entry.resolve();
+  }
+
+  /**
    * Which machine a worktree write is bound for — the **same** machine the transport routes it to.
    *
    * `Pending.machineId` is what {@link failPendingForMachine} sweeps a request with when a machine
@@ -4170,6 +4230,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsDiff,
         pendingVcsRemote,
         pendingWorktree,
+        pendingRemove,
       ];
     for (const [requestId, entry] of [...pendingBranches]) {
       if (entry.machineId !== machineId) continue;
@@ -4336,6 +4397,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
+    }
+    if (event.type === "project.lifecycle" && event.change === "removed") {
+      settleRemove(event.project.projectId);
     }
     /**
      * A worktree write this client asked for, answered.
@@ -4572,6 +4636,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           refusedId,
         );
         failWorktrees(message === "" ? "the daemon refused the worktree" : message, refusedId);
+        // An awaited `project.remove` carries no id, so only an uncorrelated refusal can be its own --
+        // a correlated one names some other request -- and `failRemoves` narrows even those to the
+        // ones that provably are.
+        if (refusedId === undefined) failRemoves(message === "" ? "the daemon refused the removal" : message);
       } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {
           sessionId: event.sessionId,
@@ -5930,6 +5998,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     removeProject(projectId) {
       sendProjectCommand({ type: "project.remove", projectId }, "The project was not removed");
     },
+    removeDaemonProject(projectId) {
+      /*
+        Already asked: wait on the same answer rather than send a second remove the daemon would
+        refuse as an unknown project once the first lands. One shared promise, so every way the
+        first settles -- broadcast, refusal, deadline, the machine leaving -- settles them all.
+      */
+      const existing = removeWaits.get(projectId);
+      if (existing !== undefined) return existing;
+      const machineId = store.getState().projects.get(projectId)?.machineId ?? "";
+      const wait = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRemove.delete(projectId);
+          reject(new Error(`project.remove timeout: ${projectId}`));
+        }, fsTimeoutMs);
+        pendingRemove.set(projectId, { resolve, reject, timer, machineId });
+        if (!sendProjectCommand({ type: "project.remove", projectId }, "The project was not removed")) {
+          pendingRemove.delete(projectId);
+          clearTimeout(timer);
+          reject(new Error(`project.remove was not sent: no connection to this machine (${projectId})`));
+        }
+      });
+      const shared = wait.finally(() => { removeWaits.delete(projectId); });
+      removeWaits.set(projectId, shared);
+      return shared;
+    },
     reconnectProject(projectId) {
       // The one button offered for an unhealthy project. A press of it that reached nothing is the
       // most misleading silence of the set: the reader concludes the reconnect was attempted and
@@ -6607,6 +6700,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     async renameOrgProject(projectId, name) {
       const server = requireActiveServer();
       await renameRelayOrgProject(server, projectId, name, fetchImpl);
+      await refreshOrgTree();
+    },
+    async deleteOrgProject(projectId) {
+      const server = requireActiveServer();
+      await deleteRelayOrgProject(server, projectId, fetchImpl);
       await refreshOrgTree();
     },
     async createCheckout(projectId, body) {

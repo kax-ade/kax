@@ -99,3 +99,82 @@ export async function removeFolder(
   await controller.deleteCheckout(checkoutId);
   return { checkoutId };
 }
+
+/** The subset of `Controller` an unfile needs. */
+export interface UnfileFolderController {
+  removeDaemonProject(projectId: string): Promise<void>;
+  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  deleteCheckout(checkoutId: string): Promise<void>;
+}
+
+export type UnfileFolderRequest = RemoveFolderRequest & {
+  /** The relay's checkout row, when the caller already holds it. Otherwise matched as a remove does. */
+  checkoutId?: string;
+};
+
+export type UnfileFolderOutcome =
+  /** A workspace project's checkout was retracted; the machine's record was left as it was. */
+  | { kind: "checkout"; checkoutId: string }
+  /** A local folder was registered again as a project of its own, under the id the daemon minted. */
+  | { kind: "own-project"; projectId: string }
+  /** A workspace folder with no checkout to retract: nothing filed it under the project. */
+  | { kind: "nothing" };
+
+/**
+ * **Take a folder out of its project, and keep it on the machine** -- the other half of a remove.
+ *
+ * {@link removeFolder} unregisters a folder on its machine, which is two things at once: the folder
+ * leaves its project, *and* the machine forgets it. Often a reader wants only the first, and the two
+ * kinds of project spell it differently because they file a folder in different places:
+ *
+ * - **A workspace project** files it with the relay's checkout row, so that row is all this retracts.
+ *   The daemon project stays registered: it is what makes the folder usable on the machine, and it is
+ *   exactly what `addFolder` keeps when a folder *moves* between projects.
+ * - **A local project** files it with the daemon's `parentProjectId`, and the registry has no way to
+ *   clear one -- `add_filed(None)` deliberately leaves a filing as it is, so the re-add a spawn does
+ *   cannot un-file anything. So the folder is removed and **registered again with no parent**, which
+ *   is precisely "this folder is a project of its own". No protocol change, and the daemon's own rules
+ *   still decide the rest: unfiling a project's root promotes the next folder, and the project keeps
+ *   its name across that (`carryPromotedName`).
+ *
+ * The local pair is **awaited in order**, never sent together: the daemon runs each project command
+ * in a task of its own, so an add that overtook the remove would be answered "already registered"
+ * and the remove would then forget the folder -- an unfile that silently became a forget. See
+ * `Controller.removeDaemonProject`.
+ *
+ * The folder comes back under a **new daemon id**. Nothing durable is keyed by the old one: worktrees
+ * are re-read from git on the next listing, and a local project's name belongs to its root, which a
+ * filed folder is not.
+ */
+export async function unfileFolder(
+  request: UnfileFolderRequest,
+  controller: UnfileFolderController,
+): Promise<UnfileFolderOutcome> {
+  if (request.orgProject !== undefined) {
+    const checkoutId = request.checkoutId ?? checkoutToRetract(request);
+    if (checkoutId === undefined) return { kind: "nothing" };
+    await controller.deleteCheckout(checkoutId);
+    return { kind: "checkout", checkoutId };
+  }
+  await controller.removeDaemonProject(request.projectId);
+  try {
+    const registered = await controller.addDaemonProject(request.machineId, request.path);
+    return { kind: "own-project", projectId: registered.projectId };
+  } catch (err) {
+    throw new UnfileReAddError(err);
+  }
+}
+
+/**
+ * The half of a local unfile that can fail **after** the other half landed: the folder was removed
+ * from the machine and could not be registered again -- the connection dropped, or the daemon
+ * refused the add. There is nothing to compensate with (the machine is the one that just failed), so
+ * the honest answer is to say the folder is now off the machine, which a plain "could not take it out"
+ * would hide: its row disappears, and the reader would believe it was still in the project.
+ */
+export class UnfileReAddError extends Error {
+  constructor(readonly reason: unknown) {
+    super(reason instanceof Error ? reason.message : String(reason));
+    this.name = "UnfileReAddError";
+  }
+}
