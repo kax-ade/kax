@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AlertTriangle, MoreHorizontal, Split, X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
@@ -10,7 +10,6 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { buttonVariants } from "./ui/button.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
-import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,18 +31,6 @@ import { useBranchAction } from "./branch/BranchContext.js";
  * of the five call sites had no focus ring.
  */
 const HEADER_ACTION = `${buttonVariants({ variant: "outline", size: "xs" })} text-foreground`;
-
-/**
- * How long the undo stays on offer after a Done that left this client.
- *
- * Bounded rather than sticky, because it is an *offer* and not a problem: the gesture is reversible
- * from the same button forever, so this strip only has to cover the seconds in which somebody
- * realises they hit the wrong session. Twelve seconds is the number the design's own argument
- * implies - long enough to read a word, notice it is the wrong one and act, short enough that it is
- * gone by the time the reader has moved on - and expiring matters more than the exact figure: a
- * permanent "Undo" beside a permanent toggle would be two controls for one verb.
- */
-const UNDO_WINDOW_MS = 12_000;
 
 /**
  * A stored chord as a reader would write it: `Meta+w` becomes `Cmd+W` on a Mac and `Meta+W` elsewhere.
@@ -73,9 +60,7 @@ const CLOSE_BUTTON = cn(
  * The row cannot wrap: in buddy mode it is portaled into a 40px title strip that clips anything
  * taller, so at a narrow pane Merge / Discard / Open review were pushing the title down to nothing
  * and Close off the end. 760px is measured, not guessed: the three of them take about 250px, and at
- * 640 they left the title "session-"; at 760 a title still has some 170px to be read in. Done stays
- * inline at any width - its refusal reason and its undo strip are both things a menu item cannot
- * show.
+ * 640 they left the title "session-"; at 760 a title still has some 170px to be read in.
  */
 const FOLD_BELOW_PX = 760;
 
@@ -142,61 +127,6 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
       : undefined;
     setName(session.name);
   }, [session.sessionId, session.name]);
-
-  // The reader's role on *this* session; see `useIsSessionObserver` for why it defaults to
-  // `collaborator` rather than to the safer-sounding `observer`.
-  const isObserver = useIsSessionObserver(session.sessionId);
-  const done = session.done === true;
-  const doneReason = setDoneReason(session.state, isObserver, done);
-  const doneReasonId = useId();
-  /**
-   * The `session.setDone` **this reader asked for**, while its undo is still live: the value, and the
-   * session it was asked of.
-   *
-   * The `sessionId` is carried rather than assumed. This component is handed a `session` prop, so a
-   * pane switching to another conversation re-renders it with a new one *before* any effect could
-   * clear this - and an undo pressed in that window would have addressed whatever was now on screen.
-   * Comparing beats resetting: there is no render in which the two can disagree.
-   *
-   * Recorded only when the command actually left the client. One that never reached the daemon
-   * changed nothing, so an undo beside it would invite a click that reverses something that never
-   * happened; non-delivery has its own surface (`SendFailureNotice`, written by the controller).
-   */
-  const [asked, setAsked] = useState<{ sessionId: string; value: boolean } | undefined>(undefined);
-  useEffect(() => {
-    if (asked === undefined) return undefined;
-    const timer = setTimeout(() => setAsked(undefined), UNDO_WINDOW_MS);
-    return () => clearTimeout(timer);
-  }, [asked]);
-
-  /**
-   * Whether to offer the undo, and for which value - which is three questions rather than one.
-   *
-   * 1. **Is this the session that was asked?** See above.
-   * 2. **Did the daemon agree?** The strip says "Filed as done", which is a statement about the
-   *    shared state and not about a frame leaving a socket. `session.setDone` can still be refused
-   *    after the client has predicted it would not be - the role or the status can move in between -
-   *    and the refusal arrives in the transcript, so a strip posted on delivery would be claiming an
-   *    outcome while the transcript reports the opposite. Waiting for the summary makes the sentence
-   *    true. It costs a round trip, which is the correct price for not lying.
-   * 3. **Would the inverse be refused?** An undo the daemon would reject is worse than no undo: the
-   *    session may have been awakened inside the window, and the *same* prediction the button makes
-   *    applies to reversing it. Read with `asked.value` as the current state, because that is what it
-   *    now is - so this asks exactly "may this reader press the opposite of what they pressed".
-   */
-  const undoable =
-    asked !== undefined
-    && asked.sessionId === session.sessionId
-    && session.done === asked.value
-    && setDoneReason(session.state, isObserver, asked.value) === undefined
-      ? asked.value
-      : undefined;
-
-  function setDone(next: boolean) {
-    if (controller.setSessionDone(session.sessionId, next)) {
-      setAsked({ sessionId: session.sessionId, value: next });
-    }
-  }
 
   function commitRename() {
     const edit = editing.current;
@@ -340,71 +270,6 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
               {action.label}
             </button>
           ))}
-      {/*
-        The Done gesture, on the header rather than on the row.
-
-        A per-row control would have to share a 3px hover gap with the rename pencil, and the header
-        is where this session's other verbs already are. Unconditional, unlike the three above it:
-        every conversation can be filed, where merging needs a worktree to merge.
-
-        **Blocked with `aria-disabled`, not `disabled`**, which is `DraftAttachments`' idiom and the
-        reason is the sentence: a real `disabled` leaves the tab order, so the explanation for why
-        the button is dead would be reachable by hovering a pointer and by nothing else. This one
-        still takes focus, still announces its reason through `aria-describedby`, and still does
-        nothing when pressed.
-      */}
-      <button
-        type="button"
-        {...(doneReason === undefined ? {} : { title: doneReason, "aria-describedby": doneReasonId })}
-        aria-disabled={doneReason !== undefined || undefined}
-        className={cn(
-          HEADER_ACTION,
-          "shrink-0",
-          doneReason !== undefined && "cursor-default opacity-40 hover:bg-accent",
-        )}
-        onClick={() => {
-          if (doneReason !== undefined) return;
-          setDone(!done);
-        }}
-      >
-        {done ? t("session.sessionHeader.notDone") : t("session.sessionHeader.done")}
-      </button>
-      {doneReason === undefined ? null : (
-        <span id={doneReasonId} className="sr-only">
-          {doneReason}
-        </span>
-      )}
-      {/*
-        Undo, not confirm (design D8). The action is reversible and a confirmation shown on every
-        click stops being read, so the reversal is offered *after* rather than the decision demanded
-        before.
-
-        There is no toast system in this app - `SendFailureNotice` is the nearest thing and it is a
-        per-session card the transcript renders - so this is the smallest honest version of one: an
-        inline `role="status"` beside the control that caused it, which expires. Building a
-        notification framework for one verb would have been the larger change by far.
-      */}
-      {undoable === undefined ? null : (
-        <span role="status" className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-          {undoable ? t("session.sessionHeader.doneMarked") : t("session.sessionHeader.doneCleared")}
-          <button
-            type="button"
-            className={HEADER_ACTION}
-            onClick={() => {
-              // The inverse of what was asked for. `session.sessionId` is safe to use here *because*
-              // `undoable` is only ever defined when it equals `asked.sessionId` - the render guard
-              // is what makes the prop and the remembered id the same id.
-              controller.setSessionDone(session.sessionId, !undoable);
-              // And the strip is spent. Re-arming it would put a second, oppositely worded offer
-              // where the reader expects the row to go quiet, and the button itself already reverses
-              // the gesture for as long as anybody wants.
-              setAsked(undefined);
-            }}
-          >
-            {t("session.sessionHeader.undo")}
-          </button>
-        </span>
-      )}
       {/*
         Who else is here, **last** and therefore rightmost.
 

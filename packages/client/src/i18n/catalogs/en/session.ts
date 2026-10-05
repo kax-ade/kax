@@ -716,14 +716,6 @@ export const session = {
     /** What a refused Discard says, above the notice that carries the daemon's own reason. */
     discardFailed: "The worktree was not removed",
     openReview: "Open Review",
-    /** File this conversation away. Not "Archive": that word means the encrypted transcript backup. */
-    done: "Done",
-    /**
-     * The inverse, on a session that is already filed. "Not done" rather than "Undone" - the second
-     * reads as "the undo you just pressed" rather than as the state the button would put the session
-     * into, and this control states a value rather than performing a reversal.
-     */
-    notDone: "Not done",
     /** Why the button is dead for a reader whose role is read-only. Names the way out of it. */
     doneObserver: "Only a collaborator can file a session. Ask an owner for write access on this machine.",
     /**
@@ -732,10 +724,6 @@ export const session = {
      * allowed, because that is the recovery path when a filed conversation gets awakened.
      */
     doneRunning: "This session is still running. Let the turn finish, or stop it, and then file it.",
-    /** The undo strip, after a Done that reached the daemon. */
-    doneMarked: "Filed as done.",
-    doneCleared: "Back in the list.",
-    undo: "Undo",
     /** The plugins menu's icon button, and its title. */
     plugins: "Plugins",
     /** The menu with nothing to open: the bundled plugins are all off for this machine. */
