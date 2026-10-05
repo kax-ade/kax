@@ -1,6 +1,7 @@
 import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { localProjectOf } from "../folderClaims.js";
-import { LOCAL_MACHINE_SEED_ID, normalizePath, sessionFolder } from "../machine-overview.js";
+import { normalizePath, sessionFolder } from "../machine-overview.js";
+import { isHere as isHereRule } from "./projectSource.js";
 import type { DiscoveredFolder, ProjectEntry } from "../session-list.js";
 
 /**
@@ -25,7 +26,9 @@ export function addableFolders(input: {
   sessions: Iterable<SessionSummary>;
 }): DiscoveredFolder[] {
   const { entry, machineId } = input;
-  const here = (id: string) => id === machineId || id === LOCAL_MACHINE_SEED_ID;
+  // This list is only ever the local workspace's, so the rule is the local one — the two spellings
+  // of this machine (`projectSource.ts`), not a sixth copy of it.
+  const here = (id: string) => isHereRule("local", machineId, id);
   const projects = [...input.projects].filter((project) => here(project.machineId));
   const sessions = [...input.sessions].filter((session) => here(session.machineId));
   const own = new Set(entry.checkouts.map((held) => held.project.projectId));

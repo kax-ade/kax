@@ -21,6 +21,12 @@ import {
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
 import { topLevelSessions } from "../store/subagents.js";
 import { partitionAutomated, type AutomatedFilter } from "../store/automated.js";
+import {
+  orgRecord,
+  localRecord,
+  type ProjectFolder,
+  type ProjectRecord,
+} from "./project/projectSource.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -71,8 +77,23 @@ export interface ProjectEntry {
    * disabled control that can never enable is worse than offering none.
    */
   checkouts: ProjectCheckout[];
-  /** The org project this entry *is*, when a relay tree named it. What a checkout is written under. */
+  /**
+   * The org project this entry *is*, when a relay tree named it. What a checkout is written under.
+   *
+   * Superseded by {@link record}, which says the same thing for both kinds of project. Kept because
+   * it is set directly by fixtures -- the projections in `projectFootprint.test.ts` and the panel
+   * cases in `ProjectSettingsPage.test.tsx` build an entry by hand and put the relay's node on it --
+   * and because a hand-built entry has no record to read. Nothing new should set it.
+   */
   orgProject?: OrgProjectNode;
+  /**
+   * **The project, as both kinds of it are described** ({@link ProjectRecord}).
+   *
+   * Present on every entry `projectIndex` builds. Absent on a hand-built one, and every reader
+   * therefore falls back to the fields it read before this existed -- see {@link ProjectRecord} for
+   * why the two are one type rather than two branches at each site.
+   */
+  record?: ProjectRecord;
   /** The first non-`ok` health among the checkouts - what a "Reconnect" affordance keys on. */
   health: VcsHealth;
 }
@@ -951,6 +972,26 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     const path = normalizePath(project.path);
     if (path && !byPath.has(path)) byPath.set(path, entry);
   };
+  /**
+   * Build a registered entry's record once its folders are known.
+   *
+   * Two passes because a local project's folders are only known after the filing pass, so the record
+   * is assembled from `entry.checkouts` -- which by then holds the root and everything filed under it
+   * -- rather than while the entry is being created.
+   */
+  const recordFor = (entry: ProjectEntry): ProjectRecord | undefined => {
+    if (entry.kind !== "registered") return undefined;
+    const folders: ProjectFolder[] = entry.checkouts.map((held) => ({
+      machineId: held.project.machineId,
+      path: held.checkout?.path ?? held.project.path,
+      daemonProjectId: held.project.projectId,
+      ...(held.checkout === undefined ? {} : { checkoutId: held.checkout.checkoutId }),
+    }));
+    if (entry.orgProject !== undefined) return orgRecord(entry.orgProject, entry.key);
+    const root = entry.checkouts[0];
+    if (root === undefined) return undefined;
+    return localRecord({ projectId: entry.key, rootPath: root.project.path }, entry.name, folders);
+  };
   for (const project of projects) {
     // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
     // one-entry-per-machine duplication the tree exists to collapse.
@@ -976,6 +1017,14 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     }
     filed.set(project.projectId, entry);
     listProject(project, entry);
+  }
+  // Every registered entry has its folders now, so its record can be built. One pass, after both
+  // above, because a local project's folder list is not complete until the filing pass has run.
+  for (const entry of registered.values()) {
+    entry.record = recordFor(entry);
+  }
+  for (const entry of index?.entries ?? []) {
+    if (entry.kind === "registered" && entry.orgProject !== undefined) entry.record = orgRecord(entry.orgProject, entry.key);
   }
   const inferred = new Map<string, ProjectEntry>();
   /** Keyed `machineId:cwd:<path>` - per machine, unlike `inferred`. See {@link DiscoveredFolder}. */
