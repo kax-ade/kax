@@ -224,7 +224,7 @@ test("sidebar chat list groups by project, dates rows and keeps paths off them",
   // is the workspace and that machine rather than a path.
   const switcher = page.getByLabel("Switch machine");
   await expect(switcher).toContainText("Studio Workstation");
-  await expect(switcher).toHaveAttribute("title", /Studio Workstation$/);
+  await expect(switcher).toHaveAccessibleDescription(/Studio Workstation$/);
   await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
 
   // A session with neither a name nor a user message still reads.
@@ -257,10 +257,14 @@ test("an empty sidebar points at the + in the Projects header rather than offeri
   await expect(chats).toContainText("+ beside Projects");
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
-  // The entry point it names is really there, in the section's own title bar...
+  // The entry point it names is really there, in the section's own title bar -- drawn by `ChatList`
+  // into VS Code's strip, and visible without a hover while nothing is listed...
   const title = page.locator(".part.sidebar .composite.title");
-  await expect(title.locator(".title-label h2")).toHaveText("Projects");
-  await expect(title.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
+  await expect(title.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(title.getByRole("button", { name: "add project", exact: true })).toBeVisible();
+  // ...in place of VS Code's own label and codicon, which would otherwise read as a second title.
+  await expect(title.locator(".title-label")).toBeHidden();
+  await expect(title.locator(".codicon-add")).toHaveCount(0);
   // ...and it is the only one: the machine menu no longer carries it.
   await page.getByLabel("Switch machine").click();
   await expect(page.getByRole("menu")).toBeVisible();
@@ -781,7 +785,7 @@ test("switching servers swaps the rail to that server's workspaces", async ({ pa
     thing "landed on that membership's own pinned workspace" was ever about. `^Side\b` rather than a
     substring, because `Side` also names a rail button and a server row on this page.
   */
-  await expect(page.getByLabel("Switch machine")).toHaveAttribute("title", /^Side\b/);
+  await expect(page.getByLabel("Switch machine")).toHaveAccessibleDescription(/^Side\b/);
 });
 
 /**
@@ -1365,7 +1369,7 @@ test("the workspace nav is inert while no engine is running", async ({ page }) =
 
   const search = page.getByRole("button", { name: "Search", exact: true });
   await expect(search).toHaveAttribute("aria-disabled", "true");
-  await expect(search).toHaveAttribute("title", "Not available until the engine is running");
+  await expect(search).toHaveAccessibleDescription("Not available until the engine is running");
   await search.click({ force: true });
   await expect(page.locator("[data-cadre-workspace-page='search']")).toHaveCount(0);
 

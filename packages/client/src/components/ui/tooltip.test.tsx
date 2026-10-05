@@ -1,8 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Popover, PopoverAnchor, PopoverContent } from "./popover.js";
 import { Tooltip, TOOLTIP_HIDE_DELAY_MS, TOOLTIP_SHOW_DELAY_MS } from "./tooltip.js";
+
+const onOpenChange = vi.fn();
 
 /**
  * The tooltip primitive (#1079).
@@ -13,14 +16,15 @@ import { Tooltip, TOOLTIP_HIDE_DELAY_MS, TOOLTIP_SHOW_DELAY_MS } from "./tooltip
  */
 beforeEach(() => {
   /*
-    `shouldAdvanceTime`, not a bare `useFakeTimers`: Radix's Popover drives its own mount, focus and
-    dismissal on timers, so a frozen clock hangs it -- and every case in the file after it. This is
-    the same instrument `ComposerModelPicker.test.tsx` uses on Radix's Select, for the same reason.
+    `shouldAdvanceTime`, not a bare `useFakeTimers`: user-event's own pointer and keyboard steps are
+    scheduled on timers, so a frozen clock hangs them. (This file once said the same of Radix's
+    Popover, which the label was built on until it stopped being a dismissable layer.)
   */
   vi.useFakeTimers({ shouldAdvanceTime: true });
 });
 afterEach(() => {
   vi.useRealTimers();
+  onOpenChange.mockReset();
 });
 
 /** Let `ms` pass, running the microtasks the label's state update schedules on the way. */
@@ -117,6 +121,65 @@ describe("Tooltip", () => {
     // Still focused, so still labelled.
     expect(document.activeElement).toBe(button);
     expect(screen.queryByRole("tooltip")?.textContent).toBe("Copy message");
+  });
+
+  it("closes on a press elsewhere, even one that keeps focus where it was", async () => {
+    /*
+      A control that prevents its mousedown keeps focus on ours, so blur never comes; without the
+      press closing it, the label would stay up after the pointer had gone somewhere else entirely.
+    */
+    render(
+      <>
+        <Tooltip label="Copy message">
+          <button type="button">Copy</button>
+        </Tooltip>
+        <div data-testid="elsewhere" onMouseDown={(event) => event.preventDefault()} />
+      </>,
+    );
+    act(() => screen.getByRole("button", { name: "Copy" }).focus());
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+
+    fireEvent.pointerDown(screen.getByTestId("elsewhere"));
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("stays up on a press on its own control", async () => {
+    render(
+      <Tooltip label="Copy message">
+        <button type="button">Copy</button>
+      </Tooltip>,
+    );
+    act(() => screen.getByRole("button", { name: "Copy" }).focus());
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+  });
+
+  /*
+    **One Escape takes the label and whatever it sits in.** The label used to be a Radix popover --
+    a dismissable layer -- so inside another popover it was the topmost layer and the first Escape
+    closed only it, leaving the card up for a second press. The label is no layer now, so the outer
+    popover is the topmost one and closes on the first press.
+  */
+  it("lets one Escape close the popover it sits in, not just itself", async () => {
+    const user = setup();
+    render(
+      <Popover open onOpenChange={onOpenChange}>
+        <PopoverAnchor><span>anchor</span></PopoverAnchor>
+        <PopoverContent aria-label="card">
+          <Tooltip label="Pin project">
+            <button type="button">Pin</button>
+          </Tooltip>
+        </PopoverContent>
+      </Popover>,
+    );
+    screen.getByRole("button", { name: "Pin" }).focus();
+    expect(screen.queryByRole("tooltip")?.textContent).toBe("Pin project");
+
+    await user.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("drops its pending timer on unmount", async () => {

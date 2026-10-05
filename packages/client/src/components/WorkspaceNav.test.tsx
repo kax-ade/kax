@@ -48,18 +48,39 @@ function mount(connection: ConnectionState = "connected") {
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers exactly the four pages, in reading order", () => {
+  it("offers New chat, then exactly the four pages, in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
-    // `Archived` is last deliberately: it is where conversations *went*, so it reads after the
-    // places a reader goes to do something. Members is not here: it is a rail entry *inside* the
-    // settings page, which is one row because it is one page.
-    expect([...nav.querySelectorAll("button")].map((row) => row.textContent)).toEqual([
+    // New chat first: it is the one row that *starts* something rather than going somewhere, and it
+    // replaced the `+` beside the machine switcher directly above it. `Archived` is last
+    // deliberately: it is where conversations *went*, so it reads after the places a reader goes to
+    // do something. Members is not here: it is a rail entry *inside* the settings page, which is one
+    // row because it is one page. The accessible name is read for New chat because it carries the
+    // machine; the pages are named by their text.
+    expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
+      "New chat",
       "Search",
       "Plugin Store",
       "Settings",
       "Archived",
     ]);
+  });
+
+  /*
+    With no machine in the roster there is nowhere to start a chat, and the row says so reachably:
+    `aria-disabled` rather than `disabled`, so it stays in the focus order with its reason as its
+    description, and the click is guarded because `aria-disabled` stops nothing on its own.
+  */
+  it("refuses New chat, reachably, when there is no machine to start one on", async () => {
+    const user = userEvent.setup();
+    const { container } = mount();
+    const row = screen.getByRole("button", { name: "New chat" });
+    expect((row as HTMLButtonElement).disabled).toBe(false);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    const reason = document.getElementById(row.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe("No machine to start a chat on");
+    await user.click(row);
+    expect(container.ownerDocument.querySelector("[data-testid='page']")?.textContent).toBe("none");
   });
 
   it.each([
@@ -158,10 +179,14 @@ describe("WorkspaceNav", () => {
       const search = screen.getByRole("button", { name: "Search" });
 
       // `aria-disabled`, not `disabled`: a native disabled button leaves the tab order, which puts
-      // the `title` explaining why out of reach of exactly the readers who cannot see the grey.
+      // the reason explaining why out of reach of exactly the readers who cannot see the grey. The
+      // reason is the row's description, and its tooltip for the eye.
       expect(search.getAttribute("aria-disabled")).toBe("true");
       expect((search as HTMLButtonElement).disabled).toBe(false);
-      expect(search.getAttribute("title")).toBe("Not available until the engine is running");
+      expect(document.getElementById(search.getAttribute("aria-describedby") ?? "")?.textContent)
+        .toBe("Not available until the engine is running");
+      act(() => search.focus());
+      expect(screen.getByRole("tooltip").textContent).toBe("Not available until the engine is running");
 
       // And the guard is real: `aria-disabled` stops no click on its own.
       await userEvent.setup().click(search);

@@ -1,5 +1,6 @@
 import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, Bot, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
@@ -7,7 +8,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
-import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
@@ -21,12 +22,14 @@ import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
-import { setAddProjectAction } from "../workbench/projectsViewActions.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { openNewProject, openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
+import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
+import { Tooltip } from "./ui/tooltip.js";
+import { CARD_EXEMPT, onCardExemptControl } from "./hoverCard.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
@@ -56,15 +59,25 @@ const STATUS: Record<string, string> = {
 export function ChatList({
   onOpenSession,
   heading = true,
+  headingHost,
 }: {
   onOpenSession: (sessionId: string) => void;
-  /**
-   * False when the list is a VS Code view pane: the pane already draws a
-   * collapsible "CHATS" header, so ours would be the same word twice. That is the production path,
-   * so the `<h2>` below renders only in the scenario frames and component tests, where there is no
-   * pane to name the region.
-   */
+  /** False to draw no PROJECTS heading at all. */
   heading?: boolean;
+  /**
+   * Where the PROJECTS heading is drawn, when that is not at the top of the list.
+   *
+   * The workbench passes the VS Code pane's own title strip. The pane draws a title there, and its
+   * Add project used to be a codicon contributed as a view-title action -- styled by VS Code, so it
+   * could not match the project headings' `+` beside it. Drawing *our* heading into the strip makes
+   * them one control, and leaves VS Code's layout alone: hiding the strip instead was measured to
+   * leave a dead 35px band, because the pane's content is positioned under it in inline pixels.
+   *
+   * `undefined` draws the heading in place (the scenario frames and the component tests); `null`
+   * means a host is coming but not found yet, and draws nothing rather than a heading that would
+   * jump into the strip a frame later.
+   */
+  headingHost?: Element | null;
 }) {
   const t = useT();
   /*
@@ -73,7 +86,7 @@ export function ChatList({
     would give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
-  const addProject = useAddProjectControl(heading);
+  const addProject = useAddProjectControl();
   const now = useClock();
   const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
@@ -151,6 +164,43 @@ export function ChatList({
   );
 
   const shown = groups.reduce((total, group) => total + group.sessions.length, 0);
+  /** Nothing project-like is listed: the empty-state sentence below tells the reader to press `+`. */
+  const noProjects = entries.every((entry) => entry.kind === "none");
+  const addPendingId = useId();
+
+  /*
+    PROJECTS and its `+`, drawn by us in every frame -- in place, or into the workbench pane's title
+    strip (`headingHost`). The `+` is a project heading's `+` (`HEADING_ACTION`): the same glyph, box
+    and hover, and revealed the same way, except while there are no projects, when the sentence
+    under it names it and it has to be there to be found.
+  */
+  const projectsHeading = (
+    <div className={cn("group flex min-w-0 items-center gap-1 px-3", headingHost ? "h-full w-full" : "pb-1 pt-2")}>
+      <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>
+        {t("session.chatList.heading")}
+      </h2>
+      {addProject.offered ? (
+        <Tooltip label={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}>
+          <button
+            type="button"
+            aria-label={t("session.chatList.addProjectAria")}
+            {...(addProject.enabled ? {} : { "aria-disabled": true, "aria-describedby": addPendingId })}
+            className={cn(HEADING_ACTION, !noProjects && HEADING_ACTION_REVEAL, "aria-disabled:opacity-50")}
+            onClick={(event) => {
+              // Focused by hand: WebKit -- the macOS app's webview -- does not focus a button it
+              // clicks, and the panel returns focus to whatever had it when it opened.
+              event.currentTarget.focus();
+              addProject.open();
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            {/* Why it is inert, for the ear: the tooltip says it only to the eye, and only on hover. */}
+            {addProject.enabled ? null : <span id={addPendingId} className="sr-only">{t("session.chatList.addProjectPending")}</span>}
+          </button>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
 
   return (
     /**
@@ -164,28 +214,8 @@ export function ChatList({
      * unbreakable. Measured in Chromium: a 287px pane held a 799px section.
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
-      {heading ? (
-        <div className="flex min-w-0 items-center gap-1 px-3 pb-1 pt-2">
-          <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>
-            {t("session.chatList.heading")}
-          </h2>
-          {addProject.offered ? (
-            <button
-              type="button"
-              aria-label={t("session.chatList.addProjectAria")}
-              title={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}
-              aria-disabled={addProject.enabled ? undefined : true}
-              className={cn(
-                "relative flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground aria-disabled:opacity-50",
-                HIT_TARGET_24_POSITIONED,
-                FOCUS_RING,
-              )}
-              onClick={addProject.open}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-            </button>
-          ) : null}
-        </div>
+      {heading && headingHost !== null ? (
+        headingHost === undefined ? projectsHeading : createPortal(projectsHeading, headingHost)
       ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {enrolment.pending ? (
@@ -372,11 +402,11 @@ export function ChatList({
  * open cannot re-point a half-typed create at another workspace or take the panel away when the
  * workspace went read-only.
  *
- * Where the button is drawn depends on who draws the header. With `heading` (component tests) it is
- * ours. In the workbench the view pane draws PROJECTS, so the button is a view-title action and this
- * publishes what it does (`projectsViewActions.ts`).
+ * The button is always ours: in place in the scenario frames and tests, or portalled into the
+ * workbench pane's title strip (see `ChatList`'s `headingHost`). It used to be a VS Code view-title
+ * action in the workbench, which this hook published its handler to; that action is gone.
  */
-function useAddProjectControl(heading: boolean): {
+function useAddProjectControl(): {
   offered: boolean;
   enabled: boolean;
   open: () => void;
@@ -384,7 +414,7 @@ function useAddProjectControl(heading: boolean): {
   const target = useAddProjectTarget();
   const offered = target.kind !== "none";
   const enabled = target.kind === "local" || target.kind === "org";
-  // Read through a ref by `open`, so the identity the workbench holds does not change per render.
+  // Read through a ref by `open`, so the handler's identity does not change per render.
   const targetRef = useRef(target);
   targetRef.current = target;
   const open = useCallback(() => {
@@ -392,11 +422,6 @@ function useAddProjectControl(heading: boolean): {
     if (current.kind !== "local" && current.kind !== "org") return;
     openNewProject(current);
   }, []);
-
-  useEffect(() => {
-    if (heading) return;
-    return setAddProjectAction({ run: open, offered, enabled });
-  }, [heading, open, offered, enabled]);
 
   return { offered, enabled, open };
 }
@@ -614,22 +639,23 @@ function SessionRowMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        aria-label={t("session.chatList.sessionMenuAria", { title })}
-        title={t("session.chatList.sessionMenuTitle")}
-        /* The *positioned* variant: this trigger is already `absolute`, and `HIT_TARGET_24`'s
-           `relative` would silently win over it (Tailwind emits `.relative` after `.absolute`, and a
-           template-literal `className` gets no `tailwind-merge` to arbitrate) - dropping the glyph
-           out of its corner and back into the row's flow. Its 20x20 box becomes a 24x24 target
-           inside the `pr-7` the row already reserves, so nothing under it moves.
+      {/* The tooltip's wrapper takes the corner placement (see `Tooltip`'s `anchorClassName`): the
+          trigger inside it is back in ordinary flow, so it is the *flow* hit target now. */}
+      <Tooltip label={t("session.chatList.sessionMenuTitle")} anchorClassName="absolute right-1 top-1/2 -translate-y-1/2">
+        <DropdownMenuTrigger
+          {...CARD_EXEMPT}
+          aria-label={t("session.chatList.sessionMenuAria", { title })}
+          /* Its 20x20 box is a 24x24 target inside the `pr-7` the row already reserves, so nothing
+             under it moves.
 
-           `data-[state=open]` keeps it lit while its own menu is up: the pointer has left the row to
-           reach the items, so the `group-hover` that revealed it is gone, and a trigger that
-           disappears under an open menu leaves the menu belonging to nothing. */
-        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:text-foreground data-[state=open]:opacity-100 ${HIT_TARGET_24_POSITIONED}`}
-      >
-        <MoreHorizontal className="h-3 w-3" aria-hidden />
-      </DropdownMenuTrigger>
+             `data-[state=open]` keeps it lit while its own menu is up: the pointer has left the row to
+             reach the items, so the `group-hover` that revealed it is gone, and a trigger that
+             disappears under an open menu leaves the menu belonging to nothing. */
+          className={`rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:text-foreground data-[state=open]:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
+        >
+          <MoreHorizontal className="h-3 w-3" aria-hidden />
+        </DropdownMenuTrigger>
+      </Tooltip>
       {/* `align="end"`, so the menu hangs off the gutter it was opened from rather than off the far
           side of a 280px sidebar, and narrow enough that three one-word verbs do not look lost. */}
       <DropdownMenuContent align="end" className="w-44">
@@ -802,13 +828,30 @@ export const SessionRow = memo(function SessionRow({
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout>>();
   const rowRef = useRef<HTMLLIElement>(null);
+  /** Whether the open countdown is running, so moving between the row's children does not restart it. */
+  const openPending = useRef(false);
   const openCardSoon = () => {
+    if (openPending.current) return;
     clearTimeout(cardTimer.current);
-    cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
+    openPending.current = true;
+    cardTimer.current = setTimeout(() => {
+      openPending.current = false;
+      setCardOpen(true);
+    }, CARD_DELAY_MS);
   };
   const closeCard = () => {
     clearTimeout(cardTimer.current);
+    openPending.current = false;
     setCardOpen(false);
+  };
+  /*
+    The card is for the row, **not** for Pin, Archive or `...`: on one of those it closes, and the
+    button's own tooltip is what shows. `pointerover`, because moving from the title onto a button
+    never leaves the row and so fires no `pointerenter`. See `hoverCard.ts`.
+  */
+  const onRowPointerOver = (event: React.PointerEvent) => {
+    if (onCardExemptControl(event.target)) closeCard();
+    else if (!cardOpen) openCardSoon();
   };
   /**
    * Focus **leaving the row**, as opposed to moving about inside it.
@@ -870,7 +913,7 @@ export const SessionRow = memo(function SessionRow({
     <li
       ref={rowRef}
       className={shell}
-      onPointerEnter={openCardSoon}
+      onPointerOver={onRowPointerOver}
       onPointerLeave={closeCard}
       onFocusCapture={(event) => {
         // Only the arrival that came from outside the row: a move between its own controls is not a
@@ -1104,11 +1147,23 @@ function RowAction({
   const reasonId = useId();
   const blocked = reason !== undefined;
   return (
+    /*
+      The tooltip's wrapper carries the placement over the row (see `Tooltip`'s `anchorClassName`),
+      and with it the **`pointer-events-none` while hidden** the button explains below: the wrapper
+      is the same box as the button, so leaving it hit-testable would hand the invisible button's
+      tap to an invisible span instead -- the touch hazard again, one element out.
+    */
+    <Tooltip
+      label={truncateForTooltip(reason ?? label)}
+      anchorClassName={cn(
+        "absolute top-1/2 -translate-y-1/2 pointer-events-none group-focus-within:pointer-events-auto group-hover:pointer-events-auto",
+        offset,
+      )}
+    >
     <button
       type="button"
+      {...CARD_EXEMPT}
       aria-label={label}
-      /* Truncated: `label` is "Pin <title>", and macOS draws a native tooltip whole (#976). */
-      title={truncateForTooltip(reason ?? label)}
       {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
       className={cn(
         /*
@@ -1127,13 +1182,12 @@ function RowAction({
           Pin or Archive instead of opening the conversation -- and Archive made the row it was
           aimed at vanish. Raised by an independent review.
         */
-        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 pointer-events-none",
+        "rounded p-1 text-muted-foreground opacity-0 pointer-events-none",
         FOCUS_RING,
         "group-focus-within:pointer-events-auto group-focus-within:opacity-100",
         "group-hover:pointer-events-auto group-hover:opacity-100",
         blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",
-        offset,
-        HIT_TARGET_24_POSITIONED,
+        HIT_TARGET_24,
       )}
       /*
         No `stopPropagation`, and that is worth saying because it looks missing.
@@ -1152,6 +1206,7 @@ function RowAction({
       {children}
       {blocked ? <span id={reasonId} className="sr-only">{reason}</span> : null}
     </button>
+    </Tooltip>
   );
 }
 

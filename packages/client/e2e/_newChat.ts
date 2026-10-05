@@ -4,13 +4,15 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * Starting a chat on a named machine, and putting a named machine in scope, from a spec's point of
  * view.
  *
- * The `+` has moved three times. It sat on each machine's row, went up to the CHATS heading when the
- * row was cut to one line, came back to the row because the heading version had to *infer* which
- * machine it meant (design 2026-08-28), and is now beside the machine switcher -- because the
- * machine is the switcher, and there are no machine rows left (design 2026-09-12).
+ * The control has moved four times. A `+` sat on each machine's row, went up to the CHATS heading
+ * when the row was cut to one line, came back to the row because the heading version had to *infer*
+ * which machine it meant (design 2026-08-28), and then sat beside the machine switcher -- because the
+ * machine is the switcher, and there are no machine rows left (design 2026-09-12). It is now the
+ * nav's **New chat** row, above PROJECTS, still named after the machine in scope
+ * ("new chat on <machine>"), which is what these helpers find it by.
  *
- * That last move changes what these helpers can promise. There is exactly **one** machine `+` on
- * screen at a time: the one for the machine in scope. So a spec that wants to compare two machines
+ * What these helpers can promise follows from that. There is exactly **one** such control on screen
+ * at a time: the one for the machine in scope. So a spec that wants to compare two machines
  * has to switch between them rather than reach for two rows, which is what {@link selectMachine} is
  * for and why {@link machineNewChat} scopes itself to the switcher's own cluster.
  *
@@ -33,7 +35,7 @@ export async function selectMachine(page: Page, machine: string): Promise<void> 
 }
 
 /**
- * The `+` beside the machine switcher: start a chat on the machine in scope.
+ * The nav's New chat row: start a chat on the machine in scope.
  *
  * Named after the machine because its `aria-label` still is -- which is what keeps a spec honest
  * about *which* box it thinks it is starting on, and makes a missed {@link selectMachine} fail as a
@@ -46,7 +48,7 @@ export function machineNewChat(page: Page, machine: string): Locator {
 /**
  * Open a draft on one machine, by name.
  *
- * Two steps now rather than one: the machine has to be in scope before its `+` exists. Kept as a
+ * Two steps now rather than one: the machine has to be in scope before the row names it. Kept as a
  * helper for the reason it has always been one -- it is the seam that has absorbed three moves of
  * this control without touching a caller.
  */
@@ -61,7 +63,7 @@ export async function newChatOnMachine(page: Page, machine: string): Promise<voi
  *
  * Used where the fixture has one machine whose name the spec does not care about, and where naming
  * it would be a second thing to keep in sync with the seed for no gain. Unchanged by the inversion:
- * there is exactly one machine `+` on screen, which is precisely what this always meant.
+ * there is exactly one New chat row on screen, which is precisely what this always meant.
  */
 export async function newChatOnAnyMachine(page: Page): Promise<void> {
   await page.getByLabel(/^new chat on /).first().click();

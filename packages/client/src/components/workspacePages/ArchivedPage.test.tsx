@@ -174,7 +174,7 @@ describe("the archive page", () => {
     // see the greyed ink, and a disabled button leaves the focus order entirely.
     expect(back.getAttribute("aria-disabled")).toBe("true");
     expect(back.hasAttribute("disabled")).toBe(false);
-    expect(back.getAttribute("title")).toBeTruthy();
+    expect(document.getElementById(back.getAttribute("aria-describedby") ?? "")?.textContent).toBeTruthy();
   });
 
   it("says an empty archive is empty, rather than looking broken", () => {

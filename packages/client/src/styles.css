@@ -294,6 +294,21 @@
   overflow: visible;
 }
 
+/* The projects pane's title strip, while `ChatList` draws PROJECTS and its `+` into it
+   (`useOwnedPaneTitle` in `workbench/views.tsx`). VS Code's own label and toolbars are hidden
+   rather than removed: VS Code still owns and updates them, and a retitle must have somewhere to
+   land. The strip itself keeps its 35px -- the pane's content is laid out under it in inline
+   pixels, so hiding the strip would leave a dead band instead. */
+.monaco-workbench .part.sidebar > .composite.title.cadre-owned-title > :not(.cadre-owned-title-host) {
+  display: none;
+}
+.monaco-workbench .part.sidebar > .composite.title.cadre-owned-title > .cadre-owned-title-host {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
 /* Part slots. `layoutPart` measures `offsetWidth`/`offsetHeight` of the slot's
    parent, so both the wrapper and the slot need a definite box; a flex child
    with no resolved size lays the part out at zero and it never recovers. */

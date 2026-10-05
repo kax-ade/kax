@@ -11,6 +11,7 @@ import { PlatformProvider } from "../platform/context.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 import type { Platform } from "../platform/types.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
+import { WorkspaceNav } from "./WorkspaceNav.js";
 import { ChatList } from "./ChatList.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { ProjectHealthAction } from "./ProjectActions.js";
@@ -97,6 +98,7 @@ function renderSidebar(store = createSessionStore(), controller = stubController
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
         <MachineSwitcher />
+        <WorkspaceNav />
         <ChatList onOpenSession={vi.fn()} />
       </AppProvider>
     </PlatformProvider>,
@@ -183,13 +185,12 @@ beforeEach(() => localStorage.clear());
 /**
  * Starting a chat, which opens a **draft** rather than the spawn dialog it used to open.
  *
- * These render the switcher *and* the list, which is the pair the question now spans: a project is a
- * name, something has to say where a session should run, and since the 2026-09-12 inversion the
- * thing that says it is the machine switcher at the top of the sidebar. The machine-level `+` sits
- * beside it for that reason -- it starts a chat on whatever box is in scope -- while the draft row
- * it creates is drawn down in the list. One control, still naming its machine out loud; what changed
- * is that the machine is chosen once, above, rather than once per row in a roster that no longer
- * exists.
+ * These render the switcher, the nav *and* the list, which is what the question now spans: a project
+ * is a name, something has to say where a session should run, and since the 2026-09-12 inversion the
+ * thing that says it is the machine switcher at the top of the sidebar. The nav's **New chat** row
+ * starts a chat on whatever box that names -- it replaced the `+` that sat beside the switcher --
+ * while the draft row it creates is drawn down in the list. One control, still naming its machine
+ * out loud (its accessible name is "new chat on <machine>"); the machine is chosen once, above.
  *
  * A project heading carries a `+` of its own, which is a different button answering a different
  * question ("a chat *here*"): it is labelled with a project rather than a machine, so the two cannot
@@ -201,7 +202,7 @@ beforeEach(() => localStorage.clear());
  * the workbench's, and `e2e/interactions.spec.ts` is where a real one is opened.
  */
 describe("new chat", () => {
-  /** The machine-level `+`, beside the switcher -- no menu to open on the way. */
+  /** The nav's New chat row, named after the machine in scope -- no menu to open on the way. */
   async function newChatOn(user: ReturnType<typeof userEvent.setup>, machine: string): Promise<void> {
     await user.click(screen.getByLabelText(`new chat on ${machine}`));
   }
@@ -296,7 +297,6 @@ describe("new chat", () => {
     const ghost = screen.getByLabelText("new chat on m-gone");
     expect((ghost as HTMLButtonElement).disabled).toBe(false);
     expect(ghost.getAttribute("aria-disabled")).toBe("true");
-    expect(ghost.getAttribute("title")).toBe("m-gone is not in this workspace's machine list");
     // The reason, reachable rather than hovered: it is what `aria-describedby` points at.
     const describedBy = ghost.getAttribute("aria-describedby");
     expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
@@ -633,6 +633,7 @@ describe("project settings", () => {
       <PlatformProvider value={webPlatform}>
         <AppProvider value={{ store, controller }}>
           <MachineSwitcher />
+          <WorkspaceNav />
           <ChatList onOpenSession={vi.fn()} />
           <WorkspacePageHost />
         </AppProvider>

@@ -58,6 +58,8 @@ export const workspace = {
   },
   nav: {
     regionAria: "工作区",
+    newChat: "新建对话",
+    newChatNoMachine: "没有可以新建对话的机器",
     search: "搜索",
     plugins: "插件商店",
     settings: "设置",

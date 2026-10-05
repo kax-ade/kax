@@ -226,10 +226,8 @@ test.describe("machines you cannot use", () => {
     await refused.focus();
     await expect(refused).toBeFocused();
     await expect(refused).toHaveAttribute("aria-disabled", "true");
-    await expect(refused).toHaveAttribute(
-      "title",
-      "machine-elsewhere is not in this workspace's machine list",
-    );
+    // The reason, said to the ear as the row's description (and shown to the eye as its tooltip).
+    await expect(refused).toHaveAccessibleDescription("machine-elsewhere is not in this workspace's machine list");
   });
 });
 

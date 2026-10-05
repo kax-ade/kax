@@ -104,6 +104,7 @@ export const session = {
     pinProject: "置顶项目",
     unpinProject: "取消置顶项目",
     projectMenuAria: "{{name}} 的操作",
+    projectMenuTitle: "项目操作",
     sessionCardAria: "{{title}} 的详情",
     loadMore_one: "还有 1 个对话",
     loadMore_other: "还有 {{count}} 个对话",

@@ -245,14 +245,14 @@ test("the row's action menu is a 24px target and stays in its corner", async ({ 
   }
 
   /**
-   * Still `absolute`, still in the row's right-hand gutter.
+   * Still placed over the row, still in its right-hand gutter.
    *
-   * `HIT_TARGET_24` carries `relative`, and handing it to a control that is already `absolute` is a
-   * silent break: Tailwind emits `.relative` after `.absolute`, so the trigger would rejoin the
-   * row's flex flow and push the title along. `ChatList` uses the positioned variant for exactly
-   * that reason, and this is the assertion that notices if someone swaps it back.
+   * The placement is on the trigger's **tooltip wrapper** now (`Tooltip`'s `anchorClassName`), and
+   * the trigger inside it is in ordinary flow with `HIT_TARGET_24`'s `relative`. What must not happen
+   * is the wrapper rejoining the row's flex flow and pushing the title along, so it is the wrapper
+   * whose `absolute` this pins -- and the box checks below are what say the target stayed put.
    */
-  expect(await trigger.evaluate((element) => getComputedStyle(element).position)).toBe("absolute");
+  expect(await trigger.evaluate((element) => getComputedStyle(element.parentElement!).position)).toBe("absolute");
   const rowBox = (await row.boundingBox())!;
   // Inside the `pr-7` (28px) the row reserves, so the expanded target sits over reserved space
   // rather than over the title, whose clicks it would otherwise take.

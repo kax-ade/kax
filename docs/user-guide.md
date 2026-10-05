@@ -42,7 +42,9 @@ machine, with a transcript everyone allowed to see it can read.
 
 ### Starting one
 
-Press **New chat**. The composer asks for three things: the **Folder** to work in, the **Provider**
+Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
+machine picked in the switcher at the top; there is no separate **+** beside the switcher any more.
+To start one inside a project instead, press the **+** on that project's heading. The composer asks for three things: the **Folder** to work in, the **Provider**
 (Claude or Codex), and optionally a **Model**. Underneath is **Approvals for this conversation**:
 
 | Approvals | What happens |

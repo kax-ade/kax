@@ -23,13 +23,17 @@
  * find the sidebar saying Settings. Members is reached from inside the page now, one rail click deep.
  */
 
-import { Archive, Puzzle, Search, Settings } from "lucide-react";
+import { Fragment, useId } from "react";
+import { Archive, Puzzle, Search, Settings, SquarePen } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import type { ConnectionState } from "../store/context.js";
 import { requestSearch } from "../search/intent.js";
+import { useOpenNewChat } from "./newChat.js";
+import { Tooltip } from "./ui/tooltip.js";
+import { useMachineRoster } from "./use-sidebar-tree.js";
 import {
   closeWorkspacePage,
   openWorkspacePage,
@@ -109,6 +113,7 @@ export function WorkspaceNav() {
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const connection = useSessionState((s) => s.connection);
   const blocked = navBlocked(contextKind, connection);
+  const blockedId = useId();
   /*
     How many installed packages the registry has something newer for.
 
@@ -121,11 +126,11 @@ export function WorkspaceNav() {
 
   return (
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
+      <NewChatRow />
       {ROWS.map(({ id, icon: Icon, label }) => {
         const current = isOpen(route, id);
-        return (
+        const row = (
           <button
-            key={id}
             type="button"
             aria-current={current ? "page" : undefined}
             /*
@@ -134,9 +139,9 @@ export function WorkspaceNav() {
               the `title` explaining *why* reachable only by hover: unavailable to precisely the
               readers who cannot see the greyed ink.
             */
-            {...(blocked ? { "aria-disabled": true } : {})}
-            title={blocked ? t("workspace.nav.needsEngine") : undefined}
+            {...(blocked ? { "aria-disabled": true, "aria-describedby": blockedId } : {})}
             className={cn(
+              "w-full",
               "flex items-center gap-2 rounded-md px-2 py-1 text-left text-sm",
               blocked ? "cursor-default opacity-50" : "hover:bg-accent",
               current && "bg-accent text-accent-foreground",
@@ -169,7 +174,77 @@ export function WorkspaceNav() {
             ) : null}
           </button>
         );
+        // Only an inert row has something to add: the others say what they are in their own text.
+        // The reason is the row's description too (`blockedId`), since a tooltip is hover-only.
+        return blocked ? (
+          <Tooltip key={id} label={t("workspace.nav.needsEngine")} side="right" anchorClassName="w-full">{row}</Tooltip>
+        ) : <Fragment key={id}>{row}</Fragment>;
       })}
+      {blocked ? <span id={blockedId} className="sr-only">{t("workspace.nav.needsEngine")}</span> : null}
     </nav>
+  );
+}
+
+/**
+ * **New chat**, the sidebar's one way to start a chat, at the top of the nav and so above PROJECTS.
+ *
+ * It replaced the `+` that stood beside the machine switcher. That glyph sat on the switcher's own
+ * row, where it read as part of the machine control -- "add a machine" was as fair a guess as
+ * "start a chat" -- and it was the third `+` in a sidebar whose other two (PROJECTS, a project
+ * heading) each add something different. A worded row says what it does.
+ *
+ * It starts the chat on **the machine the switcher names**, as the `+` did: `useOpenNewChat` creates
+ * that machine's draft or focuses the one it already has, and the folder is left to the composer.
+ * The machine is the one thing the row's text does not say, so it is what the tooltip says. A chat
+ * *in a project* is still the `+` on that project's heading.
+ *
+ * Refused, reachably (`aria-disabled` and a reason, for the reason `MachineNewChatButton` gave),
+ * where there is no machine to start one on: none in the roster, or a synthetic row the roster does
+ * not name. Not gated on the engine like the rows below it -- a draft is local until it is sent, and
+ * the composer says so when there is nothing to send it to.
+ */
+function NewChatRow() {
+  const t = useT();
+  const { machine } = useMachineRoster();
+  const openNewChat = useOpenNewChat();
+  const reasonId = useId();
+  const reason =
+    machine === undefined
+      ? t("workspace.nav.newChatNoMachine")
+      : !machine.known
+        ? t("project.projectActions.newChatUnknown", { machine: machine.name })
+        : undefined;
+  return (
+    <Tooltip
+      label={reason ?? (machine === undefined ? t("workspace.nav.newChat") : t("project.projectActions.newChatTitle", { machine: machine.name }))}
+      side="right"
+      anchorClassName="w-full"
+    >
+      <button
+        type="button"
+        /*
+          **Named after the machine**, as the `+` it replaced was: "New chat on Studio Workstation".
+          The visible "New chat" begins it, so the name still contains what is on screen; and it is
+          what keeps a reader -- and a spec -- certain which box the chat will start on, since that
+          is the one thing the row's text leaves out.
+        */
+        aria-label={machine === undefined ? t("workspace.nav.newChat") : t("project.projectActions.newChatAria", { machine: machine.name })}
+        {...(reason !== undefined ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm",
+          reason !== undefined ? "cursor-default opacity-50" : "hover:bg-accent",
+        )}
+        onClick={() => {
+          // `aria-disabled` stops nothing on its own.
+          if (reason !== undefined || machine === undefined) return;
+          openNewChat(machine.machineId);
+        }}
+      >
+        <SquarePen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 truncate">{t("workspace.nav.newChat")}</span>
+        {/* The reason, for the ear: the tooltip says it to the eye, and only while hovered. */}
+        {reason !== undefined ? <span id={reasonId} className="sr-only">{reason}</span> : null}
+      </button>
+    </Tooltip>
   );
 }

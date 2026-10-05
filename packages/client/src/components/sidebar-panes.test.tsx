@@ -194,6 +194,19 @@ function visibleText(element: HTMLElement): string {
 // the next test's starting state.
 beforeEach(() => localStorage.clear());
 
+
+/**
+ * The tooltip a control shows, read by focusing it: a focus opens the label at once (a pointer waits
+ * out a delay), and the sidebar's buttons tooltip through `ui/tooltip` rather than a native `title`.
+ */
+function tooltipOf(control: HTMLElement): string {
+  act(() => control.focus());
+  // The newest: a label the previous call blurred is still inside its short hide delay.
+  const text = screen.getAllByRole("tooltip").at(-1)?.textContent ?? "";
+  act(() => control.blur());
+  return text;
+}
+
 describe("sidebar sections", () => {
   // The Projects pane is retired: it browsed sessions the chat list already shows, projects that
   // are now its own group headings, and worktrees the workspace roots are derived from.
@@ -450,7 +463,7 @@ describe("machine switcher", () => {
     // The workspace is no longer *read* here, only hovered for.
     expect(visibleText(trigger)).not.toContain("Local");
     expect(visibleText(trigger)).not.toContain("C:/work/cadre");
-    expect(trigger.getAttribute("title")).toBe("Local - Studio");
+    expect(tooltipOf(trigger)).toBe("Local - Studio");
     /*
       And the same sentence without a pointer. `aria-label` wins over descendant text, so a screen
       reader hears the control's name and nothing of the workspace; `aria-describedby` adds it back
@@ -476,7 +489,7 @@ describe("machine switcher", () => {
     act(() => { store.getState().setConnection("connected"); });
     renderSidebar(store);
 
-    expect(screen.getByLabelText("Switch machine").getAttribute("title")).toBe("Local");
+    expect(tooltipOf(screen.getByLabelText("Switch machine"))).toBe("Local");
   });
 });
 
@@ -519,27 +532,27 @@ describe("a very long session title (#976)", () => {
     expect(title.textContent).toBe("Fix the transport race");
   });
 
-  it("cuts the native tooltip on the row's Pin and Archive", () => {
+  it("cuts the tooltip on the row's Pin and Archive", () => {
     const store = createSessionStore();
     seedTitle(store, LONG);
     renderSidebar(store);
 
-    const pin = screen.getByLabelText(/^pin session Fix the transport race/).getAttribute("title")!;
+    const pin = tooltipOf(screen.getByLabelText(/^pin session Fix the transport race/));
     expect(Array.from(pin).length).toBeLessThanOrEqual(200);
     expect(pin.startsWith("pin session Fix the transport race")).toBe(true);
     expect(pin.endsWith("…")).toBe(true);
     // Archive on a running session carries its refusal instead of the label; short either way.
-    const archive = screen.getByLabelText(/^archive session Fix the transport race/).getAttribute("title")!;
+    const archive = tooltipOf(screen.getByLabelText(/^archive session Fix the transport race/));
     expect(Array.from(archive).length).toBeLessThanOrEqual(200);
   });
 
-  it("keeps a short title's native tooltip byte-identical", () => {
+  it("keeps a short title's tooltip byte-identical", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     const pin = screen.getByLabelText(/^pin session Fix the transport race/);
-    expect(pin.getAttribute("title")).toBe(pin.getAttribute("aria-label"));
+    expect(tooltipOf(pin)).toBe(pin.getAttribute("aria-label"));
   });
 });
 
@@ -1013,7 +1026,8 @@ describe("chat list rows", () => {
     // see the greyed ink, and a disabled button leaves the focus order entirely.
     expect(archive.getAttribute("aria-disabled")).toBe("true");
     expect(archive.hasAttribute("disabled")).toBe(false);
-    expect(archive.getAttribute("title")).toContain("still running");
+    expect(document.getElementById(archive.getAttribute("aria-describedby") ?? "")?.textContent).toContain("still running");
+    expect(tooltipOf(archive)).toContain("still running");
   });
 
   it("archives a session from the row's menu, and offers the way back on a filed one", async () => {
