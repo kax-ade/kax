@@ -79,3 +79,104 @@ export function renameLocalProject(names: LocalProjectNames, key: string, name: 
   if (names[key] === name) return names;
   return { ...names, [key]: name };
 }
+
+/**
+ * **The name follows a promotion**: move it from a folder that is no longer the root of its project
+ * onto the folder that has just become one.
+ *
+ * A local project is a root folder and the folders filed under it, and the *name* is keyed by that
+ * root. The daemon's registry can change which folder the root **is**, keeping every id:
+ * `promote_children` (`ProjectRegistry::remove`, `add_filed`) makes the first folder filed under a
+ * departing root the new root, and re-files the rest under it. Both of the ways that happens are
+ * ordinary user actions — removing the root folder from a project, and moving a folder that was
+ * somebody's root into another project — and in both the project survives under a different key.
+ * Without this the name would be stranded on a key nothing is listed under any more: the project
+ * would silently come back under its directory's name, having never lost it in any visible way.
+ *
+ * ## Why this needs no event bookkeeping
+ *
+ * The daemon announces a promotion as a plain `project.lifecycle{added}` for the promoted folder,
+ * and the client is expected to apply an `added` as an upsert (`store.ts`) — there is no
+ * "promotion" frame and no id to correlate one on. It does not need one, because the roster the
+ * client already holds says what happened: a folder it holds **filed under another project** that
+ * arrives with **no parent at all** is the one that was promoted, and the project it was filed
+ * under is the one whose root just changed. Both facts are read from state that is already there,
+ * which is what keeps this a pure function of one event plus the roster rather than a rule with a
+ * frame-to-frame memory to get out of step.
+ *
+ * The two conditions are each load-bearing:
+ *
+ *  - **Filed under another project** (`parent_project_id` held): an ordinary re-add of a root
+ *    (`add` is idempotent, and a spawn performs it) announces the same folder with no parent, and a
+ *    name sitting on it must not be moved onto itself — or, worse, treated as a promotion *of* the
+ *    project it is the root of.
+ *  - **Arrives with no parent now**: a folder that was merely *moved* under a different project is
+ *    also `added` and is also one this roster holds a parent for, and it has not been promoted — it
+ *    is now somebody else's folder. Only losing the parent is a promotion.
+ *
+ * Note that the *parent itself* need not still be in the roster, and must not be required to be:
+ * `remove` announces the departing root before the folders it promoted, so the row naming the old
+ * root is already gone by the time the heir arrives. That case — the commonest one, and the one the
+ * user is watching — is exactly why the old key is read off the child's own `parentProjectId`
+ * instead of looked up. See the note on that line.
+ *
+ * The name is carried **only when the departing key had one**, and the key it left is **dropped**
+ * as it goes. That second half is not tidiness: this map cannot tell a name the user chose for the
+ * heir from a leftover of the project's *previous* root, so a stranded entry would later be read as
+ * "the heir is already named" and block a carry that is now correct. A project whose root walks
+ * A -> B -> A must end up named the same at A as it was at B, and only the prune makes that true.
+ *
+ * Dropping it is safe because the folder it leaves behind is no longer a *root* of anything, and a
+ * name is only ever read for a root (`session-list.ts` names the entry a project is listed under).
+ * The one thing it forgoes: a folder that leaves a project and is later registered as a project of
+ * its own starts from its directory name rather than from the name a previous project of it had.
+ */
+export function carryPromotedName(
+  names: LocalProjectNames,
+  roster: readonly Pick<ProjectInfo, "machineId" | "projectId" | "parentProjectId">[],
+  promoted: Pick<ProjectInfo, "machineId" | "projectId" | "parentProjectId">,
+): LocalProjectNames {
+  /*
+    **It must have lost its parent to be a promotion.** A folder that was merely *moved* into another
+    project is announced as `added` too, and the roster holds it filed under the project it *left* —
+    so without this the name of that project would be carried onto a folder that has joined a
+    different one, and a folder moving between two named projects would overwrite its own name with
+    its old holder's. Losing the parent is the one thing only a promotion does.
+  */
+  if (promoted.parentProjectId !== undefined) return names;
+  const heir = folderKey(promoted.machineId, promoted.projectId);
+  if (names[heir] !== undefined) return names;
+  /*
+    The folder whose departure promoted this one: one the roster still holds **filed under another
+    project**. An ordinary re-add of a root (`add` is idempotent, and a spawn performs one) announces
+    the same folder with no parent and no parent in the roster, so it is not matched here — and a
+    name sitting on it must not be moved onto itself.
+  */
+  const child = roster.find(
+    (candidate) => candidate.machineId === promoted.machineId
+      && candidate.projectId === promoted.projectId
+      && candidate.parentProjectId !== undefined,
+  );
+  if (child === undefined) return names;
+  /*
+    The name is stored under the **root** of the project the child was filed under, and a stored
+    `parentProjectId` *is* that root: `add_filed` resolves a parent to its own root before recording
+    it (`ProjectRegistry::root_of`), so the filing is one level deep by construction.
+
+    Built from the child's own field rather than looked up in the roster, and that is the whole
+    reason this works for a **removal**: the daemon emits `Removed` for the departing root *before*
+    the promoted folders, so by the time this runs the parent's row is already gone. Requiring the
+    parent to be present would silently exclude the commonest case -- and the one the user is
+    watching -- while covering only the move.
+  */
+  const inherited = names[folderKey(child.machineId, child.parentProjectId!)];
+  if (inherited === undefined) return names;
+  /*
+    The carry and the prune are one write, so the two can never be applied separately: an old key
+    left behind is what a later promotion would read as "already named" and skip (see the note on
+    this function). `delete` on the copy is why the source key drops while every other name stays.
+  */
+  const next = { ...names, [heir]: inherited };
+  delete (next as Record<string, string>)[folderKey(child.machineId, child.parentProjectId!)];
+  return next;
+}
