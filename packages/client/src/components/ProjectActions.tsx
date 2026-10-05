@@ -74,7 +74,7 @@ export function ProjectActions({ entry }: { entry: ProjectEntry }) {
         return (
           <DropdownMenuItem
             key={`health:${checkoutKey(checkout)}`}
-            aria-label={t("project.projectActions.reconnectAria", vars)}
+            aria-label={t(checkout.project.health === "unauthenticated" ? "project.projectActions.signInAria" : "project.projectActions.reconnectAria", vars)}
             className="text-destructive"
             onSelect={() => { void controller.reconnectProject(checkout.project.projectId); }}
           >
@@ -140,7 +140,7 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
             type="button"
             size="xs"
             variant="ghost"
-            aria-label={t("project.projectActions.reconnectAria", vars)}
+            aria-label={t(checkout.project.health === "unauthenticated" ? "project.projectActions.signInAria" : "project.projectActions.reconnectAria", vars)}
             // The shared compact action, keeping the destructive *tint* the chip had (a broken checkout
             // is a problem to fix, and `e2e/palette-alpha.spec.ts` holds that tint at 10%), but now with
             // the primitive's focus ring and disabled state, which the hand-rolled 20px chip lacked.

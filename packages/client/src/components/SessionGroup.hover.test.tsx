@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
-import { SessionGroup } from "./SessionGroup.js";
+import { CARD_DELAY_MS, SessionGroup } from "./SessionGroup.js";
 import type { HostGroup } from "./session-list.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
 import type { SessionSummary } from "@cadre/protocol";
@@ -307,6 +307,31 @@ describe("folding", () => {
     expect(card()).toBeNull();
   });
 
+  /*
+    A *real* click focuses the button before it clicks, and focus arriving schedules the card. So a
+    fold must cancel that, or the card turns up 700ms after a click that asked for something else.
+    Focus and click are dispatched separately here because `fireEvent.click` alone does not focus -
+    which is how the case above passed while this was broken.
+  */
+  it("cancels the card a click's focus would have opened", () => {
+    mountRows();
+    act(() => heading().focus());
+    fireEvent.click(heading());
+    advance(CARD_DELAY_MS + 300);
+    expect(card()).toBeNull();
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes a card that was already open when the name is clicked", () => {
+    mountRows();
+    fireEvent.pointerEnter(heading().closest("h3")!);
+    advance(CARD_DELAY_MS + 50);
+    expect(card()).not.toBeNull();
+    fireEvent.click(heading());
+    advance(0);
+    expect(card()).toBeNull();
+  });
+
   it("names the list it controls while open, and none while folded", () => {
     mountRows();
     const list = screen.getByRole("list");
@@ -322,6 +347,23 @@ describe("folding", () => {
     fireEvent.click(heading());
     // Unfolding withdraws the entry rather than storing `false`: expanded is the default.
     expect(store.getState().collapsedProjects).toEqual({});
+  });
+
+  /*
+    Across a restart, which is the claim the user guide makes. A fresh store reads the settings
+    document the previous one saved, so this fails if either half - the save or the load - is lost.
+  */
+  it("is still folded in a fresh store, and still unfolded once unfolded", () => {
+    mountRows();
+    fireEvent.click(heading());
+    cleanup();
+    expect(createSessionStore().getState().collapsedProjects).toEqual({ [withRows.key]: true });
+
+    mountRows(createSessionStore());
+    expect(rows()).toEqual([]);
+    fireEvent.click(heading());
+    cleanup();
+    expect(createSessionStore().getState().collapsedProjects).toEqual({});
   });
 
   it("starts folded when the store says so", () => {

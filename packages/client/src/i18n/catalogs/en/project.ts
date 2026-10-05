@@ -391,6 +391,13 @@ export const project = {
 
     reconnectAria_one: "reconnect {{project}}",
     reconnectAria_other: "reconnect {{project}} on {{machine}}",
+    /**
+     * The same control when the checkout wants credentials. Its own name, because the button says
+     * "Sign in": an accessible name that differs from the visible label is read as another action,
+     * and a speech user saying "sign in" would not find it.
+     */
+    signInAria_one: "sign in to {{project}}",
+    signInAria_other: "sign in to {{project}} on {{machine}}",
     // The machine suffix is inside the sentence rather than a fragment concatenated after it, so a
     // translation can put it where it belongs. U+00B7, the separator the button already drew.
     reconnectLabel_one: "Reconnect",

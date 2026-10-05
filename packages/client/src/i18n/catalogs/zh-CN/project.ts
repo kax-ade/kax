@@ -284,6 +284,8 @@ export const project = {
 
     reconnectAria_one: "重新连接 {{project}}",
     reconnectAria_other: "在 {{machine}} 上重新连接 {{project}}",
+    signInAria_one: "登录 {{project}}",
+    signInAria_other: "在 {{machine}} 上登录 {{project}}",
     reconnectLabel_one: "重新连接",
     reconnectLabel_other: "重新连接 · {{machine}}",
     signInLabel_one: "登录",

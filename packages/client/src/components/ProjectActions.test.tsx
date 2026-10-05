@@ -468,7 +468,10 @@ describe("health", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unauthenticated" })] });
     renderHealth(store);
 
-    expect(screen.getByLabelText("reconnect cadre").textContent).toContain("Sign in");
+    // Named for what it says: "Sign in" on the button, "sign in to cadre" to a screen reader - not
+    // the reconnect name over a sign-in label, which reads as a different action.
+    expect(screen.getByLabelText("sign in to cadre").textContent).toContain("Sign in");
+    expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
   });
 
   it("offers nothing when every checkout is healthy", () => {
@@ -497,6 +500,31 @@ describe("health", () => {
     await screen.findByLabelText("actions for cadre");
     await openProjectMenu(user, "cadre");
     await user.click(screen.getByRole("menuitem", { name: "reconnect cadre" }));
+
+    expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
+  });
+
+  /*
+    And from the keyboard alone, which is the whole reason it is on the menu: the card no longer
+    takes focus, so a reader without a pointer reaches the fix by opening the `...` with Enter and
+    walking to it with the arrows. No click anywhere in this case.
+  */
+  it("is reachable from the keyboard alone, through the heading's menu", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    machines(store);
+    store.getState().setActiveMachineId("m-1");
+    store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unauthenticated" })] });
+    const controller = stubController();
+    renderSidebar(store, controller);
+
+    const trigger = await screen.findByLabelText("actions for cadre");
+    act(() => trigger.focus());
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("menuitem", { name: "sign in to cadre" });
+    for (let step = 0; step < 12 && document.activeElement !== item; step += 1) await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(item);
+    await user.keyboard("{Enter}");
 
     expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
   });

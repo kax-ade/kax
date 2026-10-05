@@ -140,6 +140,16 @@ export function SessionGroup({
   const toggleCollapsed = () => {
     const state = store.getState();
     state.setProjectCollapsed(group.key, state.collapsedProjects[group.key] !== true);
+    /*
+      And the card stays out of it. A real click focuses the button before it clicks, and focus
+      arriving schedules the card - so without this a fold was followed 700ms later by a card
+      nobody asked for, and a click while the card was already up left it there over the change.
+      Cleared here rather than by skipping the focus handler, because keyboard focus arriving
+      *without* a click should still open it. The pointer is still on the heading, so nothing
+      re-arms it until the reader leaves and comes back.
+    */
+    clearTimeout(cardTimer.current);
+    setCardOpen(false);
   };
   const listId = useId();
   const setProjectPinned = useSessionState((s) => s.setProjectPinned);
