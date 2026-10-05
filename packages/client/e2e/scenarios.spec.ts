@@ -297,8 +297,9 @@ test("the sidebar carries a new chat per machine, and marks a project whose VCS 
     .getByRole("heading", { level: 3 })
     .filter({ hasText: /^cadre/ });
   await expect(heading).toContainText("offline");
-  // And the fix is one hover away, on the card the heading opens.
-  await heading.getByRole("button", { name: "details for cadre" }).click();
+  // And the fix is one hover away, on the card the heading opens. Hovered, not clicked: a click on
+  // the name folds the project.
+  await heading.locator("[data-project-fold]").hover();
   await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();
 });
 
@@ -366,7 +367,8 @@ test("the chat list gives registered, inferred and pathless entries their own he
   await expect(headings.filter({ hasText: "Not in project" })).toHaveCount(1);
 
   // The directory nobody registered says where it is, on the card - the one place a path is shown.
-  await headings.filter({ hasText: /^api$/ }).getByRole("button", { name: "details for api" }).click();
+  // Hovered: a click on the name folds the project, and the card opens on rest.
+  await headings.filter({ hasText: /^api$/ }).locator("[data-project-fold]").hover();
   await expect(page.getByRole("dialog")).toContainText("D:/scratch/api");
 });
 

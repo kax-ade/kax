@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -131,6 +131,27 @@ export function SessionGroup({
     row?.querySelector("button")?.focus();
   }, [shown]);
   const pinned = useSessionState((s) => s.pinnedProjects[projectPinKey(group.entryKey)] === true);
+  /*
+    Folded or not, by heading. A boolean selector for `useMachineCollapse`'s reason - selecting the
+    record would re-render every heading whenever any one folds - and the target read from the store
+    at call time rather than from this render, so two clicks before a re-render are two flips.
+  */
+  const collapsed = useSessionState((s) => s.collapsedProjects[group.key] === true);
+  const toggleCollapsed = () => {
+    const state = store.getState();
+    state.setProjectCollapsed(group.key, state.collapsedProjects[group.key] !== true);
+    /*
+      And the card stays out of it. A real click focuses the button before it clicks, and focus
+      arriving schedules the card - so without this a fold was followed 700ms later by a card
+      nobody asked for, and a click while the card was already up left it there over the change.
+      Cleared here rather than by skipping the focus handler, because keyboard focus arriving
+      *without* a click should still open it. The pointer is still on the heading, so nothing
+      re-arms it until the reader leaves and comes back.
+    */
+    clearTimeout(cardTimer.current);
+    setCardOpen(false);
+  };
+  const listId = useId();
   const setProjectPinned = useSessionState((s) => s.setProjectPinned);
   const openNewChat = useOpenNewChat();
   const store = useStoreApi();
@@ -178,11 +199,10 @@ export function SessionGroup({
       pointer crosses a gap and leaves the heading on its way to a button. Closing at once would take
       the card away under it; instead leaving schedules the close, and entering the card cancels it.
       Leaving the card schedules it again.
-    - **The click still opens it, at once, with focus inside.** Hover opens leave the keyboard where
-      it is (`onOpenAutoFocus` prevented, as on the session row). A click or Enter on the heading is
-      a request for the card's controls, so it opens without the delay and moves focus to the first
-      of them -- the keyboard route to Pin and Edit project, which a portalled card is otherwise
-      outside the Tab order for.
+    - **No click route any more.** A click or Enter on the name folds the project, so the card opens
+      only on hover and on focus arriving, and never takes the keyboard (`onOpenAutoFocus` prevented,
+      as on the session row). Its controls are not lost to the keyboard by that: Pin, the health
+      fix and Edit project are all on the `...` menu, which is in the Tab order.
   */
   const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
@@ -208,8 +228,6 @@ export function SessionGroup({
       ...(machine === undefined ? {} : { machineId: machine.machineId, machineName: machine.name }),
     });
   };
-  /** Set by a click so the opening moves focus into the card; a hover or focus opening does not. */
-  const focusIntoCard = useRef(false);
   /** Set when Escape closes the card, cleared after the restoration completes, so the focus arriving
    *  back at the heading after `onCloseAutoFocus` does not reopen it. */
   const restoringFocusAfterEscape = useRef(false);
@@ -226,7 +244,7 @@ export function SessionGroup({
   };
   const closeCardSoon = () => {
     clearTimeout(cardTimer.current);
-    // Don't close if focus is inside the card - a click opened it and moved focus there, and the
+    // Don't close if focus is inside the card - the reader tabbed or clicked into it, and the
     // pointer leaving the heading for elsewhere should not dismiss what the keyboard is using.
     if (cardRef.current?.contains(document.activeElement)) return;
     cardTimer.current = setTimeout(() => {
@@ -239,15 +257,6 @@ export function SessionGroup({
   const closeCard = () => {
     clearTimeout(cardTimer.current);
     setCardOpen(false);
-  };
-  const openCardNow = () => {
-    clearTimeout(cardTimer.current);
-    if (cardOpen) {
-      cardRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
-      return;
-    }
-    focusIntoCard.current = true;
-    setCardOpen(true);
   };
   /**
    * Focus leaving the heading *and* its card, as opposed to moving between them or about inside
@@ -301,16 +310,34 @@ export function SessionGroup({
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
       >
+        {/*
+          **The name folds the project.** A click (or Enter) on it hides the chats under it and shows
+          them again; `aria-expanded` and the chevron say which, and the choice persists like a
+          machine's fold (`collapsedProjects`).
+
+          It used to open the card instead, and that click was the keyboard's way *into* the card.
+          The card still opens on hover and on keyboard focus arriving here, but it no longer takes
+          the keyboard: everything it offers that acts - Pin, the health fix, Edit project - is also
+          on the `...` menu beside it, which is in the Tab order. The card's own job is the facts.
+
+          No `aria-label`: the accessible name is the text, so a health mark ("Offline") is read with
+          the name rather than hidden behind a label that would have to repeat it.
+        */}
         <button
           ref={cardTriggerRef}
           type="button"
-          aria-label={t("session.chatList.projectCardAria", { name: group.name })}
-          aria-haspopup="dialog"
-          aria-expanded={cardOpen}
-          aria-controls={cardOpen ? cardId : undefined}
+          // A stable handle for the specs and the scenarios: the name is the text, and the `...`
+          // trigger beside it carries `aria-expanded` too (Radix sets it), so neither finds this alone.
+          data-project-fold=""
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : listId}
+          aria-describedby={cardOpen ? cardId : undefined}
           className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
-          onClick={openCardNow}
+          onClick={toggleCollapsed}
         >
+          {collapsed
+            ? <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />
+            : <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />}
           <Icon className="h-3 w-3 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{group.name}</span>
           {/* The pin is on the heading as well as in the card, because a pinned group needs to
@@ -329,6 +356,11 @@ export function SessionGroup({
             <span className="shrink-0 rounded bg-destructive/10 px-1 text-2xs normal-case tracking-normal text-destructive">
               {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
             </span>
+          ) : null}
+          {/* How much is folded away, while it is: a folded heading with no count reads the same
+              whether it hides one chat or forty. Drawn rows say it themselves when it is open. */}
+          {collapsed && group.sessions.length > 0 ? (
+            <span className="shrink-0 font-normal tabular-nums text-muted-foreground">{group.sessions.length}</span>
           ) : null}
         </button>
 
@@ -434,8 +466,9 @@ export function SessionGroup({
         className="w-72 p-0 text-xs"
         onOpenAutoFocus={(event) => {
           cardHadFocus.current = false;
-          if (!focusIntoCard.current) event.preventDefault();
-          focusIntoCard.current = false;
+          // Every opening is a hover or a focus arrival now - the click folds the project - so none
+          // of them takes the keyboard. See the trigger's comment.
+          event.preventDefault();
         }}
         onFocusCapture={() => {
           cardHadFocus.current = true;
@@ -490,7 +523,9 @@ export function SessionGroup({
           </button>
         </p>
       ) : null}
-      <ul ref={listRef}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
+      {/* Unmounted rather than hidden while folded, as `MachineSection` does with its rows: each one
+          carries per-session subscriptions that a folded project has no reason to keep paying for. */}
+      {collapsed ? null : <ul ref={listRef} id={listId}>{group.sessions.slice(0, shown).map(renderRow)}</ul>}
       {/*
         The rest, and how much of it there is.
 
@@ -499,7 +534,7 @@ export function SessionGroup({
         centred control because it is the continuation of a list and should read as the next line of
         one -- and it sits inside the group so it can never be mistaken for the next project's.
       */}
-      {remaining > 0 ? (
+      {!collapsed && remaining > 0 ? (
         <button
           type="button"
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
@@ -628,7 +663,7 @@ function ProjectCard({
  * How long a pointer must rest on a project heading before its card opens: the session row's delay
  * (`ChatList.tsx`), so the two cards in one sidebar answer a hover in the same time.
  */
-const CARD_DELAY_MS = 700;
+export const CARD_DELAY_MS = 700;
 
 /**
  * How long the card waits after the pointer leaves the heading (or the card) before closing: long

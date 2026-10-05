@@ -123,5 +123,5 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
   await page.keyboard.press("Escape");
 
   await expect(panel).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "details for cadre" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "cadre", expanded: true })).toBeFocused();
 });

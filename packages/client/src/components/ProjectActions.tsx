@@ -43,8 +43,18 @@ import { Button } from "./ui/button.js";
  */
 export function ProjectActions({ entry }: { entry: ProjectEntry }) {
   const t = useT();
+  const controller = useController();
   const machines = useSessionState((s) => s.machines);
   const activeServer = useSessionState(selectActiveServer);
+  /*
+    The health fix, as menu items as well as on the card ({@link ProjectHealthAction}).
+
+    The card used to be the only home, and it was reachable by keyboard because a click on the
+    heading opened it with focus inside. That click folds the project now and the card no longer
+    takes the keyboard, so without these the one button that might make a broken checkout work
+    again would be pointer-only. Same labels and same call as the card's, so the two cannot drift.
+  */
+  const broken = entry.checkouts.filter((checkout) => checkout.project.health !== "ok");
 
   // §4.2.2: permissions are a relay concept about a machine the relay registry knows. In a local
   // context there is no server and no registry, so the affordance is absent rather than failing on
@@ -54,11 +64,28 @@ export function ProjectActions({ entry }: { entry: ProjectEntry }) {
         machines.has(machineId),
       )
     : [];
-  if (shareable.length === 0) return null;
+  if (shareable.length === 0 && broken.length === 0) return null;
 
   return (
     <>
       <DropdownMenuSeparator />
+      {broken.map((checkout) => {
+        const vars = { count: broken.length, project: entry.name, machine: machineName(machines, checkout) };
+        return (
+          <DropdownMenuItem
+            key={`health:${checkoutKey(checkout)}`}
+            aria-label={t(checkout.project.health === "unauthenticated" ? "project.projectActions.signInAria" : "project.projectActions.reconnectAria", vars)}
+            className="text-destructive"
+            onSelect={() => { void controller.reconnectProject(checkout.project.projectId); }}
+          >
+            <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
+              {checkout.project.health === "unauthenticated"
+                ? t("project.projectActions.signInLabel", vars)
+                : t("project.projectActions.reconnectLabel", vars)}
+            </span>
+          </DropdownMenuItem>
+        );
+      })}
       {shareable.map((machineId) => {
         /*
          * One checkout or several is a plural, so it is `count` and two key variants rather than a
@@ -113,7 +140,7 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
             type="button"
             size="xs"
             variant="ghost"
-            aria-label={t("project.projectActions.reconnectAria", vars)}
+            aria-label={t(checkout.project.health === "unauthenticated" ? "project.projectActions.signInAria" : "project.projectActions.reconnectAria", vars)}
             // The shared compact action, keeping the destructive *tint* the chip had (a broken checkout
             // is a problem to fix, and `e2e/palette-alpha.spec.ts` holds that tint at 10%), but now with
             // the primitive's focus ring and disabled state, which the hand-rolled 20px chip lacked.

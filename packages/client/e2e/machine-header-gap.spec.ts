@@ -40,16 +40,16 @@ import { gotoScenario } from "./_ready";
 test("the project heading's blank falls between the name and the right-hand cluster", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  // Located by the card trigger rather than by the heading's computed name: the name is the elastic
-  // thing being measured, and a locator keyed on it would move with the very layout under test.
-  const header = page.locator("h3:has(button[aria-label='details for cadre'])").first();
+  // Located through the group's own name rather than the heading's computed one: the name is the
+  // elastic thing being measured, and a locator keyed on it would move with the layout under test.
+  const header = page.locator("div[role='group'][aria-label='cadre'] h3").first();
   await expect(header).toBeVisible();
   // Both trailing controls are revealed on hover -- a heading carrying two permanent glyphs per group
   // is a column of chrome down a sidebar whose whole job is to be scanned. They are laid out either
   // way, but hovering measures what a reader is actually looking at.
   await header.hover();
 
-  const name = header.getByRole("button", { name: "details for cadre" });
+  const name = header.locator("button[data-project-fold]");
   const plus = header.getByRole("button", { name: "New chat in cadre" });
   const menu = header.getByRole("button", { name: "actions for cadre" });
 

@@ -12,7 +12,7 @@ import { gotoScenario } from "./_ready";
 
 test("hovering a project heading opens its card to the right, and the card stays usable", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.getByRole("button", { name: "details for cadre" });
+  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
   const card = page.getByRole("dialog", { name: "cadre project details" });
 
   await heading.hover();
@@ -40,7 +40,7 @@ test("hovering a project heading opens its card to the right, and the card stays
 
 test("moving off the heading to somewhere else closes the card", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.getByRole("button", { name: "details for cadre" });
+  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
   const card = page.getByRole("dialog", { name: "cadre project details" });
 
   await heading.hover();
@@ -55,20 +55,27 @@ test("moving off the heading to somewhere else closes the card", async ({ page }
   await expect(card).toHaveCount(0);
 });
 
-test("a click still opens the card at once with focus inside, and Escape returns to the heading", async ({ page }) => {
+/*
+  The heading's click folds the project rather than opening the card. In a real browser, because the
+  keyboard half is the one jsdom cannot vouch for: Enter on a focused `<button>` is a click only
+  because the browser says so.
+*/
+test("a click or Enter on the name folds the project and opens no card", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.getByRole("button", { name: "details for cadre" });
+  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
   const card = page.getByRole("dialog", { name: "cadre project details" });
+  const rows = page.getByRole("group", { name: "cadre", exact: true }).getByRole("listitem");
+  const before = await rows.count();
+  expect(before, "the scenario has chats under cadre to fold").toBeGreaterThan(0);
 
+  await heading.click();
+  await expect(heading).toHaveAttribute("aria-expanded", "false");
+  await expect(rows).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+
+  // Back open from the keyboard: the same control, the same toggle.
   await heading.focus();
   await page.keyboard.press("Enter");
-  await expect(card).toBeVisible();
-  await expect(card.getByRole("button", { name: /pin project/i })).toBeFocused();
-
-  await page.keyboard.press("Escape");
-  await expect(card).toHaveCount(0);
-  await expect(heading).toBeFocused();
-  // Focus coming back to the heading is not a new visit: the card stays shut.
-  await page.waitForTimeout(1000);
-  await expect(card).toHaveCount(0);
+  await expect(rows).toHaveCount(before);
+  await expect(heading).toHaveAttribute("aria-expanded", "true");
 });

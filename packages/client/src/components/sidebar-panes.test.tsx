@@ -291,7 +291,7 @@ describe("machine switcher", () => {
     renderSidebar(store);
 
     const chats = screen.getByLabelText("chats");
-    expect(within(chats).getAllByRole("heading", { level: 3 }).map((h) => within(h).getByLabelText(/^details for /).textContent))
+    expect(within(chats).getAllByRole("heading", { level: 3 }).map((h) => within(h).getByRole("button", { expanded: true }).textContent))
       .toEqual(["api", "cadre", "Not in project"]);
   });
 
@@ -313,10 +313,11 @@ describe("machine switcher", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).queryByText(/C:\/work\/cadre/)).toBeNull();
 
-    await user.click(screen.getByLabelText("details for cadre"));
+    // Hovered, not clicked: a click on the name folds the project now, and the card opens on rest.
+    await user.hover(within(chats).getByRole("button", { name: "cadre", expanded: true }));
 
     // In the popover, which Radix portals outside the section above - hence `screen`, not `chats`.
-    expect(screen.getByTitle("C:/work/cadre")).toBeDefined();
+    expect(await screen.findByTitle("C:/work/cadre", undefined, { timeout: 2000 })).toBeDefined();
   });
 
   /**
@@ -551,8 +552,8 @@ describe("chat list rows", () => {
     const chats = screen.getByLabelText("chats");
     // The headings are the projects the sessions run in, not the machines that run them: the
     // machine is one scope up, in the switcher, and is named once there instead of once per group.
-    expect(within(chats).getByLabelText("details for cadre")).toBeDefined();
-    expect(within(chats).getByLabelText("details for api")).toBeDefined();
+    expect(within(chats).getByRole("button", { name: "cadre", expanded: true })).toBeDefined();
+    expect(within(chats).getByRole("button", { name: "api", expanded: true })).toBeDefined();
     expect(within(chats).queryByText("Studio")).toBeNull();
     expect(within(chats).queryByText("Laptop")).toBeNull();
     // The vendor badge is gone from the rows: repeated down every row of a single-vendor machine it
