@@ -205,12 +205,11 @@ added to `SummaryBody`, not to a registry: the sections are not pluggable, the *
 - **Background commands** - shells the agent left running.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
-- **Git** - a `SectionGroup` (`#1157`) that folds its three child sections away in one press: the
-  branch and worktree, the commits *this session* made (the branch's history behind a disclosure),
-  and the uncommitted changes, of the session's checkout. "This session's" is read off its
-  transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window. Open
-  pull requests and the issues the branch's commits reference sit **outside** the group: they are
-  the forge's, best-effort, and are absent rather than empty when it cannot be asked.
+- **Git** - not a built-in: the `cadre.git-panel` plugin's section (below). It shows the branch
+  (marked when it is a worktree) with ahead/behind and a count of uncommitted files, the pull
+  requests (from `gh` and from the session's own record, each row saying which), and the commits
+  *this session* made with the branch's history behind a disclosure. "This session's" is read off
+  its transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window.
 
 ### Git is a plugin section
 

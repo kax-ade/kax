@@ -2720,6 +2720,7 @@ function WorkbenchBoot({
   openShell,
   openReview,
   openToolDiff,
+  openGitDiff,
   openPlugin = false,
 }: {
   machineId: string;
@@ -2744,6 +2745,13 @@ function WorkbenchBoot({
    * its inline diff to colour. With `openDiff`, press the row's "Open diff" button too.
    */
   openToolDiff?: { title: string; openDiff?: boolean };
+  /**
+   * Open one git diff of `session-editor`'s checkout in its Review tab: a commit, or the working
+   * tree's changes to one file. Through `setReviewTarget` + `openReviewEditor`, which is what the
+   * plugin bridge's `openReviewDiff` does - the card's built-in git rows that used to be the door
+   * are gone (#1103), and the Review tab drawing a git diff is still shipped.
+   */
+  openGitDiff?: "commit" | "worktree";
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -3040,6 +3048,28 @@ function WorkbenchBoot({
           if (!document.querySelector('[role="menu"]')) throw new Error("openReview: the scope menu never opened");
           await sleep(300);
         }
+      }
+      if (openGitDiff !== undefined) {
+        const { setReviewTarget } = await import("../diff/reviewTarget.js");
+        const { openReviewEditor } = await import("../workbench/reviewPane.js");
+        const { commitTarget, worktreeTarget } = await import("../components/git/gitModel.js");
+        // The fixture's (`answerVcs`): this chat's newest commit, and its first changed file.
+        const target = openGitDiff === "commit"
+          ? commitTarget(GIT_FIXTURE_COMMIT_SHA)
+          : worktreeTarget(GIT_FIXTURE_CHANGED_PATH);
+        setReviewTarget("session-editor", { scope: { kind: "diff", target } });
+        await openReviewEditor("session-editor");
+        // Waited on the *fetch*: the pane's file list is empty until `vcs.diff` answers.
+        const listed = (): boolean => {
+          const pane = document.querySelector("[data-cadre-review-pane] [data-review-file]");
+          return pane !== null && pane.textContent !== "";
+        };
+        for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
+        if (!listed()) throw new Error("openGitDiff: the Review never listed the diff");
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
       }
       if (openShell !== undefined) {
         // The same door a strip row uses. Waited on the *log* having text rather than on the pane
@@ -3782,6 +3812,8 @@ function workbenchScenario(
     openReview?: boolean | { path?: string; openScopeMenu?: boolean };
     /** With `edits`, open one edit call's row (by header title) and optionally its "Open diff". */
     openToolDiff?: { title: string; openDiff?: boolean };
+    /** With `vcs`, open a git diff in the Review tab before settling. See `WorkbenchBoot`. */
+    openGitDiff?: "commit" | "worktree";
     /**
      * Seed two background shells of the primary session - one still running, one finished with
      * exit code 0 - so the board and the strip have shell rows, and answer `session.taskOutput`
@@ -4320,6 +4352,7 @@ function workbenchScenario(
               : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
             {...(options.openToolDiff ? { openToolDiff: options.openToolDiff } : {})}
+            {...(options.openGitDiff ? { openGitDiff: options.openGitDiff } : {})}
             {...(options.openReview
               ? { openReview: { sessionId: "session-editor", ...(options.openReview === true ? {} : options.openReview) } }
               : {})}
@@ -7620,6 +7653,10 @@ function installPluginGitData(store: StoreApi<SessionState>, controller: Control
     }),
   });
 }
+
+/** The commit and the changed file `openGitDiff` opens: the first of each that `answerVcs` reports. */
+const GIT_FIXTURE_COMMIT_SHA = "4f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39";
+const GIT_FIXTURE_CHANGED_PATH = "packages/client/src/components/git/GitSections.tsx";
 
 function answerVcs(mock: MockSessionTransport, sessionId: string, options: boolean | VcsFixtureOptions = {}): void {
   const opts: VcsFixtureOptions = typeof options === "boolean" ? { notRepo: options } : options;
@@ -14741,6 +14778,27 @@ export const SCENARIOS: Scenario[] = [
       // `pluginEnabled` is the roster gate itself: every `*Enabled` flag below is read inside it, so
       // a scenario that named one without it would render no sections and say nothing about why.
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true });
+    },
+  },
+  {
+    id: "buddy-git-commit-review",
+    title: "Buddy - a commit's diff in the Review tab",
+    description:
+      "A chat with one of its commits open in the Review tab beside it: the commit's own files and "
+      + "patch, through the same renderer the agent's edits use. Opened the way the Git plugin's "
+      + "bridge opens one (`openReviewDiff`).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "commit" });
+    },
+  },
+  {
+    id: "buddy-git-change-review",
+    title: "Buddy - one file's uncommitted changes in the Review tab",
+    description:
+      "The same chat with one file's uncommitted changes open in the Review tab, opened the way the "
+      + "Git plugin's bridge opens one.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", vcs: true, openGitDiff: "worktree" });
     },
   },
   /*

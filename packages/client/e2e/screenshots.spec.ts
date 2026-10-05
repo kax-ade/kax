@@ -170,6 +170,20 @@ for (const mode of ["light", "dark"]) for (const [step, shot] of [
   });
 }
 
+/*
+  A git diff in the Review tab, in both themes: a commit, and one file's uncommitted changes. Opened
+  the way the Git plugin's bridge opens one; the card's built-in git rows that used to lead here are
+  gone (#1103).
+*/
+for (const mode of ["light", "dark"]) for (const id of ["buddy-git-commit-review", "buddy-git-change-review"] as const) {
+  test(`captures ${id}-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await gotoScenario(page, id, { query: { mode } });
+    await expect(page.locator("[data-cadre-review-pane] [data-review-file]").first()).toBeVisible();
+    await page.screenshot({ path: `screenshots/${id}-${mode}.png`, fullPage: false });
+  });
+}
+
 /**
  * The `cadre.core` section, in both themes and both languages.
  *
