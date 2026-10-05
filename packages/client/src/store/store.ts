@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
-import { loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
+import { carryPromotedName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -1231,6 +1231,20 @@ export interface SessionState {
    * not re-derive.
    */
   renameLocalProject(key: string, name: string): void;
+  /**
+   * Carry a local project's name across a **promotion** — the daemon re-rooting a project on a
+   * different folder of its own, keeping every id. See `localProjects.ts` `carryPromotedName`.
+   *
+   * A consequence of a user action rather than a user action itself, so it is written like one: the
+   * carry persists, because it cannot be recomputed later — it is read off the roster *before* the
+   * promoted folder lost its parent. But a launch whose settings document could not be read holds
+   * the carry in memory only, matching `keepLocalFolders`: a document boot could not parse is left
+   * on disk for hand recovery, and this must not be the write that replaces it.
+   *
+   * Read from the **context's roster as it stands**, which is the pre-event one because the caller
+   * runs this before the upsert that applies the event.
+   */
+  adoptPromotedProjectName(promoted: ProjectInfo, contextId: ContextId): void;
   /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
   setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
   /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
@@ -4072,6 +4086,31 @@ export function createSessionStore(options: {
       set({ localProjectNames: renameLocalProject(get().localProjectNames, key, name) });
       saveSettings(currentSettings(get));
     },
+    adoptPromotedProjectName: (promoted, contextId) => {
+      /*
+        A workspace project is named by the relay's row and has no entry in this map, so there is
+        nothing to carry -- and asking would be wrong rather than merely idle: the map is keyed
+        `machineId:daemonProjectId`, which a relay project id would collide with on nothing.
+      */
+      const ctx = get().contexts.get(contextId);
+      if (ctx?.kind !== "local") return;
+      const next = carryPromotedName(get().localProjectNames, [...ctx.projects.values()], promoted);
+      if (next === get().localProjectNames) return;
+      set({ localProjectNames: next });
+      /*
+        Persisted unless this launch's document is one boot could not parse, exactly as
+        `keepLocalFolders` does above and for the same reason: the carry is a *consequence* of
+        something the user did (removing the root folder, or moving it into another project) rather
+        than a thing they asked for, so it must not be the write that replaces a document left on
+        disk for hand recovery.
+
+        It does have to be written in the ordinary case, because it cannot be recomputed: it is read
+        off the roster as it stood *before* the promoted folder lost its parent, and that state is
+        gone by the next launch. Carrying it in memory alone would show the right name until the app
+        was closed and then lose it.
+      */
+      if (!get().localKeptVolatile) saveSettings(currentSettings(get));
+    },
     setPluginPinned: (machineId, contributionRef, pinned) => {
       const key = pluginPinKey(machineId, contributionRef);
       const next = { ...get().pinnedPlugins };
@@ -4454,7 +4493,16 @@ export function createSessionStore(options: {
           break;
         }
         case "project.lifecycle": {
-          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+          const target = contextId ?? get().active.contextId;
+          /*
+            Before the upsert below, and that ordering is what makes this work: the promotion is
+            read from the roster's *previous* state, where the promoted folder is still recorded as
+            filed under the project whose root has just changed. Applied after, the child would
+            already have lost its parent and there would be nothing to recognise (`localProjects.ts`
+            `carryPromotedName`).
+          */
+          if (event.change === "added") get().adoptPromotedProjectName(event.project, target);
+          get().patchContext(target, (ctx) => {
             if (event.change === "removed") {
               ctx.projects.delete(event.project.projectId);
               ctx.worktrees.delete(event.project.projectId);
