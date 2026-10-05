@@ -5,7 +5,8 @@ import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
 import { removeFolder } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
-import { LOCAL_MACHINE_SEED_ID, folderName, normalizePath } from "../machine-overview.js";
+import { folderName, normalizePath } from "../machine-overview.js";
+import { isHere as isHereRule } from "../project/projectSource.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { DetectedFoldersDialog } from "./DetectedFoldersDialog.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
@@ -71,7 +72,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
    * reachable, including reachable enough to delete.
    */
   const isThisMachine = useCallback(
-    (id: string) => id === machineId || id === LOCAL_MACHINE_SEED_ID,
+    (id: string) => isHereRule("local", machineId, id),
     [machineId],
   );
   const registered = useMemo(

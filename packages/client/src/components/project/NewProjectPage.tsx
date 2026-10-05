@@ -7,6 +7,7 @@ import { cn } from "../../lib/utils.js";
 import { addFolder, type LocalProjectTarget } from "../addFolder.js";
 import { claimProjectName, localProjectOf, type FolderClaim } from "../folderClaims.js";
 import { LOCAL_MACHINE_SEED_ID, folderName, normalizePath } from "../machine-overview.js";
+import { isHere as isHereRule } from "./projectSource.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { COMPOSER_CARD } from "../composer-chrome.js";
 import { Button } from "../ui/button.js";
@@ -172,6 +173,10 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
   /** Folders sessions have run in on the selected machine that no project holds, newest first. */
   const suggestions = useMemo(() => {
     if (!selected) return [];
+    // The seed spelling is accepted here regardless of `target.kind`, which is what this site did
+    // before `isHere` existed and is kept for this refactor's sake -- every other site makes the
+    // seed arm local-only. Not made uniform here: that would be a behaviour change, and this change
+    // is not the one to make it in.
     const here = (id: string) => id === selected.id || id === LOCAL_MACHINE_SEED_ID;
     return discovered
       .filter((folder) => here(folder.machineId))
@@ -270,8 +275,7 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
           */
           // Daemon ids are per machine: the record is looked up on the folder's own machine.
           // `"local"` is this machine's old spelling, and only means anything in the local workspace.
-          const sameMachine = (machineId: string) =>
-            machineId === folder.machineId || (target.kind === "local" && machineId === LOCAL_MACHINE_SEED_ID);
+          const sameMachine = (machineId: string) => isHereRule(target.kind, folder.machineId, machineId);
           const known = [...store.getState().projects.values()].filter((p) => sameMachine(p.machineId));
           const held = known.find((p) => p.projectId === outcome.projectId);
           const root = held === undefined ? undefined : localProjectOf(held, known);
@@ -288,7 +292,7 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
           // Looked up in what was registered *before* this add: a root that was already somebody's
           // project is named as theirs, and a fresh one is named after its own folder.
           const held = sources.projects.find((p) => p.projectId === outcome.projectId
-            && (p.machineId === folder.machineId || (target.kind === "local" && p.machineId === LOCAL_MACHINE_SEED_ID)));
+            && isHereRule(target.kind, folder.machineId, p.machineId));
           said.push(
             held
               ? t("machine.folders.belongsToRegistered", { path: folder.path, name: held.name, root: held.path })
