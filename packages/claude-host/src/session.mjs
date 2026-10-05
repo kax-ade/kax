@@ -11,18 +11,19 @@
  *
  * `canUseTool` stores its `resolve` and returns the promise unresolved. Whoever holds
  * `host/answer` settles it — possibly a different person on a different machine, minutes later.
- * **There is no timeout, deliberately.** The Rust crate this replaces has a test asserting exactly
- * that (`cadre-claude-sdk/src/session.rs`, a `start_paused` clock advanced ten minutes), and a host
- * that expired a pending approval would break CADRE's multi-human approval model: the model would
- * proceed on a decision nobody made.
+ * **There is no timeout, deliberately.** The Rust crate this replaced had a test asserting exactly
+ * that (`cadre-claude-sdk/src/session.rs`, deleted in #1182: a `start_paused` clock advanced ten
+ * minutes), and a host that expired a pending approval would break CADRE's multi-human approval
+ * model: the model would proceed on a decision nobody made.
  *
  * # `settingSources: []` is a security boundary, not a preference
  *
  * An ambient `~/.claude/settings.json` can carry `defaultMode: "bypassPermissions"`, which turns
  * off the approval gate the entire product is built on. Passing `[]` means the SDK loads no user,
- * project or local settings file. This is what `cadre-claude-sdk`'s `ClaudeOptions` defaults to
- * (`Some(vec![])`) and the reason is recorded there; it is repeated here because it is exactly the
- * kind of property that is silently dropped when a boundary is re-implemented in another language.
+ * project or local settings file. This is what `cadre-claude-sdk`'s `ClaudeOptions` defaulted to
+ * (`Some(vec![])`) before that crate was deleted in #1182; the boundary is held here now,
+ * and the reason is recorded here because it is exactly the kind of property that is
+ * silently dropped when a boundary is re-implemented in another language.
  *
  * What `[]` does **not** do, stated rather than implied: endpoint-managed policy still loads, and
  * server-managed settings still load when the session authenticates with an organization
@@ -241,8 +242,8 @@ export class Session {
       earliest point the host can know the executable was real.
 
       The result is **returned**, not discarded: the model list lives in it, and the Rust side files
-      it on the same round trip. `cadre-claude-sdk` read the list off the handshake for the same
-      reason — one spawn, one answer.
+      it on the same round trip. The deleted `cadre-claude-sdk` read the list off the handshake for
+      the same reason — one spawn, one answer.
     */
     const init = await this.#started.initializationResult();
 

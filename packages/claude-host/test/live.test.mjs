@@ -110,7 +110,7 @@ describe("the host against a real claude", () => {
       const event = await nextFrom(host, before, (h) => h.method === "event", 120_000);
       /*
         Verbatim is the contract, and `system/init` is the shape to check it against: it is what
-        `cadre-claude-sdk` read the model list and the resolved permission mode off, and
+        the deleted `cadre-claude-sdk` read the model list and the resolved permission mode off, and
         `normalize_claude(&Value)` expects the vendor's own spelling. A host that renamed a field or
         re-wrapped the message would still deliver *an* event and fail here.
       */
