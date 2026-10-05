@@ -242,8 +242,8 @@ export class Session {
       earliest point the host can know the executable was real.
 
       The result is **returned**, not discarded: the model list lives in it, and the Rust side files
-      it on the same round trip. The deleted `cadre-claude-sdk` read the list off the handshake for the
-      same reason — one spawn, one answer.
+      it on the same round trip. The deleted `cadre-claude-sdk` read the list off the handshake for
+      the same reason — one spawn, one answer.
     */
     const init = await this.#started.initializationResult();
 
