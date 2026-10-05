@@ -185,10 +185,11 @@ export type ModelSource = z.infer<typeof ModelSource>;
  * **capability gates**, where a boolean claims a method will work and the method then does something
  * else; the failure is silent and structural. A model list is a menu: a stale entry produces a
  * vendor-side error the moment a turn runs, which is exactly what typing an unknown id does today
- * (measured on claude 2.1.218 in `crates/cadre-claude-sdk/src/session.rs` — `set_model` accepts
- * `no-such-model-xyz` and answers `{"subtype":"success"}`, and only the turn fails). So the worst a
- * stale entry costs is the error the user would have got anyway, and the alternative — a hardcoded
- * client table — goes stale between vendor releases with no way for a machine to correct it.
+ * (measured on claude 2.1.218 in `crates/cadre-claude-sdk/src/session.rs`, deleted in #1182 —
+ * `set_model` accepts `no-such-model-xyz` and answers `{"subtype":"success"}`, and only the turn
+ * fails). So the worst a stale entry costs is the error the user would have got anyway, and the
+ * alternative — a hardcoded client table — goes stale between vendor releases with no way for a
+ * machine to correct it.
  *
  * `id` is what travels as `SpawnArgs.model`, so the two must be the same string. `label` is what a
  * picker shows; a custom id has no vendor label, and the daemon fills it with the id rather than
@@ -327,10 +328,10 @@ export interface BuiltinModel {
  * only property this table has to keep. A retired id is one row in a menu whose selection
  * produces the vendor-side error the user would have got by typing it — measured on claude
  * 2.1.218, `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn
- * fails (`crates/cadre-claude-sdk/src/session.rs`). The three escapes are all already built:
- * one session of that vendor replaces the row with the harvested truth, the `models` section of
- * `~/.cadre/config.json` adds any id this table has never heard of, and claude's `default` row
- * below is spawnable whatever else has been retired.
+ * fails (`crates/cadre-claude-sdk/src/session.rs`, deleted in #1182). The three escapes are all
+ * already built: one session of that vendor replaces the row with the harvested truth, the
+ * `models` section of `~/.cadre/config.json` adds any id this table has never heard of, and
+ * claude's `default` row below is spawnable whatever else has been retired.
  *
  * # This table needs a review cadence, and that is a real cost
  *
