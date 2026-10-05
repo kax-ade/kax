@@ -402,6 +402,9 @@ async function main(): Promise<void> {
         inferredFolders: inferredFoldersFor(s.localKeptFolders),
         // The sidebar's filter too (#977), for the reason `contextKind` gives above.
         automated: automatedFilterOf(s),
+        // And the local project names, for the same reason: the entry a scope resolves to must be the
+        // one the chat list drew, name and all.
+        localProjectNames: s.localProjectNames,
       }),
     );
     return scopeCache;
