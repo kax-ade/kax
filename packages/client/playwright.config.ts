@@ -181,25 +181,14 @@ export default defineConfig({
    * so the one artifact that would name the offending spec is exactly what gets discarded. This makes
    * that outcome a *failure* instead, with the reporter's output and the `if: failure()` upload intact.
    *
-   * **15 minutes, and the number is measured rather than guessed — twice, because the suite it
-   * bounds changed underneath it.**
-   *
-   * It was 35, from a suite that took **18m45s** on a CI runner with `workbench.spec.ts` alone at
-   * 8.3 of those minutes. A first attempt at 20 minutes killed a perfectly healthy run at 19m40s
-   * while it was still making progress, which is the failure mode a diagnosis bound must not have:
-   * too tight and it becomes the thing that breaks CI. That is why the margin below is stated as a
-   * ratio rather than as a round number of spare minutes.
-   *
-   * `fullyParallel` above then took the CI run to **171-206s over the nine most recent `main` runs**
-   * (worst of the last fourteen: 5.4m), and 74s on a developer machine. 15 minutes is 2.8x the worst
-   * of that sample and 4.4x the recent worst — in ratio terms a *wider* margin than 35m was over
-   * 18m45s, so this is not the 20-minute mistake repeated at a smaller scale. The sample is the
-   * parallel era only, deliberately: 18m45s was a real healthy run, of a suite this one is not any
-   * more, and averaging the two eras would only bound neither. It sits under the
-   * workflow's own step and job limits (20 and 30), so the order in which the three can fire is the
-   * order that keeps evidence.
+   * The five latest green main runs on 2026-10-05 took 12m26s-14m50s (runs 37308685081,
+   * 37323207297, 37327161759, 37345325184, 37352540927). Both attempts of run 37446997456
+   * hit the old 15-minute limit while progressing, leaving 63 and 76 tests unrun out of 833.
+   * 25 minutes gives 1.7x the recent green maximum. This bounds hangs, not performance.
+   * It remains below the workflow's step (30m) and job (50m) limits so Playwright can write
+   * its report before an outer timeout discards the evidence.
    */
-  globalTimeout: 15 * 60_000,
+  globalTimeout: 25 * 60_000,
   projects: [
     {
       name: "chromium",
