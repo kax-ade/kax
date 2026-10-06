@@ -143,6 +143,14 @@ export const machine: Catalog["machine"] = {
   },
 
   providers: {
+    codexDaemon: {
+      restart: "重启 Codex app-server 守护进程",
+      restarting: "正在重启 Codex 守护进程…",
+      restarted: "Codex app-server 守护进程已重启。",
+      confirmBody: "重启这台机器上共享的 Codex app-server 守护进程？连接它的应用会在重启期间断开连接。该守护进程上的活动回合可能会被中断。",
+      cancel: "取消",
+      confirm: "重启",
+    },
     lead: "{{machine}} 如何登录各个 agent，以及可以用哪些模型启动它们。",
     experimentalVendor: "此 alpha 版本对 {{vendor}} 的支持是实验性的。受支持的 agent 是 Claude 和 Codex；{{vendor}} 可能无法可靠地登录或启动。",
 

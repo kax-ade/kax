@@ -18,6 +18,8 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { useBranchAction } from "./branch/BranchContext.js";
+import { hasCodexControlName } from "./codex-title.js";
+import { sessionTitle } from "./session-list.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -105,7 +107,12 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
     if (!session.worktreeId || !session.projectId) return undefined;
     return s.worktrees.get(session.projectId)?.find((w) => w.worktreeId === session.worktreeId);
   }));
-  const [name, setName] = useState(session.name);
+  const displayedName = useSessionState((s) =>
+    hasCodexControlName(session)
+      ? sessionTitle(session, s.transcripts)
+      : session.name,
+  );
+  const [name, setName] = useState(displayedName);
   /**
    * The field's value and the store's name when the field took focus, and the session they belong
    * to; undefined while it is not being edited.
@@ -118,15 +125,15 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
    * a focused field re-arms the guard for the new one instead of leaving it off.
    */
   const inputRef = useRef<HTMLInputElement>(null);
-  const editing = useRef<{ sessionId: string; base: string; stored: string } | undefined>(undefined);
+  const editing = useRef<{ sessionId: string; base: string; stored: string; displayed: string } | undefined>(undefined);
   useEffect(() => {
     const focused = inputRef.current !== null && inputRef.current === document.activeElement;
     if (focused && editing.current?.sessionId === session.sessionId) return;
     editing.current = focused
-      ? { sessionId: session.sessionId, base: session.name, stored: session.name }
+      ? { sessionId: session.sessionId, base: displayedName, stored: session.name, displayed: displayedName }
       : undefined;
-    setName(session.name);
-  }, [session.sessionId, session.name]);
+    setName(displayedName);
+  }, [session.sessionId, session.name, displayedName]);
 
   function commitRename() {
     const edit = editing.current;
@@ -134,17 +141,17 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
     const next = name.trim();
     if (edit !== undefined && edit.sessionId !== session.sessionId) {
       // A draft typed for another conversation is never sent to this one.
-      setName(session.name);
+      setName(displayedName);
       return;
     }
     if (edit !== undefined && next === edit.base.trim()) {
       // Untouched (bar whitespace): pick up a rename that arrived meanwhile, and otherwise leave the
       // field alone, so a refocus before this client's own rename has echoed does not flash the old name.
-      if (session.name !== edit.stored) setName(session.name);
+      if (session.name !== edit.stored || displayedName !== edit.displayed) setName(displayedName);
       return;
     }
-    if (next.length === 0 || next === session.name) {
-      setName(session.name);
+    if (next.length === 0 || next === displayedName) {
+      setName(displayedName);
       return;
     }
     controller.renameSession(session.sessionId, next);
@@ -239,7 +246,7 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         value={name}
         ref={inputRef}
         onFocus={(e) => {
-          editing.current = { sessionId: session.sessionId, base: e.currentTarget.value, stored: session.name };
+          editing.current = { sessionId: session.sessionId, base: e.currentTarget.value, stored: session.name, displayed: displayedName };
         }}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}
@@ -385,4 +392,3 @@ function BranchedFrom({ session }: { session: SessionSummary }) {
     </span>
   );
 }
-

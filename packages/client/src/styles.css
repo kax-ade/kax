@@ -988,3 +988,34 @@
      as disabled. */
   color: var(--muted-foreground);
 }
+
+/* Settings can be a narrow workbench pane as well as a dialog. */
+.settings-frame {
+  container-type: inline-size;
+}
+
+.settings-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-rail button {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-compact-nav {
+  display: none;
+  min-width: 0;
+}
+
+@container (max-width: 480px) {
+  .settings-rail,
+  .settings-breadcrumb {
+    display: none;
+  }
+
+  .settings-compact-nav {
+    display: flex;
+  }
+}

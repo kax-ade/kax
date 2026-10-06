@@ -12,7 +12,7 @@ import { SessionRow } from "./ChatList.js";
  * The row carries Pin, Archive and `...`, each with its own tooltip. The card used to open after
  * resting anywhere on the row -- including on one of those -- and cover the label saying what the
  * button does. It now opens only over the rest of the row, and closes when the pointer reaches a
- * button. Its own file because the card's delay *is* the behaviour, so these run on fake timers.
+ * button after a short crossing grace period. Its own file because the delays are the behaviour.
  */
 
 const session: SessionSummary = {
@@ -64,12 +64,13 @@ describe("the session row's card", () => {
     expect(card()).toBeNull();
   });
 
-  it("closes when the pointer moves from the row onto a button, and cancels a pending open", () => {
+  it("closes after resting on a row action, and cancels a pending open", () => {
     mount();
     fireEvent.pointerOver(row());
     advance(750);
     expect(card()).not.toBeNull();
     fireEvent.pointerOver(screen.getByRole("button", { name: "pin session Fix the transport race" }));
+    advance(250);
     expect(card()).toBeNull();
 
     fireEvent.pointerOver(row());
@@ -85,6 +86,62 @@ describe("the session row's card", () => {
     advance(500);
     fireEvent.pointerOver(row().querySelector("span")!);
     advance(250);
+    expect(card()).not.toBeNull();
+  });
+
+  it("stays open across the actions and gap into the card, then closes after leaving it", () => {
+    mount();
+    fireEvent.pointerOver(row());
+    advance(750);
+    fireEvent.pointerOver(screen.getByRole("button", { name: "pin session Fix the transport race" }));
+    fireEvent.pointerLeave(row().closest("li")!);
+    advance(100);
+    fireEvent.pointerEnter(card()!);
+    advance(300);
+    expect(card()).not.toBeNull();
+    fireEvent.pointerLeave(card()!);
+    advance(250);
+    expect(card()).toBeNull();
+  });
+
+  it("keeps the card while focus moves between the row and card and closes on focus outside", () => {
+    mount();
+    act(() => row().focus());
+    advance(750);
+    fireEvent.keyDown(row(), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(card());
+    fireEvent.pointerLeave(row().closest("li")!);
+    advance(300);
+    expect(card()).not.toBeNull();
+    act(() => row().focus());
+    expect(card()).not.toBeNull();
+    fireEvent.blur(row(), { relatedTarget: document.body });
+    expect(card()).toBeNull();
+  });
+
+  it("returns card focus to the row on Escape without reopening", () => {
+    mount();
+    act(() => row().focus());
+    advance(750);
+    fireEvent.keyDown(row(), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(card());
+    fireEvent.keyDown(card()!, { key: "Escape" });
+    advance(0);
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(row());
+    advance(1000);
+    expect(card()).toBeNull();
+  });
+
+  it("keeps the card when focus returns to the row and the pointer leaves", () => {
+    mount();
+    act(() => row().focus());
+    advance(750);
+    fireEvent.keyDown(row(), { key: "ArrowRight" });
+    act(() => row().focus());
+    fireEvent.pointerLeave(row().closest("li")!);
+    advance(300);
+    expect(document.activeElement).toBe(row());
     expect(card()).not.toBeNull();
   });
 });

@@ -1042,6 +1042,7 @@ export interface SessionState {
    * per-session clear -- there is no caller who knows better than "all of them" here.
    */
   clearMentions(): void;
+  /** Set the local workspace display name. Blank names are refused. */
   setName(name: string): void;
   /**
    * Persist a joined server, replacing the row for the same identity if there is one.
@@ -3351,7 +3352,15 @@ export function createSessionStore(options: {
         for (const user of users) ctx.knownUsers.set(user.userId, user);
       });
     },
-    setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
+    setName: (name) => {
+      const trimmed = name.trim();
+      if (trimmed === "" || trimmed === get().name) return;
+      set({ name: trimmed });
+      get().patchContext(LOCAL_CONTEXT_ID, (ctx) => {
+        ctx.knownUsers.set(get().userId, { userId: get().userId, name: trimmed });
+      });
+      saveSettings(currentSettings(get));
+    },
     addServer: (server) => {
       set((s) => {
         /*

@@ -270,6 +270,7 @@ describe("MultiMachineTransport", () => {
       { type: "machine.node.read", machineId: "b", requestId: "r-5" },
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
+      { type: "machine.codexDaemon.restart", machineId: "b", requestId: "r-7b" },
       // A draft's `/` menu, read from the named machine's disk: a broadcast would answer with
       // several lists nobody could attribute to the folder the draft chose.
       { type: "commands.list", machineId: "b", vendor: "claude", cwd: "/repo", requestId: "r-10" },

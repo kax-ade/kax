@@ -21,6 +21,7 @@ import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
+import { MachineCodexDaemonResult } from "./codex-daemon.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import {
   FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
@@ -2377,6 +2378,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PluginResult,
   PluginError,
   MachineNodeResult,
+  MachineCodexDaemonResult,
   // Additive (#1001): a client that predates prompt enhancement never asked for either.
   MachinePromptEnhancementResult,
   PromptEnhanceResult,

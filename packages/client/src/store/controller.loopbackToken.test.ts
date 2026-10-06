@@ -17,15 +17,18 @@ function fakeEngine() {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
   const dials: { url: string; hello: ClientCommandMsg | undefined }[] = [];
   const connectWithCalls: SessionTransport[] = [];
+  const sent: ClientCommandMsg[] = [];
+  const handshakes: (() => ClientCommandMsg | undefined)[] = [];
   const engine: Engine = {
     async connect(url, options = {}) {
       // The supplier is what the transport calls when the socket opens, so calling it here is
       // reading exactly the frame the daemon would be handed first.
       dials.push({ url, hello: options.handshake?.() });
+      if (options.handshake) handshakes.push(options.handshake);
     },
     async connectWith(transport) { connectWithCalls.push(transport); },
     async disconnect() {},
-    send: () => true,
+    send: (command) => { sent.push(command); return true; },
     sendBinary: () => false,
     onBinary: () => () => {},
     canReceiveBinary: () => true,
@@ -33,7 +36,7 @@ function fakeEngine() {
     status: () => "connected",
     transportInfo: () => undefined,
   };
-  return { engine, dials, connectWithCalls };
+  return { engine, dials, connectWithCalls, sent, handshakes };
 }
 
 function localStore() {
@@ -45,6 +48,68 @@ function localStore() {
 }
 
 describe("the loopback token on a direct dial of the local daemon", () => {
+  it("publishes a name saved between the socket hello and connect completing", async () => {
+    const store = localStore();
+    const { engine, sent } = fakeEngine();
+    let complete!: () => void;
+    let sawHandshake!: () => void;
+    const handshakeSent = new Promise<void>((resolve) => { sawHandshake = resolve; });
+    engine.connect = async (_url, options) => {
+      options?.handshake?.();
+      sawHandshake();
+      await new Promise<void>((resolve) => { complete = resolve; });
+    };
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+    const connecting = controller.connect();
+    await handshakeSent;
+    store.getState().setName("While connecting");
+    complete();
+    await connecting;
+    expect(sent).toContainEqual({ type: "client.hello", userId: "u-local", name: "While connecting" });
+    controller.dispose?.();
+  });
+
+  it("updates the connected local identity and future socket handshakes after a name save", async () => {
+    const store = localStore();
+    const { engine, sent, handshakes } = fakeEngine();
+    const controller = createController(store, engine, {
+      loopbackToken: async () => "tok-a", reconnect: { enabled: false },
+    });
+    await controller.connect();
+    sent.length = 0;
+    store.getState().setName("Ada");
+    const hello = { type: "client.hello", userId: "u-local", name: "Ada", token: "tok-a" };
+    expect(sent).toEqual([hello]);
+    expect(handshakes[0]?.()).toEqual(hello);
+    controller.dispose?.();
+    sent.length = 0;
+    store.getState().setName("After disposal");
+    expect(sent).toEqual([]);
+  });
+
+  it("does not publish local names over a relay connection or a disconnected socket", async () => {
+    const store = localStore();
+    const { engine, sent } = fakeEngine();
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+    await controller.connect();
+    await controller.disconnect();
+    sent.length = 0;
+    store.getState().setName("Offline");
+    expect(sent).toEqual([]);
+    const server = {
+      serverId: "https://relay.test#u", relayUrl: "https://relay.test", userId: "u",
+      publicKey: "pk", secretKey: "sk", displayName: "Relay name",
+    };
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    await controller.connectRelay("remote");
+    sent.length = 0;
+    store.getState().setName("Local only");
+    expect(sent).toEqual([]);
+    controller.dispose?.();
+  });
+
   it("asks the host for the token for the dialled URL and sends it in the hello", async () => {
     const store = localStore();
     const { engine, dials } = fakeEngine();

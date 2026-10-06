@@ -2,6 +2,30 @@
   "note": "Dispatch on a discriminated union. The 10 unions emit as `anyOf` with no `discriminator` and no `oneOf` (see ../README.md), so nothing in the artifact tells a consumer that the arms are mutually exclusive or which key decides — and serde's own union representations get this wrong in both directions: `untagged` tries each arm and takes the first that fits, `internally tagged` refuses a tag it does not know. The generated Rust therefore hand-writes discriminant dispatch (`crates/cadre-protocol/src/generated.rs`), and these vectors are what holds the three readings to one verdict.\n\n`PtyTarget` is the sharpest carrier because its two arms are the package's only `z.strictObject`s — the two `$defs` that stay `additionalProperties: false` even in the permissive artifact (../strip.test.ts) — so a key belonging to the *other* arm is not a tolerated extra, it is a refusal, and 'which arm fits' and 'which arm the discriminant names' can be told apart. `DeviceAuthPollResponse` adds the degenerate case: an arm whose whole content is its discriminant, where try-each and dispatch are indistinguishable unless the unknown-status case is also pinned.",
   "vectors": [
     {
+      "schema": "ClientCommand",
+      "label": "Codex daemon restart dispatch preserves the addressed machine and request",
+      "input": { "type": "machine.codexDaemon.restart", "machineId": "m2", "requestId": "r1" },
+      "expect": { "ok": true, "output": { "type": "machine.codexDaemon.restart", "machineId": "m2", "requestId": "r1" } }
+    },
+    {
+      "schema": "ClientCommand",
+      "label": "Codex daemon restart requires a request for its correlated completion",
+      "input": { "type": "machine.codexDaemon.restart", "machineId": "m2" },
+      "expect": { "ok": false }
+    },
+    {
+      "schema": "DaemonEvent",
+      "label": "Codex daemon completion dispatch preserves the machine and request",
+      "input": { "type": "machine.codexDaemon.result", "machineId": "m2", "requestId": "r1" },
+      "expect": { "ok": true, "output": { "type": "machine.codexDaemon.result", "machineId": "m2", "requestId": "r1" } }
+    },
+    {
+      "schema": "DaemonEvent",
+      "label": "Codex daemon completion cannot omit the machine it restarted",
+      "input": { "type": "machine.codexDaemon.result", "requestId": "r1" },
+      "expect": { "ok": false }
+    },
+    {
       "schema": "PtyTarget",
       "label": "the agent arm carries a sessionId",
       "input": { "kind": "agent", "sessionId": "s1" },

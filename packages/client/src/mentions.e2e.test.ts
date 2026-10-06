@@ -44,6 +44,37 @@ function badge(store: ReturnType<typeof createSessionStore>, sessionId: string):
 }
 
 describe("@-mentions end-to-end", () => {
+  it("refreshes a saved local display name for every viewer without reconnecting", async () => {
+    daemon = await startDaemon({ fake: { scripted: [], keepOpen: true } });
+    const observed = daemon;
+    const alice = makeClient(daemon.url, "u-a", "Alice");
+    const bob = makeClient(daemon.url, "u-b", "Bob");
+    try {
+      await alice.controller.connect();
+      await bob.controller.connect();
+      alice.controller.spawn("local", "claude", process.cwd());
+      await observed.waitFor(() => alice.store.getState().sessions.size === 1, "no session was created");
+      const sessionId = [...alice.store.getState().sessions.keys()][0];
+      await observed.waitFor(() => bob.store.getState().sessions.has(sessionId), "Bob did not see the session");
+      alice.controller.attach(sessionId);
+      bob.controller.attach(sessionId);
+      await observed.waitFor(
+        () => (bob.store.getState().presence.get(sessionId)?.length ?? 0) === 2,
+        "both clients did not attach",
+      );
+      alice.store.getState().setName("Ada Lovelace");
+      await observed.waitFor(
+        () => bob.store.getState().presence.get(sessionId)?.find((viewer) => viewer.userId === "u-a")?.name === "Ada Lovelace",
+        "the daemon did not broadcast the changed local name",
+      );
+      expect(alice.store.getState().connection).toBe("connected");
+      expect(bob.store.getState().knownUsers.get("u-a")?.name).toBe("Ada Lovelace");
+    } finally {
+      alice.controller.dispose?.();
+      bob.controller.dispose?.();
+    }
+  }, DAEMON_TEST_TIMEOUT_MS);
+
   it("holds a mention back from the agent, badges the recipient, and carries it on the next turn", async () => {
     // `keepOpen`, for the reason `multihuman.e2e.test.ts` gives: a conversation whose agent has
     // exited is `dead`, and writing to a dead one awakens it rather than delivering — which would

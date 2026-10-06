@@ -29,6 +29,7 @@ import {
 } from "./project/projectSource.js";
 import { projectName, type LocalProjectNames } from "../store/localProjects.js";
 import { t } from "../i18n/index.js";
+import { codexTitleText, hasCodexControlName, isCodexInternalContext } from "./codex-title.js";
 
 /**
  * The chat list's model: one project at a time, its sessions grouped by the machine they run on.
@@ -652,11 +653,12 @@ const titleCache = new WeakMap<SessionEventMsg[], { name: string; title: string 
  * claims it) but does have its events in hand.
  */
 export function sessionTitle(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
+  const isControlTitle = (title: string) => session.vendor === "codex" && isCodexInternalContext(title);
   const named = session.name.trim();
-  if (named) return named;
+  if (named && !hasCodexControlName(session)) return named;
 
   const derived = session.title?.trim();
-  if (derived) return derived;
+  if (derived && !isControlTitle(derived)) return derived;
 
   const events = transcripts.get(session.sessionId);
   if (events === undefined) return untitledSession();
@@ -669,7 +671,8 @@ export function sessionTitle(session: SessionSummary, transcripts: Map<string, S
   for (const event of events) {
     if (event.event.kind !== "user_message") continue;
     const data = event.event.data as { text?: unknown } | null;
-    const text = typeof data?.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
+    const raw = typeof data?.text === "string" ? data.text : "";
+    const text = (session.vendor === "codex" ? codexTitleText(raw) ?? "" : raw).replace(/\s+/g, " ").trim();
     if (text) {
       title = text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text;
       break;

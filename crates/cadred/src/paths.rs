@@ -414,11 +414,11 @@ pub fn machine_name_version(name: Option<&str>) -> String {
     let mut hasher = Sha256::new();
     match name {
         Some(name) => {
-            hasher.update([b's']);
+            hasher.update(b"s");
             hasher.update((name.len() as u64).to_le_bytes());
             hasher.update(name.as_bytes());
         }
-        None => hasher.update([b'n']),
+        None => hasher.update(b"n"),
     }
     hasher
         .finalize()
@@ -520,11 +520,11 @@ pub fn node_path_version(path: Option<&str>) -> String {
     let mut hasher = Sha256::new();
     match path {
         Some(path) => {
-            hasher.update([b'p']);
+            hasher.update(b"p");
             hasher.update((path.len() as u64).to_le_bytes());
             hasher.update(path.as_bytes());
         }
-        None => hasher.update([b'u']),
+        None => hasher.update(b"u"),
     }
     hasher
         .finalize()
@@ -1276,11 +1276,11 @@ pub fn custom_models_version(models: &[CustomModel], default: Option<&str>) -> S
         hasher.update(model.id.as_bytes());
         match &model.name {
             Some(name) => {
-                hasher.update([b's']);
+                hasher.update(b"s");
                 hasher.update((name.len() as u64).to_le_bytes());
                 hasher.update(name.as_bytes());
             }
-            None => hasher.update([b'u']),
+            None => hasher.update(b"u"),
         }
     }
     // **Length-prefixed and discriminated, after the count of ids**, so no default can be confused
@@ -1289,11 +1289,11 @@ pub fn custom_models_version(models: &[CustomModel], default: Option<&str>) -> S
     hasher.update((models.len() as u64).to_le_bytes());
     match default {
         Some(id) => {
-            hasher.update([b'd']);
+            hasher.update(b"d");
             hasher.update((id.len() as u64).to_le_bytes());
             hasher.update(id.as_bytes());
         }
-        None => hasher.update([b'n']),
+        None => hasher.update(b"n"),
     }
     hasher
         .finalize()

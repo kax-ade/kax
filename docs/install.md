@@ -38,6 +38,11 @@ Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. C
 bundle Node. It uses the one on your `PATH`, or the setup checklist's **Download Node.js** fetches
 one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
 which Node it uses at any time under **Settings → This machine → Node.js**.
+Its executable selector follows the same format as the agent providers: choose automatic
+discovery, CADRE's downloaded runtime, or a custom executable path.
+
+For a Codex CLI with managed-daemon support, **Settings → This machine → Providers → Codex**
+offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
 ## Supported platforms
 

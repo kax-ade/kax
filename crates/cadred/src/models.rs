@@ -903,6 +903,15 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
             // other viewer of this machine is offered.
             let role = (self.role_for)(caller);
             let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+            if let ClientCommand::MachineCodexDaemonRestartCmd(cmd) = &command {
+                let cmd = cmd.clone();
+                let caller = caller.clone();
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    caller.reply(crate::codex_daemon::restart(&cmd, may_write, &*now).await);
+                });
+                return;
+            }
             /*
               Prompt enhancement (#1001), ahead of the `role.is_some()` block on purpose: a caller
               with **no** role must be *refused* an enhancement, not handed to the inner host, which

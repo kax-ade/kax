@@ -388,6 +388,14 @@ export const machine = {
    * because a model list is now a *part* of a provider rather than a page of its own.
    */
   providers: {
+    codexDaemon: {
+      restart: "Restart Codex app-server daemon",
+      restarting: "Restarting Codex daemon…",
+      restarted: "Codex app-server daemon restarted.",
+      confirmBody: "Restart the shared Codex app-server daemon on this machine? Apps connected to it will disconnect while it restarts. Active turns on that daemon may be interrupted.",
+      cancel: "Cancel",
+      confirm: "Restart",
+    },
     lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
     /** Beside the Experimental chip on Gemini's page (#752): the alpha's agents are Claude and Codex. */
     experimentalVendor: "{{vendor}} support is experimental in this alpha. Claude and Codex are the supported agents; {{vendor}} may not sign in or start reliably.",

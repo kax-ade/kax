@@ -367,7 +367,7 @@ func schemaFor(t *testing.T, c *jsonschema.Compiler, cache map[string]*jsonschem
 
 // TestEveryDefCompiles is the Go counterpart of schema/compile.test.ts.
 //
-// The vector corpus reaches 17 of the 297 `$defs`, so on its own it would say nothing
+// The vector corpus reaches 20 of the 547 `$defs`, so on its own it would say nothing
 // about whether the other 280 are consumable at all. Compiling each one individually is what
 // proves the intra-artifact `$ref` graph resolves for a second-language consumer — the
 // property a Go struct generator depends on, and the one an unresolvable `$ref` in an
@@ -525,6 +525,10 @@ func TestConformanceVectors(t *testing.T) {
 // reaches zod's verdict unaided. A vector from that file appearing under wantSkipped would mean
 // the marker had become a constraint somewhere, which is the one regression it must not have.
 var wantRan = []string{
+	"ClientCommand/Codex daemon restart dispatch preserves the addressed machine and request",
+	"ClientCommand/Codex daemon restart requires a request for its correlated completion",
+	"DaemonEvent/Codex daemon completion dispatch preserves the machine and request",
+	"DaemonEvent/Codex daemon completion cannot omit the machine it restarted",
 	"BinaryFrameHeader/pty frame may carry sessionId",
 	"BinaryFrameHeader/shell frame may not carry sessionId",
 	"BinaryFrameHeader/shell frame without sessionId is fine",

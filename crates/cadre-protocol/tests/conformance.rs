@@ -40,9 +40,9 @@ use std::fs;
 use std::path::Path;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, DaemonInfoResult, DeviceAuthPollResponse, FsError, FsListDirResult,
-    MachineInfo, PlanEntry, PluginScope, PtyInput, PtyOutput, PtyTarget, RelayFrame,
-    SessionErrorData, SessionOccupant, SessionSummary, ToolCallData, UplinkHello,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonInfoResult, DeviceAuthPollResponse,
+    FsError, FsListDirResult, MachineInfo, PlanEntry, PluginScope, PtyInput, PtyOutput, PtyTarget,
+    RelayFrame, SessionErrorData, SessionOccupant, SessionSummary, ToolCallData, UplinkHello,
     WorkspaceArchiveSettingsRequest,
 };
 use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
@@ -90,6 +90,10 @@ const REJECTORS: &[&str] = &["rust-serde"];
 /// JSON alone, by a validator that has never seen CADRE. Identical to the Go runner's `wantRan`
 /// — the two lists agreeing is itself part of the portability claim.
 const WANT_DIRECT: &[&str] = &[
+    "ClientCommand/Codex daemon restart dispatch preserves the addressed machine and request",
+    "ClientCommand/Codex daemon restart requires a request for its correlated completion",
+    "DaemonEvent/Codex daemon completion dispatch preserves the machine and request",
+    "DaemonEvent/Codex daemon completion cannot omit the machine it restarted",
     "FsError/a denial reason from a newer daemon is preserved, not dropped and not refused",
     "FsError/a denial reason this build knows survives unchanged",
     "FsError/an underscore-namespaced extension value is nothing special to the parser",
@@ -791,6 +795,8 @@ fn subject_of(vector: &Vector, instance: &Value) -> Source {
 fn round_trip(schema: &str, source: Source) -> Result<Value, String> {
     match schema {
         "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(&source),
+        "ClientCommand" => reserialise::<ClientCommand>(&source),
+        "DaemonEvent" => reserialise::<DaemonEvent>(&source),
         "DaemonInfoResult" => reserialise::<DaemonInfoResult>(&source),
         "DeviceAuthPollResponse" => reserialise::<DeviceAuthPollResponse>(&source),
         "FsError" => reserialise::<FsError>(&source),
@@ -1196,7 +1202,7 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
             ("path-style.json", 9),
             ("refinements.json", 24),
             ("session-state.json", 15),
-            ("unions.json", 6)
+            ("unions.json", 10)
         ])
     );
     assert_eq!(

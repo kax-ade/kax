@@ -12,6 +12,11 @@
  * which are lowercase in the DOM and capitalised by CSS.
  */
 export const settings = {
+  localProfile: {
+    heading: "Local workspace",
+    displayName: "Display name",
+    save: "Save name",
+  },
   appearance: {
     theme: "Theme",
     themeAria: "theme",
@@ -190,6 +195,7 @@ export const settings = {
     nodeNoEngine: "There is no engine on this machine, so there is no runtime to configure. Start one under Engine.",
     nodeChecking: "Asking this machine which Node.js it would use…",
     nodeUsing: "Using {{source}} Node v{{version}} at {{path}}",
+    nodeResolvedSource: "Resolved from {{source}} Node.",
     nodeSourceConfigured: "the configured",
     nodeSourceSystem: "the system",
     nodeSourceManaged: "the downloaded",
@@ -200,9 +206,9 @@ export const settings = {
       the machine's own reason on it rather than hidden.
     */
     nodeSourceAria: "which Node.js to use",
-    nodeSystemTitle: "System",
+    nodeSystemTitle: "Auto-detect",
     nodeSystemHint: "Whatever `node` is on this machine's PATH.",
-    nodeCustomTitle: "Custom",
+    nodeCustomTitle: "Path",
     nodeCustomHint: "A Node.js you choose on this machine.",
     nodeBundledTitle: "Bundled",
     nodeBundledHint: "A copy CADRE downloads and keeps in its own folder.",
@@ -215,7 +221,7 @@ export const settings = {
     nodeNotFound: "Node.js was not found on this machine.",
     nodePathAria: "node path",
     nodePathPlaceholder: "Path to a node executable",
-    nodePathSave: "Save",
+    nodePathSave: "Use this path",
     nodePathSaveAria: "save node path",
     nodeManageDenied: "Only the machine's owner and this workspace's admins can change its Node runtime.",
     nodeSaved: "Saved.",

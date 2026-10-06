@@ -828,10 +828,17 @@ export const SessionRow = memo(function SessionRow({
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout>>();
   const rowRef = useRef<HTMLLIElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const cardHadFocus = useRef(false);
+  const restoringCardFocus = useRef(false);
   /** Whether the open countdown is running, so moving between the row's children does not restart it. */
   const openPending = useRef(false);
   const openCardSoon = () => {
-    if (openPending.current) return;
+    if (cardOpen) {
+      clearTimeout(cardTimer.current);
+      return;
+    }
+    if (restoringCardFocus.current || openPending.current) return;
     clearTimeout(cardTimer.current);
     openPending.current = true;
     cardTimer.current = setTimeout(() => {
@@ -844,25 +851,27 @@ export const SessionRow = memo(function SessionRow({
     openPending.current = false;
     setCardOpen(false);
   };
-  /*
-    The card is for the row, **not** for Pin, Archive or `...`: on one of those it closes, and the
-    button's own tooltip is what shows. `pointerover`, because moving from the title onto a button
-    never leaves the row and so fires no `pointerenter`. See `hoverCard.ts`.
-  */
-  const onRowPointerOver = (event: React.PointerEvent) => {
-    if (onCardExemptControl(event.target)) closeCard();
-    else if (!cardOpen) openCardSoon();
+  const focusLeftCardArea = (next: EventTarget | null): boolean =>
+    !(next instanceof Node)
+    || (rowRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
+  const keepCard = () => {
+    clearTimeout(cardTimer.current);
+    openPending.current = false;
   };
-  /**
-   * Focus **leaving the row**, as opposed to moving about inside it.
-   *
-   * `onBlurCapture` fires for every move between descendants, so tabbing from the row's button to
-   * its Pin closed the card and started a fresh 700ms timer -- the card flashed, or never returned,
-   * while focus had not left the row at all. `relatedTarget` is where focus is going; `null` means
-   * it left the document, which is a leave. Raised by an independent review.
-   */
-  const focusLeftRow = (next: EventTarget | null): boolean =>
-    !(next instanceof Node) || rowRef.current?.contains(next) !== true;
+  const closeCardSoon = () => {
+    keepCard();
+    if (!focusLeftCardArea(document.activeElement)) return;
+    cardTimer.current = setTimeout(() => {
+      if (focusLeftCardArea(document.activeElement)) setCardOpen(false);
+    }, CARD_CLOSE_GRACE_MS);
+  };
+  // Crossing to the portalled card can pass over a row action before crossing the 8px gap.
+  const onRowPointerOver = (event: React.PointerEvent) => {
+    if (onCardExemptControl(event.target)) {
+      if (cardOpen) closeCardSoon();
+      else closeCard();
+    } else openCardSoon();
+  };
   useEffect(() => () => clearTimeout(cardTimer.current), []);
 
   /*
@@ -914,14 +923,14 @@ export const SessionRow = memo(function SessionRow({
       ref={rowRef}
       className={shell}
       onPointerOver={onRowPointerOver}
-      onPointerLeave={closeCard}
+      onPointerLeave={closeCardSoon}
       onFocusCapture={(event) => {
         // Only the arrival that came from outside the row: a move between its own controls is not a
         // new visit, and restarting the timer on one is what made the card flash.
-        if (focusLeftRow(event.relatedTarget)) openCardSoon();
+        if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
       }}
       onBlurCapture={(event) => {
-        if (focusLeftRow(event.relatedTarget)) closeCard();
+        if (focusLeftCardArea(event.relatedTarget)) closeCard();
       }}
     >
       <button
@@ -971,6 +980,12 @@ export const SessionRow = memo(function SessionRow({
             : t("session.chatList.openSessionAria", { title, status: session.status, when })}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
         onClick={() => onOpenSession(session.sessionId)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight" && cardOpen) {
+            event.preventDefault();
+            cardRef.current?.focus();
+          }
+        }}
       >
         <StatusDot status={session.status} />
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
@@ -1087,20 +1102,43 @@ export const SessionRow = memo(function SessionRow({
       <SessionRowMenu session={session} title={title} onRename={() => setDraft(session.name)} />
     </li>
       </PopoverAnchor>
-      {/*
-        `side="right"`, because the sidebar is on the left and a card over the list would cover the
-        rows a reader is scanning. `pointer-events-none` so the card cannot take the pointer that
-        opened it: it is something to read, and a card that swallowed a click would make the row
-        under it unclickable at exactly the moment somebody reached for it.
-      */}
+      {/* Open beside the sidebar so the selectable details do not cover the rows being scanned. */}
       <PopoverContent
+        ref={cardRef}
         id={cardId}
         side="right"
         align="start"
         sideOffset={8}
         aria-label={t("session.chatList.sessionCardAria", { title })}
-        className="pointer-events-none w-64 p-0"
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        tabIndex={-1}
+        className="w-64 select-text p-0"
+        onOpenAutoFocus={(event) => {
+          cardHadFocus.current = false;
+          event.preventDefault();
+        }}
+        onFocusCapture={() => {
+          cardHadFocus.current = true;
+          keepCard();
+        }}
+        onFocusOutside={(event) => {
+          if (event.target instanceof Node && rowRef.current?.contains(event.target)) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const nowhere = document.activeElement === document.body || cardRef.current?.contains(document.activeElement);
+          const hadFocus = cardHadFocus.current;
+          cardHadFocus.current = false;
+          if (hadFocus && nowhere) {
+            restoringCardFocus.current = true;
+            openRef.current?.focus();
+            queueMicrotask(() => { restoringCardFocus.current = false; });
+          }
+        }}
+        onPointerEnter={keepCard}
+        onPointerLeave={closeCardSoon}
+        onBlurCapture={(event) => {
+          if (focusLeftCardArea(event.relatedTarget)) closeCard();
+        }}
       >
         <SessionCard session={session} title={title} when={when} />
       </PopoverContent>
@@ -1116,6 +1154,7 @@ export const SessionRow = memo(function SessionRow({
  * to, so this behaves like the primitive it stands in for.
  */
 const CARD_DELAY_MS = 700;
+const CARD_CLOSE_GRACE_MS = 200;
 
 /**
  * One hover-revealed control on a session row.
@@ -1253,9 +1292,7 @@ function SessionCard({
       </p>
       <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-        {/* The whole path, in the path face. The card is `pointer-events-none`, so a `title` on it
-            could never be hovered - the basename it showed alone was all a reader ever got, and two
-            checkouts of one repository read the same. */}
+        {/* The full path distinguishes separate checkouts and can be selected and copied. */}
         <span className="min-w-0 break-all font-mono text-xs">{session.cwd}</span>
       </p>
       {/* What started it, when, and when it last moved (#977). */}

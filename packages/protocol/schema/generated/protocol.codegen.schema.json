@@ -1469,6 +1469,9 @@
           "$ref": "#/$defs/MachineNodeInstallCmd"
         },
         {
+          "$ref": "#/$defs/MachineCodexDaemonRestartCmd"
+        },
+        {
           "$ref": "#/$defs/MachinePromptEnhancementReadCmd"
         },
         {
@@ -1819,6 +1822,9 @@
         },
         {
           "$ref": "#/$defs/MachineNodeResult"
+        },
+        {
+          "$ref": "#/$defs/MachineCodexDaemonResult"
         },
         {
           "$ref": "#/$defs/MachinePromptEnhancementResult"
@@ -3643,6 +3649,48 @@
       "required": [
         "vendor",
         "mode"
+      ],
+      "additionalProperties": false
+    },
+    "MachineCodexDaemonRestartCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.codexDaemon.restart"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineCodexDaemonResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.codexDaemon.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
       ],
       "additionalProperties": false
     },
