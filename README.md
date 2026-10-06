@@ -46,6 +46,7 @@ Then:
    Agent → Folder**. Press **Start the engine**. If no Node.js 22+ is on your PATH, press
    **Download Node.js** (CADRE keeps it to itself). Check that your agent shows as configured.
    Press **Choose a folder** and pick a project directory.
+   Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask me** approval mode, every tool call
    waits for you to allow it. No account and no CADRE server are involved yet. The only
@@ -65,6 +66,9 @@ Then:
 The [user guide](./docs/user-guide.md) explains each of these steps in more depth: sessions,
 mirrored terminal sessions and take-over, sharing and roles, relay-only mode, and exactly what
 the encryption does and does not cover.
+
+Machine settings also let you choose the Node.js executable and restart Codex's managed
+app-server daemon under **This machine → Providers → Codex**.
 
 ## Documentation
 

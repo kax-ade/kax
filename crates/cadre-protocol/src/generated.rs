@@ -1222,6 +1222,8 @@ pub enum ClientCommand {
     MachineNodeWriteCmd(MachineNodeWriteCmd),
     /// `type`: `machine.node.install`
     MachineNodeInstallCmd(MachineNodeInstallCmd),
+    /// `type`: `machine.codexDaemon.restart`
+    MachineCodexDaemonRestartCmd(MachineCodexDaemonRestartCmd),
     /// `type`: `machine.promptEnhancement.read`
     MachinePromptEnhancementReadCmd(MachinePromptEnhancementReadCmd),
     /// `type`: `machine.promptEnhancement.write`
@@ -1524,6 +1526,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("machine.node.install") => serde_json::from_value(value)
                 .map(Self::MachineNodeInstallCmd)
                 .map_err(D::Error::custom),
+            Some("machine.codexDaemon.restart") => serde_json::from_value(value)
+                .map(Self::MachineCodexDaemonRestartCmd)
+                .map_err(D::Error::custom),
             Some("machine.promptEnhancement.read") => serde_json::from_value(value)
                 .map(Self::MachinePromptEnhancementReadCmd)
                 .map_err(D::Error::custom),
@@ -1766,6 +1771,8 @@ pub enum DaemonEvent {
     PluginError(PluginError),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
+    /// `type`: `machine.codexDaemon.result`
+    MachineCodexDaemonResult(MachineCodexDaemonResult),
     /// `type`: `machine.promptEnhancement.result`
     MachinePromptEnhancementResult(MachinePromptEnhancementResult),
     /// `type`: `prompt.enhance.result`
@@ -1946,6 +1953,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
+                .map_err(D::Error::custom),
+            Some("machine.codexDaemon.result") => serde_json::from_value(value)
+                .map(Self::MachineCodexDaemonResult)
                 .map_err(D::Error::custom),
             Some("machine.promptEnhancement.result") => serde_json::from_value(value)
                 .map(Self::MachinePromptEnhancementResult)
@@ -3617,6 +3627,40 @@ pub type MachineCapabilitiesField = Vec<MachineCapability>;
 pub struct MachineCapability {
     pub mode: SessionMode,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineCodexDaemonRestartCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineCodexDaemonRestartCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineCodexDaemonRestartCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.codexDaemon.restart";
+}
+
+/// `#/$defs/MachineCodexDaemonResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineCodexDaemonResult {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineCodexDaemonResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.codexDaemon.result";
 }
 
 /// `#/$defs/MachineFencedEvent`

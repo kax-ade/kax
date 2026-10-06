@@ -18,6 +18,10 @@ account, no server, no network. You can start chats, drive agents and watch tran
 what the quick start's first three steps give you. If you never sign in, CADRE itself sends
 nothing off the machine.
 
+Set your local display name in **Settings > Account > Local workspace > Display name**.
+Saving updates the name shown in local session presence immediately and keeps it for the next
+launch. Relay accounts keep their own display names.
+
 Either way, **the agent is still the agent**. Claude Code and Codex send your prompts, and the
 files they read, to Anthropic or OpenAI, exactly as they do when you run them in a terminal.
 CADRE's encryption protects what travels between CADRE peers and through the relay. It does not
@@ -39,6 +43,31 @@ and forwarding encrypted frames.
 
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
 machine, with a transcript everyone allowed to see it can read.
+
+Mirrored Codex sessions are titled from the user request or saved task objective. Internal
+continuation instructions do not become the title; a name you choose yourself takes precedence.
+
+### Configuring Node.js
+
+Open **Settings > This machine > Node.js**, or **Node.js** in a remote machine's settings,
+to choose the runtime used by plugin services. Its **Executable / CLI** section follows the
+provider settings format: choose **Auto-detect**, **Path**, or **Bundled**, then check the resolved
+runtime below the choices. **Path** opens the path field and browser; use the path to apply it.
+**Bundled** offers a download or update when needed. A rejected custom path can leave the daemon
+using the system runtime, so the resolved runtime and the selected source can differ.
+
+In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
+navigation rail.
+
+### Restarting Codex's app-server daemon
+
+Open **Settings > This machine > Providers > Codex** and choose **Restart Codex app-server
+daemon**, then confirm. For a remote machine, use its **Providers > Codex** settings; only its
+owner can restart the daemon. CADRE runs the selected Codex executable's managed-daemon restart
+command. Connected Codex apps disconnect briefly and active work on that daemon may be interrupted;
+CADRE's own writable sessions use separate app-server processes. The panel reports completion or
+the CLI's error, including when an older CLI does not support managed daemons. A timeout means
+completion is unknown and the daemon may still be restarting.
 
 ### Starting one
 
@@ -214,7 +243,9 @@ classify are always shown, and a session you open while they are shown stays lis
 switch the setting off again.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
-or *Started in CADRE by Ann*), when it began, and when it was last active. Hovering a project
+or *Started in CADRE by Ann*), when it began, and when it was last active. Move into the panel to
+select and copy its title, folder path, or other details. With keyboard focus on the session row,
+press Right Arrow to focus its open panel; Escape closes it and returns focus to the row. Hovering a project
 heading shows its card: the session count, the folder paths, and the buttons to pin the project and
 to edit it.
 

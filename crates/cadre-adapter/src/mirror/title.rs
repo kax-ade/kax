@@ -60,6 +60,45 @@ pub const TAIL_BUDGET: u64 = 64 * 1024;
 /// no `ai-title`, and Codex always.
 pub const PROMPT_BUDGET: usize = 256 * 1024;
 
+/// The task inside a Codex control envelope, or the human text following it.
+///
+/// Kept separate from transcript normalization: the original payload remains inspectable, while
+/// a continuation's control instructions must never become the conversation's title.
+#[must_use]
+pub fn codex_title_text(raw: &str) -> Option<&str> {
+    let mut rest = raw;
+    let mut objective = None;
+    loop {
+        let trimmed = rest.trim_start();
+        let Some(after_tag) = trimmed.strip_prefix("<codex_internal_context") else {
+            break;
+        };
+        if !after_tag.starts_with('>') && !after_tag.starts_with(char::is_whitespace) {
+            break;
+        }
+        let (_, body) = after_tag.split_once('>')?;
+        let mut closing = body.find("</codex_internal_context>")?;
+        if let Some(start) = body.find("<objective>").filter(|start| *start < closing) {
+            let content_start = start + "<objective>".len();
+            let (_, after_objective) = body[content_start..].split_once("</objective>")?;
+            // The objective is user data and can quote the envelope's closing marker.
+            let remaining_start = body.len() - after_objective.len();
+            closing = remaining_start + after_objective.find("</codex_internal_context>")?;
+            if objective.is_none() {
+                let end = body[..closing].rfind("</objective>")?;
+                let text = &body[content_start..end];
+                objective = Some(text.trim()).filter(|text| !text.is_empty());
+            }
+        }
+        rest = &body[closing + "</codex_internal_context>".len()..];
+    }
+    if rest.trim().is_empty() {
+        objective
+    } else {
+        Some(rest)
+    }
+}
+
 /// One line of human text, fit to put on a summary — or `None` when nothing was left of it.
 ///
 /// Three rules, in order:
@@ -165,6 +204,53 @@ pub async fn tail_lines(path: &std::path::Path, budget: u64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_objective_may_quote_the_objective_close() {
+        let raw = "<codex_internal_context source=\"goal\">Continue working.<objective>Fix \"</objective>\" parsing</objective>Budget: unlimited.</codex_internal_context>";
+        assert_eq!(codex_title_text(raw), Some("Fix \"</objective>\" parsing"));
+        assert_eq!(
+            codex_title_text(&format!("{raw}\nfix the current bug")).map(str::trim),
+            Some("fix the current bug")
+        );
+        assert_eq!(
+            codex_title_text(&format!("{raw}\n{raw}")),
+            Some("Fix \"</objective>\" parsing")
+        );
+    }
+
+    #[test]
+    fn codex_objective_may_quote_the_envelope_close() {
+        let raw = "<codex_internal_context source=\"goal\">Continue working.<objective>Fix </codex_internal_context> parsing</objective>Budget: unlimited.</codex_internal_context>";
+        assert_eq!(
+            codex_title_text(raw),
+            Some("Fix </codex_internal_context> parsing")
+        );
+        assert_eq!(
+            codex_title_text(&format!("{raw}\nfix the current bug")).map(str::trim),
+            Some("fix the current bug")
+        );
+    }
+
+    #[test]
+    fn codex_control_envelopes_do_not_consume_following_speech_or_quoted_markers() {
+        let wrapped = "<codex_internal_context source=\"goal\"><objective>the old task</objective></codex_internal_context>\nfix this parser";
+        assert_eq!(
+            codex_title_text(wrapped).map(str::trim),
+            Some("fix this parser")
+        );
+        let quoted = "Explain <codex_internal_context source=\"goal\">";
+        assert_eq!(codex_title_text(quoted), Some(quoted));
+        let similar = "<codex_internal_contextual>is an ordinary tag";
+        assert_eq!(codex_title_text(similar), Some(similar));
+        let empty = "<codex_internal_context source=\"goal\"><objective> </objective></codex_internal_context>";
+        assert_eq!(codex_title_text(&format!("{empty}\n{empty}")), None);
+        assert_eq!(codex_title_text("<codex_internal_context><objective>修复配置面板</objective></codex_internal_context>"), Some("修复配置面板"));
+        assert_eq!(
+            codex_title_text("<codex_internal_context source=\"goal\">unfinished"),
+            None
+        );
+    }
 
     #[test]
     fn a_multi_line_prompt_becomes_one_line() {

@@ -27,6 +27,7 @@ import {
   PluginCall,
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
+import { MachineCodexDaemonRestartCmd } from "./codex-daemon.js";
 import {
   MachinePromptEnhancementReadCmd,
   MachinePromptEnhancementWriteCmd,
@@ -1287,6 +1288,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineNodeReadCmd,
   MachineNodeWriteCmd,
   MachineNodeInstallCmd,
+  MachineCodexDaemonRestartCmd,
   // Additive (#1001): a daemon that predates prompt enhancement drops these, and a client that
   // gets no `machine.promptEnhancement.result` simply never shows the composer's Enhance action.
   MachinePromptEnhancementReadCmd,

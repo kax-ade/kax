@@ -378,6 +378,7 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":
+      case "machine.codexDaemon.restart":
       // Prompt enhancement (#1001). The settings are one machine's; and `prompt.enhance` **starts a
       // vendor turn on that machine's credits**, so a broadcast would bill every machine in the
       // pool for one draft. The cancel must reach the machine running the turn and no other.

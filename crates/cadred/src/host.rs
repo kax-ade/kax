@@ -786,6 +786,16 @@ impl SessionHost for DaemonHost {
                 // No store attached: fall through rather than reply, exactly as the models pair
                 // does. A silent success would be worse than the caller's own timeout.
             }
+            // Codex's supervisor can take seconds; keep this connection's read loop responsive.
+            ClientCommand::MachineCodexDaemonRestartCmd(cmd) => {
+                let cmd = cmd.clone();
+                let ctx = Arc::clone(ctx);
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    ctx.reply(&crate::codex_daemon::restart(&cmd, true, &*now).await);
+                });
+                return;
+            }
             // The Node runtime, gated as the pair above is. **Spawned rather than answered inline**,
             // like the discovery command below: a read probes up to three executables and an
             // install downloads tens of megabytes, and neither belongs on this connection's read

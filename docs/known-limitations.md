@@ -351,6 +351,13 @@ approvals are a control over what remote collaborators do, not over the agent. I
 you already give your agent CLIs. For the same reason, an approval or answer given over that local
 connection shows the name the connection claimed with **"(local, unverified)"** after it. Only a
 name the relay stamped has been checked. DESIGN.md §10 has the exact boundary.
+The display name in **Settings → Account → Local workspace** changes this local identity;
+it does not rename your relay account or make the local identity verified.
+
+**Restart Codex app-server daemon** in Codex's machine settings restarts the daemon managed by
+the Codex CLI. It can interrupt work in Codex Desktop or another client using that daemon.
+CADRE's own writable Codex sessions use separate app-server processes. Older Codex CLIs
+without `app-server daemon restart` report an error when this action is requested.
 
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a

@@ -1,11 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import { seedSession } from "../scenarios/seed.js";
+import { seedSession, seedTranscript } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
 import * as problems from "../workbench/problems.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
@@ -159,6 +159,28 @@ const featureSession: SessionSummary = {
 };
 
 describe("SessionHeader", () => {
+  it("repairs a Codex control title without renaming the session merely by viewing it", () => {
+    const store = createSessionStore();
+    const controller = makeController();
+    const raw = '<codex_internal_context source="goal"><objective>fix the settings panel</objective>Continue working.</codex_internal_context>';
+    const session: SessionSummary = {
+      sessionId: "s-control", machineId: "local", vendor: "codex", cwd: "/tmp",
+      name: raw.slice(0, 50), title: raw.slice(0, 50), status: "running",
+      startedAt: "2026-10-06T09:00:00Z", lastSeq: 0, state: "alive",
+    };
+    seedTranscript(store, session.sessionId, [{ kind: "user_message", data: { text: raw } }]);
+    render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
+    const input = screen.getByLabelText(/session name/i) as HTMLInputElement;
+    expect(input.value).toBe("fix the settings panel");
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(controller.renameSession).not.toHaveBeenCalled();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "my session name" } });
+    fireEvent.blur(input);
+    expect(controller.renameSession).toHaveBeenCalledWith(session.sessionId, "my session name");
+  });
+
   it("renames the session inline on blur", () => {
     const store = createSessionStore();
     seedGit(store);
@@ -183,6 +205,32 @@ describe("SessionHeader", () => {
     fireEvent.change(input, { target: { value: "Refactor scheduler" } });
     fireEvent.blur(input);
     expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Refactor scheduler");
+  });
+
+  it("picks up a repaired title on untouched blur when the transcript loaded while focused", async () => {
+    const store = createSessionStore();
+    const controller = makeController();
+    const raw = '<codex_internal_context source="goal"><objective>fix the settings panel</objective>Continue working.</codex_internal_context>';
+    const session: SessionSummary = { ...plainSession, vendor: "codex", name: raw.slice(0, 50), title: raw.slice(0, 50) };
+    render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
+    const input = screen.getByLabelText(/session name/i) as HTMLInputElement;
+    const placeholder = input.value;
+    await userEvent.setup().click(input);
+    act(() => seedTranscript(store, session.sessionId, [{ kind: "user_message", data: { text: raw } }]));
+    expect(input.value).toBe(placeholder);
+    fireEvent.blur(input);
+    expect(input.value).toBe("fix the settings panel");
+    expect(controller.renameSession).not.toHaveBeenCalled();
+  });
+
+  it("preserves a custom Codex name that starts with the control marker", () => {
+    const store = createSessionStore();
+    const controller = makeController();
+    const session: SessionSummary = {
+      ...plainSession, vendor: "codex", name: "<codex_internal_context> parser notes", title: "fix the parser",
+    };
+    render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
+    expect((screen.getByLabelText(/session name/i) as HTMLInputElement).value).toBe(session.name);
   });
 
   /*
@@ -245,6 +293,19 @@ describe("SessionHeader", () => {
       fireEvent.blur(input);
       expect(controller.renameSession).not.toHaveBeenCalled();
       expect(input.value).toBe("renamed-elsewhere");
+    });
+
+    it("keeps this client's pending rename when refocused before the daemon echo", async () => {
+      const user = userEvent.setup();
+      const { controller, input } = mount();
+      await user.click(input);
+      fireEvent.change(input, { target: { value: "my pending name" } });
+      await user.tab();
+      expect(controller.renameSession).toHaveBeenCalledOnce();
+      await user.click(input);
+      await user.tab();
+      expect(input.value).toBe("my pending name");
+      expect(controller.renameSession).toHaveBeenCalledOnce();
     });
 
     // The guard is per session: a draft does not follow the header into another conversation, and a

@@ -8,6 +8,7 @@ import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
 import { EYEBROW } from "../ui/typography.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
+import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
@@ -99,10 +100,10 @@ export function MachineSettingsPage({
   const providers = current.id === "providers";
 
   return (
-    <div className="flex h-full">
+    <div className="settings-frame flex h-full w-full min-w-0">
       <nav
         aria-label={t("machine.settings.navAria")}
-        className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
+        className="settings-rail scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
       >
         {/* No machine name at the top of the rail any more: the page header above says it, and it
             says it in chrome that does not scroll. The dialog needed its own copy because a `Modal`
@@ -180,13 +181,20 @@ export function MachineSettingsPage({
           */}
           {/* A breadcrumb on the provider pages, because "Claude" alone would not say which of
               the three settings scopes this page is. */}
-          <span className="min-w-0 truncate text-sm font-medium">
+          <span className="settings-breadcrumb min-w-0 truncate text-sm font-medium">
             {providers
               ? t("machine.settings.providerCrumb", { vendor: VENDOR_LABELS[vendor] })
               : t(current.labelKey)}
           </span>
+          <SettingsSectionPicker
+            value={providers ? `providers:${vendor}` : current.id}
+            label={t("machine.settings.navAria")}
+            choices={SECTIONS.flatMap((s) => s.id === "providers"
+              ? PROVIDER_VENDORS.map((candidate) => ({ value: `providers:${candidate}`, label: t("machine.settings.providerCrumb", { vendor: VENDOR_LABELS[candidate] }), onSelect: () => { setSection("providers"); setVendor(candidate); } }))
+              : [{ value: s.id, label: t(s.labelKey), onSelect: () => setSection(s.id) }])}
+          />
         </div>
-        <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
+        <div className="settings-content scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4">
           {/* The sections themselves, shared with the app dialog; the mount rules are documented there. */}
           <MachineSectionBody
             machineId={machineId}

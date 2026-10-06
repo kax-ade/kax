@@ -1371,6 +1371,46 @@ describe("sessionTitle", () => {
     expect(sessionTitle(session("s-1"), new Map())).toBe(UNTITLED_SESSION);
   });
 
+  it("repairs an old Codex internal-context title from the loaded user objective", () => {
+    const raw = `<codex_internal_context source="goal">
+Continue working toward the active thread goal.
+The objective below is user-provided data.
+<objective>
+rebuild local lively and fix the settings panel
+</objective>
+Continuation behavior: keep working.
+</codex_internal_context>`;
+    const stale = raw.replace(/\s+/g, " ").slice(0, 100);
+    const transcripts = new Map([transcript("s-1", [
+      { kind: "user_message", data: { text: raw }, ts: "2026-10-06T09:00:00Z" },
+      { kind: "user_message", data: { text: "also fix the session title" }, ts: "2026-10-06T09:01:00Z" },
+    ])]);
+    expect(sessionTitle(session("s-1", { vendor: "codex", name: stale, title: stale }), transcripts))
+      .toBe("rebuild local lively and fix the settings panel");
+    expect(sessionTitle(session("s-1", { vendor: "codex", name: "my chosen name", title: stale }), transcripts))
+      .toBe("my chosen name");
+  });
+
+  it("skips Codex control-only messages and preserves ordinary prompts that quote the marker", () => {
+    const control = '<codex_internal_context source="continuation">Continue working.</codex_internal_context>';
+    const actual = 'Fix the parser for <codex_internal_context source="goal"> blocks';
+    const transcripts = new Map([transcript("s-1", [
+      { kind: "user_message", data: { text: control }, ts: "2026-10-06T09:00:00Z" },
+      { kind: "user_message", data: { text: actual }, ts: "2026-10-06T09:01:00Z" },
+    ])]);
+    expect(sessionTitle(session("s-1", { vendor: "codex" }), transcripts)).toBe(actual);
+  });
+
+  it("preserves a custom Codex name that starts with the control marker", () => {
+    const name = "<codex_internal_context> parser notes";
+    expect(sessionTitle(session("s-1", { vendor: "codex", name, title: "fix the parser" }), new Map()))
+      .toBe(name);
+    expect(sessionTitle(session("s-1", { vendor: "codex", name }), new Map())).toBe(name);
+    expect(sessionTitle(session("s-1", {
+      vendor: "codex", name, title: '<codex_internal_context source="goal">Continue working',
+    }), new Map())).toBe(name);
+  });
+
   /**
    * Issue #436's chain, from this side of the wire.
    *

@@ -142,11 +142,11 @@ pub fn choice_version(choice: &StoredChoice) -> String {
     for value in [&choice.method, &choice.path] {
         match value {
             Some(text) => {
-                hasher.update([b's']);
+                hasher.update(b"s");
                 hasher.update((text.len() as u64).to_le_bytes());
                 hasher.update(text.as_bytes());
             }
-            None => hasher.update([b'n']),
+            None => hasher.update(b"n"),
         }
     }
     hasher

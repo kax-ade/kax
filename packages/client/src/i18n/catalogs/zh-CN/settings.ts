@@ -1,5 +1,10 @@
 /** settings strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const settings = {
+  localProfile: {
+    heading: "本地工作区",
+    displayName: "显示名称",
+    save: "保存名称",
+  },
   appearance: {
     theme: "主题",
     themeAria: "主题",
@@ -81,14 +86,15 @@ export const settings = {
     nodeNoEngine: "本机上没有引擎，因此没有可配置的运行时。请先在“引擎”中启动一个。",
     nodeChecking: "正在询问这台机器会使用哪个 Node.js…",
     nodeUsing: "正在使用{{source}} Node v{{version}}：{{path}}",
+    nodeResolvedSource: "来自{{source}} Node。",
     nodeSourceConfigured: "已配置的",
     nodeSourceSystem: "系统",
     nodeSourceManaged: "已下载的",
 
     nodeSourceAria: "使用哪个 Node.js",
-    nodeSystemTitle: "系统",
+    nodeSystemTitle: "自动检测",
     nodeSystemHint: "本机 PATH 上的 `node`。",
-    nodeCustomTitle: "自定义",
+    nodeCustomTitle: "路径",
     nodeCustomHint: "你在本机上指定的 Node.js。",
     nodeBundledTitle: "内置",
     nodeBundledHint: "由 CADRE 下载并保存在自己目录中的副本。",
@@ -99,7 +105,7 @@ export const settings = {
     nodeNotFound: "本机未找到 Node.js。",
     nodePathAria: "node 路径",
     nodePathPlaceholder: "node 可执行文件的路径",
-    nodePathSave: "保存",
+    nodePathSave: "使用此路径",
     nodePathSaveAria: "保存 node 路径",
     nodeManageDenied: "只有机器的所有者和本工作区的管理员可以更改它的 Node 运行时。",
     nodeSaved: "已保存。",

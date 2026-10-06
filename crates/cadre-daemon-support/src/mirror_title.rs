@@ -209,6 +209,16 @@ impl MirrorTitleSet {
     pub fn from_records(records: Vec<MirrorTitleRecord>, cap: usize) -> Self {
         let mut set = Self::with_cap(cap);
         for record in records {
+            // Older builds memoised Codex control text as titles. Forget its size as well so an
+            // unchanged rollout is read again under the corrected extraction rules.
+            if record
+                .title
+                .trim_start()
+                .strip_prefix("<codex_internal_context")
+                .is_some_and(|tail| tail.starts_with('>') || tail.starts_with(char::is_whitespace))
+            {
+                continue;
+            }
             set.titles.insert(record.session_id.clone(), record);
         }
         set.evict_to_cap();
@@ -377,5 +387,20 @@ mod tests {
         assert_eq!(set.title("s-0"), None);
         assert_eq!(set.title("s-1"), None);
         assert!(set.title("s-4").is_some(), "the newest survived");
+    }
+
+    #[test]
+    fn hydration_rederives_internal_context_titles_even_without_transcript_growth() {
+        let mut poisoned = record("s-control", "2026-10-06T00:00:00Z");
+        poisoned.title = "<codex_internal_context source=\"goal\"> Continue working toward the active thread goal...".into();
+        let normal = record("s-human", "2026-10-06T00:00:00Z");
+        let set = MirrorTitleSet::from_records(vec![poisoned, normal], 8);
+        assert_eq!(set.title("s-control"), None);
+        assert_eq!(
+            set.derived_size("s-control"),
+            None,
+            "a missing memo forces a fresh derivation"
+        );
+        assert_eq!(set.title("s-human"), Some("title for s-human"));
     }
 }

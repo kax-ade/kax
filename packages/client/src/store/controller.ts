@@ -817,6 +817,8 @@ export interface Controller {
    * not a file read.
    */
   installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
+  /** Restart Codex's shared app-server daemon using this machine's configured Codex CLI. */
+  restartMachineCodexDaemon(machineId: string): Promise<void>;
   /**
    * Read one machine's prompt-enhancement settings (#1001) and whether it can run one now. Also
    * records the answer on the machine row, which is what the composer's Enhance action reads.
@@ -3529,6 +3531,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
   const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
+  const pendingCodexDaemon = new Map<string, Pending<void>>();
+
+  function failCodexDaemon(requestId: string, reason: string): boolean {
+    const entry = pendingCodexDaemon.get(requestId);
+    if (!entry) return false;
+    pendingCodexDaemon.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
 
   /**
    * Every `machine.node.result`, correlated or not, updates the machine row the Plugin Store reads
@@ -4216,6 +4228,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingModels,
         pendingName,
         pendingNode,
+        pendingCodexDaemon,
         pendingPromptSettings,
         pendingEnhance,
         pendingProviders,
@@ -4454,6 +4467,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "prompt.enhance.result") {
       settleEnhance(event);
     }
+    if (event.type === "machine.codexDaemon.result") {
+      const entry = pendingCodexDaemon.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pendingCodexDaemon.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve();
+      }
+    }
     if (event.type === "machine.node.result") {
       settleNode(event.machineId, event.requestId, {
         resolution: event.resolution,
@@ -4562,6 +4583,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // refusal would be filed as a version-control failure and take every pending folder
           // registration down with it.
           || failName(event.requestId, reason)
+          || failCodexDaemon(event.requestId, reason)
           // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
@@ -5110,8 +5132,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * whatever is in flight.
    */
   let connectGeneration = 0;
+  let localIdentityUrl: string | undefined;
   function beginConnectAttempt(): () => boolean {
     const mine = ++connectGeneration;
+    localIdentityUrl = undefined;
     /*
       Cleared here, at the one choke point every dial passes through, rather than in each teardown.
 
@@ -5171,9 +5195,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return () => localHello(identity, loopbackTokens.get(url));
   }
 
+  // Repeating hello updates the daemon's cached identity and broadcasts fresh session presence.
+  const unsubscribeLocalName = store.subscribe((state, previous) => {
+    if (state.name === previous.name || localIdentityUrl === undefined
+      || !connectionExpected || state.connection !== "connected"
+      || state.contexts.get(state.active.contextId)?.kind !== "local") return;
+    engine.send(localHello({ userId: state.userId, name: state.name }, loopbackTokens.get(localIdentityUrl)));
+  });
+
   async function connectLocal(): Promise<void> {
     const isCurrent = beginConnectAttempt();
-    const { daemonUrl, userId, name, setConnection } = store.getState();
+    const { daemonUrl, setConnection } = store.getState();
+    let handshakenName: string | undefined;
     setConnection("connecting");
     try {
       /**
@@ -5195,10 +5228,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
       // The supplier reads the cache at each socket open rather than closing over this one value,
       // so a socket the transport re-establishes later still carries the token daemon.lock holds.
-      await engine.connect(daemonUrl, { handshake: loopbackHello(daemonUrl, { userId, name }) });
+      await engine.connect(daemonUrl, {
+        handshake: () => {
+          const { userId, name } = store.getState();
+          handshakenName = name;
+          return localHello({ userId, name }, loopbackTokens.get(daemonUrl));
+        },
+      });
       if (!isCurrent()) return;
+      localIdentityUrl = daemonUrl;
       connectSucceeded(connectLocal);
       setConnection("connected");
+      // A save after the socket's hello but before connect resolves still belongs on this socket.
+      const { userId, name } = store.getState();
+      if (handshakenName !== undefined && handshakenName !== name) {
+        engine.send(localHello({ userId, name }, loopbackTokens.get(daemonUrl)));
+      }
       store.getState().setMachines([LOCAL_MACHINE], "local");
       store.getState().setTransportMode(engine.transportInfo());
       // Asked, so the one row here spins until the daemon answers. Under the seed id, which is what
@@ -6229,6 +6274,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         );
       });
     },
+    restartMachineCodexDaemon(machineId) {
+      return new Promise<void>((resolve, reject) => {
+        const requestId = nextRequestId();
+        // The daemon gives its CLI 30 seconds; leave room for transport on either side.
+        const timer = setTimeout(() => {
+          pendingCodexDaemon.delete(requestId);
+          reject(new Error(`machine.codexDaemon.restart ${machineId} timeout`));
+        }, 40_000);
+        pendingCodexDaemon.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "machine.codexDaemon.restart", machineId, requestId })) {
+          failCodexDaemon(requestId, "the restart was not sent: no connection to this machine");
+        }
+      });
+    },
     installMachineNode(machineId) {
       return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));
     },
@@ -6733,6 +6792,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelOrgRetry();
       unsubscribeStatus?.();
       unsubscribePlugins();
+      unsubscribeLocalName();
       lastConnect = undefined;
       pendingResume.clear();
       pendingPtyResume.clear();

@@ -10,6 +10,30 @@ test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
 });
 
+for (const width of [390, 640]) {
+  test(`captures settings-node-format-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "settings-connection-node-runtime");
+    await page.getByTestId("node-runtime-status").waitFor();
+    await page.screenshot({ path: `screenshots/settings-node-format-${width}.png` });
+    await page.locator('[data-node-source="custom"] input').check();
+    await page.screenshot({ path: `screenshots/settings-node-path-${width}.png` });
+  });
+}
+
+for (const width of [720, 1280]) {
+  test(`captures session-card-selection-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "sidebar-default");
+    const row = page.getByRole("button", { name: /^open session Fix the transport race/ });
+    await row.getByText("Fix the transport race", { exact: true }).hover();
+    const card = page.getByRole("dialog", { name: "details for Fix the transport race", exact: true });
+    await expect(card).toBeVisible();
+    await card.locator("[data-session-card-title]").click({ clickCount: 3 });
+    await page.screenshot({ path: `screenshots/session-card-selection-${width}.png` });
+  });
+}
+
 /**
  * Wait for every plugin's artwork to stop changing.
  *
@@ -57,6 +81,11 @@ for (const id of SCENARIO_IDS) {
     // Chat images read asynchronously; photograph the images, not their loading tiles.
     await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
+    if (id === "machine-settings-providers-codex-file") {
+      await page.getByRole("button", { name: "Restart Codex app-server daemon", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Restart Codex app-server daemon", exact: true })).toBeVisible();
+      await page.screenshot({ path: `screenshots/${id}-restart.png`, fullPage: false });
+    }
     if (id === "chat-images" || id === "chat-images-dark") {
       await page.locator("[data-turn-summary-section=images] [data-chat-image=ready] button:not([data-chat-image-panel])").nth(1).click();
       await page.locator("[data-lightbox-image]").waitFor();
