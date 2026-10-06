@@ -316,7 +316,7 @@ describe("conformance vectors", () => {
       "path-style.json": 9,
       "refinements.json": 24,
       "session-state.json": 15,
-      "unions.json": 6,
+      "unions.json": 10,
     });
     expect(new Set(vectors.map((v) => `${v.schema}/${v.label}`)).size).toBe(vectors.length);
   });
@@ -331,7 +331,7 @@ describe("conformance vectors", () => {
    * describes, and adding a vector for a new `$def` is an edit to *this* list rather than to a
    * paragraph nobody re-measures.
    *
-   * The named set is what the corpus **decides verdicts for**. Definitions those 17 reach through
+   * The named set is what the corpus **decides verdicts for**. Definitions those 20 reach through
    * `$ref` — `FsEntry`, `FsError`, `AgentPtyTarget`, `SessionId`, and so on — are exercised
    * incidentally and are deliberately not counted: an empty `entries: []` array reaches `FsEntry`
    * and proves nothing about it, so folding them in would inflate the number in exactly the
@@ -342,6 +342,8 @@ describe("conformance vectors", () => {
     const named = [...new Set(vectors.map((v) => v.schema))].sort();
     expect(named).toEqual([
       "BinaryFrameHeader",
+      "ClientCommand",
+      "DaemonEvent",
       "DaemonInfoResult",
       "DeviceAuthPollResponse",
       "FsError",
@@ -361,7 +363,7 @@ describe("conformance vectors", () => {
       "WorkspaceArchiveSettingsRequest",
     ]);
     const defs = Object.keys((await buildArtifact("permissive")).$defs);
-    expect(defs.length).toBe(545);
+    expect(defs.length).toBe(547);
     // Every named schema has to be a `$def`, or the ratio is being computed against a
     // denominator the numerator is not drawn from.
     expect(named.filter((name) => !defs.includes(name))).toEqual([]);
@@ -390,7 +392,7 @@ describe("conformance vectors", () => {
         "WorkspaceArchiveSettingsRequest",
       ],
       "session-state.json": ["SessionSummary"],
-      "unions.json": ["DeviceAuthPollResponse", "PtyTarget"],
+      "unions.json": ["ClientCommand", "DaemonEvent", "DeviceAuthPollResponse", "PtyTarget"],
     });
   });
 

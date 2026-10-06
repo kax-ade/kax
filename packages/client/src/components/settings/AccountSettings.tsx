@@ -13,6 +13,7 @@ import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
 import { Button } from "../ui/button.js";
+import { LocalProfileSettings } from "./LocalProfileSettings.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -114,6 +115,7 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
   if (servers.length === 0) {
     return (
       <div className="flex flex-col gap-2">
+        <LocalProfileSettings />
         {notice}
         <p className="text-sm text-muted-foreground">
           No servers joined. Recovery is set up when you sign in to a relay.
@@ -124,6 +126,7 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      <LocalProfileSettings />
       {notice}
       {servers.map((server) => (
         <ServerRow key={server.serverId} server={server} injected={injected} onDeleted={onDeleted} />

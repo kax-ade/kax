@@ -1,10 +1,9 @@
 /**
  * Settings › Connection › Node runtime: which Node.js the local daemon runs plugin services with.
  *
- * Three things, in the order a reader with a problem needs them: what the daemon *is* using (or
- * that it found nothing, and what it saw at each place it looked), a path field to name one
- * explicitly, and a Download button for the runtime CADRE can install into its own state
- * directory. Nothing downloads without the click -- see `crates/cadred/src/node_runtime.rs`.
+ * The provider executable format: source choices, a custom path form opened by its choice,
+ * and the resolved runtime underneath. Nothing downloads without the click -- see
+ * `crates/cadred/src/node_runtime.rs`.
  *
  * Renders nothing where there is no local daemon to ask, exactly as `DefaultMachineName` does and
  * for the same reason: the setting belongs to *this box's* daemon, and a web build or a relay-only
@@ -22,6 +21,8 @@ import type { MachineNodeSnapshot } from "../../store/controller.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
+import { cn } from "../../lib/utils.js";
 import { bundledAction, nodeSourceStates, selectedNodeSource, type NodeSource } from "./nodeSource.js";
 
 /** How the "In use" line names where the running Node came from. */
@@ -95,6 +96,7 @@ export function NodeRuntimeSettings({
    * review.
    */
   const [pending, setPending] = useState<NodeSource | undefined>(undefined);
+  const [editingPath, setEditingPath] = useState(false);
   /**
    * **This machine's** path rules, for deciding whether a configured path *is* the managed one.
    *
@@ -109,6 +111,8 @@ export function NodeRuntimeSettings({
   const [notice, setNotice] = useState<"saved" | "downloaded" | undefined>(undefined);
   /** Which read, write or install is the live one -- see `DefaultMachineName` for why it moves. */
   const generation = useRef(0);
+  // A broadcast reread can supersede adoption without superseding mutation cleanup.
+  const mutationGeneration = useRef(0);
   /*
     Re-read when the *local* daemon restarts -- but only for this box's own runtime. A remote
     machine's daemon is not this one, and including its state here made every local status
@@ -163,21 +167,25 @@ export function NodeRuntimeSettings({
 
   const run = useCallback(
     async (kind: "save" | "install", ask: () => Promise<MachineNodeSnapshot>, done: "saved" | "downloaded") => {
-      if (machineId === undefined) return;
+      if (machineId === undefined) return false;
       const mine = ++generation.current;
+      const mutation = ++mutationGeneration.current;
       setBusy(kind);
       setError(undefined);
       setNotice(undefined);
       try {
         const next = await ask();
-        if (generation.current !== mine) return;
+        if (generation.current !== mine) return false;
         adopt(next);
+        setEditingPath(false);
         setNotice(done);
+        return true;
       } catch (err: unknown) {
-        if (generation.current !== mine) return;
+        if (generation.current !== mine) return false;
         setError(err instanceof Error ? err.message : String(err));
+        return false;
       } finally {
-        if (generation.current === mine) setBusy(undefined);
+        if (mutationGeneration.current === mutation) setBusy(undefined);
       }
     },
     [machineId, adopt],
@@ -217,9 +225,13 @@ export function NodeRuntimeSettings({
   const mayChange = remote ? manageable : true;
   const locked = busy !== undefined || !mayChange;
   /** The row the reader clicked while its write is in the air, else what the machine holds. */
-  const selected = pending ?? selectedNodeSource(resolution, pathStyle);
+  const storedSource = selectedNodeSource(resolution, pathStyle);
+  const selected = pending ?? (editingPath ? "custom" : storedSource);
   const states = nodeSourceStates(resolution, pathStyle);
   const bundled = bundledAction(resolution);
+  const runtimeStatus = resolution.node
+    ? t("settings.connection.nodeUsing", { source: t(SOURCE_LABEL_KEYS[resolution.node.source]), version: resolution.node.version, path: resolution.node.path })
+    : t("settings.connection.nodeNotFound");
 
   /**
    * Move the machine to a source.
@@ -234,6 +246,13 @@ export function NodeRuntimeSettings({
    */
   const choose = (next: NodeSource) => {
     if (locked) return;
+    if (next !== "custom" && next === storedSource) {
+      setEditingPath(false);
+      setPath("");
+      setError(undefined);
+      setNotice(undefined);
+      return;
+    }
     /** What to write for this row, or `undefined` when the row cannot be committed from here. */
     const value = (): string | null | undefined => {
       if (next === "system") return null;
@@ -259,9 +278,8 @@ export function NodeRuntimeSettings({
   };
 
   return (
-    <div className="flex flex-col gap-3 text-sm" data-testid="node-runtime-settings">
+    <div className="flex min-w-0 flex-col gap-4 text-sm" data-testid="node-runtime-settings">
       <div className="flex flex-col">
-        <span className="text-xs font-medium text-muted-foreground">{t("settings.connection.node")}</span>
         <span className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</span>
       </div>
       {/* Why every control below is disabled, for a reader who may look at this machine but not
@@ -272,148 +290,157 @@ export function NodeRuntimeSettings({
         </p>
       ) : null}
 
-      {/*
-        **What a service would actually run on**, kept above the picker and separate from it.
-
-        The selected row says what the machine is *set to*; this says what it *resolved to*, and they
-        differ in the case that matters — a custom path that will not run leaves the daemon on the
-        system Node. A page that showed only the radio would be claiming auth it has not got, which is
-        the same honesty the Providers page owes its "In use" block.
-      */}
-      <p role="status" className="text-xs" data-testid="node-runtime-status">
-        {resolution.node
-          ? t("settings.connection.nodeUsing", {
-              source: t(SOURCE_LABEL_KEYS[resolution.node.source]),
-              version: resolution.node.version,
-              path: resolution.node.path,
-            })
-          : <span className="text-destructive">{t("settings.connection.nodeNotFound")}</span>}
-      </p>
-
-      {/*
-        The three sources, as a radiogroup — the shape `ProvidersSection` gives its three auth modes,
-        and for its reasons: every row is always shown, and one that cannot be chosen is *disabled
-        with the reason on it* rather than hidden. A choice present on one machine and absent on the
-        next reads as a bug; a row that says why says strictly more.
-      */}
-      <div
-        role="radiogroup"
-        aria-label={t("settings.connection.nodeSourceAria")}
-        aria-describedby={mayChange ? undefined : deniedId}
-        className="flex flex-col gap-2"
-      >
-        {states.map((state) => {
-          const here = state.source === selected;
-          return (
-            <div key={state.source} data-node-source={state.source} className="flex flex-col gap-1">
-              <label className="flex items-start gap-2 text-xs">
-                <input
-                  type="radio"
-                  className="mt-0.5"
-                  name="node-source"
-                  value={state.source}
-                  checked={here}
-                  disabled={locked || !state.selectable}
-                  onChange={() => choose(state.source)}
-                />
-                <span className="flex min-w-0 flex-col">
-                  <span className="font-medium">{t(SOURCE_TITLE_KEYS[state.source])}</span>
-                  <span className="text-xs text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
-                  {/* What this row would supply, or the machine's own words for why it supplies
-                      nothing. Never both, and never a sentence composed here. */}
-                  {state.located !== null ? (
-                    <span className="break-all text-xs text-muted-foreground">
-                      {t("settings.connection.nodeSourceFound", {
-                        version: state.located.version,
-                        path: state.located.path,
-                      })}
-                    </span>
-                  ) : state.reason !== undefined ? (
-                    <span className="break-all text-xs text-destructive">{state.reason}</span>
-                  ) : state.source === "bundled" ? (
-                    <span className="text-xs text-muted-foreground">
-                      {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}
-                    </span>
-                  ) : null}
-                </span>
-              </label>
-
-              {/* The controls belong to their row rather than to the page, so a reader never has to
-                  work out which source a button applies to. */}
-              {state.source === "custom" ? (
-                <form
-                  className="flex flex-wrap items-center gap-2 pl-5"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    choose("custom");
-                  }}
-                >
-                  <Input
-                    id="settings-node-path"
-                    aria-label={t("settings.connection.nodePathAria")}
-                    placeholder={t("settings.connection.nodePathPlaceholder")}
-                    value={path}
-                    disabled={locked}
-                    className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
-                    onChange={(event) => setPath(event.target.value)}
+      <section className="flex min-w-0 flex-col gap-2">
+        <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
+        {/*
+          The three sources, as a radiogroup — the shape `ProvidersSection` gives its three auth modes,
+          and for its reasons: every row is always shown, and one that cannot be chosen is *disabled
+          with the reason on it* rather than hidden. A choice present on one machine and absent on the
+          next reads as a bug; a row that says why says strictly more.
+        */}
+        <div
+          role="radiogroup"
+          aria-label={t("settings.connection.nodeSourceAria")}
+          aria-describedby={mayChange ? undefined : deniedId}
+          className="flex flex-col gap-1"
+        >
+          <p className={EYEBROW}>{t("machine.providers.executable.methodHeading")}</p>
+          {states.map((state) => {
+            const here = state.source === selected;
+            return (
+              <div key={state.source} data-node-source={state.source} className="flex flex-col gap-1">
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    type="radio"
+                    className="mt-0.5"
+                    name="node-source"
+                    value={state.source}
+                    checked={here}
+                    disabled={locked || !state.selectable}
+                    onChange={() => {
+                      // Naming a custom path opens a draft, just like the provider Path method.
+                      if (state.source === "custom") return setEditingPath(true);
+                      choose(state.source);
+                    }}
                   />
-                  {/*
-                    The file explorer the request asked for. `PathPicker` browses **the machine**
-                    over the protocol rather than the host, which is why it is the only route that
-                    also works for a machine reached over the relay — and the webview is granted no
-                    filesystem permission at all.
-                  */}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t("settings.connection.nodeBrowseAria")}
-                    disabled={locked}
-                    onClick={() => setBrowsing(true)}
-                  >
-                    {t("settings.connection.nodeBrowse")}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t("settings.connection.nodePathSaveAria")}
-                    disabled={locked || trimmed === ""}
-                  >
-                    {t("settings.connection.nodePathSave")}
-                  </Button>
-                </form>
-              ) : null}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-medium">{t(SOURCE_TITLE_KEYS[state.source])}</span>
+                    <span className="text-xs text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
+                    {/* What this row would supply, or the machine's own words for why it supplies
+                        nothing. Never both, and never a sentence composed here. */}
+                    {state.located !== null ? (
+                      <span className="break-all text-xs text-muted-foreground">
+                        {t("settings.connection.nodeSourceFound", {
+                          version: state.located.version,
+                          path: state.located.path,
+                        })}
+                      </span>
+                    ) : state.reason !== undefined ? (
+                      <span className="break-all text-xs text-destructive">{state.reason}</span>
+                    ) : state.source === "bundled" ? (
+                      <span className="text-xs text-muted-foreground">
+                        {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
 
-              {/* Offered when there is nothing installed, **and** when what is installed is not the
-                  version CADRE now ships — see `bundledAction`. Gating it on "nothing installed"
-                  alone took away the only route to a newer bundled Node once an older one was on
-                  disk, which the old page kept by accident. Raised by an independent review. */}
-              {state.source === "bundled" && bundled !== null ? (
-                <div className="pl-5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t("settings.connection.nodeDownloadAria")}
-                    disabled={locked || installing}
-                    onClick={() => void run("install", () => controller.installMachineNode(machineId), "downloaded")}
+                {/* The controls belong to their row rather than to the page, so a reader never has to
+                    work out which source a button applies to. */}
+                {state.source === "custom" && (storedSource === "custom" || editingPath) ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2 pl-5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      choose("custom");
+                    }}
                   >
-                    {installing
-                      ? t("settings.connection.nodeDownloading", { version: resolution.managedVersion })
-                      : t(
-                          bundled === "update"
-                            ? "settings.connection.nodeUpdate"
-                            : "settings.connection.nodeDownload",
-                          { version: resolution.managedVersion },
-                        )}
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
+                    <Input
+                      id="settings-node-path"
+                      aria-label={t("settings.connection.nodePathAria")}
+                      placeholder={t("settings.connection.nodePathPlaceholder")}
+                      value={path}
+                      disabled={locked}
+                      className="h-8 min-w-0 basis-32 flex-1 font-mono text-xs md:text-xs"
+                      onChange={(event) => setPath(event.target.value)}
+                    />
+                    {/*
+                      The file explorer the request asked for. `PathPicker` browses **the machine**
+                      over the protocol rather than the host, which is why it is the only route that
+                      also works for a machine reached over the relay — and the webview is granted no
+                      filesystem permission at all.
+                    */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("settings.connection.nodeBrowseAria")}
+                      disabled={locked}
+                      onClick={() => setBrowsing(true)}
+                    >
+                      {t("settings.connection.nodeBrowse")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("settings.connection.nodePathSaveAria")}
+                      disabled={locked || trimmed === "" || (storedSource === "custom" && trimmed === resolution.configured?.path && !editingPath)}
+                    >
+                      {t("settings.connection.nodePathSave")}
+                    </Button>
+                  </form>
+                ) : null}
+
+                {/* Offered when there is nothing installed, **and** when what is installed is not the
+                    version CADRE now ships — see `bundledAction`. Gating it on "nothing installed"
+                    alone took away the only route to a newer bundled Node once an older one was on
+                    disk, which the old page kept by accident. Raised by an independent review. */}
+                {state.source === "bundled" && bundled !== null ? (
+                  <div className="pl-5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+                      aria-label={t("settings.connection.nodeDownloadAria")}
+                      disabled={locked || installing}
+                      onClick={() => void run("install", () => controller.installMachineNode(machineId), "downloaded")}
+                    >
+                      {installing
+                        ? t("settings.connection.nodeDownloading", { version: resolution.managedVersion })
+                        : t(
+                            bundled === "update"
+                              ? "settings.connection.nodeUpdate"
+                              : "settings.connection.nodeDownload",
+                            { version: resolution.managedVersion },
+                          )}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* The resolved runtime can differ from the selected source after a rejected custom path. */}
+        <div
+          role="status"
+          aria-label={runtimeStatus}
+          className={cn("flex min-w-0 flex-col gap-0.5 rounded-md px-3 py-2 text-xs", resolution.node ? "bg-accent" : "bg-destructive/10 text-destructive")}
+          data-testid="node-runtime-status"
+        >
+          {resolution.node ? (
+            <>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <span className="min-w-0 flex-1 break-all font-mono" title={resolution.node.path}>{resolution.node.path}</span>
+                <span className="shrink-0 text-2xs text-muted-foreground">{t("machine.providers.executable.version", { version: resolution.node.version })}</span>
+              </div>
+              <p className="text-muted-foreground">{t("settings.connection.nodeResolvedSource", { source: t(SOURCE_LABEL_KEYS[resolution.node.source]) })}</p>
+            </>
+          ) : runtimeStatus}
+        </div>
+      </section>
 
       {error === undefined ? null : (
         <p role="alert" aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">

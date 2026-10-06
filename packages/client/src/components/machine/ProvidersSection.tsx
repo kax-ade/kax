@@ -41,6 +41,7 @@ import { cn } from "../../lib/utils.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import { EXPERIMENTAL_VENDORS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
+import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
 
 /**
  * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
@@ -839,6 +840,13 @@ export function ProvidersSection({
             readOnly={!writable}
             onWrite={writeExecutable}
           />
+          {vendor === "codex" ? (
+            <CodexDaemonRestart
+              key={machineId}
+              machineId={machineId}
+              disabled={busy || !writable || executableBlocksPage(executable) || stillChecking}
+            />
+          ) : null}
           {progressSummaries !== undefined && controller.writeMachineProviderProgressSummaries !== undefined ? (
             <div className="flex flex-col gap-1">
               <label className="flex items-center gap-3 text-xs">
@@ -2715,4 +2723,3 @@ function ModelsGroup({
     </section>
   );
 }
-

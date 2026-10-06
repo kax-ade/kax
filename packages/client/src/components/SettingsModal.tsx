@@ -19,6 +19,7 @@ import { useLocalMachineId } from "../store/localMachine.js";
 import { EYEBROW } from "./ui/typography.js";
 import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
+import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
 
 /**
  * Which page of app settings a caller asks for.
@@ -171,12 +172,12 @@ export function SettingsModal({
 
   return (
     <Modal open={open} title={t("settings.modal.title")} onClose={onClose}>
-      <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
+      <div className="settings-frame flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
         {/* `bg-accent`, not the `bg-background/40` this used to carry beside its rule: the dialog
             is `bg-background`, so a 40% wash of that token over itself is the same pixels, and with
             the rule gone the navigation had nothing left to separate it from the section it opens.
             The translucent accent is the one token that steps in from a dialog surface. */}
-        <nav aria-label={t("settings.modal.navAria")} className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
+        <nav aria-label={t("settings.modal.navAria")} className="settings-rail scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
           <div className="px-2 pb-2 text-sm font-semibold">{t("settings.modal.title")}</div>
 
           {/*
@@ -275,12 +276,23 @@ export function SettingsModal({
             {/* A breadcrumb on the grouped pages, because "Engine" or "General" alone would not say
                 which of the three settings scopes this is. The machine page's Providers header does
                 the same. */}
-            <span className="min-w-0 truncate text-sm font-medium">{crumb}</span>
+            <span className="settings-breadcrumb min-w-0 truncate text-sm font-medium">{crumb}</span>
+            <SettingsSectionPicker
+              value={onMachine ? onProviders ? `providers:${vendor}` : `machine:${machineSection}` : page}
+              label={t("settings.modal.navAria")}
+              choices={[
+                { value: "engine", label: t("settings.modal.thisMachineCrumb", { page: t(LABELS.engine) }), onSelect: () => setPage("engine") },
+                ...DAEMON_SECTIONS.flatMap((s) => s.id === "providers"
+                  ? PROVIDER_VENDORS.map((candidate) => ({ value: `providers:${candidate}`, label: t("settings.modal.thisMachineProviderCrumb", { vendor: VENDOR_LABELS[candidate] }), onSelect: () => openMachine("providers", candidate) }))
+                  : [{ value: `machine:${s.id}`, label: t("settings.modal.thisMachineCrumb", { page: t(s.labelKey) }), onSelect: () => openMachine(s.id) }]),
+                ...SECTIONS.map((s) => ({ value: s.id, label: t(s.labelKey), onSelect: () => setPage(s.id) })),
+              ]}
+            />
             <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
               <X aria-hidden />
             </Button>
           </div>
-          <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
+          <div className="settings-content scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4">
             {page === "engine" ? <EngineSettings /> : null}
             {/*
               This box's sections, or -- with no local machine to be about (the web build, a daemon

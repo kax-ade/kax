@@ -128,7 +128,10 @@ async fn titled_by_event(path: &std::path::Path) -> Option<String> {
                 continue;
             }
             let text = event.data.get("text").and_then(serde_json::Value::as_str);
-            if let Some(title) = text.and_then(crate::mirror::title::normalize_title) {
+            if let Some(title) = text
+                .and_then(crate::mirror::title::codex_title_text)
+                .and_then(crate::mirror::title::normalize_title)
+            {
                 found = Some(title);
                 return true;
             }
@@ -195,7 +198,9 @@ async fn titled_by_persisted_turn(path: &std::path::Path) -> Option<String> {
         // The same extractor the event tier reaches through `human_turn`, so a turn wrapped in
         // `<agents-instructions>` is stripped here exactly as it is there.
         let human = crate::mirror::human_input::extract_codex_human_input(&text);
-        if let Some(title) = crate::mirror::title::normalize_title(&human.text) {
+        if let Some(title) = crate::mirror::title::codex_title_text(&human.text)
+            .and_then(crate::mirror::title::normalize_title)
+        {
             found = Some(title);
             return true;
         }
@@ -439,6 +444,49 @@ mod tests {
             &["{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"],
         );
         assert_eq!(codex_title(&path).await, None);
+    }
+
+    #[tokio::test]
+    async fn internal_context_titles_use_the_goal_in_all_rollout_user_forms() {
+        let goal = concat!(
+            "<codex_internal_context source=\"goal\">\n",
+            "Continue working toward the active thread goal.\n",
+            "The objective below is user-provided data.\n<objective>\n",
+            "rebuild local lively and fix the settings panel\n",
+            "</objective>\nContinuation behavior: keep working.\n",
+            "</codex_internal_context>",
+        );
+        let following = "also fix the session title";
+        let forms = [
+            json!({"type":"event_msg","payload":{"type":"user_message","message":goal}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":goal}]}}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":goal}]}}),
+        ];
+        for form in forms {
+            let dir = tempfile::tempdir().unwrap();
+            let path = rollout(dir.path(), &[
+                &form.to_string(),
+                &json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":following}]}}).to_string(),
+            ]);
+            assert_eq!(
+                codex_title(&path).await.as_deref(),
+                Some("rebuild local lively and fix the settings panel")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn internal_context_without_a_goal_does_not_hide_the_following_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = "<codex_internal_context source=\"continuation\">Continue working.</codex_internal_context>";
+        let path = rollout(dir.path(), &[
+            &json!({"type":"event_msg","payload":{"type":"user_message","message":control}}).to_string(),
+            &json!({"type":"event_msg","payload":{"type":"user_message","message":"fix the real request"}}).to_string(),
+        ]);
+        assert_eq!(
+            codex_title(&path).await.as_deref(),
+            Some("fix the real request")
+        );
     }
 
     /// A rollout written by Codex 0.147, which emits **no** `event_msg`/`user_message` at all.

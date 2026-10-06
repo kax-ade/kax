@@ -430,7 +430,7 @@ impl WebRtcDataPath {
                     return;
                 }
                 state.open = true;
-                let queued: Vec<String> = state.queue.drain(..).collect();
+                let queued = std::mem::take(&mut state.queue);
                 let peer = state.peer.clone();
                 drop(state);
                 if let Some(peer) = peer {
@@ -564,7 +564,7 @@ impl WebRtcDataPath {
     async fn flush_candidates(&self) {
         let (peer, pending) = {
             let mut state = self.state.lock().await;
-            let pending: Vec<_> = state.pending_candidates.drain(..).collect();
+            let pending = std::mem::take(&mut state.pending_candidates);
             (state.peer.clone(), pending)
         };
         let Some(peer) = peer else { return };

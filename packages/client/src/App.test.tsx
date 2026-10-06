@@ -83,6 +83,7 @@ function noopController(): Controller {
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),
+    restartMachineCodexDaemon: vi.fn(async () => {}),
     setModel: vi.fn(),
     setPermissionMode: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),

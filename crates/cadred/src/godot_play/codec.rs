@@ -527,7 +527,7 @@ pub fn validate_input_event(bytes: &[u8]) -> io::Result<()> {
         } else {
             &bytes[2..30]
         };
-        for bytes in floats.chunks_exact(4) {
+        for bytes in floats.as_chunks::<4>().0 {
             if !f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).is_finite() {
                 return Err(invalid("Godot input coordinates must be finite"));
             }

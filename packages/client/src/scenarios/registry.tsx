@@ -11087,6 +11087,16 @@ export const SCENARIOS: Scenario[] = [
    * the modal (correctly) passes none.
    */
   {
+    id: "settings-account-local",
+    title: "Settings - Local profile",
+    description: "Account settings with the local display name and no relay memberships.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setName("Ada Lovelace");
+      return renderComponent(store, controller, <SettingsModal open onClose={() => {}} initialSection="account" />);
+    },
+  },
+  {
     id: "settings-account",
     title: "Settings - Account",
     description: "Recovery status per joined server: rotatable, no key on this device, never set up.",
@@ -16245,6 +16255,27 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSessionHorizon(store);
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-codex-internal-title",
+    title: "Sidebar - Codex Goal Title",
+    description: "An old daemon's control-envelope title is repaired from the loaded task objective.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedTitleTiers(store);
+      const raw = '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n<objective>rebuild local lively and fix the settings panel</objective>\nContinuation behavior: keep working.\n</codex_internal_context>';
+      const stale = raw.replace(/\s+/g, " ").slice(0, 100);
+      seedSession(store, claudeSession("title-control-codex", "C:/work/cadre", {
+        vendor: "codex", machineId: "machine-studio", projectId: "project-cadre",
+        name: stale, title: stale, startedAt: minutesAgo(1), lastSeq: 0,
+      }));
+      seedTranscript(store, "title-control-codex", [{ kind: "user_message", data: { text: raw } }]);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session rebuild local lively and fix the settings panel">{sidebarFrame()}</AutoFocusCard>,
+      );
     },
   },
   {

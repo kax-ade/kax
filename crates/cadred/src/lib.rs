@@ -186,6 +186,7 @@ pub mod account_backups;
 pub mod adapters;
 pub mod asset_studio;
 pub mod bindings;
+pub mod codex_daemon;
 pub mod daemon;
 pub mod discovery;
 pub mod executables;

@@ -187,7 +187,7 @@ export function SessionGroup({
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
   /*
-    The project card: **hover-triggered, like a session row's**, and interactive, unlike one.
+    The project card: hover-triggered and interactive, like a session row's.
 
     It used to open on click only (a `PopoverTrigger`), below the heading, so it was the one card in
     the sidebar a reader had to know to click for. It now uses `SessionRow`'s mechanism -- open after
@@ -195,8 +195,7 @@ export function SessionGroup({
     blur and Escape -- and opens to the right of the heading like the session card, so it never
     covers the rows under it.
 
-    Two things the session card does not need, because this one has buttons (Pin, the health fix,
-    Edit project):
+    Its buttons (Pin, the health fix, Edit project) stay reachable across pointer and focus moves:
 
     - **A grace period on leave.** The card is portalled and sits `sideOffset` px away, so the
       pointer crosses a gap and leaves the heading on its way to a button. Closing at once would take

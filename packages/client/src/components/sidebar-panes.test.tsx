@@ -1472,9 +1472,7 @@ describe("chat list horizon", () => {
 });
 
 /**
- * The session card is `pointer-events-none`, so anything behind a hover inside it is unreachable. It
- * used to show only the folder's basename, with the full path in a `title` nobody could hover - and
- * two checkouts of one repository read the same. It shows the whole path now.
+ * The whole working directory distinguishes checkouts of the same repository.
  */
 describe("the session card", () => {
   it("shows the session's whole working directory", async () => {

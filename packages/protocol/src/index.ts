@@ -29,6 +29,7 @@ export {
 } from "./plugin-anchors.js";
 export * from "./plugins.js";
 export * from "./node-runtime.js";
+export * from "./codex-daemon.js";
 export * from "./prompt-enhance.js";
 export * from "./commands.js";
 export * from "./events.js";
