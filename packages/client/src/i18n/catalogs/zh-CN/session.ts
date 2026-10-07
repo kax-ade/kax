@@ -1,5 +1,23 @@
 /** session strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const session = {
+  providerFork: {
+    uncertain: "消息发送中断。重试前请查看已创建的对话，消息可能已经送达。",
+    inspect: "打开已创建的对话",
+    upgradeRequired: "请更新此机器的守护进程后再切换提供商。",
+    title: "切换提供商",
+    warning: "切换到 {{vendor}} 将分叉当前聊天。新会话将在你发送第一条消息时创建。",
+    confirm: "切换提供商",
+    cancel: "取消",
+    preparing: "正在准备历史记录...",
+    contextChanged: "工作区已改变。请打开原聊天后重试。",
+    draftTitle: "{{vendor}} 分叉草稿",
+    virtual: "尚未发送的分叉。还未创建新的提供商会话。",
+    created: "分叉已创建。消息会保留到确认送达。",
+    truncated: "部分历史记录已缩短或省略，以适应目标上下文。",
+    missing: "此分叉草稿已不可用。",
+    message: "发送给新提供商的消息",
+    send: "发送",
+  },
   sessionPanel: {
     composerResumes:
       "这是一个已经退出的 {{vendor}} 会话——当前没有任何进程在运行它。你可以在 CADRE 中直接恢复：发送消息会在同一段对话上重新启动 {{vendor}}，从中断处接着进行。不会分叉，也不会丢失任何内容。",

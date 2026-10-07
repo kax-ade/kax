@@ -50,6 +50,7 @@ import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
+import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
 import { LocalHomePage } from "../components/workspacePages/LocalHomePage.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
 import { PluginStorePage } from "../components/workspacePages/PluginStorePage.js";
@@ -3656,6 +3657,7 @@ const WORKBENCH_WORKTREES: WorktreeInfo[] = [
 function workbenchScenario(
   options: ScenarioOptions & {
     openFile?: boolean;
+    providerHandover?: boolean;
     /**
      * Put a message naming the fixture file into the conversation, so a path in a transcript can be
      * *clicked* against a real workbench rather than asserted against a fake.
@@ -3906,6 +3908,18 @@ function workbenchScenario(
     }
   }
   const { store, controller, mock } = createScenarioContext(options);
+  if (options.providerHandover) {
+    const send = mock.send.bind(mock);
+    mock.send = (command) => {
+      send(command);
+      if (command.type === "session.branchExport") queueMicrotask(() => mock.emit({
+        type: "session.branchExport.result", requestId: command.requestId, machineId: command.machineId,
+        deferInputSupported: true,
+        sessionId: command.sessionId, seed: { text: "Frozen handover: keep the migration evidence.",
+          turns: 2, omittedTurns: 0, truncated: false, sourceVendor: "claude" },
+      }));
+    };
+  }
   if (options.remoteMachine) {
     // Before any seeding, so the machines, the session and the roster all land in the relay context.
     activateServer(store);
@@ -4048,6 +4062,7 @@ function workbenchScenario(
     [
       ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
       ...transcriptSample(),
+      ...(options.providerHandover ? [{ kind: "state_update" as const, data: { state: "idle" } }] : []),
       /*
         The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
         names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
@@ -14545,6 +14560,32 @@ export const SCENARIOS: Scenario[] = [
     description: "The real workbench: rail, project switcher, sidebar part with both CADRE panes and the file explorer, and a session tab in the editor part.",
     render() {
       return workbenchScenario({ themeMode: "light" });
+    },
+  },
+  {
+    id: "provider-fork-workbench",
+    title: "Provider fork draft",
+    description: "Provider selection exports history; the destination session is created only on Send.",
+    render() { return workbenchScenario({ themeMode: "light", providerHandover: true }); },
+  },
+  {
+    id: "provider-fork-buddy",
+    title: "Provider fork draft in buddy mode",
+    description: "A virtual provider fork remains the active chat editor in buddy mode.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", providerHandover: true }); },
+  },
+  {
+    id: "provider-fork-draft-narrow",
+    title: "Provider fork in a narrow pane",
+    description: "The inherited history and destination composer at narrow editor widths.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setForkDraft("fork:narrow", { contextId: store.getState().active.contextId,
+        source: store.getState().sessions.get(sessionId)!, vendor: "codex", text: "",
+        events: [...(store.getState().transcripts.get(sessionId) ?? [])],
+        seed: { text: "Frozen context", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" } });
+      return renderPane(store, controller, <ForkDraftPanel id="fork:narrow" />);
     },
   },
   {

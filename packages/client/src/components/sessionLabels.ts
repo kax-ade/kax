@@ -91,6 +91,8 @@ export function watchSessionLabels(
      */
     const draftMachineId = draftPaneMachineId(sessionId);
     if (draftMachineId !== undefined) {
+      const fork = state.forkDrafts[draftMachineId];
+      if (fork !== undefined) return t("session.providerFork.draftTitle", { vendor: fork.vendor });
       const machine = state.machines.get(draftMachineId);
       return t("spawn.draft.tabTitle", { machine: machine?.name ?? draftMachineId });
     }

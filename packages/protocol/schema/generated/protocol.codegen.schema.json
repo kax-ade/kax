@@ -1686,6 +1686,9 @@
           "$ref": "#/$defs/SessionEvent"
         },
         {
+          "$ref": "#/$defs/SessionInputAccepted"
+        },
+        {
           "$ref": "#/$defs/SessionListResult"
         },
         {
@@ -9352,6 +9355,9 @@
         "followUp": {
           "type": "string"
         },
+        "deferInput": {
+          "type": "boolean"
+        },
         "seed": {
           "$ref": "#/$defs/BranchSeed"
         }
@@ -9422,6 +9428,9 @@
         },
         "error": {
           "type": "string"
+        },
+        "deferInputSupported": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -9435,6 +9444,9 @@
     "SessionBranchOrigin": {
       "type": "object",
       "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
         },
@@ -9825,6 +9837,30 @@
         "sessionId",
         "userId",
         "text",
+        "clientMsgId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionInputAccepted": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.inputAccepted"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "clientMsgId": {
+          "$ref": "#/$defs/ClientMsgId"
+        },
+        "recoverySaved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
         "clientMsgId"
       ],
       "additionalProperties": false

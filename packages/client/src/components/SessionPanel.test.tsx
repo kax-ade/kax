@@ -47,6 +47,7 @@ function noop(): Controller {
     spawnTo: vi.fn(),
     openSession: vi.fn(),
     branchSession: vi.fn(async () => "s-branched"),
+    exportBranch: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
     setLoopStatus: vi.fn(() => true),
