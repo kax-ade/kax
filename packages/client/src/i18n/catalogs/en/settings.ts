@@ -39,8 +39,7 @@ export const settings = {
      * reader sees, beside the theme, the language and the fonts.
      *
      * The level **ids** are not translated and are not in this catalog: they are the conventional
-     * tokens of every logger, and `LogPart` prints the same word in the transcript's own marker, so
-     * translating them here would make the setting and the rows it governs disagree. What is
+     * tokens of every logger. The activity rows translate their accessible severity names. What is
      * translated is the sentence beside each one — a reader choosing between `info` and `debug` is
      * choosing between "things that happened" and "and the machinery too", and neither id implies
      * the other.

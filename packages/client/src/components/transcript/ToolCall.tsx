@@ -327,7 +327,7 @@ function Wrapped({ className, children }: { className?: string; children: ReactN
  * nor makes the element a focus target for a screen reader wandering its overflow. Both states are
  * therefore "not a scroll box", which is what the wheel test asserts.
  */
-function CappedBlock({
+export function CappedBlock({
   text,
   label,
   linked = false,

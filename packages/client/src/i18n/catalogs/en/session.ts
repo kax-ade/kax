@@ -1301,7 +1301,7 @@ export const session = {
      */
     timeYesterday: "Yesterday",
     /**
-     * The machinery rows — one line each, drawn by `LogPart` under a `[level]` marker.
+     * Activity labels and severity names for the transcript's tool-style rows.
      *
      * # Why these are prose and not the vendor's own phase
      *
@@ -1316,15 +1316,14 @@ export const session = {
      *
      * A key per phase would be a catalog that grows on every vendor release, always one release
      * behind. These are the phases measured in the corpus; anything else is drawn as the vendor's own
-     * word, monospaced, and that is the honest rendering — the wire name is the string a reader can
+     * word, and that is the honest rendering — the wire name is the string a reader can
      * search the vendor's source for, and an invented English sentence would be worse than useless.
      * See `levels.ts`'s `phaseLabelKey`.
      *
-     * The level markers themselves (`[warn]`, `[trace]`) are **not** translated, for the reason the
-     * vendor ids above are not: they are the conventional tokens of every logger a reader has used,
-     * and a localized `[警告]` would make a screenshot harder to compare, not easier to read.
+     * Severity names are translated for accessible labels and visible warning/error labels.
      */
     log: {
+      level: { error: "Error", warn: "Warning", info: "Info", debug: "Debug", trace: "Trace" },
       /**
        * A person pressed escape. Its payload is the marker again (`[Request interrupted by user]`),
        * which is why `LABEL_SAYS_IT_ALL` drops the disclosure for this one row: a `▸` that opens onto
