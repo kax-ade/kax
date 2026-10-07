@@ -29,6 +29,20 @@ Related:
 
 ## Vendors
 
+Provider switching creates a new chat with history supplied as context; it does not transplant
+native tool records between vendors. Native transcript import was checked with the installed CLIs,
+but their disk formats are version-sensitive, so cross-provider handover uses the portable transcript
+path. It carries normalized text and tool evidence, not image bytes, attachments that are absent from
+normalized history, encrypted reasoning or source system instructions. Reattach required files in
+the destination chat. Gemini can be a destination when advertised by the machine, but Gemini source
+history export is not supported. A fork whose creation reply is lost remains pending instead of
+silently spawning another session; reopen the draft when the machine reconnects.
+The provider menu requires an ended session or an explicit idle lifecycle event. A live mirror that
+cannot report a settled turn must be ended before switching. Delivery interrupted by a client
+restart is uncertain; inspect the created chat before retrying to avoid repeating your message.
+Provider switching also requires a daemon that advertises deferred-input support; older machines
+show an update-required message before creating a fork.
+
 **Claude Code and Codex** are the supported agents in this alpha.
 
 **Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:

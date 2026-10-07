@@ -1,0 +1,55 @@
+import { expect, test } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+
+for (const layout of ["workbench", "buddy"]) {
+  test(`provider switching keeps a virtual fork in ${layout} until Send`, async ({ page }) => {
+    await gotoScenario(page, `provider-fork-${layout}`);
+    await page.getByTestId("composer-provider").click();
+    await page.getByRole("option", { name: "codex", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("will fork this chat");
+    await page.getByRole("button", { name: "Switch provider", exact: true }).click();
+    const draft = page.getByTestId("provider-fork-draft");
+    await expect(draft).toBeVisible();
+    await expect(draft).toContainText("No new provider session has been created");
+    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(0);
+    await draft.getByRole("textbox").fill("Continue with the migration evidence");
+    await draft.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch").length)).toBe(1);
+    const branch = await page.evaluate(() => window.__cadreScenario!.sent.find((command) => command.type === "session.branch"));
+    expect(branch).toMatchObject({ vendor: "codex", deferInput: true,
+      seed: { text: "Frozen handover: keep the migration evidence." } });
+    await expect(draft.getByRole("textbox")).toHaveValue("Continue with the migration evidence");
+    await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await page.evaluate(() => {
+      const handle = window.__cadreScenario!;
+      const branch = handle.sent.find((command) => command.type === "session.branch")!;
+      if (branch.type !== "session.branch") throw new Error("missing branch");
+      handle.emit({ type: "session.lifecycle", sessionId: "s-fork-created", requestId: branch.requestId,
+        change: "created", summary: { sessionId: "s-fork-created", machineId: branch.machineId, vendor: "codex",
+          cwd: branch.cwd!, name: "Fork", state: "alive", status: "running", lastSeq: 0, startedAt: new Date().toISOString() } });
+    });
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(1);
+    await page.evaluate(() => {
+      const handle = window.__cadreScenario!;
+      const input = handle.sent.find((command) => command.type === "session.input")!;
+      if (input.type !== "session.input") throw new Error("missing input");
+      handle.emit({ type: "session.event", sessionId: input.sessionId, seq: -1, ts: new Date().toISOString(),
+        requestId: input.clientMsgId, event: { kind: "error", data: { message: "Provider unavailable" } } });
+    });
+    await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await expect(draft.getByRole("textbox")).toHaveValue("Continue with the migration evidence");
+    await draft.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(2);
+    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(1);
+    await page.evaluate(() => window.__cadreScenario!.emit({ type: "session.event", sessionId: "s-fork-created", seq: 1,
+      ts: new Date().toISOString(), event: { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Continue with the migration evidence" } } }));
+    await expect(draft).toBeVisible();
+    await page.evaluate(() => {
+      const handle = window.__cadreScenario!;
+      const input = handle.sent.filter((command) => command.type === "session.input").at(-1)!;
+      if (input.type !== "session.input") throw new Error("missing input");
+      handle.emit({ type: "session.inputAccepted", sessionId: input.sessionId, clientMsgId: input.clientMsgId });
+    });
+    await expect(draft).toHaveCount(0);
+  });
+}

@@ -11,6 +11,18 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  test(`captures provider-fork-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "provider-fork-buddy");
+    await page.getByTestId("composer-provider").click();
+    await page.getByRole("option", { name: "codex", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-fork-confirm-${width}.png`, animations: "disabled" });
+    await page.getByRole("button", { name: "Switch provider", exact: true }).click();
+    await expect(page.getByTestId("provider-fork-draft")).toBeVisible();
+    if (width === 390) await gotoScenario(page, "provider-fork-draft-narrow");
+    await page.screenshot({ path: `screenshots/provider-fork-draft-${width}.png`, animations: "disabled" });
+  });
   test(`captures session-activity-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-log-levels-default");

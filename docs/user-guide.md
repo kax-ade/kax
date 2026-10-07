@@ -197,6 +197,23 @@ the controls tells you what will happen:
   oldest turns first, and the new chat's header then shows a warning icon.
 
 The new chat's header says **Branched from** and names the chat it came from; click it to go back.
+
+You can also choose another provider in the chat composer's provider menu once its current turn
+has settled (or the session has ended). Confirming the fork
+opens a saved **fork draft** with the source history. No destination agent or provider session
+starts until you send the first message. History is frozen when you select the provider; later
+activity in the original chat does not enter the fork. The new provider starts in the same folder
+with its default model, which you can change in the draft. This does not create a worktree.
+
+Cross-provider handover carries a delimited conversation as context, including tool arguments,
+results, errors, file paths and compaction summaries. Destination instructions and approvals apply;
+source system instructions, provider configuration and private reasoning are not imported. Content that exceeds the
+handover budget is marked and the draft warns you. Closing an unsent draft discards it. If creation
+is still awaiting a reply, the saved draft keeps its request identity; selecting the same provider
+from the source chat reopens it. If a session was created but sending failed, retry uses that session.
+After an interrupted send or client restart, open the created chat before retrying: the message may
+already have arrived. The draft retains your text and offers both actions. Deferred handover context
+is saved on the machine until the agent accepts the first input.
 Branching needs read access to the source chat and permission to start chats on the target
 machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
 you can start chats, but not onto that machine itself.

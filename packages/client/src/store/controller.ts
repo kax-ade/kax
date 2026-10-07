@@ -100,6 +100,7 @@ import {
 import { t as translate } from "../i18n/index.js";
 import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
+import { closeDraftPane } from "../workbench/openDraft.js";
 import {
   clearAllMachinePlugins as clearAllMirroredMachinePlugins,
   clearMachinePlugins as clearMirroredMachinePlugins,
@@ -362,7 +363,14 @@ export interface BranchRequest {
   cwd?: string;
   /** Sent as its first message. */
   followUp?: string;
+  /** A frozen export, including for same-machine provider handovers. */
+  seed?: SessionBranchExportResultMsg["seed"];
+  requestId?: string;
+  focus?: boolean;
+  deferInput?: boolean;
 }
+
+export class BranchPendingError extends Error {}
 
 export interface Controller {
   connect(): Promise<void>;
@@ -458,6 +466,7 @@ export interface Controller {
    * the caller's spawn right there). Nothing is granted that either machine would not grant alone.
    */
   branchSession(request: BranchRequest): Promise<string>;
+  exportBranch(request: BranchRequest): Promise<NonNullable<SessionBranchExportResultMsg["seed"]>>;
   renameSession(sessionId: string, name: string): void;
   /**
    * Declare a conversation finished, or take that back.
@@ -1978,6 +1987,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * other - rather than a security boundary.
      */
     const clientMsgId = `${userId}-${Math.random().toString(36).slice(2, 8)}-${++msgCounter}`;
+    const fork = Object.entries(store.getState().forkDrafts).find(([, draft]) =>
+      draft.contextId === store.getState().active.contextId && draft.sessionId === sessionId && draft.submittedText === text);
+    if (fork !== undefined) store.getState().setForkDraft(fork[0], { ...fork[1], clientMsgId });
     // Remembered *before* the send, because a refusal can arrive inside it: `handle` is
     // synchronous on a direct daemon connection, so the error event can be dispatched before
     // `engine.send` has returned.
@@ -1998,7 +2010,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * the daemon drains a queue in front of the next delivered message either way. A daemon that
          * predates the field ignores it and behaves exactly as it does today.
          */
-        queueWhenBusy: true,
+        queueWhenBusy: fork === undefined,
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
       },
       { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
@@ -3278,7 +3290,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * Resolved with the new session's id. The spawn bookkeeping runs beside it — the same request id
    * is in `pendingSpawnRequests` — so focus and the refusal gate behave exactly as for a spawn.
    */
-  const pendingBranches = new Map<string, Pending<string>>();
+  const pendingBranches = new Map<string, Pending<string> & { focus?: boolean }>();
 
   /**
    * Forget a branch request everywhere it was recorded: its pending entry, its timer, and its id in
@@ -4248,7 +4260,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     for (const [requestId, entry] of [...pendingBranches]) {
       if (entry.machineId !== machineId) continue;
       retireBranch(requestId);
-      entry.reject(new Error(reason));
+      entry.reject(new BranchPendingError(reason));
     }
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
@@ -4382,6 +4394,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
     if (!deferred) store.getState().applyEvent(event);
     store.getState().setTransportMode(engine.transportInfo());
+    // Keep late creation answers after the branch promise times out. A retry must never spawn
+    // another agent merely because the first answer arrived after its client-side deadline.
+    for (const [id, draft] of Object.entries(store.getState().forkDrafts)) {
+      if (draft.contextId !== store.getState().active.contextId) continue;
+      const recovered = event.type === "session.list.result" && draft.sessionId === undefined && draft.requestId !== undefined
+        ? event.sessions.find((session) => session.machineId === draft.source.machineId && session.branchedFrom?.requestId === draft.requestId)
+        : undefined;
+      if (recovered !== undefined) {
+        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
+        engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 });
+      } else if (event.type === "session.lifecycle" && event.change === "created"
+        && event.requestId !== undefined && event.requestId === draft.requestId) {
+        const waiting = pendingBranches.has(event.requestId);
+        store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
+          submittedText: waiting ? draft.submittedText : undefined, error: undefined });
+        // Listen before the daemon follows through with the first input, even if the pane closed.
+        engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 });
+      } else if (event.type === "session.event" && event.event.kind === "error"
+        && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
+        store.getState().setForkDraft(id, { ...draft, requestId: undefined,
+          submittedText: undefined,
+          error: String((event.event.data as { message?: unknown })?.message ?? "") });
+      } else if (event.type === "session.inputAccepted" && event.sessionId === draft.sessionId
+        && draft.submittedText !== undefined && event.clientMsgId === draft.clientMsgId) {
+        if (event.recoverySaved === false) {
+          store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+        } else {
+          store.getState().setForkDraft(id, undefined);
+          void closeDraftPane(id);
+          openSession(event.sessionId);
+        }
+      } else if (event.type === "session.event" && event.sessionId === draft.sessionId
+        && event.event.kind === "error" && draft.submittedText !== undefined
+        && event.requestId !== undefined && event.requestId === draft.clientMsgId) {
+        store.getState().setForkDraft(id, { ...draft, submittedText: undefined,
+          error: String((event.event.data as { message?: unknown })?.message ?? "") });
+      }
+    }
     if (maybeOrgEvent.type === "org") {
       store.getState().applyOrgEvent(maybeOrgEvent);
       void refreshOrgTree();
@@ -4941,7 +4991,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           retireBranch(event.requestId);
           // Opened here, for this request, rather than through the shared focus flag a concurrent
           // spawn may be holding or may already have spent.
-          if (!alreadyKnown) openSession(event.sessionId);
+          if (!alreadyKnown && createdBranch.focus !== false) openSession(event.sessionId);
           createdBranch.resolve(event.sessionId);
         }
       } else if (event.summary.state === "alive" && !alreadyKnown) {
@@ -5625,8 +5675,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     await connectActive();
   }
 
+  async function exportBranch(request: BranchRequest): Promise<NonNullable<SessionBranchExportResultMsg["seed"]>> {
+    const source = store.getState().sessions.get(request.sourceSessionId);
+    if (source === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
+    const exported = await new Promise<SessionBranchExportResultMsg>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingBranchExport.delete(requestId);
+        reject(new Error(translate("session.branch.errorSourceSilent")));
+      }, fsTimeoutMs);
+      pendingBranchExport.set(requestId, { resolve, reject, timer, machineId: source.machineId });
+      if (!engine.send({ type: "session.branchExport", machineId: source.machineId,
+        requestId, sessionId: request.sourceSessionId, vendor: request.vendor,
+        ...(request.at === undefined ? {} : { at: request.at }),
+        ...(request.model === undefined ? {} : { model: request.model }),
+      })) {
+        pendingBranchExport.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(translate("session.branch.errorSourceOffline")));
+      }
+    });
+    if (exported.seed === undefined) throw new Error(exported.error ?? translate("session.branch.errorNoReason"));
+    if (request.deferInput && exported.deferInputSupported !== true) {
+      throw new Error(translate("session.providerFork.upgradeRequired"));
+    }
+    return exported.seed;
+  }
+
   return {
     connect: connectLocal,
+    exportBranch,
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
     connectActive,
@@ -5687,49 +5765,26 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     openSession,
     async branchSession(request) {
       const source = store.getState().sessions.get(request.sourceSessionId);
-      if (source === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
-      const sourceMachine = source.machineId;
+      if (source === undefined && request.seed === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
+      const sourceMachine = source?.machineId ?? request.machineId;
       const crossMachine = request.machineId !== sourceMachine;
       // Another machine cannot read the source, so it is handed the conversation, rendered on the
       // machine that holds it for the target it is going to.
-      let seed: SessionBranchExportResultMsg["seed"];
-      if (crossMachine) {
-        const exported = await new Promise<SessionBranchExportResultMsg>((resolve, reject) => {
-          const requestId = nextRequestId();
-          const timer = setTimeout(() => {
-            pendingBranchExport.delete(requestId);
-            reject(new Error(translate("session.branch.errorSourceSilent")));
-          }, fsTimeoutMs);
-          pendingBranchExport.set(requestId, { resolve, reject, timer, machineId: sourceMachine });
-          const sent = engine.send({
-            type: "session.branchExport",
-            machineId: sourceMachine,
-            requestId,
-            sessionId: request.sourceSessionId,
-            vendor: request.vendor,
-            ...(request.at === undefined ? {} : { at: request.at }),
-            ...(request.model === undefined ? {} : { model: request.model }),
-          });
-          if (!sent) {
-            pendingBranchExport.delete(requestId);
-            clearTimeout(timer);
-            reject(new Error(translate("session.branch.errorSourceOffline")));
-          }
-        });
-        seed = exported.seed;
-      }
+      let seed = request.seed;
+      if (crossMachine && seed === undefined) seed = await exportBranch(request);
       // The daemon defaults a same-machine branch to the source's folder, so only a choice travels.
       const cwd = request.cwd;
       if (crossMachine && cwd === undefined) throw new Error(translate("session.branch.errorNeedsFolder"));
       return new Promise<string>((resolve, reject) => {
         // Minted into `pendingSpawnRequests` so the refusal path correlates it as ours; the focus flag
         // and the fallback count are a spawn's and are left alone (see `retireBranch`).
-        const requestId = nextSpawnRequestId();
+        const requestId = request.requestId ?? nextSpawnRequestId();
+        pendingSpawnRequests.add(requestId);
         const timer = setTimeout(() => {
           retireBranch(requestId);
-          reject(new Error(translate("session.branch.errorTargetSilent")));
+          reject(new BranchPendingError(translate("session.branch.errorTargetSilent")));
         }, branchTimeoutMs);
-        pendingBranches.set(requestId, { resolve, reject, timer, machineId: request.machineId });
+        pendingBranches.set(requestId, { resolve, reject, timer, machineId: request.machineId, focus: request.focus });
         const followUp = request.followUp?.trim() === "" ? undefined : request.followUp;
         const sent = engine.send({
           type: "session.branch",
@@ -5742,6 +5797,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           ...(request.model === undefined ? {} : { model: request.model }),
           ...(cwd === undefined ? {} : { cwd }),
           ...(followUp === undefined ? {} : { followUp }),
+          ...(request.deferInput === undefined ? {} : { deferInput: request.deferInput }),
           ...(seed === undefined ? {} : { seed }),
         });
         if (!sent) {

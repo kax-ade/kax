@@ -148,6 +148,7 @@ pub(crate) struct BranchLaunch {
     /// The carried conversation, for a `seeded` branch with history to carry.
     pub seed: Option<String>,
     pub follow_up: Option<String>,
+    pub defer_input: bool,
     pub origin: SessionBranchOrigin,
 }
 
@@ -292,6 +293,7 @@ fn live_anchor(ring: &[SessionEvent], seq: i64, side: Side) -> Result<Anchor, St
 
 fn refuse_export(cmd: &SessionBranchExport, reason: &str) -> SessionBranchExportResult {
     SessionBranchExportResult {
+        defer_input_supported: Some(true),
         error: Some(reason.to_owned()),
         machine_id: cmd.machine_id.clone(),
         request_id: cmd.request_id.clone(),
@@ -421,6 +423,7 @@ impl SessionManager {
                 .await
             {
                 Ok(src) => SessionBranchExportResult {
+                    defer_input_supported: Some(true),
                     error: None,
                     machine_id: cmd.machine_id.clone(),
                     request_id: cmd.request_id.clone(),
@@ -485,6 +488,10 @@ impl SessionManager {
             self.refuse_branch(&cmd, ctx, &reason);
             return;
         }
+        if cmd.defer_input == Some(true) && cmd.seed.is_none() {
+            self.refuse_branch(&cmd, ctx, "a deferred branch requires an exported seed");
+            return;
+        }
         let follow_up = cmd.follow_up.clone().filter(|f| !f.trim().is_empty());
         let (cwd, launch) = if let Some(seed) = &cmd.seed {
             // Cross-machine: provenance is what the client reported, display-only.
@@ -493,6 +500,7 @@ impl SessionManager {
                 return;
             };
             let origin = SessionBranchOrigin {
+                request_id: Some(cmd.request_id.clone()),
                 at: cmd.at.clone(),
                 machine_id: cmd
                     .source_machine_id
@@ -508,7 +516,8 @@ impl SessionManager {
             };
             let launch = BranchLaunch {
                 args: BTreeMap::new(),
-                seed: (seed.turns > 0).then(|| seed.text.clone()),
+                defer_input: cmd.defer_input.unwrap_or(false),
+                seed: Some(seed.text.clone()),
                 follow_up,
                 origin,
             };
@@ -531,8 +540,9 @@ impl SessionManager {
             };
             let cwd = cmd.cwd.clone().unwrap_or_else(|| src.cwd.clone());
             let (method, native) = Self::plan(&cmd, &src, &cwd);
-            let carried = method == BranchMethod::Seeded && src.read.turns > 0;
+            let carried = method == BranchMethod::Seeded;
             let origin = SessionBranchOrigin {
+                request_id: Some(cmd.request_id.clone()),
                 at: cmd.at.clone(),
                 machine_id: src.machine_id.clone(),
                 method,
@@ -545,6 +555,7 @@ impl SessionManager {
             };
             let launch = BranchLaunch {
                 args: native,
+                defer_input: cmd.defer_input.unwrap_or(false),
                 seed: carried.then(|| src.read.seed.text.clone()),
                 follow_up,
                 origin,
@@ -622,7 +633,7 @@ impl SessionManager {
                 .as_deref()
                 .is_some_and(|o| state.session_meta.set_branched_from(session_id, o, &now))
         });
-        if branch.seed.is_some() || branch.follow_up.is_some() {
+        if !branch.defer_input && (branch.seed.is_some() || branch.follow_up.is_some()) {
             let who = identity_of(ctx, None);
             let input = SessionInput {
                 client_msg_id: first_message.to_owned(),

@@ -213,6 +213,7 @@ pub fn cut(entries: &[TranscriptEntry], anchor: &Anchor) -> Result<Cut, String> 
 /// and so a transcript that happens to contain the closing tag can be defused.
 pub const SEED_OPEN: &str = "<cadre-branched-conversation>";
 pub const SEED_CLOSE: &str = "</cadre-branched-conversation>";
+const TURN_MARKER: &str = "<!-- cadre-history-turn -->";
 
 /// How much of a target's context a seed may spend, in characters.
 ///
@@ -249,12 +250,12 @@ pub struct Seed {
 }
 
 /// Per-message ceilings. A single message larger than this is shortened in its middle.
-const MESSAGE_MAX: usize = 16_000;
+const MESSAGE_MAX: usize = 64_000;
 /// Tool input values that are not paths.
-const TOOL_VALUE_MAX: usize = 240;
+const TOOL_VALUE_MAX: usize = 64_000;
 /// Tool results: head and tail kept.
-const RESULT_HEAD: usize = 500;
-const RESULT_TAIL: usize = 200;
+const RESULT_HEAD: usize = 48_000;
+const RESULT_TAIL: usize = 16_000;
 /// The first request, quoted when older turns are omitted.
 const FIRST_REQUEST_MAX: usize = 2_000;
 
@@ -284,6 +285,10 @@ fn defuse(text: &str) -> String {
     text.replace(SEED_CLOSE, "</cadre-branched-conversation\u{200b}>")
 }
 
+fn quote_turn_markers(text: &str) -> String {
+    text.replace(TURN_MARKER, "<!-- cadre-history-turn (quoted) -->")
+}
+
 /// Keys whose values are file paths: kept whole, because they are what a reader of the branch
 /// needs to find the files the conversation touched.
 fn is_path_key(key: &str) -> bool {
@@ -298,26 +303,60 @@ fn render_value(value: &Value) -> String {
     }
 }
 
-fn render_tool_input(input: &Value) -> String {
+fn render_tool_input(input: &Value) -> (String, bool) {
     let Some(map) = input.as_object() else {
         return if input.is_null() {
-            String::new()
+            (String::new(), false)
         } else {
-            shorten(&render_value(input), TOOL_VALUE_MAX, 0).0
+            shorten(&render_value(input), TOOL_VALUE_MAX, 0)
         };
     };
     let mut paths = Vec::new();
     let mut rest = Vec::new();
+    let mut shortened = false;
     for (key, value) in map {
         if is_path_key(key) {
             paths.push(format!("{key}: {}", render_value(value)));
         } else {
-            let (v, _) = shorten(&render_value(value).replace('\n', "⏎"), TOOL_VALUE_MAX, 0);
+            let (v, cut) = shorten(&render_value(value), TOOL_VALUE_MAX, 0);
+            shortened |= cut;
             rest.push(format!("{key}: {v}"));
         }
     }
     paths.extend(rest);
-    paths.join("; ")
+    (paths.join("; "), shortened)
+}
+
+/// Flatten only CADRE's generated carry block. Other injected instructions are not inherited.
+fn carried_user_text(entry: &TranscriptEntry) -> (String, bool) {
+    let full = text_of(entry, "fullText");
+    let text = text_of(entry, "text");
+    let candidate = if full.is_empty() { &text } else { &full };
+    let Some(block) = candidate.strip_prefix(SEED_OPEN) else {
+        return (text, false);
+    };
+    let Some((history, follow_up)) = block.split_once(SEED_CLOSE) else {
+        return (text, false);
+    };
+    let Some((header, body)) = history.trim_start().split_once('\n') else {
+        return (text, false);
+    };
+    if !header.starts_with("Conversation so far, branched from ") {
+        return (text, false);
+    }
+    let follow_up = if full.is_empty() || text == full {
+        follow_up
+    } else {
+        &text
+    };
+    (
+        format!(
+            "### Earlier session history\n{}\n{TURN_MARKER}\n### User\n{}",
+            body.trim(),
+            quote_turn_markers(follow_up.trim())
+        ),
+        true,
+    )
 }
 
 fn text_of(entry: &TranscriptEntry, key: &str) -> String {
@@ -339,42 +378,66 @@ fn render_turn(entries: &[TranscriptEntry], tools: &HashMap<String, String>) -> 
         let data = entry.event.event.data.as_ref();
         match entry.event.event.kind {
             EventKind::UserMessage => {
-                // What the model received, not the bubble: a carry or an injected context is part
-                // of what the conversation was.
-                let full = text_of(entry, "fullText");
-                let text = if full.is_empty() {
-                    text_of(entry, "text")
+                let (text, carried) = carried_user_text(entry);
+                // An inherited conversation is already budgeted; do not treat its many turns
+                // as one message and repeatedly shorten it on each provider switch.
+                let (text, cut) = if carried {
+                    (text, false)
                 } else {
-                    full
+                    shorten(&text, MESSAGE_MAX - 2_000, 2_000)
                 };
-                let (text, cut) = shorten(&text, MESSAGE_MAX - 2_000, 2_000);
                 shortened |= cut;
-                out.push_str(&format!("\n### User\n{text}\n"));
+                if carried {
+                    out.push_str(&format!("\n{text}\n"));
+                } else {
+                    out.push_str(&format!(
+                        "\n{TURN_MARKER}\n### User\n{}\n",
+                        quote_turn_markers(&text)
+                    ));
+                }
             }
             EventKind::AssistantText => {
                 let (text, cut) = shorten(&text_of(entry, "text"), MESSAGE_MAX - 2_000, 2_000);
                 shortened |= cut;
                 if !text.trim().is_empty() {
-                    out.push_str(&format!("\n### Assistant\n{text}\n"));
+                    out.push_str(&format!("\n### Assistant\n{}\n", quote_turn_markers(&text)));
                 }
             }
             EventKind::ToolCall => {
                 let name = text_of(entry, "name");
                 let input = data.and_then(|d| d.get("input")).unwrap_or(&Value::Null);
-                out.push_str(&format!(
+                let (input, cut) = render_tool_input(input);
+                shortened |= cut;
+                out.push_str(&quote_turn_markers(&format!(
                     "[tool call: {name}] {}\n",
-                    render_tool_input(input)
-                ));
+                    input
+                )));
             }
             EventKind::ToolResult => {
                 let id = text_of(entry, "toolCallId");
                 let name = tools.get(&id).map_or("tool", String::as_str);
                 let error = data.and_then(|d| d.get("isError")) == Some(&Value::Bool(true));
-                let (output, _) = shorten(&text_of(entry, "output"), RESULT_HEAD, RESULT_TAIL);
+                let (output, cut) = shorten(&text_of(entry, "output"), RESULT_HEAD, RESULT_TAIL);
+                shortened |= cut;
                 let label = if error { "error" } else { "result" };
-                out.push_str(&format!("[{name} {label}] {}\n", output.trim_end()));
+                out.push_str(&quote_turn_markers(&format!(
+                    "[{name} {label}] {}\n",
+                    output.trim_end()
+                )));
             }
-            // Thinking, status, usage, plans and the rest are the session's own bookkeeping.
+            EventKind::Status => {
+                let phase = text_of(entry, "phase");
+                if phase == "compact_summary" || phase == "compacted" {
+                    let (summary, cut) =
+                        shorten(&text_of(entry, "detail"), MESSAGE_MAX - 2_000, 2_000);
+                    shortened |= cut;
+                    out.push_str(&format!(
+                        "\n### Compaction summary\n{}\n",
+                        quote_turn_markers(&summary)
+                    ));
+                }
+            }
+            // Private reasoning and provider-specific bookkeeping do not transfer.
             _ => {}
         }
     }
@@ -401,7 +464,33 @@ pub fn render_seed(entries: &[TranscriptEntry], opts: &SeedOptions) -> Seed {
     for (start, end) in &bounds {
         let (text, cut) = render_turn(&entries[*start..*end], &tools);
         truncated |= cut;
-        rendered.push(defuse(&text));
+        // CADRE's inherited text contains multiple historical turns. Budget them separately
+        // so a smaller destination window retains the newest evidence instead of dropping it all.
+        if entries
+            .get(*start)
+            .is_some_and(|entry| carried_user_text(entry).1)
+        {
+            let offsets: Vec<usize> = text
+                .match_indices(TURN_MARKER)
+                .map(|(index, _)| index)
+                .collect();
+            if offsets.len() > 1 {
+                let mut begin = 0;
+                for end in offsets
+                    .iter()
+                    .skip(1)
+                    .copied()
+                    .chain(std::iter::once(text.len()))
+                {
+                    rendered.push(defuse(&text[begin..end]));
+                    begin = end;
+                }
+            } else {
+                rendered.push(defuse(&text));
+            }
+        } else {
+            rendered.push(defuse(&text));
+        }
     }
 
     let origin = {
@@ -416,7 +505,7 @@ pub fn render_seed(entries: &[TranscriptEntry], opts: &SeedOptions) -> Seed {
             (Some(v), None) => format!(" ({})", vendor_word(v)),
             _ => String::new(),
         };
-        format!("{title}{who}")
+        defuse(&format!("{title}{who}"))
     };
     let header = format!(
         "{SEED_OPEN}\nConversation so far, branched from {origin} in CADRE. It happened in another \
@@ -424,9 +513,10 @@ pub fn render_seed(entries: &[TranscriptEntry], opts: &SeedOptions) -> Seed {
          context. Continue from where it ends.\n"
     );
     let footer = format!("\n{SEED_CLOSE}\n");
-    let preamble_text = defuse(&preamble_text);
+    let budget = opts.budget_chars.max(1_000);
+    let (preamble_text, preamble_cut) = shorten(&defuse(&preamble_text), budget / 4, 0);
+    truncated |= preamble_cut;
     let fixed = char_len(&header) + char_len(&footer) + char_len(&preamble_text);
-    let budget = opts.budget_chars.max(fixed + 1_000);
     let total: usize = rendered.iter().map(|t| char_len(t)).sum();
 
     let mut body = preamble_text;
@@ -441,12 +531,12 @@ pub fn render_seed(entries: &[TranscriptEntry], opts: &SeedOptions) -> Seed {
         let first = bounds
             .first()
             .map(|(s, _)| {
-                let full = text_of(&entries[*s], "fullText");
-                let text = if full.is_empty() {
-                    text_of(&entries[*s], "text")
-                } else {
-                    full
-                };
+                let (mut text, carried) = carried_user_text(&entries[*s]);
+                if carried {
+                    if let Some((_, request)) = text.split_once("### User\n") {
+                        text = request.split("\n### ").next().unwrap_or(request).to_owned();
+                    }
+                }
                 shorten(&text, FIRST_REQUEST_MAX, 0).0
             })
             .unwrap_or_default();
@@ -785,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_tool_result_is_compacted_without_warning() {
+    fn a_tool_result_is_kept_whole_when_it_fits_the_destination_budget() {
         let big = "x".repeat(5_000);
         let entries = vec![
             user(10, "go", "1"),
@@ -809,9 +899,168 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(seed.text.contains("characters omitted"));
-        assert!(seed.text.len() < 2_500, "{}", seed.text.len());
+        assert!(seed.text.contains(&big));
         assert!(!seed.truncated);
+    }
+
+    #[test]
+    fn handover_preserves_compaction_and_long_tool_arguments() {
+        let command = format!("printf '{}'", "evidence".repeat(100));
+        let entries = vec![
+            user(10, "continue", "1"),
+            entry(
+                20,
+                EventKind::Status,
+                json!({"phase": "compact_summary", "detail": "Keep the pending migration decision"}),
+                "1",
+            ),
+            entry(
+                30,
+                EventKind::ToolCall,
+                json!({"toolCallId": "t", "name": "Bash", "input": {"command": command}}),
+                "1",
+            ),
+        ];
+        let seed = render_seed(
+            &entries,
+            &SeedOptions {
+                budget_chars: 100_000,
+                ..Default::default()
+            },
+        );
+        assert!(seed.text.contains("Keep the pending migration decision"));
+        assert!(seed.text.contains(&command));
+        assert!(!seed.truncated);
+    }
+
+    #[test]
+    fn handover_reports_shortened_tool_evidence_and_keeps_errors() {
+        let entries = vec![
+            user(10, "fix", "1"),
+            entry(
+                20,
+                EventKind::ToolResult,
+                json!({"toolCallId": "t", "isError": true, "output": "error evidence".repeat(10_000)}),
+                "1",
+            ),
+        ];
+        let seed = render_seed(
+            &entries,
+            &SeedOptions {
+                budget_chars: 100_000,
+                ..Default::default()
+            },
+        );
+        assert!(seed.truncated);
+        assert!(seed.text.contains("[tool error]"));
+        assert!(seed.text.contains("characters omitted"));
+    }
+
+    #[test]
+    fn repeated_handover_flattens_the_carried_history_without_source_instructions() {
+        let opts = SeedOptions {
+            budget_chars: 100_000,
+            ..Default::default()
+        };
+        let first = render_seed(
+            &[
+                user(10, "Original request", "1"),
+                said(20, "Tool evidence", "1"),
+            ],
+            &opts,
+        );
+        let mut prompt = user(30, "Next request", "2");
+        prompt.event.event.data = Some(
+            json!({"text": "Next request", "fullText": format!("{}\nNext request", first.text)}),
+        );
+        let second = render_seed(&[prompt], &opts);
+        assert_eq!(second.text.matches(SEED_OPEN).count(), 1);
+        assert_eq!(second.text.matches("Original request").count(), 1);
+        assert!(second.text.contains("Tool evidence"));
+        let mut prompt = user(40, "Third request", "3");
+        prompt.event.event.data = Some(
+            json!({"text": "Third request", "fullText": format!("{}\nThird request", second.text)}),
+        );
+        let third = render_seed(&[prompt], &opts);
+        assert_eq!(third.text.matches(SEED_OPEN).count(), 1);
+        assert_eq!(third.text.matches("Original request").count(), 1);
+        let mut injected = user(50, "Human request", "4");
+        injected.event.event.data = Some(
+            json!({"text": "Human request", "fullText": "<system-reminder>source-only credentials</system-reminder>Human request"}),
+        );
+        let clean = render_seed(&[injected], &opts);
+        assert!(clean.text.contains("Human request"));
+        assert!(!clean.text.contains("source-only credentials"));
+    }
+
+    #[test]
+    fn a_smaller_repeated_handover_keeps_recent_inherited_turns() {
+        let entries: Vec<_> = (0..25)
+            .flat_map(|i| {
+                let turn = i.to_string();
+                [
+                    user(i * 10, &format!("request-{i}"), &turn),
+                    said(
+                        i * 10 + 5,
+                        &format!("evidence-{i} {}", "x".repeat(600)),
+                        &turn,
+                    ),
+                ]
+            })
+            .collect();
+        let original = render_seed(
+            &entries,
+            &SeedOptions {
+                budget_chars: 100_000,
+                ..Default::default()
+            },
+        );
+        let mut follow_up = user(300, "Continue", "next");
+        follow_up.event.event.data =
+            Some(json!({"text": "Continue", "fullText": format!("{}Continue", original.text)}));
+        let second = render_seed(
+            &[follow_up],
+            &SeedOptions {
+                budget_chars: 5_000,
+                ..Default::default()
+            },
+        );
+        assert!(second.truncated);
+        assert!(second.text.contains("evidence-24"));
+        assert!(second.text.contains("evidence-23"));
+        assert!(second.text.contains("Continue"));
+        assert!(!second.text.contains("evidence-1 "));
+        assert!(second.omitted_turns > 1);
+        assert!(second.text.chars().count() <= 5_000);
+    }
+
+    #[test]
+    fn literal_headings_and_turn_markers_do_not_split_inherited_messages() {
+        let opts = SeedOptions {
+            budget_chars: 100_000,
+            ..Default::default()
+        };
+        let literal = format!("literal\n### User\nquoted request\n{TURN_MARKER}\nquoted marker");
+        let first = render_seed(
+            &[
+                user(10, &literal, "1"),
+                entry(
+                    20,
+                    EventKind::ToolResult,
+                    json!({"toolCallId": "t", "output": literal}),
+                    "1",
+                ),
+            ],
+            &opts,
+        );
+        let mut prompt = user(30, "Continue", "2");
+        prompt.event.event.data =
+            Some(json!({"text": "Continue", "fullText": format!("{}Continue", first.text)}));
+        let second = render_seed(&[prompt], &opts);
+        assert_eq!(second.turns, 2);
+        assert_eq!(second.text.matches(TURN_MARKER).count(), 2);
+        assert!(second.text.contains("quoted request"));
+        assert!(second.text.contains("quoted marker"));
     }
 
     #[test]
