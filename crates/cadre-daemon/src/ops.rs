@@ -29,6 +29,39 @@ use crate::state::{
     AnswerItem, Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
 };
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DeferredHandover {
+    text: String,
+    summary: SessionSummary,
+    owner_user_id: String,
+    binding_id: Option<String>,
+    #[serde(default)]
+    attempted_native_id: Option<String>,
+}
+
+fn mark_handover_attempt(
+    state: &mut crate::state::State,
+    session_id: &str,
+    native_id: Option<String>,
+) -> bool {
+    let Some(mut saved) = state
+        .session_meta
+        .get(session_id)
+        .and_then(|row| row.pending_branch_seed.as_deref())
+        .and_then(|text| serde_json::from_str::<DeferredHandover>(text).ok())
+    else {
+        return false;
+    };
+    saved.attempted_native_id = native_id;
+    let now = state.now();
+    state.session_meta.set_pending_branch_seed(
+        session_id,
+        Some(&serde_json::to_string(&saved).expect("serializable handover")),
+        &now,
+    );
+    true
+}
+
 /// Which refused directory this `cwd` is inside, if any.
 ///
 /// **A usability guard, not the boundary.** `cadre_fs::FsAuthorizer::with_protected_roots` is what
@@ -677,13 +710,79 @@ impl SessionManager {
             String::new()
         };
         if let Some(seed) = branch.as_ref().and_then(|b| b.seed.clone()) {
+            if branch.as_ref().is_some_and(|b| b.defer_input) {
+                let mut summary = spawned_summary(
+                    &session_id,
+                    &command.machine_id,
+                    command.vendor,
+                    &cwd,
+                    Some(r#ref.clone().unwrap_or_else(|| basename(&cwd))),
+                    SessionMode::Sdk,
+                    command.args.model.clone(),
+                    (self.inner.deps.now)(),
+                );
+                summary.project_id = project_id.clone();
+                summary.worktree_id = worktree_id.clone();
+                summary.conversation_id = Some(conversation_id.clone());
+                summary.branched_from = branch.as_ref().map(|b| b.origin.clone());
+                summary.spawn_source = Some(cadre_protocol::generated::SessionSpawnSource::Cadre);
+                summary.spawn_source_detail = Some(who.name.clone());
+                let stored = serde_json::to_string(&DeferredHandover {
+                    text: seed.clone(),
+                    summary,
+                    owner_user_id: owner_user_id.clone(),
+                    binding_id: ctx.binding_id.clone(),
+                    attempted_native_id: None,
+                })
+                .expect("serializable handover");
+                let reserved = self.inner.with_state(|state| {
+                    if state
+                        .session_meta
+                        .records()
+                        .iter()
+                        .filter(|row| row.pending_branch_seed.is_some())
+                        .count()
+                        >= state.deps.session_meta_cap
+                    {
+                        return false;
+                    }
+                    let now = state.now();
+                    state
+                        .session_meta
+                        .set_pending_branch_seed(&session_id, Some(&stored), &now);
+                    if let Some(origin) = branch
+                        .as_ref()
+                        .and_then(|b| serde_json::to_string(&b.origin).ok())
+                    {
+                        state
+                            .session_meta
+                            .set_branched_from(&session_id, &origin, &now);
+                    }
+                    true
+                });
+                if !reserved || !self.persist_session_meta(&session_id).await {
+                    self.inner.with_state(|state| {
+                        state.session_meta.discard(&session_id);
+                        state.emit_error(
+                            &session_id,
+                            "could not save the deferred handover context",
+                            None,
+                        )
+                    });
+                    return None;
+                }
+            }
             let first_message = first_message.clone();
             self.inner.with_state(|state| {
                 state.pending_branch_seeds.insert(
                     session_id.clone(),
                     crate::state::PendingSeed {
                         text: seed,
-                        for_msg: Some(first_message),
+                        for_msg: if branch.as_ref().is_some_and(|b| b.defer_input) {
+                            None
+                        } else {
+                            Some(first_message)
+                        },
                     },
                 );
             });
@@ -720,7 +819,9 @@ impl SessionManager {
         if !started {
             self.inner.with_state(|state| {
                 state.pending_branch_seeds.remove(&session_id);
+                state.session_meta.discard(&session_id);
             });
+            self.persist_session_meta(&session_id).await;
             return None;
         }
         if let Some(branch) = branch {
@@ -2063,6 +2164,34 @@ impl SessionManager {
             match next {
                 Next::Done => {}
                 Next::Deliver(agent, started_the_turn, to_send, carried_queue, seed_taken) => {
+                    let marked = self.inner.with_state(|state| {
+                        if seed_taken.is_none() {
+                            return false;
+                        }
+                        mark_handover_attempt(
+                            state,
+                            &session_id,
+                            Some(
+                                agent
+                                    .vendor_session_id()
+                                    .unwrap_or_else(|| session_id.clone()),
+                            ),
+                        )
+                    });
+                    if marked && !self.persist_session_meta(&session_id).await {
+                        self.inner.with_state(|state| {
+                            mark_handover_attempt(state, &session_id, None);
+                            if let Some(text) = seed_taken {
+                                state.pending_branch_seeds.insert(session_id.clone(), crate::state::PendingSeed { text, for_msg: None });
+                            }
+                            state.reply_error(ctx, &session_id, "the message was not sent because recovery state could not be saved", Some(&msg_id));
+                            if started_the_turn {
+                                state.emit_session_event(&session_id, EventKind::Error,
+                                    json!({"message": "the message was not sent because recovery state could not be saved"}));
+                            }
+                        });
+                        return;
+                    }
                     // **Issue #187 is the `let _` this replaces.** One `Result` stands between a
                     // keystroke and the agent, and discarding it made every refusal an adapter can
                     // raise into a message that simply evaporates: the session stays `running`, the
@@ -2094,9 +2223,27 @@ impl SessionManager {
                         // send as work, with nothing to correct it) and this one, and this one errs
                         // in the direction `lifecycle.rs` argues for throughout — visibly wrong and
                         // corrected by the next settle, rather than invisibly wrong for ever.
-                        Ok(()) => self.inner.with_state(|state| {
-                            state.note_operation(&session_id, LifecycleOperation::Send);
-                        }),
+                        Ok(()) => {
+                            let cleared = self.inner.with_state(|state| {
+                                state.note_operation(&session_id, LifecycleOperation::Send);
+                                let now = state.now();
+                                seed_taken.is_some()
+                                    && state.session_meta.set_pending_branch_seed(
+                                        &session_id,
+                                        None,
+                                        &now,
+                                    )
+                            });
+                            let recovery_saved =
+                                !cleared || self.persist_session_meta(&session_id).await;
+                            self.inner.with_state(|state| state.reply(ctx,
+                                cadre_protocol::generated::DaemonEvent::SessionInputAccepted(
+                                    cadre_protocol::generated::SessionInputAccepted {
+                                        r#type: cadre_protocol::generated::SessionInputAccepted::TYPE.into(),
+                                        session_id: session_id.clone(), client_msg_id: msg_id.clone(), recovery_saved: Some(recovery_saved),
+                                    }
+                                )));
+                        }
                         // **The claim was numbered, so the correction has to be.** The
                         // `user_message` above went into the session's own stream — broadcast,
                         // replayed, archived — and the refusal used to be answered only to the
@@ -2147,7 +2294,9 @@ impl SessionManager {
                         // `activity.rs::a_refused_send_does_not_settle_a_turn_it_did_not_start`
                         // is the fence.
                         Err(err) => {
-                            self.inner.with_state(|state| {
+                            let reset_attempt = self.inner.with_state(|state| {
+                                let reset_attempt = seed_taken.is_some()
+                                    && mark_handover_attempt(state, &session_id, None);
                                 // A refused send never delivered a branch's carried conversation
                                 // (#1027): it waits for the next message instead, from anyone the
                                 // session admits, rather than being lost with this one.
@@ -2188,7 +2337,11 @@ impl SessionManager {
                                     &format!("the agent did not accept your message: {err}"),
                                     Some(&msg_id),
                                 );
+                                reset_attempt
                             });
+                            if reset_attempt {
+                                self.persist_session_meta(&session_id).await;
+                            }
                         }
                     }
                 }
@@ -2926,6 +3079,7 @@ impl SessionManager {
             /// over this when it can answer, which is the case where the conversation predates this
             /// daemon's life.
             conversation_id: Option<String>,
+            fresh_branch: bool,
         }
         let mode = to
             .as_ref()
@@ -3013,7 +3167,8 @@ impl SessionManager {
                 })
                 .or_else(|| state.sessions.get(session_id).and_then(Session::vendor_session_id))
                 .unwrap_or_else(|| session_id.to_string());
-            if summary.vendor != Vendor::Claude
+            let fresh_branch = state.pending_branch_seeds.contains_key(session_id) && !state.mirror_resume_ids.contains_key(session_id);
+            if !fresh_branch && summary.vendor != Vendor::Claude
                 && resume_id == session_id
                 && state.origins.get(session_id) == Some(&Origin::Spawned)
             {
@@ -3065,6 +3220,7 @@ impl SessionManager {
                     .map(|live| live.conversation_id.clone())
                     .or_else(|| summary.conversation_id.clone()),
                 summary,
+                fresh_branch,
                 resume_id,
                 adapter,
             }))
@@ -3106,7 +3262,16 @@ impl SessionManager {
             args.cols = to.cols;
             args.rows = to.rows;
         }
-        if plan.summary.vendor == Vendor::Claude {
+        if plan.fresh_branch {
+            args.model = to
+                .as_ref()
+                .and_then(|to| to.model.clone())
+                .or_else(|| plan.summary.model.clone());
+            if plan.summary.vendor == Vendor::Claude {
+                args.extra
+                    .insert("sessionId".into(), Value::String(session_id.to_owned()));
+            }
+        } else if plan.summary.vendor == Vendor::Claude {
             // No `forkSession`, and no fresh `sessionId`: both are what made the old take-over a fork.
             args.extra
                 .insert("resume".to_string(), Value::String(plan.resume_id.clone()));
@@ -3406,9 +3571,9 @@ impl SessionManager {
     /// a set that a failed `load` left empty would delete every row the daemon could not read — a
     /// transient lock becoming permanent loss on the next rename. See
     /// [`crate::state::State::session_meta_writable`].
-    pub(crate) async fn persist_session_meta(&self, session_id: &str) {
+    pub(crate) async fn persist_session_meta(&self, session_id: &str) -> bool {
         let Some(store) = self.inner.deps.session_meta_store.clone() else {
-            return;
+            return true;
         };
         let gate = self
             .inner
@@ -3419,7 +3584,7 @@ impl SessionManager {
                 .session_meta_writable
                 .then(|| state.session_meta.records().to_vec())
         });
-        let Some(records) = records else { return };
+        let Some(records) = records else { return false };
         if let Err(err) = store.save(&records).await {
             self.inner.with_state(|state| {
                 state.emit_error(
@@ -3428,7 +3593,9 @@ impl SessionManager {
                     None,
                 );
             });
+            return false;
         }
+        true
     }
 
     /// Read the persisted session metadata into memory. **Called once, at boot.**
@@ -3451,7 +3618,51 @@ impl SessionManager {
         match store.load().await {
             Ok(records) => self.inner.with_state(|state| {
                 state.session_meta =
-                    cadre_daemon_support::session_meta::SessionMetaSet::from_records(records, cap);
+                    cadre_daemon_support::session_meta::SessionMetaSet::from_records(
+                        records.clone(),
+                        cap,
+                    );
+                for record in &records {
+                    if let Some(text) = &record.pending_branch_seed {
+                        let carried = match serde_json::from_str::<DeferredHandover>(text) {
+                            Ok(mut saved) => {
+                                saved.summary.state = SessionState::Dead;
+                                saved.summary.status = SessionStatus::Ended;
+                                state.apply_session_meta(&mut saved.summary);
+                                if let Some(native_id) = saved.attempted_native_id {
+                                    state
+                                        .mirror_resume_ids
+                                        .insert(record.session_id.clone(), native_id);
+                                }
+                                state
+                                    .origins
+                                    .insert(record.session_id.clone(), Origin::Spawned);
+                                state.set_role(
+                                    &record.session_id,
+                                    &saved.owner_user_id,
+                                    Role::Owner,
+                                );
+                                if let Some(binding_id) = saved.binding_id {
+                                    state
+                                        .session_bindings
+                                        .insert(record.session_id.clone(), binding_id);
+                                }
+                                state
+                                    .summaries
+                                    .insert(record.session_id.clone(), saved.summary);
+                                saved.text
+                            }
+                            Err(_) => text.clone(),
+                        };
+                        state.pending_branch_seeds.insert(
+                            record.session_id.clone(),
+                            crate::state::PendingSeed {
+                                text: carried,
+                                for_msg: None,
+                            },
+                        );
+                    }
+                }
                 state.session_meta_writable = true;
             }),
             Err(err) => {

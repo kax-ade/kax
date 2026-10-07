@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { openEnum } from "./open-enum.js";
@@ -2296,6 +2296,16 @@ export const RequestCancelled = z.object({
 });
 export type RequestCancelledMsg = z.infer<typeof RequestCancelled>;
 
+/** The adapter accepted this input; logging a user_message alone does not prove delivery. */
+export const SessionInputAccepted = z.object({
+  type: z.literal("session.inputAccepted"),
+  sessionId: SessionId,
+  clientMsgId: ClientMsgId,
+  /** False means delivery succeeded but crash-recovery state could not be saved. */
+  recoverySaved: z.boolean().optional(),
+});
+export type SessionInputAcceptedMsg = z.infer<typeof SessionInputAccepted>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
@@ -2308,6 +2318,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // sent the command that produces this.
   MachineProviderModelsDiscovered,
   SessionEvent,
+  SessionInputAccepted,
   SessionListResult,
   SessionLifecycle,
   Presence,

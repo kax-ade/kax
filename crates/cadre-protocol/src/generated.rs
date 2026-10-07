@@ -1679,6 +1679,8 @@ pub enum DaemonEvent {
     MachineProviderModelsDiscovered(MachineProviderModelsDiscovered),
     /// `type`: `session.event`
     SessionEvent(SessionEvent),
+    /// `type`: `session.inputAccepted`
+    SessionInputAccepted(SessionInputAccepted),
     /// `type`: `session.list.result`
     SessionListResult(SessionListResult),
     /// `type`: `session.lifecycle`
@@ -1815,6 +1817,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.event") => serde_json::from_value(value)
                 .map(Self::SessionEvent)
+                .map_err(D::Error::custom),
+            Some("session.inputAccepted") => serde_json::from_value(value)
+                .map(Self::SessionInputAccepted)
                 .map_err(D::Error::custom),
             Some("session.list.result") => serde_json::from_value(value)
                 .map(Self::SessionListResult)
@@ -8931,6 +8936,8 @@ pub struct SessionBranch {
     pub at: Option<BranchPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
+    #[serde(rename = "deferInput", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub defer_input: Option<bool>,
     #[serde(rename = "followUp", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub follow_up: Option<String>,
     #[serde(rename = "machineId")]
@@ -8983,6 +8990,8 @@ impl SessionBranchExport {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionBranchExportResult {
+    #[serde(rename = "deferInputSupported", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub defer_input_supported: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
     #[serde(rename = "machineId")]
@@ -9013,6 +9022,8 @@ pub struct SessionBranchOrigin {
     pub method: BranchMethod,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -9259,6 +9270,25 @@ pub struct SessionInput {
 impl SessionInput {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.input";
+}
+
+/// `#/$defs/SessionInputAccepted`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionInputAccepted {
+    #[serde(rename = "clientMsgId")]
+    pub client_msg_id: ClientMsgId,
+    #[serde(rename = "recoverySaved", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub recovery_saved: Option<bool>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionInputAccepted {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.inputAccepted";
 }
 
 /// `#/$defs/SessionInterrupt`

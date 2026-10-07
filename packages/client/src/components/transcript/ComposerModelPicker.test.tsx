@@ -601,26 +601,13 @@ describe("what the picker calls a model", () => {
     expect(controller.readMachineProviders).toHaveBeenCalledTimes(1);
   });
 
-  /**
-   * The provider, named beside the model and permanently dead.
-   *
-   * The composer said which *model* would run the next message and never which agent was running
-   * it, so two panes on two vendors were told apart only by model ids — the strings that stop being
-   * self-explanatory the moment an endpoint proxies them, which is the whole reason `ModelIdLine`
-   * exists.
-   *
-   * Disabled **unconditionally**, and the second assertion is the one that matters: the provider is
-   * fixed when a session is spawned and no protocol verb changes it, so this must not become live in
-   * a writable, idle session the way the model picker does. Tying it to the picker's own `disabled`
-   * would have implied it wakes up when the turn ends.
-   */
-  it("names the provider beside the model, and never offers to change it", () => {
-    setup({ machine: MACHINE });
+  it("names the provider beside the model and offers a fork", () => {
+    const { store } = setup({ machine: MACHINE });
+    act(() => store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 1,
+      ts: new Date().toISOString(), event: { kind: "state_update", data: { state: "idle" } } }));
     const provider = screen.getByLabelText(/Provider running this session/);
     expect(provider.textContent).toContain("claude");
-    expect(provider.getAttribute("data-disabled")).not.toBeNull();
-    // The model picker in the same composer *is* live here, so "disabled" above is this control's
-    // own rule rather than something about the session.
+    expect(provider.getAttribute("data-disabled")).toBeNull();
     expect(screen.getByLabelText(PICKER).getAttribute("data-disabled")).toBeNull();
   });
 

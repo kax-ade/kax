@@ -51,6 +51,8 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
+import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
+import { FORK_DRAFT_PREFIX } from "../store/forkDrafts.js";
 import { draftPaneMachineId } from "./draftPane.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
@@ -304,6 +306,7 @@ function body(
    * `DraftPanel` would have to grow a prop it can only ignore.
    */
   const draftMachineId = draftPaneMachineId(sessionId);
+  if (draftMachineId?.startsWith(FORK_DRAFT_PREFIX)) return <ForkDraftPanel id={draftMachineId} />;
   if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
   return (
     <SessionPanel
@@ -542,7 +545,8 @@ export function sessionRefFromResource(resource: URI): { sessionId: string } | u
  * serializer itself needs a live workbench, and this is the half of it that is a decision.
  */
 export function sessionEditorIsPersistable(sessionId: string): boolean {
-  return draftPaneMachineId(sessionId) === undefined;
+  const draft = draftPaneMachineId(sessionId);
+  return draft === undefined || draft.startsWith(FORK_DRAFT_PREFIX);
 }
 
 // ---------------------------------------------------------------------------

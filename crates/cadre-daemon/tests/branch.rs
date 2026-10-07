@@ -30,6 +30,8 @@ use cadre_daemon::branch::{
 };
 use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{AdapterRegistry, Deps, ReplyContext, SessionManager};
+use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::session_meta::SessionMetaStore;
 use cadre_protocol::generated::{
     BranchMethod, BranchPoint, BranchSeed, BranchSeqSpace, BranchSide, ClientCommand, DaemonEvent,
     EventKind, RebindTarget, RebindTier, Role, SessionBranch, SessionBranchExport, SessionInput,
@@ -94,6 +96,15 @@ fn build(source_vendor: Vendor) -> Built {
 }
 
 fn build_with(source_vendor: Vendor, send_error: Option<&str>) -> Built {
+    build_with_meta(source_vendor, send_error, None, false)
+}
+
+fn build_with_meta(
+    source_vendor: Vendor,
+    send_error: Option<&str>,
+    store: Option<Arc<dyn SessionMetaStore>>,
+    restored: bool,
+) -> Built {
     let claude = FakeAdapter::new(FakeAdapterOptions {
         id: "claude".into(),
         vendor: Some(Vendor::Claude),
@@ -112,7 +123,12 @@ fn build_with(source_vendor: Vendor, send_error: Option<&str>) -> Built {
     registry.register(Arc::clone(&claude) as Arc<_>);
     registry.register(Arc::clone(&codex) as Arc<_>);
     let mut deps = Deps::new(Arc::new(registry));
-    deps.new_id = seq_ids(&["s-src", "s-branch", "s-3", "s-4"]);
+    deps.new_id = if restored {
+        seq_ids(&["s-branch", "s-3", "s-4"])
+    } else {
+        seq_ids(&["s-src", "s-branch", "s-3", "s-4"])
+    };
+    deps.session_meta_store = store;
     deps.now = Arc::new(|| "2026-09-28T00:00:00.000Z".to_string());
     let manager = SessionManager::new(deps);
     manager.set_machine_owner(OWNER.0);
@@ -143,6 +159,10 @@ fn relay(user: (&str, &str), sink: &Sink) -> ReplyContext {
 }
 
 async fn spawn_source(b: &Built, vendor: Vendor) {
+    spawn_at(b, vendor, "s-src").await;
+}
+
+async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
     let replies = Sink::new();
     b.manager
         .handle(
@@ -171,7 +191,7 @@ async fn spawn_source(b: &Built, vendor: Vendor) {
         )
         .await;
     assert!(
-        b.manager.list_sessions().iter().any(|s| s == "s-src"),
+        b.manager.list_sessions().iter().any(|s| s == expected_id),
         "{} / {} / {:?}",
         replies.error_text(),
         b.out.error_text(),
@@ -187,6 +207,7 @@ fn branch(vendor: Vendor) -> SessionBranch {
             space: BranchSeqSpace::History,
         }),
         cwd: None,
+        defer_input: None,
         follow_up: None,
         machine_id: "m".into(),
         model: None,
@@ -201,6 +222,22 @@ fn branch(vendor: Vendor) -> SessionBranch {
 
 fn starts_of(adapter: &FakeAdapter) -> Vec<std::collections::BTreeMap<String, Value>> {
     adapter.starts().into_iter().map(|s| s.args).collect()
+}
+
+fn deferred_branch(vendor: Vendor) -> SessionBranch {
+    let mut cmd = branch(vendor);
+    cmd.defer_input = Some(true);
+    cmd.cwd = Some("/repo".into());
+    cmd.seed = Some(BranchSeed {
+        text: SEED.into(),
+        turns: 2,
+        omitted_turns: 0,
+        truncated: false,
+        source_vendor: Vendor::Claude,
+        source_model: None,
+        source_title: None,
+    });
+    cmd
 }
 
 fn branched(b: &Built) -> cadre_protocol::generated::SessionSummary {
@@ -306,6 +343,281 @@ async fn a_codex_branch_at_a_turn_still_running_is_seeded() {
         branched(&b).branched_from.unwrap().method,
         BranchMethod::Seeded
     );
+}
+
+#[tokio::test]
+async fn a_deferred_provider_fork_waits_for_input_and_prepends_the_frozen_seed_once() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    let cmd = deferred_branch(Vendor::Codex);
+    let reply = local(&Sink::new());
+    b.manager
+        .handle(ClientCommand::SessionBranch(cmd), &reply)
+        .await;
+    assert!(b.codex.sessions()[0].sent().is_empty());
+    let target = branched(&b);
+    assert_eq!(
+        target.branched_from.as_ref().unwrap().request_id.as_deref(),
+        Some("req-b")
+    );
+    let input = |id: &str, text: &str| SessionInput {
+        client_msg_id: id.into(),
+        mentions: Vec::new(),
+        queue_when_busy: false,
+        session_id: target.session_id.clone(),
+        text: text.into(),
+        user_id: OWNER.0.into(),
+        plugin_origin: None,
+        r#type: SessionInput::TYPE.into(),
+    };
+    b.manager
+        .handle(
+            ClientCommand::SessionInput(input("first", "continue")),
+            &reply,
+        )
+        .await;
+    b.manager
+        .handle(ClientCommand::SessionInput(input("second", "next")), &reply)
+        .await;
+    assert_eq!(
+        b.codex.sessions()[0].sent(),
+        vec![format!("{SEED}\ncontinue"), "next".into()]
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_seed_survives_a_manager_restart_until_accepted() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteConversationStore::new(dir.path().join("cadre.db")));
+    let b = build_with_meta(Vendor::Claude, None, Some(store.clone()), false);
+    spawn_source(&b, Vendor::Claude).await;
+    let cmd = deferred_branch(Vendor::Codex);
+    b.manager
+        .handle(ClientCommand::SessionBranch(cmd), &local(&Sink::new()))
+        .await;
+    let target = branched(&b);
+    let saved = store
+        .load()
+        .await
+        .unwrap()
+        .iter()
+        .find(|row| row.session_id == target.session_id)
+        .unwrap()
+        .pending_branch_seed
+        .clone()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap()["text"], SEED);
+
+    let next = build_with_meta(Vendor::Codex, None, Some(store.clone()), true);
+    next.manager.hydrate_session_meta().await;
+    assert!(next.codex.sessions().is_empty());
+    let restored = next
+        .manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == target.session_id)
+        .unwrap();
+    assert_eq!(
+        restored.branched_from.unwrap().request_id.as_deref(),
+        Some("req-b")
+    );
+    next.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                client_msg_id: "after-restart".into(),
+                mentions: Vec::new(),
+                queue_when_busy: false,
+                session_id: target.session_id,
+                text: "Continue".into(),
+                user_id: OWNER.0.into(),
+                plugin_origin: None,
+                r#type: SessionInput::TYPE.into(),
+            }),
+            &local(&Sink::new()),
+        )
+        .await;
+    assert_eq!(
+        next.codex.sessions()[0].sent(),
+        vec![format!("{SEED}\nContinue")]
+    );
+    assert!(!starts_of(&next.codex)[0].contains_key("resumeThreadId"));
+    assert!(store
+        .load()
+        .await
+        .unwrap()
+        .iter()
+        .all(|row| row.pending_branch_seed.is_none()));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_deferred_native_branch_is_refused_without_a_frozen_seed() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    let mut cmd = branch(Vendor::Claude);
+    cmd.defer_input = Some(true);
+    let replies = Sink::new();
+    b.manager
+        .handle(ClientCommand::SessionBranch(cmd), &local(&replies))
+        .await;
+    assert!(replies.error_text().contains("requires an exported seed"));
+    assert_eq!(b.claude.sessions().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rejected_first_input_restarts_without_resuming_an_empty_native_thread() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteConversationStore::new(dir.path().join("cadre.db")));
+    let b = build_with_meta(
+        Vendor::Claude,
+        Some("Not accepted"),
+        Some(store.clone()),
+        false,
+    );
+    spawn_source(&b, Vendor::Claude).await;
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(deferred_branch(Vendor::Codex)),
+            &local(&Sink::new()),
+        )
+        .await;
+    let input = |id: &str| {
+        ClientCommand::SessionInput(SessionInput {
+            r#type: "session.input".into(),
+            client_msg_id: id.into(),
+            session_id: "s-branch".into(),
+            text: "Continue".into(),
+            user_id: OWNER.0.into(),
+            mentions: Vec::new(),
+            queue_when_busy: false,
+            plugin_origin: None,
+        })
+    };
+    b.manager
+        .handle(input("rejected"), &local(&Sink::new()))
+        .await;
+    let next = build_with_meta(Vendor::Codex, None, Some(store.clone()), true);
+    next.manager.hydrate_session_meta().await;
+    next.manager
+        .handle(input("retry"), &local(&Sink::new()))
+        .await;
+    assert_eq!(
+        next.codex.sessions()[0].sent(),
+        vec![format!("{SEED}\nContinue")]
+    );
+    assert!(!starts_of(&next.codex)[0].contains_key("resumeThreadId"));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_accepted_input_with_a_failed_recovery_save_preserves_the_native_thread() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::session_meta::{SessionMetaRecord, SessionMetaStoreError};
+    struct FailConsumed(Arc<SqliteConversationStore>);
+    #[async_trait::async_trait]
+    impl SessionMetaStore for FailConsumed {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+            self.0.load().await
+        }
+        async fn save(&self, records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+            if records
+                .iter()
+                .all(|record| record.pending_branch_seed.is_none())
+            {
+                return Err(SessionMetaStoreError::Store("disk full".into()));
+            }
+            self.0.save(records).await
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteConversationStore::new(dir.path().join("cadre.db")));
+    let b = build_with_meta(
+        Vendor::Claude,
+        None,
+        Some(Arc::new(FailConsumed(store.clone()))),
+        false,
+    );
+    spawn_source(&b, Vendor::Claude).await;
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(deferred_branch(Vendor::Codex)),
+            &local(&Sink::new()),
+        )
+        .await;
+    let input = |id: &str| {
+        ClientCommand::SessionInput(SessionInput {
+            r#type: "session.input".into(),
+            client_msg_id: id.into(),
+            session_id: "s-branch".into(),
+            text: "Continue".into(),
+            user_id: OWNER.0.into(),
+            mentions: Vec::new(),
+            queue_when_busy: false,
+            plugin_origin: None,
+        })
+    };
+    let replies = Sink::new();
+    b.manager.handle(input("first"), &local(&replies)).await;
+    assert!(replies.events().iter().any(|event| matches!(event,
+        DaemonEvent::SessionInputAccepted(accepted) if accepted.client_msg_id == "first" && accepted.recovery_saved == Some(false))));
+    assert_eq!(
+        b.codex.sessions()[0].sent(),
+        vec![format!("{SEED}\nContinue")]
+    );
+    let next = build_with_meta(Vendor::Codex, None, Some(store.clone()), true);
+    next.manager.hydrate_session_meta().await;
+    next.manager
+        .handle(input("explicit-retry"), &local(&Sink::new()))
+        .await;
+    assert_eq!(
+        starts_of(&next.codex)[0].get("resumeThreadId"),
+        Some(&json!("t-native"))
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_deferred_seed_save_rolls_back_the_reservation() {
+    use cadre_daemon_support::session_meta::{SessionMetaRecord, SessionMetaStoreError};
+    struct Broken(Mutex<Vec<SessionMetaRecord>>);
+    #[async_trait::async_trait]
+    impl SessionMetaStore for Broken {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+            Ok(Vec::new())
+        }
+        async fn save(&self, records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+            *self.0.lock().unwrap() = records.to_vec();
+            Err(SessionMetaStoreError::Store("disk full".into()))
+        }
+    }
+    let store = Arc::new(Broken(Mutex::new(Vec::new())));
+    let b = build_with_meta(Vendor::Claude, None, Some(store.clone()), false);
+    spawn_source(&b, Vendor::Claude).await;
+    let cmd = deferred_branch(Vendor::Codex);
+    b.manager
+        .handle(ClientCommand::SessionBranch(cmd), &local(&Sink::new()))
+        .await;
+    assert!(b.codex.sessions().is_empty());
+    // A subsequent save must not publish a seed or provenance for the session that never started.
+    b.manager
+        .handle(
+            ClientCommand::SessionRename(cadre_protocol::generated::SessionRename {
+                r#type: "session.rename".into(),
+                session_id: "s-src".into(),
+                name: "Source".into(),
+                request_id: None,
+            }),
+            &local(&Sink::new()),
+        )
+        .await;
+    assert!(store
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|record| record.session_id != "s-branch"));
 }
 
 #[tokio::test]

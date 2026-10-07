@@ -155,6 +155,8 @@ pub struct SessionMetaRecord {
     /// started with, as JSON. Stored as text rather than columns because it is display-only
     /// provenance the daemon writes once and never queries, and the protocol type is its schema.
     pub branched_from: Option<String>,
+    /// Deferred handover context and launch metadata, as JSON, until the adapter accepts input.
+    pub pending_branch_seed: Option<String>,
     pub updated_at: String,
 }
 
@@ -163,7 +165,11 @@ impl SessionMetaRecord {
     /// never renamed costs a row instead of leaving a `done = 0` tombstone to be read back for ever.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && !self.done && !self.kept && self.branched_from.is_none()
+        self.name.is_none()
+            && !self.done
+            && !self.kept
+            && self.branched_from.is_none()
+            && self.pending_branch_seed.is_none()
     }
 }
 
@@ -336,6 +342,26 @@ impl SessionMetaSet {
         })
     }
 
+    pub fn set_pending_branch_seed(
+        &mut self,
+        session_id: &str,
+        seed: Option<&str>,
+        now: &str,
+    ) -> bool {
+        self.update(session_id, now, |record| {
+            if record.pending_branch_seed.as_deref() == seed {
+                return false;
+            }
+            record.pending_branch_seed = seed.map(str::to_owned);
+            true
+        })
+    }
+
+    /// Roll back metadata reserved for a newly minted session that could not be created.
+    pub fn discard(&mut self, session_id: &str) {
+        self.order.retain(|record| record.session_id != session_id);
+    }
+
     /// Apply a user-chosen `name`, and say whether anything actually changed.
     ///
     /// Same contract as [`Self::set_done`], and for the same reason: `session.rename` crosses a relay
@@ -427,6 +453,7 @@ impl SessionMetaSet {
                 done: false,
                 kept: false,
                 branched_from: None,
+                pending_branch_seed: None,
                 updated_at: now.to_string(),
             },
         };
@@ -448,7 +475,14 @@ impl SessionMetaSet {
 
     fn evict(&mut self) {
         while self.order.len() > self.cap {
-            self.order.remove(0);
+            let Some(index) = self
+                .order
+                .iter()
+                .position(|row| row.pending_branch_seed.is_none())
+            else {
+                break;
+            };
+            self.order.remove(index);
         }
     }
 }
@@ -560,6 +594,7 @@ pub async fn fold_legacy_done_file(
             updated_at: now.to_string(),
             kept: false,
             branched_from: None,
+            pending_branch_seed: None,
         });
     }
     if carried.is_empty() {
@@ -599,6 +634,7 @@ mod tests {
             updated_at: at.to_string(),
             kept: false,
             branched_from: None,
+            pending_branch_seed: None,
         }
     }
 
@@ -859,6 +895,7 @@ mod tests {
                 updated_at: T.to_string(),
                 kept: false,
                 branched_from: None,
+                pending_branch_seed: None,
             }])
             .await
             .unwrap();
@@ -912,6 +949,7 @@ mod tests {
                 updated_at: T.to_string(),
                 kept: false,
                 branched_from: None,
+                pending_branch_seed: None,
             }])
             .await
             .unwrap();

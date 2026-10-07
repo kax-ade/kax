@@ -17,6 +17,24 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  providerFork: {
+    title: "Switch provider",
+    warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message.",
+    confirm: "Switch provider",
+    cancel: "Cancel",
+    preparing: "Preparing history...",
+    contextChanged: "The workspace changed. Open the source chat and try again.",
+    draftTitle: "{{vendor}} fork draft",
+    virtual: "Unsent fork. No new provider session has been created.",
+    created: "The fork was created. Your message is kept here until delivery is confirmed.",
+    truncated: "Some history was shortened or omitted to fit the destination context.",
+    missing: "This fork draft is no longer available.",
+    message: "Message for the new provider",
+    send: "Send",
+    uncertain: "Delivery was interrupted. Check the created chat before retrying; the message may already have arrived.",
+    inspect: "Open created chat",
+    upgradeRequired: "This machine's daemon needs an update before provider switching is available.",
+  },
   sessionPanel: {
     /**
      * The sentence that replaced "This session is no longer running, so it accepts no more input."

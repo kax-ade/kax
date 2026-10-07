@@ -11,6 +11,9 @@ watch. Session content travels end-to-end encrypted, peer to peer where the netw
 relay server in the middle handles sign-in, discovery and connection set-up, and cannot read what
 your agents say.
 
+Switching provider in the chat composer opens a saved fork draft with the conversation's history.
+The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
+
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is

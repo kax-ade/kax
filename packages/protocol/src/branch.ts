@@ -104,8 +104,10 @@ export const SessionBranch = z.object({
   cwd: z.string().min(1).optional(),
   /** Sent as the new session's first message, after the seed when there is one. */
   followUp: z.string().optional(),
+  /** Requires seed. Reserve its history for a subsequent session.input; send no automatic prompt. */
+  deferInput: z.boolean().optional(),
   /**
-   * Only for a **cross-machine** branch: what `session.branchExport` returned from the source.
+   * A frozen export from `session.branchExport`, including a same-machine provider-switch draft.
    * Present, the target never looks the source up (it cannot: the transcript is not here), and
    * the branch is `seeded` whatever the vendor.
    */
@@ -134,6 +136,8 @@ export const SessionBranchExportResult = z.object({
   /** Present exactly when `error` is absent. */
   seed: BranchSeed.optional(),
   error: z.string().optional(),
+  /** This machine supports deferred forks and input acceptance acknowledgements. */
+  deferInputSupported: z.boolean().optional(),
 });
 export type SessionBranchExportResultMsg = z.infer<typeof SessionBranchExportResult>;
 
@@ -145,6 +149,8 @@ export type SessionBranchExportResultMsg = z.infer<typeof SessionBranchExportRes
  * which is display-only provenance and grants nothing.
  */
 export const SessionBranchOrigin = z.object({
+  /** Durable correlation for a virtual fork whose creation reply was lost. Display-only. */
+  requestId: RequestId.optional(),
   sessionId: SessionId,
   machineId: MachineId,
   title: z.string().max(200).optional(),

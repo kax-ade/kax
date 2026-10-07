@@ -1,4 +1,5 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
+import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -518,6 +519,7 @@ export interface SessionState {
   localProjectNames: LocalProjectNames;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
+  forkDrafts: ForkDraftMap;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -1277,6 +1279,7 @@ export interface SessionState {
   clearMachineSessionViews(): void;
   /** Merge a patch into one machine's draft, creating it if absent. */
   setDraft(machineId: string, patch: Partial<DraftChat>): void;
+  setForkDraft(id: string, draft: ForkDraft | undefined): void;
   discardDraft(machineId: string): void;
   /** The draft's tab was closed. Keeps it only if it is durable; see `draftIsDurable`. */
   closeDraft(machineId: string): void;
@@ -1383,6 +1386,7 @@ interface PersistedSettings {
    */
   settingsUnreadable?: true;
   drafts: DraftMap;
+  forkDrafts: ForkDraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
   /** See {@link SessionState.localProjectNames}. Absent means none, which is also an unreadable map. */
@@ -1491,6 +1495,7 @@ function defaultSettings(): PersistedSettings {
     localKeptBefore: undefined,
     localProjectNames: {},
     drafts: emptyDrafts(),
+    forkDrafts: {},
     recentSearches: [],
   };
 }
@@ -1981,6 +1986,7 @@ function parseSettings(raw: string | null | undefined): {
       // legacy entry comes back on every boot and no amount of closing it makes it stay gone.
       // `loadDrafts` stays a parser and says nothing about durability; this is the boundary.
       drafts: durableDrafts(loadDrafts(parsed.drafts)),
+      forkDrafts: loadForkDrafts(parsed.forkDrafts),
     };
     /*
      * Written back only when something was actually upgraded, so a boot that changed nothing does
@@ -2458,6 +2464,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
       the loss would look like a crash rather than a rule.
     */
     drafts: persistableDrafts(s.drafts),
+    forkDrafts: s.forkDrafts,
   };
 }
 
@@ -2855,6 +2862,7 @@ export function createSessionStore(options: {
     localProjectNames: initial.localProjectNames ?? {},
     localKeptVolatile: initial.settingsUnreadable === true,
     drafts: initial.drafts,
+    forkDrafts: initial.forkDrafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
     // the local scope's project and nothing else's.
@@ -4209,6 +4217,13 @@ export function createSessionStore(options: {
       set({ machineSessionViews: {} });
       saveSettings(currentSettings(get));
     },
+    setForkDraft: (id, draft) => {
+      const forkDrafts = { ...get().forkDrafts };
+      if (draft === undefined) delete forkDrafts[id];
+      else forkDrafts[id] = draft;
+      set({ forkDrafts });
+      saveSettings(currentSettings(get));
+    },
     setDraft: (machineId, patch) => {
       /*
         Recorded here rather than at the call sites that pick folders, and that is deliberate: every
@@ -4246,6 +4261,12 @@ export function createSessionStore(options: {
      */
     closeDraft: (machineId) => {
       if (get().activeDraftMachineId === machineId) set({ activeDraftMachineId: undefined });
+      // A pending fork must keep its request/session identity even if its pane is closed.
+      const fork = get().forkDrafts[machineId];
+      if (fork !== undefined) {
+        if (fork.requestId === undefined && fork.sessionId === undefined) get().setForkDraft(machineId, undefined);
+        return;
+      }
       const doomed = get().drafts[machineId];
       const next = clearDraft(get().drafts, machineId);
       if (next === get().drafts) return;

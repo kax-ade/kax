@@ -295,6 +295,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         updated_at: at.into(),
         kept: false,
         branched_from: None,
+        pending_branch_seed: None,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -357,6 +358,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             updated_at: "T1".into(),
             kept: false,
             branched_from: Some(r#"{"sessionId":"src"}"#.into()),
+            pending_branch_seed: Some("frozen handover history".into()),
         }])
         .await
         .unwrap();
@@ -364,6 +366,10 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name.as_deref(), Some("the deploy one"));
     assert!(rows[0].done);
+    assert_eq!(
+        rows[0].pending_branch_seed.as_deref(),
+        Some("frozen handover history")
+    );
     // #1027: the column a database from before branching gains, round-tripped.
     assert_eq!(
         rows[0].branched_from.as_deref(),
