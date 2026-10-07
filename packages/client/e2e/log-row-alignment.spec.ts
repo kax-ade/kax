@@ -94,32 +94,15 @@ test.describe("machinery rows", () => {
   });
 
   /**
-   * **The `[` of every row in the same place**, which the boxes above do not by themselves promise.
-   *
-   * A row carrying a payload is a `<details>`, and the browser draws that element's marker *before*
-   * the text — so with the boxes flush at one indent the words inside them still began 12px apart,
-   * expandable against not. The glyph moved to the far end of the row, where `TranscriptToolCall`
-   * has always put it. Measured on the text itself with a `Range`, because the box is exactly what
-   * was already right while this was wrong.
+   * Icons share the tool column whether a row has an expandable payload or only a label.
    */
-  test("starts the text of every log row in the same column, payload or not", async ({ page }) => {
+  test("starts the icon of every log row in the same column, payload or not", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
     const starts = await page.evaluate(() => {
-      const walk = (root: Node): Text | null => {
-        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
-        for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
-          if ((node.textContent ?? "").trim().length > 0) return node as Text;
-        }
-        return null;
-      };
       return [...document.querySelectorAll("[data-machinery-row]")].map((row) => {
-        const text = walk(row);
-        if (text === null) return { left: Number.NaN, expandable: false };
-        const range = document.createRange();
-        range.selectNodeContents(text);
         return {
-          left: Math.round(range.getBoundingClientRect().left),
-          expandable: row.querySelector("details") !== null,
+          left: Math.round(row.querySelector("[data-log-icon]")!.getBoundingClientRect().left),
+          expandable: row.querySelector("[data-log-header][aria-expanded]") !== null,
         };
       });
     });
@@ -129,17 +112,7 @@ test.describe("machinery rows", () => {
     expect(new Set(starts.map((row) => row.left)).size).toBe(1);
   });
 
-  /**
-   * One size down the edge, and monospace as it has always been.
-   *
-   * The face *was* tied to the tool row's target, back when that target was monospace; #1064 put
-   * every tool-use **title** in the page's face and left monospace to the card's contents, so the tie
-   * no longer exists to hold. A machinery row is not a tool title: it is a log line — a stack frame, an
-   * id, a raw payload — which is what monospace is for, so it keeps it. What the column still shares is
-   * the size, and the check below is what keeps this honest rather than a mirror of whatever the tool
-   * row happens to use.
-   */
-  test("sets a log row in monospace, at the tool row's size", async ({ page }) => {
+  test("uses the tool title's font and size for activity labels", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
     const type = await page.evaluate(() => {
       const of = (el: Element) => {
@@ -147,12 +120,55 @@ test.describe("machinery rows", () => {
         return { family: style.fontFamily, size: style.fontSize };
       };
       return {
-        row: of(document.querySelector("[data-machinery-row]")!),
+        row: of(document.querySelector("[data-log-label]")!),
         run: of(document.querySelector("[data-tool-run] [data-tool-target]")!),
       };
     });
     expect(type.row.size).toBe(type.run.size);
-    expect(type.row.family).toMatch(/mono/i);
+    expect(type.row.family).toBe(type.run.family);
+  });
+
+  test("opens a session summary with the keyboard into a tool-style panel", async ({ page }) => {
+    await gotoScenario(page, "session-log-levels-default");
+    const toggle = page.getByRole("button", { name: "Info: Session summary", exact: true });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("[data-log-card]")).toHaveCount(0);
+    await expect(page.locator("[data-transcript-viewport]")).not.toContainText("[info]");
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const card = page.locator("[data-log-card]");
+    await expect(card).toContainText("The parser fix is ready for review.");
+    await expect(card).toContainText("All focused tests passed.");
+    expect(await card.getAttribute("id")).toBe(await toggle.getAttribute("aria-controls"));
+    await page.keyboard.press("Space");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card).toHaveCount(0);
+  });
+
+  test("keeps a warning's reason visible before its raw payload is opened in a narrow pane", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await gotoScenario(page, "session-log-levels-default");
+    const warning = page.locator('[data-machinery-row="warn"]').filter({ hasText: "Update the CLI" });
+    const toggle = warning.locator("[data-log-header]");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const reason = warning.locator("[data-log-label]");
+    await expect(reason).toContainText("Update the CLI before continuing this conversation.");
+    expect(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== "nowrap")).toBe(true);
+    await expect(warning.locator("[data-log-card]")).toHaveCount(0);
+    await toggle.click();
+    await expect(warning.locator("[data-log-card]")).toContainText("turn/completed no longer carries `usage`");
+  });
+
+  test("keeps a structured-notice explanation readable in a narrow pane", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await gotoScenario(page, "session-log-levels-default");
+    const warning = page.locator('[data-machinery-row="warn"]').filter({ hasText: "The vendor stopped sending structured events" });
+    const label = warning.locator("[data-log-label]");
+    await expect(label).toContainText("The terminal view still contains the full conversation.");
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== "nowrap")).toBe(true);
+    await warning.locator("[data-log-header]").click();
+    await expect(warning.locator("[data-log-card]")).toContainText("missing control channel");
   });
 
   /**
@@ -193,11 +209,11 @@ test.describe("machinery rows", () => {
     await gotoScenario(page, "session-log-levels-trace");
     const measured = await page.evaluate(() => {
       const rows = [...document.querySelectorAll("[data-machinery-row]")];
-      const plain = rows.find((row) => row.querySelector("details") === null)!;
-      const expandable = rows.find((row) => row.querySelector("details") !== null)!;
+      const plain = rows.find((row) => row.querySelector("[data-log-header][aria-expanded]") === null)!;
+      const expandable = rows.find((row) => row.querySelector("[data-log-header][aria-expanded]") !== null)!;
       const token = "A".repeat(400);
-      plain.textContent = `[warn] ${token}`;
-      expandable.querySelector("summary span")!.textContent = `[trace] ${token}`;
+      plain.querySelector("[data-log-label]")!.textContent = token;
+      expandable.querySelector("[data-log-label]")!.textContent = token;
 
       const view = document.querySelector("[data-transcript-viewport]")!;
       const padding = Number.parseFloat(getComputedStyle(view).paddingRight);

@@ -1042,11 +1042,8 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // A machinery row is still on screen, and its payload is still *reachable* - a pass before last
   // dropped every detail on the floor, and this is what guards against that.
   //
-  // What changed with the log ladder is where the payload sits. `compacting` has no label, so the
-  // row draws the vendor's own phase under an `[info]` marker, and the detail is behind a collapsed
-  // disclosure rather than inline - which is the mechanism that used to put a vendor's raw marker
-  // text in a human conversation. So: the row is on screen in the machinery column, the payload is
-  // in the tree and hidden, and one click brings it out.
+  // `compacting` keeps the vendor's own phase in a tool-style activity header. Its payload is
+  // mounted when opened, and one click brings it into the machinery column.
   //
   // **Its left edge, where this used to assert its centre.** The row was drawn centred in the pane
   // until the machinery rows moved into the tool column - see `e2e/log-row-alignment.spec.ts`. The
@@ -1054,13 +1051,10 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // the four pixels being half the `ml-2`), which is exactly why it is the wrong thing to measure:
   // a row spanning the column has a centre near the column's whether or not it is centred *on* it.
   //
-  // Against the tool run's **icon**, not its box (#1094). Both rows now hang on the prose's edge
-  // with the paragraph's own `px-1` inside them, but in different places: on the log row itself, so
-  // its `<summary>` starts four pixels in, and on the run's *button*, so the run's box starts at the
-  // edge and its icon four pixels in. The two first glyphs share a column; the two boxes do not.
-  const status = viewport.locator("summary").filter({ hasText: "[info] compacting" });
+  // Both activity and tool headers hang their icons on the prose's padded edge (#1094).
+  const status = viewport.getByRole("button", { name: "Info: compacting", exact: true });
   await expect(status).toBeVisible();
-  const statusBox = (await status.boundingBox())!;
+  const statusBox = (await status.locator("[data-log-icon]").boundingBox())!;
   const runIcon = (await page.locator("[data-tool-run] button > svg").first().boundingBox())!;
   expect(Math.abs(statusBox.x - runIcon.x)).toBeLessThanOrEqual(1);
 

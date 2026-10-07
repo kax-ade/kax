@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
+import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
@@ -10,7 +11,7 @@ import type { TFunction } from "i18next";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
-import { TranscriptToolCall } from "./ToolCall.js";
+import { CappedBlock, TranscriptToolCall } from "./ToolCall.js";
 import { useFileLinkHost } from "./fileLinks.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
@@ -31,6 +32,7 @@ import {
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { useAnchoredToggle } from "./useAnchoredToggle.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -843,56 +845,23 @@ const LEVEL_CLASS: Readonly<Record<LogLevel, string>> = {
   trace: "text-muted-foreground",
 };
 
+const LEVEL_ICON: Readonly<Record<LogLevel, LucideIcon>> = {
+  error: CircleAlert,
+  warn: TriangleAlert,
+  info: Info,
+  debug: Bug,
+  trace: ScrollText,
+};
+
 /**
- * Every machinery row in the transcript: one marker, one line, and the payload behind it.
- *
- * # What this replaced
- *
- * Eight components — `StatusPart`, `ErrorPart`, `PermissionRequestPart`, `ApprovalResolvedPart`,
- * `PermissionWithdrawnPart`, `BindingChangedPart`, `TranscriptLinePart`, `UnknownPart` — over eight
- * `data-*` part types, between them using five marker vocabularies (`[status]`, `[error]`,
- * `[permission]`, `[withdrawn]`, and two with none) for one kind of thing. A reader could not be
- * asked to opt out of eight part types one at a time, which is why unifying them is what made a
- * level setting possible at all rather than a separate nicety.
- *
- * # The marker is the level, and that is the whole gain
- *
- * `[status]` said only "this is not speech". `[warn]` says how much it matters, which is the one
- * thing a reader scanning a transcript actually needs from a marker. The level ids are deliberately
- * **not translated**: they are the conventional tokens of every logger, and a localized `[警告]`
- * would make a screenshot harder to compare rather than easier to read.
- *
- * Colour reinforces the bracket rather than replacing it — see {@link LEVEL_CLASS}. A glyph-and-
- * colour-only design was considered and rejected: it makes the level unreadable in a screenshot, in
- * a colourblind palette, and in the plain-text copy of a transcript, and it would force the e2e
- * suite to assert on class names instead of on text.
- *
- * # Why the payload is never on the line
- *
- * `StatusPart` rendered any detail under 200 characters inline, and that is exactly the mechanism
- * that put `[status] interrupted [Request interrupted by user]` in front of a reader: a wire enum
- * followed by the same fact again in the vendor's punctuation. Nothing is lost by collapsing it —
- * the payload is on the wire, in the daemon and in the archive either way, and one click reaches it.
- *
- * Two rows put their content on the line and both are cases where the payload *is* the message: an
- * `error`, which has nothing to unfold, and the `structured` degradation notice, whose reason is the
- * whole point of the row (#93). Both are decided in the converter, so this component has no
- * exceptions in it.
- *
- * # In the tool column, and no longer in a centred one of its own
- *
- * These rows went through `Meta`; they go through {@link MachineryRow} now, which is where the
- * argument for that lives. What is decided *here* is the part of it that is specific to a log row:
- * **monospace is unconditional**, where it used to be reserved for a phase this build has no
- * sentence for. A `[warn]` in the page's face beside a `[debug]` in the mono one is the same
- * raggedness the indent had, one dimension over, and the marker is a logger's token either way.
- *
- * The disclosure's ▸ moved with it, to the end of the row — see {@link Disclosure}'s `marker`. The
- * browser draws that glyph *before* the summary, so a row with a payload began 12px right of one
- * without, which is a ragged edge that says only what the glyph already said.
+ * Session activity uses the tool-call header and panel geometry. Severity stays readable for
+ * warnings/errors and in accessible names; routine rows do not carry logger prefixes.
  */
 const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
   const t = useT();
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const anchor = useAnchoredToggle<HTMLButtonElement>();
   /*
     **The generic does not actually narrow, and this cast is not laziness.**
     `DataMessagePartProps<T>` is `MessagePartState & DataMessagePart<T>`, and `MessagePartState` is
@@ -903,27 +872,72 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
     reader noticing. Narrowed once, here, so the body below is genuinely checked.
   */
   const data = props.data as CadreLogData;
-  const marker = `[${data.level}]`;
   // A translated sentence per line, joined with a space. Two lines happen for one payload only - a
   // rebind that gave something up - and a translator needs each sentence whole, which is why the
   // converter hands over keys rather than an assembled string.
   const text = data.lines.map((entry) => translateLine(t, entry)).join(" ");
-  // No label for this phase, so the vendor's own word is drawn verbatim and monospaced. That is the
+  // No label for this phase, so the vendor's own word is drawn verbatim. That is the
   // honest rendering of a subtype nobody has classified: it is the string a reader can search the
   // vendor's source for, where an invented English sentence would be worse than useless.
   const bare = text === "" ? data.phase ?? data.kind : undefined;
-  const head = `${marker} ${bare ?? text}`;
   const body = data.body;
   // A `note` is the emitter's own sentence and belongs on the line - see `CadreLogData.note`.
   const note = data.note;
+  const head = bare ?? text;
   const prose = note === undefined ? head : `${head} ${note}`;
+  const severity = t(`session.transcript.log.level.${data.level}` as MessageKey);
+  const summary = data.lines.some(({ key }) => [
+    "session.transcript.log.awaySummary",
+    "session.transcript.log.compactSummary",
+    "session.transcript.log.compacted",
+  ].includes(key));
+  const Icon = summary
+    ? FileText
+    : LEVEL_ICON[data.level];
+  const important = data.level === "warn" || data.level === "error";
+  const header = (
+    <>
+      <span title={severity} className="shrink-0">
+        <Icon aria-hidden data-log-icon className={cn("h-3.5 w-3.5", LEVEL_CLASS[data.level])} />
+      </span>
+      <span className={cn("shrink-0", important ? LEVEL_CLASS[data.level] : "sr-only")}>{`${severity}: `}</span>
+      <span data-log-label className={body === undefined || note !== undefined || important ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 truncate"}>
+        {prose}
+      </span>
+    </>
+  );
   return (
-    <MachineryRow kind={data.level} className={LEVEL_CLASS[data.level]}>
-      {/* Always collapsed, never `open`: `Disclosure` documents why an `open` computed from content
-          is a trap, and here there is a second reason - a row that unfolds itself is the wall of
-          payload this whole change removes, arriving one indent to the right. */}
-      {body === undefined ? prose : <Disclosure marker="trailing" summary={prose} body={body} />}
-    </MachineryRow>
+    <div data-machinery-row={data.level} className={cn(BAND_MEASURE, "min-w-0 font-sans text-xs leading-relaxed text-muted-foreground")}>
+      {body === undefined ? (
+        <div data-log-header className="flex min-w-0 items-start gap-1.5 px-1 py-0.5">
+          {header}
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-log-header
+          ref={anchor.ref}
+          aria-expanded={open}
+          {...(open ? { "aria-controls": bodyId } : {})}
+          title={prose}
+          onClick={() => anchor.hold(() => setOpen((was) => !was))}
+          className={cn(
+            "flex w-full min-w-0 gap-1.5 rounded-sm px-1 py-0.5 text-left hover:bg-accent/60 hover:text-foreground",
+            note === undefined && !important ? "items-center" : "items-start",
+            FOCUS_RING_ROW,
+          )}
+        >
+          {header}
+          <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")} />
+          <span aria-hidden className="flex-1" />
+        </button>
+      )}
+      {body !== undefined && open ? (
+        <div id={bodyId} data-log-card className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40 px-3 py-2 font-mono">
+          <CappedBlock text={body} label={prose} />
+        </div>
+      ) : null}
+    </div>
   );
 };
 

@@ -10,6 +10,19 @@ test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
 });
 
+for (const width of [390, 1280]) {
+  test(`captures session-activity-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "session-log-levels-default");
+    const summary = page.getByRole("button", { name: "Info: Session summary", exact: true });
+    await summary.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `screenshots/session-activity-${width}.png`, animations: "disabled" });
+    await summary.click();
+    await expect(page.locator("[data-log-card]")).toBeVisible();
+    await page.screenshot({ path: `screenshots/session-activity-open-${width}.png`, animations: "disabled" });
+  });
+}
+
 for (const width of [390, 640]) {
   test(`captures settings-node-format-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

@@ -142,6 +142,34 @@ describe("transcript rendering", () => {
     expect(row?.textContent).toContain("Running");
   });
 
+  it("renders a session summary as an expandable activity row without a log prefix", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "away_summary", detail: "The parser fix is ready for review." }),
+    ]);
+    const toggle = screen.getByRole("button", { name: "Info: Session summary" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("[info]");
+    expect(screen.queryByText("The parser fix is ready for review.")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)?.textContent)
+      .toContain("The parser fix is ready for review.");
+    fireEvent.click(toggle);
+    expect(screen.queryByText("The parser fix is ready for review.")).toBeNull();
+  });
+
+  it("folds a long session summary with the same output control as tool calls", () => {
+    const detail = "A line from the session summary.\n".repeat(80);
+    const { container } = mount([evt(0, "status", { phase: "away_summary", detail })]);
+    fireEvent.click(screen.getByRole("button", { name: "Info: Session summary" }));
+    const output = screen.getByRole("region", { name: "Session summary" });
+    expect(output.hasAttribute("data-tool-output-folded")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show full output" }));
+    expect(output.hasAttribute("data-tool-output-folded")).toBe(false);
+    expect(output.textContent).toBe(detail.trimEnd());
+    expect(container.querySelector("[data-log-card]")?.textContent).toContain("Show less");
+  });
+
   /**
    * The mirror normalizers put a compaction summary and a local command's stdout in
    * `status.detail`. Rendering only `phase` dropped every one of them - present on the wire,
@@ -152,6 +180,7 @@ describe("transcript rendering", () => {
    */
   it("renders a status detail rather than dropping it", () => {
     mount([evt(0, "status", { phase: "compacting", detail: "weighing two designs" })]);
+    fireEvent.click(screen.getByRole("button", { name: "Info: compacting" }));
     expect(screen.getByText(/weighing two designs/)).toBeDefined();
   });
 
@@ -160,9 +189,11 @@ describe("transcript rendering", () => {
     // line, and that is the mechanism that put a vendor's raw marker in front of a reader.
     for (const detail of ["x".repeat(400), "short enough to have fitted"]) {
       const { container, unmount } = mount([evt(0, "status", { phase: "compacting", detail })]);
-      expect(container.querySelector("details")).not.toBeNull();
-      expect(container.querySelector("summary")!.textContent).toBe("[info] compacting");
-      expect(container.querySelector("pre")!.textContent).toBe(detail);
+      const toggle = screen.getByRole("button", { name: "Info: compacting" });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelector("[data-tool-output]")).toBeNull();
+      fireEvent.click(toggle);
+      expect(container.querySelector("[data-tool-output]")!.textContent).toBe(detail);
       unmount();
     }
   });
@@ -215,14 +246,10 @@ describe("transcript rendering", () => {
     expect(body.className).not.toContain("line-clamp-3");
   });
 
-  /*
-   * The bare-row contract: a log row with no payload draws its line and no disclosure. `[info]`
-   * rather than `[status]` - the marker carries the severity now, which is the one thing a reader
-   * scanning a transcript wants from it, where `[status]` said only "this is not speech".
-   */
-  it("renders a row with no payload as one line under its level marker", () => {
+  it("renders a row with no payload as one activity line without a toggle", () => {
     const { container } = mount([evt(0, "status", { phase: "compact_summary" })]);
-    expect(screen.getByText("[info] Context compacted, with a summary")).toBeDefined();
+    expect(screen.getByText("Context compacted, with a summary")).toBeDefined();
+    expect(container.querySelector("[data-log-header][aria-expanded]")).toBeNull();
     expect(container.querySelector("details")).toBeNull();
     // The word that used to be the marker is gone from the transcript entirely.
     expect(container.textContent).not.toContain("[status]");
@@ -240,7 +267,7 @@ describe("transcript rendering", () => {
     const { container } = mount([
       evt(0, "status", { phase: "interrupted", detail: "[Request interrupted by user]" }),
     ]);
-    expect(screen.getByText("[info] Turn interrupted")).toBeDefined();
+    expect(screen.getByText("Turn interrupted")).toBeDefined();
     expect(container.textContent).not.toContain("Request interrupted by user");
     expect(container.querySelector("details")).toBeNull();
   });
@@ -259,28 +286,26 @@ describe("transcript rendering", () => {
         detail: "<local-command-stdout>Set model to `claude-opus-5`</local-command-stdout>",
       }),
     ]);
-    const summary = container.querySelector("summary")!;
-    expect(summary.textContent).toBe("[trace] Command output");
-    // Present, reachable, and not in the way. `<details>` with no `open` attribute is collapsed.
-    expect(container.querySelector("details")!.hasAttribute("open")).toBe(false);
-    expect(container.querySelector("pre")!.textContent).toContain("Set model to `claude-opus-5`");
+    const toggle = screen.getByRole("button", { name: "Trace: Command output" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("[data-tool-output]")).toBeNull();
+    fireEvent.click(toggle);
+    expect(container.querySelector("[data-tool-output]")!.textContent).toContain("Set model to `claude-opus-5`");
   });
 
-  /**
-   * The level's colour, which is the other half of the marker.
-   *
-   * Colour reinforces the bracket rather than replacing it, so a screenshot, a colourblind palette
-   * and a plain-text copy all still carry the level. This pins the pairing in both directions.
-   */
-  it("colours a row by its level", () => {
+  it("keeps warnings and errors explicit in words and severity icon colour", () => {
     const { container } = mount([
       evt(0, "error", { message: "529 overloaded" }),
       evt(1, "status", { phase: "wire_drift", detail: "turn/completed changed shape" }),
       evt(2, "status", { phase: "compact_boundary", detail: "Conversation compacted" }),
     ]);
-    expect(screen.getByText("[error] 529 overloaded").className).toContain("text-destructive");
-    expect(container.querySelector("summary")!.textContent).toBe("[warn] Vendor reply shape changed");
-    expect(screen.getByText("[info] Conversation compacted").className).toContain("text-muted-foreground");
+    expect(screen.getByText("Error:").className).toContain("text-destructive");
+    expect(screen.getByText("529 overloaded")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Warning: Vendor reply shape changed" })).toBeDefined();
+    expect(screen.getByText("Warning:").className).toContain("text-warn");
+    expect(container.querySelector('[data-machinery-row="error"] [data-log-icon]')?.getAttribute("class")).toContain("text-destructive");
+    expect(screen.getByText("Conversation compacted").closest("[data-machinery-row]")!.className).toContain("text-muted-foreground");
+    expect(container.textContent).not.toMatch(/\[(error|warn|info)\]/);
   });
 
   /**
@@ -294,7 +319,7 @@ describe("transcript rendering", () => {
       evt(2, "assistant_text", { text: "carrying on" }),
     ];
     const quiet = mount(events, { logLevel: "info" });
-    expect(screen.getByText("[info] Turn interrupted")).toBeDefined();
+    expect(screen.getByText("Turn interrupted")).toBeDefined();
     expect(quiet.container.textContent).not.toContain("hook_started");
     quiet.unmount();
 
@@ -329,8 +354,8 @@ describe("transcript rendering", () => {
     const { container } = mount([evt(0, "transcript_line", { raw: "some raw line" })]);
     // Behind the disclosure: the whole row is a raw payload, which is what the `raw_unknown_lines`
     // debug hatch produces, and it has no line of its own worth drawing.
-    expect(container.querySelector("summary")!.textContent).toBe("[trace] Raw transcript line");
-    expect(container.querySelector("pre")!.textContent).toContain("some raw line");
+    fireEvent.click(screen.getByRole("button", { name: "Trace: Raw transcript line" }));
+    expect(container.querySelector("[data-tool-output]")!.textContent).toContain("some raw line");
   });
 
   /**
@@ -352,22 +377,23 @@ describe("transcript rendering", () => {
       evt(6, "status", { phase: "thinking", detail: "weighing it up" }),
       evt(7, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false }),
     ]);
-    expect(screen.getByText("[info] Context compacted, with a summary")).toBeDefined();
+    expect(screen.getByText("Context compacted, with a summary")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Trace: Raw transcript line" }));
     expect(container.textContent).toContain("raw tail line");
-    expect(screen.getByText("[error] boom")).toBeDefined();
-    expect(screen.getByText("[info] Permission requested for Bash")).toBeDefined();
-    expect(screen.getByText("[info] Ada approved r-1")).toBeDefined();
+    expect(screen.getByText("boom")).toBeDefined();
+    expect(screen.getByText("Permission requested for Bash")).toBeDefined();
+    expect(screen.getByText("Ada approved r-1")).toBeDefined();
     // The plan is the one part whose renderer draws nothing (#1063): its rows live in the Summary
     // card. What this test is for - that the part is *registered* - is held by the absence of the
     // `DataFallback` row, which is what an unregistered part would draw instead.
     expect(screen.queryByTestId("plan-part")).toBeNull();
     expect(container.textContent).not.toContain("[cadre-plan]");
     expect(screen.getByText("Thinking")).toBeDefined();
-    expect(screen.getByText("[info] Switched model to opus")).toBeDefined();
+    expect(screen.getByText("Switched model to opus")).toBeDefined();
   });
 
   /**
-   * A phase no build has classified is drawn as the vendor's own word, monospaced.
+   * A phase no build has classified keeps the vendor's own word.
    *
    * That is the honest rendering rather than a gap: the wire name is the string a reader can search
    * the vendor's own source for, where an invented English sentence would be worse than useless.
@@ -377,11 +403,9 @@ describe("transcript rendering", () => {
     const { container } = mount([
       evt(0, "status", { phase: "some_subtype_from_a_later_release", detail: "with something to say" }),
     ]);
-    const summary = container.querySelector("summary")!;
-    expect(summary.textContent).toBe("[info] some_subtype_from_a_later_release");
-    // `Meta`'s own box, which is where `mono` lands - not the `<summary>`, which carries only the
-    // disclosure's own classes.
-    expect(summary.closest("details")!.parentElement!.className).toContain("font-mono");
+    const toggle = screen.getByRole("button", { name: "Info: some_subtype_from_a_later_release" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("[info]");
   });
 
   /**
@@ -405,14 +429,14 @@ describe("transcript rendering", () => {
         lost: [],
       }),
     ]);
-    const line = screen.getByText("[info] Switched model to opus");
+    const line = screen.getByText("Switched model to opus").closest<HTMLElement>("[data-machinery-row]")!;
     // `text-center` until the machinery rows moved into the tool column, and `ml-2` until that band
     // was pulled onto the prose's own edge (#1094). What is left to check here is that it is drawn as
     // a machinery row at all — jsdom reports every box as 0×0, so where the row actually lands is
     // `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
     expect(line.dataset["machineryRow"]).toBe("info");
     expect(line.className).not.toContain("ml-2");
-    expect(line.className).toContain("px-1");
+    expect(line.querySelector("[data-log-header]")!.className).toContain("px-1");
     expect(line.className).toContain("text-muted-foreground");
     // Nothing to unfold: the pair it moved between is not on screen in any form.
     expect(container.querySelector("details")).toBeNull();
@@ -439,7 +463,7 @@ describe("transcript rendering", () => {
         by: { userId: "u-ada", name: "Ada" },
       }),
     ]);
-    const line = screen.getByText("[info] Ada switched the model to opus");
+    const line = screen.getByText("Ada switched the model to opus").closest<HTMLElement>("[data-machinery-row]")!;
     expect(line.dataset["machineryRow"]).toBe("info");
     expect(line.className).toContain("text-muted-foreground");
     // The id is the daemon's business, not the reader's.
@@ -460,7 +484,7 @@ describe("transcript rendering", () => {
         restarted: false,
       }),
     ]);
-    expect(screen.getByText("[info] Switched model to opus")).toBeDefined();
+    expect(screen.getByText("Switched model to opus")).toBeDefined();
     expect(document.body.textContent).not.toContain("undefined");
     expect(document.body.textContent).not.toContain("anonymous");
   });
@@ -469,7 +493,7 @@ describe("transcript rendering", () => {
     const { unmount } = mount([
       evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: false, by: { userId: "u-1", name: "Bo" } }),
     ]);
-    expect(screen.getByText("[info] Bo switched to pty")).toBeDefined();
+    expect(screen.getByText("Bo switched to pty")).toBeDefined();
     unmount();
 
     mount([
@@ -481,7 +505,7 @@ describe("transcript rendering", () => {
         by: { userId: "u-1", name: "Bo" },
       }),
     ]);
-    expect(screen.getByText("[info] Bo restarted it on pty - lost replay buffer")).toBeDefined();
+    expect(screen.getByText("Bo restarted it on pty - lost replay buffer")).toBeDefined();
   });
 
   /** The one thing the cull kept, and as words: a move that cost something has to say so inline. */
@@ -495,7 +519,7 @@ describe("transcript rendering", () => {
         lost: ["replay buffer"],
       }),
     ]);
-    expect(screen.getByText("[info] Restarted on pty - lost replay buffer")).toBeDefined();
+    expect(screen.getByText("Restarted on pty - lost replay buffer")).toBeDefined();
   });
 
   /**

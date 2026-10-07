@@ -101,7 +101,7 @@ export const DATA_PART = {
  *
  * # Why `phase` is a fallback and not a label
  *
- * An empty `lines` means "draw `phase` verbatim, monospaced". That is the honest rendering of a
+ * An empty `lines` means "draw `phase` verbatim". That is the honest rendering of a
  * vendor subtype no build has classified: the wire name is the string a reader can search the
  * vendor's own source for, and an invented English sentence would be worse than useless. See
  * `levels.ts`'s `phaseLabelKey`.
