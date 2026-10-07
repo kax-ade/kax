@@ -22,7 +22,7 @@ export const settings = {
     exportTheme: "导出主题",
     language: "语言",
     languageAria: "语言",
-    /** 等级 id（error/warn/…）不翻译：它们与记录里的 `[warn]` 标记是同一个词。 */
+    /** 等级 id（error/warn/…）不翻译：它们是日志工具的通用记号。 */
     logLevel: "记录详细程度",
     logLevelAria: "记录详细程度",
     logLevelHint: "越安静的等级会隐藏越多机器动作行。内容不会被删除——调高等级即可重新看到。",

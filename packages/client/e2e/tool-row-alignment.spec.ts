@@ -237,7 +237,8 @@ test.describe("the tool row's left edge", () => {
       if (round === undefined) return null;
       return {
         prose: glyph(round.querySelector('[data-turn="assistant"] p')!),
-        machinery: [...document.querySelectorAll("[data-machinery-row]")].map((row) => glyph(row)),
+        machinery: [...document.querySelectorAll("[data-machinery-row]")].map((row) =>
+          Math.round((row.querySelector("[data-log-icon]")!.getBoundingClientRect().left - column) * 10) / 10),
       };
     });
     expect(measured).not.toBeNull();

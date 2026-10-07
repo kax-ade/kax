@@ -47,6 +47,10 @@ machine, with a transcript everyone allowed to see it can read.
 Mirrored Codex sessions are titled from the user request or saved task objective. Internal
 continuation instructions do not become the title; a name you choose yourself takes precedence.
 
+Session activity, including session summaries and compaction notices, uses the same compact
+rows as tool calls. Open a row to read its details. Warnings and errors keep visible severity
+labels; **Settings > Appearance > Transcript detail** controls which activity levels are shown.
+
 ### Configuring Node.js
 
 Open **Settings > This machine > Node.js**, or **Node.js** in a remote machine's settings,

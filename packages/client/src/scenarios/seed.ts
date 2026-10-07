@@ -634,7 +634,7 @@ export function transcriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
- * One of each machinery row, at every tier of the ladder except `error`.
+ * Machinery rows at every tier of the ladder except `error`.
  *
  * **Every phase here was counted in a real corpus** — 496 Claude transcripts and 1,195 Codex
  * rollouts — rather than invented for the shot, which is what makes the two scenarios that use it a
@@ -673,10 +673,27 @@ export function machineryTranscript(): SeedTranscriptEvent[] {
     },
     // info - the name is the event, and it needs no exception list to be drawn.
     { kind: "status", data: { phase: "compact_boundary", detail: "Conversation compacted" } },
+    { kind: "status", data: { phase: "away_summary", detail: "The parser fix is ready for review.\nAll focused tests passed." } },
     // debug - five to nine per turn were measured in the recorded SDK fixtures.
     { kind: "status", data: { phase: "thinking_tokens" } },
     // warn - the vendor's reply shape moved under a driver written against an older build.
-    { kind: "status", data: { phase: "wire_drift", detail: "turn/completed no longer carries `usage`" } },
+    {
+      kind: "status",
+      data: {
+        phase: "wire_drift",
+        reason: "The vendor changed its reply format. Update the CLI before continuing this conversation.",
+        detail: "turn/completed no longer carries `usage`",
+      },
+    },
+    {
+      kind: "status",
+      data: {
+        phase: "structured",
+        structured: false,
+        reason: "The vendor stopped sending structured events. The terminal view still contains the full conversation",
+        detail: "missing control channel",
+      },
+    },
   ];
 }
 
