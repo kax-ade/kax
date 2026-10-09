@@ -548,6 +548,7 @@ pub struct RoundIndexEvent {
     pub record_start: u64,
     pub record_end: u64,
     pub stop_reason: Option<String>,
+    pub timestamp_fallback: bool,
 }
 
 pub fn read_round_index_events(
@@ -594,7 +595,13 @@ pub fn read_round_index_events(
                 .and_then(|m| m.get("stop_reason"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            records.push((offset, offset + bytes as u64, stop_reason));
+            let timestamp_fallback = crate::mirror::transcript::vendor_timestamp(&record).is_none();
+            records.push((
+                offset,
+                offset + bytes as u64,
+                stop_reason,
+                timestamp_fallback,
+            ));
             compact_index_record(&mut record);
             lines.push(WindowLine {
                 offset,
@@ -612,14 +619,15 @@ pub fn read_round_index_events(
         .into_iter()
         .filter_map(|event| {
             let position = records
-                .partition_point(|(start, _, _)| *start <= event.seq as u64)
+                .partition_point(|(start, _, _, _)| *start <= event.seq as u64)
                 .checked_sub(1)?;
-            let (record_start, record_end, stop_reason) = &records[position];
+            let (record_start, record_end, stop_reason, timestamp_fallback) = &records[position];
             Some(RoundIndexEvent {
                 event,
                 record_start: *record_start,
                 record_end: *record_end,
                 stop_reason: stop_reason.clone(),
+                timestamp_fallback: *timestamp_fallback,
             })
         })
         .collect())
