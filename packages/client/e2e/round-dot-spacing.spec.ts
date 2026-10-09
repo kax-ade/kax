@@ -33,7 +33,7 @@ for (const width of [390, 1280]) {
       if (scenario === "session-partial-reply") {
         await expect(dots).toHaveCount(1);
         await expect(page.locator("[data-tool-call='Bash']")).toBeVisible();
-        await expect(page.getByText("The rebuilt client is running.")).toBeVisible();
+        await expect(page.getByText("The rebuilt client is running.", { exact: true })).toBeVisible();
       }
     });
   }
