@@ -395,12 +395,13 @@ test.describe("the tool row's left edge", () => {
 
   /**
    * **…and the thought gives way first, which containment alone does not show** (raised by an
-   * independent review). At 320px the thought has to be cut but the summary still fits, so the
+   * independent review). At 348px (320px plus the 28px history rail) the thought has to be cut
+   * but the summary still fits, so the
    * summary must be drawn whole — measured in fractional pixels against its own natural width,
    * because `scrollWidth` and `clientWidth` are rounded integers and would call a 0.02px shrink a cut.
    */
   test("cuts a labelled group's thought before its summary", async ({ page }) => {
-    await page.setViewportSize({ width: 320, height: 900 });
+    await page.setViewportSize({ width: 348, height: 900 });
     await gotoScenario(page, "tool-rows-summary");
     const widths = await page.evaluate(() => {
       const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"))!;
