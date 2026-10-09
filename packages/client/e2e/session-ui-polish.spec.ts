@@ -2,6 +2,26 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
+  test(`named process shows its version in the notice and dialog at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "session-process-version");
+    const notice = page.getByRole("button", { name: /codex 0\.160\.0, process 4822/ });
+    await expect(notice).toBeVisible();
+    const backdrop = page.locator("[data-occupied-composer-backdrop]");
+    await expect(backdrop).toHaveCSS("backdrop-filter", "blur(1.5px)");
+    const cardBox = await page.locator(".cadre-composer-card").boundingBox();
+    const blurBox = await backdrop.boundingBox();
+    expect(blurBox!.height).toBeCloseTo(cardBox!.height, 0);
+    expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
+    await expect(page.getByTestId("composer-model")).toBeVisible();
+    await expect(page.getByTestId("composer-model")).toBeDisabled();
+    const visibleNotice = page.locator("[data-occupied-composer-notice]");
+    const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
+    await notice.hover();
+    expect(await visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
+    await notice.click();
+    await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
+  });
   test(`completed mirror keeps its summary and read-only metadata visible at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-ui-polish");
@@ -23,7 +43,7 @@ for (const width of [390, 1280]) {
 
     const notice = page.getByRole("button", { name: /Claude 2\.1\.280, process 4821/ });
     await expect(notice).toBeVisible();
-    const noticeBox = await notice.boundingBox();
+    const noticeBox = await page.locator("[data-occupied-composer-notice]").boundingBox();
     for (const id of ["composer-provider", "composer-model", "composer-permission-mode"]) {
       const metadata = page.getByTestId(id);
       await expect(metadata).toBeVisible();
@@ -46,4 +66,18 @@ test("keeps recorded Codex settings visible during a relay outage", async ({ pag
   await expect(page.getByTestId("composer-native-approval-policy")).toContainText("on-request");
   await expect(page.getByTestId("composer-native-approval-policy")).toBeDisabled();
   await expect(page.getByRole("button", { name: /click to take over/ })).toHaveCount(0);
+});
+
+test("a long process notice wraps above the read-only toolbar on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await gotoScenario(page, "session-process-version", { query: { "long-process": "1" } });
+  const notice = page.locator("[data-occupied-composer-notice]");
+  const noticeBox = await notice.boundingBox();
+  const settingsBox = await page.locator("[data-read-only-session-settings]").boundingBox();
+  const cardBox = await page.locator(".cadre-composer-card").boundingBox();
+  expect(cardBox!.x).toBeGreaterThanOrEqual(0);
+  expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(390);
+  expect(noticeBox!.x + noticeBox!.width).toBeLessThanOrEqual(390);
+  expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(settingsBox!.y);
+  expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
 });

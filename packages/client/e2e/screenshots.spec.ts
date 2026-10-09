@@ -30,7 +30,7 @@ for (const width of [390, 1280]) {
     await summary.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `screenshots/session-activity-${width}.png`, animations: "disabled" });
   });
-  for (const id of ["session-ui-polish", "session-ui-polish-offline"]) {
+  for (const id of ["session-ui-polish", "session-ui-polish-offline", "session-process-version"]) {
     test(`captures ${id}-${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await gotoScenario(page, id);

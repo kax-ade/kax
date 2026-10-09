@@ -209,6 +209,7 @@ pub mod models;
 pub mod node_runtime;
 pub mod paths;
 pub mod plugins;
+mod process_versions;
 pub mod projects;
 pub mod prompt_enhance;
 pub mod provider_probe;

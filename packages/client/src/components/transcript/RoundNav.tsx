@@ -185,6 +185,7 @@ export function RoundNav({
     <nav
       aria-label={tr("session.round.navAria")}
       data-round-nav
+      data-round-nav-inline={rounds.length > 1 ? "" : undefined}
       /*
         `justify-center`, so a handful of dots reads as a deliberate control in the gutter rather than
         as a stray cluster pinned under the title bar — which is what `justify-start` looked like with
@@ -199,7 +200,7 @@ export function RoundNav({
       // starts at its scroll origin instead of above it.
       className={cn("scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto",
         // A lone dot fits in the existing gutter without narrowing the conversation.
-        rounds.length === 1 && "absolute inset-y-0 left-0 z-10")}
+        rounds.length === 1 && "pointer-events-none absolute inset-y-0 left-0 z-10 [&_button]:pointer-events-auto")}
     >
       {rounds.map((round) => {
         const running = round.key === runningKey;
