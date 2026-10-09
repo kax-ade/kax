@@ -345,14 +345,25 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
  * (mirrored from there on) has plenty of edges and none about the round in flight. The daemon
  * publishes `running` when it ingests a prompt and `idle` when the turn settles, so a round it saw
  * has an edge at or below its prompt and one it never saw has none; the scan stops at the newest
- * prompt for that reason. A second prompt landing inside a running turn sits below its edge too, but
+ * prompt for that reason. Native Claude and Codex completion records also establish a
+ * completed mirror turn, provided no newer work followed them. A second prompt landing inside a
+ * running turn sits below its edge too, but
  * that round reads `running` to `sessionActivity`, and the header only asks this once it does not.
  */
 export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
+  let newerWork = false;
   for (let i = events.length - 1; i >= 0; i -= 1) {
-    const kind = events[i]!.event.kind;
+    const event = events[i]!;
+    if (isSubagentEvent(event)) continue;
+    const kind = event.event.kind;
     if (kind === "state_update") return true;
     if (kind === "user_message") return false;
+    // Native turn completion records arrive without a CADRE lifecycle edge.
+    const phase = kind === "status" ? dataOf(event).phase : undefined;
+    if (!newerWork && (phase === "turn_duration" || phase === "away_summary" || phase === "task_complete" || phase === "turn_aborted")) return true;
+    if (kind === "assistant_text" || kind === "tool_call" || kind === "tool_result"
+      || kind === "agent_thought_chunk" || kind === "permission_request" || kind === "agent_question"
+      || (kind === "status" && (phase === "thinking" || phase === "task_started"))) newerWork = true;
   }
   return false;
 }

@@ -1746,7 +1746,7 @@ export function TranscriptThread({
       transparent element — which was every one of these. See `RoundHeader`.
     */
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col bg-inherit">
-      <div ref={frame} className="flex min-h-0 flex-1 bg-inherit">
+      <div ref={frame} className="relative flex min-h-0 flex-1 bg-inherit">
       {/*
         `allRounds`, the whole conversation, and not `rounds`, the window: an index of the
         conversation has to index all of it. See `indexRounds`.
@@ -2095,6 +2095,7 @@ export function TranscriptComposer({
   leading,
   footer,
   overlay,
+  fieldOverlay,
 }: {
   readOnly?: boolean;
   reason?: string;
@@ -2127,6 +2128,8 @@ export function TranscriptComposer({
    * it sits below the input, which is where there is no room for a menu.
    */
   overlay?: ReactNode;
+  /** A read-only occupancy notice over the input, leaving the metadata toolbar visible. */
+  fieldOverlay?: ReactNode;
 }) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
@@ -2215,28 +2218,31 @@ export function TranscriptComposer({
             )}
           </ComposerPrimitive.Attachments>
         </div>
-        <ComposerPrimitive.Input
-          /*
-            `minRows`/`maxRows` rather than `rows` plus a height class, because this is
-            `react-textarea-autosize`: it writes the height inline on every measure, so anything the
-            two of those say is overwritten on first paint. Two rows at rest give the card something
-            to be; twelve is where a long paste stops growing and starts scrolling, which keeps the
-            transcript above it readable.
-          */
-          minRows={2}
-          maxRows={12}
-          aria-label={tr("session.transcript.messageAria")}
-          {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
-          placeholder={tr("session.transcript.placeholder")}
-          submitMode="enter"
-          // The paste handler is the library's own and does not consult `thread.isDisabled`. A
-          // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
-          // is the gate in jsdom, where events reach disabled elements, and the honest statement
-          // of the rule either way.
-          addAttachmentOnPaste={attachable}
-          {...{ [COMPOSER_FOCUS_ATTR]: "" }}
-          className={COMPOSER_FIELD}
-        />
+        <div className="relative">
+          <ComposerPrimitive.Input
+            /*
+              `minRows`/`maxRows` rather than `rows` plus a height class, because this is
+              `react-textarea-autosize`: it writes the height inline on every measure, so anything the
+              two of those say is overwritten on first paint. Two rows at rest give the card something
+              to be; twelve is where a long paste stops growing and starts scrolling, which keeps the
+              transcript above it readable.
+            */
+            minRows={2}
+            maxRows={12}
+            aria-label={tr("session.transcript.messageAria")}
+            {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
+            placeholder={tr("session.transcript.placeholder")}
+            submitMode="enter"
+            // The paste handler is the library's own and does not consult `thread.isDisabled`. A
+            // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
+            // is the gate in jsdom, where events reach disabled elements, and the honest statement
+            // of the rule either way.
+            addAttachmentOnPaste={attachable}
+            {...{ [COMPOSER_FOCUS_ATTR]: "" }}
+            className={COMPOSER_FIELD}
+          />
+          {fieldOverlay}
+        </div>
         {/*
           One toolbar row, inside the card, under the field: left-edge icon controls, then a flexible
           gap, then whatever the caller put in `footer` (the model picker and its 1M switch), then

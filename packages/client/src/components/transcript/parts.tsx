@@ -891,6 +891,13 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
     "session.transcript.log.compactSummary",
     "session.transcript.log.compacted",
   ].includes(key));
+  if (summary && body !== undefined) {
+    return (
+      <section aria-label={head} data-session-summary className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
+        <MarkdownContent text={body} />
+      </section>
+    );
+  }
   const Icon = summary
     ? FileText
     : LEVEL_ICON[data.level];

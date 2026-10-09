@@ -21,7 +21,7 @@ import type { NormalizedEvent } from "../types.js";
  * records whose payload is an opaque encrypted blob.
  *
  *   session_meta                       -> dropped (locate handles it)
- *   turn_context                       -> dropped: per-turn model/sandbox config
+ *   turn_context                       -> status: the recorded model for read-only viewers
  *   world_state                        -> dropped: a re-dump of AGENTS.md and
  *                                        friends back into the model's prompt
  *   inter_agent_communication_metadata -> dropped: `{ trigger_turn }` and nothing else
@@ -51,10 +51,19 @@ export function normalizeCodexRollout(
 function classifyLine(parsed: any, line: string, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
   switch (parsed.type) {
     case "session_meta":
-    case "turn_context":
     case "world_state":
     case "inter_agent_communication_metadata":
       return [];
+    case "turn_context": {
+      const model = parsed.payload?.model;
+      const approvalPolicy = parsed.payload?.approval_policy;
+      const metadata = {
+        ...(typeof model === "string" && model.trim() ? { model } : {}),
+        ...(typeof approvalPolicy === "string" && approvalPolicy.trim() ? { approvalPolicy } : {}),
+      };
+      return Object.keys(metadata).length > 0
+        ? [{ kind: "status", data: { phase: "session_metadata", ...metadata } }] : [];
+    }
     case "inter_agent_communication": {
       // Codex's multi-agent mode: a sub-agent reporting back to its parent. The
       // text is what the parent conversation shows, so it reads as assistant output.

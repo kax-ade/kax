@@ -112,7 +112,8 @@ export const DATA_PART = {
  * mechanism that put `[status] interrupted [Request interrupted by user]` in front of a reader — a
  * wire enum followed by the same fact again in the vendor's punctuation. The payload is always
  * behind a collapsed disclosure now. Nothing is lost: it is on the wire, in the daemon and in the
- * archive either way, and one click reaches it.
+ * archive either way, and one click reaches it. Session and compaction summaries are the exception:
+ * their markdown body stays expanded, including when the round's intermediate work folds away.
  *
  * `body` is also where four payloads land that **no renderer has ever read** — `reason` (the pty
  * terminal-died warning, `vendor_version`), `message` (ACP `capability` and `approval`), and

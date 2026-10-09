@@ -57,6 +57,7 @@ test.describe("machinery rows", () => {
     // `trace` so the whole ladder is on screen: a bare `[debug]` phase, a translated `[info]`
     // sentence, and two rows carrying a disclosure. All four used to sit at four different indents.
     await gotoScenario(page, "session-log-levels-trace");
+    await page.locator("[data-round-header] button").click();
     const edges = await edgesIn(page);
 
     // Several rows and at least one tool run, or this asserts alignment over one kind of row.
@@ -114,6 +115,7 @@ test.describe("machinery rows", () => {
 
   test("uses the tool title's font and size for activity labels", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
+    await page.locator("[data-round-header] button").click();
     const type = await page.evaluate(() => {
       const of = (el: Element) => {
         const style = getComputedStyle(el);
@@ -128,22 +130,14 @@ test.describe("machinery rows", () => {
     expect(type.row.family).toBe(type.run.family);
   });
 
-  test("opens a session summary with the keyboard into a tool-style panel", async ({ page }) => {
+  test("shows a session summary expanded without a tool-style panel", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-default");
-    const toggle = page.getByRole("button", { name: "Info: Session summary", exact: true });
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const summary = page.locator("[data-session-summary]");
+    await expect(summary).toContainText("The parser fix is ready for review.");
+    await expect(summary).toContainText("All focused tests passed.");
+    await expect(page.getByRole("button", { name: "Info: Session summary", exact: true })).toHaveCount(0);
     await expect(page.locator("[data-log-card]")).toHaveCount(0);
     await expect(page.locator("[data-transcript-viewport]")).not.toContainText("[info]");
-    await toggle.focus();
-    await page.keyboard.press("Enter");
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const card = page.locator("[data-log-card]");
-    await expect(card).toContainText("The parser fix is ready for review.");
-    await expect(card).toContainText("All focused tests passed.");
-    expect(await card.getAttribute("id")).toBe(await toggle.getAttribute("aria-controls"));
-    await page.keyboard.press("Space");
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(card).toHaveCount(0);
   });
 
   test("keeps a warning's reason visible before its raw payload is opened in a narrow pane", async ({ page }) => {
@@ -180,6 +174,7 @@ test.describe("machinery rows", () => {
    */
   test("keeps machinery rows out of the tool run blocks they align with", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
+    await page.locator("[data-round-header] button").click();
     const rows = page.locator("[data-machinery-row]");
     expect(await rows.count()).toBeGreaterThan(3);
     const nested = await page.evaluate(

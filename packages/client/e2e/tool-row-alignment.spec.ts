@@ -217,6 +217,9 @@ test.describe("the tool row's left edge", () => {
    */
   test("puts the machinery rows on the prose's edge too", async ({ page }) => {
     await gotoScenario(page, "session-log-levels-trace");
+    // Finished mirror work now folds; expand it before measuring the machinery rows.
+    const work = page.locator('[data-round-header] button[aria-expanded="false"]');
+    if (await work.count() > 0) await work.first().click();
     const measured = await page.evaluate(() => {
       const view = document.querySelector("[data-transcript-viewport]")!;
       const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);

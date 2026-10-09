@@ -108,6 +108,21 @@ describe("a round's expansion", () => {
     expect(screen.getByText("Green.")).toBeDefined();
   });
 
+  it("shows a history dot for a single finished round", () => {
+    mount(false);
+    expect(document.querySelectorAll("[data-round-nav] button")).toHaveLength(1);
+    expect(expanded()).toBe(false);
+  });
+
+  it.each(["away_summary", "compact_summary", "compacted"])("keeps %s markdown visible when the round's work folds", (phase) => {
+    render(<TranscriptRuntimeProvider sessionId={SESSION} events={[...events(), {
+      type: "session.event", sessionId: SESSION, seq: 4, ts: "2026-09-01T10:02:05Z",
+      event: { kind: "status", data: { phase, detail: "## Rebuild complete\n\nReady." } },
+    }]}><TranscriptThread running={false} /></TranscriptRuntimeProvider>);
+    expect(screen.getByRole("heading", { name: "Rebuild complete" })).toBeDefined();
+    expect(screen.getByText("Ready.")).toBeDefined();
+  });
+
   it("records a disagreement, and drops it again when the reader agrees back", () => {
     const { store } = mount(false);
     fireEvent.click(header());

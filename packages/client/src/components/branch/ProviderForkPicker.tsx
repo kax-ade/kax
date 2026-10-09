@@ -15,7 +15,7 @@ import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
-export function ProviderForkPicker({ sessionId }: { sessionId: string }) {
+export function ProviderForkPicker({ sessionId, writable = true }: { sessionId: string; writable?: boolean }) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -30,7 +30,7 @@ export function ProviderForkPicker({ sessionId }: { sessionId: string }) {
   const [error, setError] = useState<string>();
   const prepared = useRef<{ contextId: string; source: SessionSummary; events: readonly SessionEventMsg[];
     result: Promise<{ seed: BranchSeed } | { error: string }> }>();
-  const available = source !== undefined && source.vendor !== "gemini" && machine?.online !== false
+  const available = writable && source !== undefined && source.vendor !== "gemini" && machine?.online !== false
     && (source.state === "dead" || (live !== undefined && lifecycleKnown(live) && sessionActivity(live).kind === "idle"))
     && (access === undefined || access === "write");
 

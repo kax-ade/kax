@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! session_meta                       -> dropped (locate handles it)
-//! turn_context                       -> dropped: per-turn model/sandbox config
+//! turn_context                       -> status: recorded model and native approval policy
 //! world_state                        -> dropped: a re-dump of AGENTS.md and friends back into
 //!                                       the model's prompt
 //! inter_agent_communication_metadata -> dropped: `{ trigger_turn }` and nothing else
@@ -56,9 +56,28 @@ fn classify_line(
 ) -> Vec<NormalizedEvent> {
     let payload = parsed.get("payload");
     match parsed.get("type").and_then(Value::as_str) {
-        Some(
-            "session_meta" | "turn_context" | "world_state" | "inter_agent_communication_metadata",
-        ) => Vec::new(),
+        Some("turn_context") => {
+            let mut metadata = serde_json::Map::new();
+            for (source, target) in [("model", "model"), ("approval_policy", "approvalPolicy")] {
+                if let Some(value) = payload
+                    .and_then(|p| p.get(source))
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    metadata.insert(target.into(), json!(value));
+                }
+            }
+            if metadata.is_empty() {
+                Vec::new()
+            } else {
+                metadata.insert("phase".into(), json!("session_metadata"));
+                vec![NormalizedEvent::new(
+                    EventKind::Status,
+                    Value::Object(metadata),
+                )]
+            }
+        }
+        Some("session_meta" | "world_state" | "inter_agent_communication_metadata") => Vec::new(),
         Some("inter_agent_communication") => {
             // Codex's multi-agent mode: a sub-agent reporting back to its parent. The text is what
             // the parent conversation shows, so it reads as assistant output.
@@ -708,6 +727,18 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn mirror_metadata_preserves_the_recorded_codex_model() {
+        let events = normalize(
+            json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-sol", "approval_policy": "never" } }),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "approvalPolicy": "never" })
+        );
     }
 
     /// **Issue #455.** The line's `timestamp` — named in this module's header since the mirror

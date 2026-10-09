@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, SessionSummary, SessionEventMsg } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -85,6 +85,7 @@ function setup(options: {
   /** A turn in flight, as the daemon publishes it. */
   working?: boolean;
   observer?: boolean;
+  metadata?: Record<string, unknown>;
   /** What `machine.providers.read` answers. Absent is the ordinary machine: nothing configured. */
   providers?: MachineProvidersSnapshot;
   /** Mount the pane twice, as a split editor does. See the render below. */
@@ -119,6 +120,10 @@ function setup(options: {
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
     });
   }
+  if (options.metadata !== undefined) store.getState().applyEvent({
+    type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:00:02Z",
+    event: { kind: "status", data: { phase: "session_metadata", ...options.metadata } },
+  } satisfies SessionEventMsg);
   const controller = stub(
     options.providers === undefined ? {} : { readMachineProviders: vi.fn(async () => options.providers) },
   );
@@ -173,6 +178,30 @@ describe("composer approval mode pill", () => {
 });
 
 describe("composer model picker", () => {
+  it("keeps occupied-session metadata read-only and names version-only executables", async () => {
+    setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: "bypass",
+      occupant: { kind: "process", pid: 4821, processName: "2.1.280" } } });
+    expect(screen.getByTestId("composer-provider").getAttribute("disabled")).not.toBeNull();
+    expect(screen.getByTestId("composer-model").getAttribute("disabled")).not.toBeNull();
+    expect(screen.getByTestId("composer-permission-mode").getAttribute("disabled")).not.toBeNull();
+    expect(screen.getByTestId("composer-model").textContent).toContain("Opus 5");
+    expect(await screen.findByRole("button", { name: /Claude 2\.1\.280, process 4821/ })).toBeDefined();
+  });
+
+  it("shows Codex's recorded approval policy without treating it as a CADRE mode", async () => {
+    setup({ machine: MACHINE, summary: { vendor: "codex", state: "occupied", permissionMode: undefined,
+      occupant: { kind: "process", pid: 4821 } }, metadata: { model: "gpt-5.6-sol", approvalPolicy: "never" } });
+    expect(await screen.findByTestId("composer-native-approval-policy")).toHaveProperty("disabled", true);
+    expect(screen.getByTestId("composer-native-approval-policy").textContent).toContain("never");
+    expect(screen.queryByTestId("composer-permission-mode")).toBeNull();
+  });
+
+  it("does not claim an unreported native approval mode is Ask me", async () => {
+    setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: undefined,
+      occupant: { kind: "process", pid: 4821 } } });
+    await screen.findByTestId("composer-provider");
+    expect(screen.queryByTestId("composer-permission-mode")).toBeNull();
+  });
   /**
    * The one claim about the component itself: a pick becomes `session.setModel`, which the daemon
    * turns into a `T0` rebind. Not `session.rebind` - the narrow command exists so a model picker

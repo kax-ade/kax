@@ -13493,6 +13493,56 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-ui-polish-offline",
+    title: "Session - occupied Codex mirror during a relay outage",
+    description: "Already-loaded native model and approval policy remain visible while unreachable.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      const session = occupiedSession("session-ui-polish-offline", {
+        vendor: "codex", machineId: "machine-laptop", name: "Completed Codex turn",
+        occupant: { kind: "process", pid: 4822, processName: "codex" }, lastSeq: 5,
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, [
+        { kind: "user_message", data: { text: "Rebuild the client." }, ts: minutesAgo(3) },
+        { kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "on-request" }, ts: minutesAgo(3) },
+        { kind: "tool_call", data: { toolCallId: "build", name: "Bash", input: { command: "pnpm build" } }, ts: minutesAgo(2) },
+        { kind: "tool_result", data: { toolCallId: "build", output: "Build completed." }, ts: minutesAgo(1) },
+        { kind: "assistant_text", data: { text: "Rebuilt." }, ts: minutesAgo(1) },
+        { kind: "status", data: { phase: "task_complete" }, ts: minutesAgo(1) },
+      ]);
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "session-ui-polish",
+    title: "Session - completed mirror with expanded summary and read-only metadata",
+    description: "One finished round, its history dot, a markdown summary, and the external program's metadata.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-ui-polish", {
+        name: "Client rebuild and start",
+        occupant: { kind: "process", pid: 4821, processName: "2.1.280" }, lastSeq: 8,
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, [
+        { kind: "status", data: { phase: "session_metadata", permissionMode: "bypassPermissions" }, ts: minutesAgo(3) },
+        { kind: "user_message", data: { text: "Rebuild and start the client." }, ts: minutesAgo(3) },
+        { kind: "status", data: { phase: "session_metadata", model: "claude-opus-5" }, ts: minutesAgo(3) },
+        { kind: "tool_call", data: { toolCallId: "rebuild", name: "Bash", input: { command: "pnpm build" } }, ts: minutesAgo(3) },
+        { kind: "tool_result", data: { toolCallId: "rebuild", output: "Build completed." }, ts: minutesAgo(2) },
+        { kind: "assistant_text", data: { text: "The client is rebuilt and running." }, ts: minutesAgo(1) },
+        { kind: "status", data: { phase: "turn_duration" }, ts: minutesAgo(1) },
+        { kind: "status", data: { phase: "away_summary", detail: "## Session summary\n\nThe **client rebuild** is complete.\n\n- Built the desktop client\n- Started the updated application\n\nAll checks passed." }, ts: minutesAgo(1) },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     id: "occupied-session-observer",
     /*
       The same conversation read by somebody who may not seize it - the state issue #251 was about,

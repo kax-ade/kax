@@ -133,6 +133,11 @@ A burst of calls in a row collapses into a single "Ran 3 commands" line that ope
 When the agent explained its thinking between those calls, that line shows its latest thought
 instead, for both Claude and Codex.
 
+The history rail shows one dot per prompt, including a session with only one round. Finished
+rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
+when its transcript reports completion. Session and compaction summaries stay expanded as markdown
+in the conversation, without a tool-call frame.
+
 Every turn **you** send is marked with the time you sent it, centred above your message: `14:32`
 for today, `Yesterday 14:32`, `Tuesday 14:32` or `Sep 27, 14:32` further back. The agent's own
 messages carry no time — the line above the answer already says when the turn ended — and only your
@@ -279,6 +284,13 @@ A mirrored session appears in the list with a line over a disabled composer:
 *"Another program outside CADRE is running this conversation (…) — click to take over."*
 
 ### Taking over a mirrored session
+
+The locked composer keeps the reported provider, model, context window and approval mode visible
+in its toolbar. These settings are read-only while another program owns the conversation. The
+model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
+are shown when recorded, including while the relay is unreachable.
+An unfamiliar native mode is labeled unknown rather than mapped to a different approval policy. The
+notice names that program before its version when its executable is named only by a version number.
 
 Click that line to take over. CADRE asks you to confirm, because **taking over ends the program
 that is running the conversation**, such as your own `claude` in a terminal. It asks that program to

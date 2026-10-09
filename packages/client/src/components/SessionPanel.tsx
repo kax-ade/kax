@@ -179,14 +179,10 @@ const COMMAND_ACK_MS = 10_000;
 /**
  * The layer over a locked composer while another process is running the conversation.
  *
- * `inset-x-0 inset-y-2` follows `ComposerPrimitive.Root`'s `py-2` (the card is flush with the chat
- * column side to side, #1085) and `rounded-xl` follows `COMPOSER_CARD`, so
- * the layer covers the card and nothing else - the field is visible through it, dimmed, which is
- * how the reader learns it exists and is not theirs to type into. One line, centred; the copy is
- * the whole content, whether the element is the button that opens the dialog or the observer's note.
+ * Positioned against the input only, so the provider, model and approval mode remain readable.
  */
 const OCCUPIED_OVERLAY =
-  "absolute inset-x-0 inset-y-2 z-10 flex items-center justify-center rounded-xl bg-background/60 px-4 text-center text-xs text-muted-foreground backdrop-blur-[1.5px]";
+  "absolute inset-0 z-10 flex items-center justify-center rounded-t-xl bg-background/60 px-4 text-center text-xs text-muted-foreground backdrop-blur-[1.5px]";
 
 /**
  * The one take-over that interrupts a **person** rather than ending a process, and the three
@@ -543,9 +539,13 @@ export function SessionPanel({
       ? (() => {
           // The executable's name beside the pid when the daemon read one (`claude.exe, process
           // 152036`), the pid alone when it did not. Composed once, spliced into every sentence.
-          const who = occupant.processName === undefined
+          // Native Claude installs use the version as the executable's basename.
+          const processName = occupant.processName !== undefined && /^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(occupant.processName)
+            ? `${VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? ""} ${occupant.processName}`.trim()
+            : occupant.processName;
+          const who = processName === undefined
             ? t("session.sessionPanel.occupantPid", { pid: occupant.pid })
-            : t("session.sessionPanel.occupantNamed", { name: occupant.processName, pid: occupant.pid });
+            : t("session.sessionPanel.occupantNamed", { name: processName, pid: occupant.pid });
           return {
           line: t("session.sessionPanel.occupiedLine", { who }),
           says: t("session.sessionPanel.occupiedByPid", { who }),
@@ -2059,61 +2059,64 @@ export function SessionPanel({
             <TranscriptComposer
               leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
               footer={
-                <ComposerModelPicker
-                  sessionId={sessionId}
-                  writable={false}
-                  busy={turnRunning}
-                  vendorName={vendorName}
-                />
+                <div data-read-only-session-settings className="flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-100 [&_button[role=combobox]>svg:last-child]:hidden">
+                  <ComposerModelPicker
+                    sessionId={sessionId}
+                    writable={false}
+                    mirrorEvents={events}
+                    busy={turnRunning}
+                    vendorName={vendorName}
+                  />
+                </div>
               }
+              fieldOverlay={isObserver ? (
+                /*
+                  **Issue #251: the control this replaced was the defect.** An occupied session put
+                  "Take over (stops that process)" here for every reader, role unread, so an observer -
+                  the role whose whole definition is that it cannot drive the session - was offered the
+                  one button that seizes it. The daemon refuses it (`ops.rs`, `refuse_observer` at the
+                  top of `takeover`), so nothing was ever seized; what the reader got was a button that
+                  did nothing visible and, seconds later, "observer role is read-only" in the
+                  transcript. Learning your role from an error is the defect.
+
+                  So the observer's layer is a note, not a button: the occupancy, then the role, with
+                  the way out of it. `role="note"` and not `status`: this is a standing fact about the
+                  reader's role, not a change being announced. Named, so a test can assert the
+                  *absence* of the control by the presence of the reason - "no button here" is also
+                  what a broken render looks like.
+                */
+                <p
+                  role="note"
+                  aria-label={t("session.sessionPanel.takeoverUnavailableAria")}
+                  className={OCCUPIED_OVERLAY}
+                >
+                  {occupancy.says} {t(OBSERVER_NO_TAKEOVER)}
+                </p>
+              ) : (
+                /*
+                  The whole layer is the button. Its text is its name, so the sentence a test or a
+                  screen reader finds it by is the one the reader sees; there is no separate "Take
+                  over" to hunt for, because a button beside a sentence about a process was the old
+                  shape and it made two things of one fact.
+
+                  While the take-over is in flight the line says so and the cursor waits, but the
+                  button is **not** disabled. The dialog hands focus back to this element when it
+                  closes, and a disabled control cannot take focus - `TakeKeyboardConfirm` learned
+                  this the hard way, and the answer is the same: the opener stays live and the guard
+                  against a second `session.takeover` is in the dialog, whose confirm is dead while
+                  `sentCommand` says so. `aria-busy` is the truthful state for assistive tech; it is
+                  not "unavailable", it is "working".
+                */
+                <button
+                  type="button"
+                  className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
+                  aria-busy={takeoverSent}
+                  onClick={() => setConfirmingTakeover(true)}
+                >
+                  {takeoverSent ? occupancy.pending : occupancy.line}
+                </button>
+              )}
             />
-            {isObserver ? (
-              /*
-                **Issue #251: the control this replaced was the defect.** An occupied session put
-                "Take over (stops that process)" here for every reader, role unread, so an observer -
-                the role whose whole definition is that it cannot drive the session - was offered the
-                one button that seizes it. The daemon refuses it (`ops.rs`, `refuse_observer` at the
-                top of `takeover`), so nothing was ever seized; what the reader got was a button that
-                did nothing visible and, seconds later, "observer role is read-only" in the
-                transcript. Learning your role from an error is the defect.
-
-                So the observer's layer is a note, not a button: the occupancy, then the role, with
-                the way out of it. `role="note"` and not `status`: this is a standing fact about the
-                reader's role, not a change being announced. Named, so a test can assert the
-                *absence* of the control by the presence of the reason - "no button here" is also
-                what a broken render looks like.
-              */
-              <p
-                role="note"
-                aria-label={t("session.sessionPanel.takeoverUnavailableAria")}
-                className={OCCUPIED_OVERLAY}
-              >
-                {occupancy.says} {t(OBSERVER_NO_TAKEOVER)}
-              </p>
-            ) : (
-              /*
-                The whole layer is the button. Its text is its name, so the sentence a test or a
-                screen reader finds it by is the one the reader sees; there is no separate "Take
-                over" to hunt for, because a button beside a sentence about a process was the old
-                shape and it made two things of one fact.
-
-                While the take-over is in flight the line says so and the cursor waits, but the
-                button is **not** disabled. The dialog hands focus back to this element when it
-                closes, and a disabled control cannot take focus - `TakeKeyboardConfirm` learned
-                this the hard way, and the answer is the same: the opener stays live and the guard
-                against a second `session.takeover` is in the dialog, whose confirm is dead while
-                `sentCommand` says so. `aria-busy` is the truthful state for assistive tech; it is
-                not "unavailable", it is "working".
-              */
-              <button
-                type="button"
-                className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
-                aria-busy={takeoverSent}
-                onClick={() => setConfirmingTakeover(true)}
-              >
-                {takeoverSent ? occupancy.pending : occupancy.line}
-              </button>
-            )}
             {/*
               Opened only from the button above, so an observer can never reach it. Confirm closes
               the dialog *and* sends in one handler, so the pending line is on the overlay by the
@@ -2246,6 +2249,7 @@ export function SessionPanel({
                   busy={turnRunning}
                   vendorName={vendorName}
                   openRequest={modelPickerRequest}
+                  mirrorEvents={occupied ? events : undefined}
                 />
               </>
             }

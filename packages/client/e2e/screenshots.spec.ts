@@ -26,13 +26,18 @@ for (const width of [390, 1280]) {
   test(`captures session-activity-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-log-levels-default");
-    const summary = page.getByRole("button", { name: "Info: Session summary", exact: true });
+    const summary = page.locator("[data-session-summary]");
     await summary.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `screenshots/session-activity-${width}.png`, animations: "disabled" });
-    await summary.click();
-    await expect(page.locator("[data-log-card]")).toBeVisible();
-    await page.screenshot({ path: `screenshots/session-activity-open-${width}.png`, animations: "disabled" });
   });
+  for (const id of ["session-ui-polish", "session-ui-polish-offline"]) {
+    test(`captures ${id}-${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await gotoScenario(page, id);
+      await expect(page.getByTestId("composer-model")).toBeVisible();
+      await page.screenshot({ path: `screenshots/${id}-${width}.png`, animations: "disabled" });
+    });
+  }
 }
 
 for (const width of [390, 640]) {
