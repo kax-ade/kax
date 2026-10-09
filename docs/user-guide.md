@@ -135,6 +135,13 @@ instead, for both Claude and Codex.
 
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
+Opening a session loads an index of its rounds and their final replies. The rail includes rounds
+outside the initial replay window, even when a single round contains thousands of tool calls.
+Expanding a round fetches its original messages and tool output; **Load earlier work** fetches
+another page of a long round. Long prompts and replies may initially show a preview; expansion
+loads the original text. Navigation mounts a small group of rounds around the selected dot.
+Sessions without a readable transcript, or on an older engine, use replay and history paging.
+File-edit and image summaries derived from tool output appear once that round's details are loaded.
 Finished rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
 when its transcript reports completion. Session and compaction summaries stay expanded as markdown
 in the conversation, without a tool-call frame.

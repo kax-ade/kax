@@ -71,6 +71,31 @@ function page(seqs: number[]) {
 }
 
 describe("controller session.history", () => {
+  it("round index and details correlate independently, validate identity, and propagate a refusal", async () => {
+    const { controller, engine, sent, store } = harness();
+    seedSession(store, "s-1");
+    const index = controller.readSessionRounds!("s-1");
+    const indexCmd = sent();
+    const detail = controller.readSessionRounds!("s-1", "round-1", "older");
+    const detailCmd = sent();
+    expect(detailCmd).toMatchObject({ type: "session.rounds", sessionId: "s-1", machineId: "m-1", roundId: "round-1", cursor: "older" });
+    engine.emit({ type: "session.rounds.result", machineId: "m-1", sessionId: "s-1", requestId: detailCmd.requestId, roundId: "round-1", count: 1, rounds: [], events: page([4000]), hasMore: false });
+    await expect(detail).resolves.toMatchObject({ events: page([4000]) });
+    engine.emit({ type: "session.rounds.result", machineId: "m-1", sessionId: "s-1", requestId: indexCmd.requestId, count: 0, rounds: [], events: [], hasMore: false, error: "refused" });
+    await expect(index).rejects.toThrow("refused");
+    const bad = controller.readSessionRounds!("s-1", "round-1");
+    engine.emit({ type: "session.rounds.result", machineId: "m-1", sessionId: "other", requestId: sent().requestId, roundId: "round-1", count: 0, rounds: [], events: [], hasMore: false });
+    await expect(bad).rejects.toThrow("different session or round");
+    controller.dispose?.();
+  });
+
+  it("disposal rejects an outstanding round read immediately", async () => {
+    const { controller, store } = harness();
+    seedSession(store, "s-1");
+    const read = controller.readSessionRounds!("s-1");
+    controller.dispose?.();
+    await expect(read).rejects.toThrow("disposed");
+  });
   /** The command carries the machine, the session, and no cursor on the first page. */
   it("asks the session's machine for the newest window when nothing is held", async () => {
     const { controller, engine, sent, store } = harness();

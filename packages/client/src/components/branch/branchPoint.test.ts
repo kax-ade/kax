@@ -18,6 +18,10 @@ describe("branchPointFor (#1027)", () => {
     expect(branchPointFor("s:1:4096:0", older, live, "assistant")).toEqual({ space: "history", seq: 4096, side: "assistant" });
   });
 
+  it("names indexed previews as history even when they overlap the ring's timestamps", () => {
+    expect(branchPointFor("s:1:9000:0", older, live, "assistant", true)).toEqual({ space: "history", seq: 9000, side: "assistant" });
+  });
+
   it("names a ring seq as a live point", () => {
     expect(branchPointFor("s:1:4:0", older, live, "user")).toEqual({ space: "live", seq: 4, side: "user" });
   });

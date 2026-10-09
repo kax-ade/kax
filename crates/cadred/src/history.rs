@@ -76,6 +76,7 @@ use crate::task_output;
 /// `cmd.machine_id`, which is what lets one instance serve every relay binding and the local socket
 /// at once.
 pub struct HistoryService {
+    round_indexes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, RoundIndexCache>>>,
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
     index: Arc<MirrorIndex>,
@@ -85,6 +86,15 @@ pub struct HistoryService {
     /// The git reader behind `vcs.summary` / `vcs.diff` / `vcs.remote`. Held rather than built per
     /// call so a test can drive it with a scripted runner; see [`crate::git_view`].
     git: GitView,
+}
+
+struct RoundIndexCache {
+    bytes: usize,
+    session: String,
+    vendor: Vendor,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    rounds: Arc<Vec<crate::round_history::IndexedRound>>,
 }
 
 impl std::fmt::Debug for HistoryService {
@@ -113,6 +123,7 @@ impl HistoryService {
         task_output_root: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
+            round_indexes: Arc::default(),
             git: GitView::new(),
             index,
             locate,
@@ -136,6 +147,7 @@ impl HistoryService {
         git: GitView,
     ) -> Arc<Self> {
         Arc::new(Self {
+            round_indexes: Arc::default(),
             git,
             index,
             locate,
@@ -264,6 +276,99 @@ impl HistoryService {
             .find(|entry| entry.session_id == session_id)
             .map(|entry| entry.cwd)
             .filter(|cwd| !cwd.is_empty())
+    }
+
+    /// The index and detail pages share transcript lookup and authorization with history reads.
+    pub async fn rounds(
+        &self,
+        cmd: &cadre_protocol::generated::SessionRoundsCmd,
+    ) -> cadre_protocol::generated::SessionRoundsResult {
+        let Some((path, vendor)) = self.target(&cmd.session_id).await else {
+            return crate::round_history::failure(
+                cmd,
+                "no transcript on this machine for that session",
+            );
+        };
+        let caches = Arc::clone(&self.round_indexes);
+        let request = cmd.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let metadata = match std::fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => return crate::round_history::failure(&request, &error.to_string()),
+            };
+            let cache = caches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let previous = cache
+                .get(&path)
+                .filter(|entry| entry.session == request.session_id && entry.vendor == vendor);
+            let current = previous.filter(|entry| {
+                entry.size == metadata.len()
+                    && entry.modified == metadata.modified().ok()
+                    && entry.session == request.session_id
+                    && entry.vendor == vendor
+            });
+            let current = current.map(|entry| Arc::clone(&entry.rounds));
+            let previous = previous.map(|entry| Arc::clone(&entry.rounds));
+            drop(cache);
+            let rounds = match current {
+                Some(rounds) => rounds,
+                None => {
+                    let rounds =
+                        match crate::round_history::build_index(&path, vendor, &request.session_id)
+                        {
+                            Ok(mut rounds) => {
+                                if let Some(previous) = &previous {
+                                    crate::round_history::carry_forward_revisions(
+                                        previous,
+                                        &mut rounds,
+                                    );
+                                }
+                                Arc::new(rounds)
+                            }
+                            Err(error) => return crate::round_history::failure(&request, &error),
+                        };
+                    let bytes: usize = rounds
+                        .iter()
+                        .map(|round| {
+                            serde_json::to_vec(&round.summary).map_or(0, |value| value.len())
+                                + round.event_seqs.capacity() * 24
+                        })
+                        .sum();
+                    const CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+                    if bytes > CACHE_MAX_BYTES {
+                        return crate::round_history::failure(
+                            &request,
+                            "round index exceeds the 128 MiB index limit",
+                        );
+                    }
+                    let mut cache = caches
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if cache.len() >= 8
+                        || cache.values().map(|entry| entry.bytes).sum::<usize>() + bytes
+                            > CACHE_MAX_BYTES
+                    {
+                        cache.clear();
+                    }
+                    cache.insert(
+                        path.clone(),
+                        RoundIndexCache {
+                            bytes,
+                            session: request.session_id.clone(),
+                            vendor,
+                            size: metadata.len(),
+                            modified: metadata.modified().ok(),
+                            rounds: Arc::clone(&rounds),
+                        },
+                    );
+                    rounds
+                }
+            };
+            crate::round_history::reply(&request, &path, vendor, &rounds)
+        })
+        .await;
+        outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()))
     }
 
     /// Read one window.
@@ -609,6 +714,15 @@ impl ForwarderHost for RelayHistoryHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            if let ClientCommand::SessionRoundsCmd(cmd) = &command {
+                let result = if (self.role_for)(caller).is_none() {
+                    crate::round_history::failure(cmd, "this machine is not shared with you")
+                } else {
+                    self.history.rounds(cmd).await
+                };
+                caller.reply(DaemonEvent::SessionRoundsResult(result));
+                return;
+            }
             // The three `vcs.*` reads ride this decorator too, and go through the **same gate**, in
             // the same order, before anything is read. The contract is #867's machine-level one and
             // is deliberately not narrowed here: every machine role reads every session, and a relay
@@ -1251,6 +1365,67 @@ mod tests {
 
     /// The same gate, for the same reason, on `session.taskOutput`: a stranger's read of a shell's
     /// output is a reply with a reason and no text, and a sharee's is the text.
+    #[tokio::test]
+    async fn round_index_and_details_use_targeted_replies_and_the_machine_read_gate() {
+        let dir = tempdir("round-read-gate");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, 4)),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        let command = cadre_protocol::generated::SessionRoundsCmd {
+            r#type: "session.rounds".into(),
+            machine_id: "m1".into(),
+            request_id: "r-round".into(),
+            session_id: "s-mirrored".into(),
+            round_id: None,
+            cursor: None,
+        };
+        host.handle(
+            ClientCommand::SessionRoundsCmd(command.clone()),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
+        host.handle(
+            ClientCommand::SessionRoundsCmd(command.clone()),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let replies: Vec<_> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::SessionRoundsResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0].error.is_some());
+        assert!(replies[0].rounds.is_empty());
+        assert!(replies[1].error.is_none(), "{:?}", replies[1]);
+        assert_eq!(replies[1].count, 4);
+        assert!(replies[1].events.is_empty());
+        let mut details = command;
+        details.round_id = Some(replies[1].rounds[0].id.clone());
+        host.handle(
+            ClientCommand::SessionRoundsCmd(details),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let events = wire.events.lock().unwrap();
+        let Some(DaemonEvent::SessionRoundsResult(result)) = events.last() else {
+            panic!("targeted details reply")
+        };
+        assert!(result.error.is_none());
+        assert!(!result.events.is_empty());
+        assert_eq!(result.request_id, "r-round");
+    }
+
     #[tokio::test]
     async fn task_output_over_the_relay_is_gated_by_the_machine_role() {
         let dir = tempdir("task-relay");
