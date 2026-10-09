@@ -265,7 +265,8 @@ const LOG_PART = strippedName(DATA_PART.log);
  * has no transcript to show, makes the transcript claim less than it knows — which is the exact
  * argument the original set was chosen on.
  *
- * `info` is *not* included, so a compaction or a rebind still folds away with the work around it. A
+ * `info` is *not* included, so a rebind still folds away with the work around it. Markdown session
+ * and compaction summaries stay visible, as do the permission rows below. A
  * permission request and its resolution are the exception among `info` rows and are handled by kind
  * below: a request is by definition the one thing waiting on the reader, and a request kept without
  * its outcome would read as still outstanding for the rest of the session.
@@ -654,7 +655,8 @@ function alwaysVisible(part: unknown): boolean {
   const data = logDataOf(part);
   return (
     data !== undefined
-    && (FOLD_SURVIVING_LEVELS.has(data.level) || FOLD_SURVIVING_KINDS.has(data.kind))
+    && (FOLD_SURVIVING_LEVELS.has(data.level) || FOLD_SURVIVING_KINDS.has(data.kind)
+      || data.summary)
   );
 }
 
@@ -665,13 +667,18 @@ function alwaysVisible(part: unknown): boolean {
  * converter's own output, which `dataPartName` documents — and a fixture that hand-builds a part
  * without a `level` must not make a `.has()` throw and take the whole round index with it.
  */
-function logDataOf(part: unknown): { level: string; kind: string } | undefined {
+function logDataOf(part: unknown): { level: string; kind: string; summary: boolean } | undefined {
   const data = (part as { data?: unknown } | undefined)?.data;
   if (typeof data !== "object" || data === null) return undefined;
   const record = data as Record<string, unknown>;
   return {
     level: typeof record.level === "string" ? record.level : "",
     kind: typeof record.kind === "string" ? record.kind : "",
+    summary: Array.isArray(record.lines) && record.lines.some((line: unknown) => {
+      const key = (line as { key?: unknown } | undefined)?.key;
+      return key === "session.transcript.log.awaySummary" || key === "session.transcript.log.compactSummary"
+        || key === "session.transcript.log.compacted";
+    }),
   };
 }
 

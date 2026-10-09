@@ -466,7 +466,7 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
-  it("drops turn_context and world_state, and maps compacted to a status", () => {
+  it("preserves the turn's model, drops world_state, and maps compacted to a status", () => {
     const turnContext = JSON.stringify({
       type: "turn_context",
       payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never" },
@@ -479,7 +479,9 @@ describe("normalizeCodexRollout", () => {
       type: "compacted",
       payload: { message: "Another language model started to solve this problem…" },
     });
-    expect(normalizeCodexRollout(turnContext)).toEqual([]);
+    expect(normalizeCodexRollout(turnContext)).toEqual([
+      { kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" } },
+    ]);
     expect(normalizeCodexRollout(worldState)).toEqual([]);
     expect(normalizeCodexRollout(compacted)).toEqual([
       { kind: "status", data: { phase: "compacted", detail: "Another language model started to solve this problem…" } },

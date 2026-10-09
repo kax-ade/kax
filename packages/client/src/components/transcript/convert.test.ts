@@ -2004,6 +2004,17 @@ describe("createMessageMemo", () => {
  * carried that same text — so every reply was followed by a collapsed row repeating it verbatim.
  * Dropped at render only: the event stays on the wire, in the daemon, and in archives.
  */
+it("keeps native settings metadata out of the conversation rows", () => {
+  const messages = eventsToMessages([
+    evt(0, "user_message", { text: "Rebuild the client" }),
+    evt(1, "status", { phase: "session_metadata", model: "claude-opus-5" }),
+    evt(2, "status", { phase: "session_metadata", permissionMode: "default" }),
+    evt(3, "assistant_text", { text: "Done." }),
+  ], SESSION);
+  expect(messages).toHaveLength(2);
+  expect(parts(messages[1]!)).toEqual([{ type: "text", text: "Done." }]);
+});
+
 describe("eventsToMessages - the end-of-turn result status", () => {
   it("draws nothing for a result status, whose detail duplicates the answer", () => {
     const messages = eventsToMessages(

@@ -34,6 +34,7 @@ describe("normalizeClaudeTranscriptLine", () => {
           }),
         ),
       ).toEqual([
+        { kind: "status", data: { phase: "session_metadata", model: "claude-opus-4-8" } },
         { kind: "assistant_text", data: { text: "working on it" } },
         { kind: "tool_call", data: { toolCallId: "toolu_018p8v", name: "Bash", input: { command: "ls" } } },
       ]);
@@ -413,7 +414,6 @@ describe("normalizeClaudeTranscriptLine", () => {
     const bookkeeping: [string, unknown][] = [
       ["last-prompt", { type: "last-prompt", lastPrompt: "Now open the app", leafUuid: "84d795ab", sessionId: "s" }],
       ["mode", { type: "mode", mode: "normal", sessionId: "s" }],
-      ["permission-mode", { type: "permission-mode", permissionMode: "bypassPermissions", sessionId: "s" }],
       ["ai-title", { type: "ai-title", aiTitle: "Add no-login local workspace mode", sessionId: "s" }],
       ["custom-title", { type: "custom-title", customTitle: "sub2api project comparison", sessionId: "s" }],
       ["agent-name", { type: "agent-name", agentName: "run_storyline2.py spec review", sessionId: "s" }],
@@ -634,13 +634,20 @@ describe("normalizeClaudeTranscriptLine", () => {
     });
   });
 
-  it("emits nothing for the first three lines of a real transcript", () => {
-    // Every transcript opens with these; they were the reported bug.
+  it("keeps the native approval mode from the first three lines of a real transcript", () => {
     const head = [
       { type: "last-prompt", leafUuid: "28db9d75", sessionId: "d3257b5c" },
       { type: "mode", mode: "normal", sessionId: "d3257b5c" },
       { type: "permission-mode", permissionMode: "bypassPermissions", sessionId: "d3257b5c" },
     ];
-    expect(head.flatMap((r) => normalizeClaudeTranscriptLine(line(r)))).toEqual([]);
+    expect(head.flatMap((r) => normalizeClaudeTranscriptLine(line(r)))).toEqual([
+      { kind: "status", data: { phase: "session_metadata", permissionMode: "bypassPermissions" } },
+    ]);
+  });
+
+  it("does not replace a real model with a synthetic or malformed model", () => {
+    for (const model of ["<synthetic>", "", null, 1]) {
+      expect(normalizeClaudeTranscriptLine(line({ type: "assistant", message: { model, content: [] } }))).toEqual([]);
+    }
   });
 });

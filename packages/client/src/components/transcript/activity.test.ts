@@ -37,6 +37,20 @@ describe("lifecycleKnown", () => {
     // The edge that settles a round lands below its prompt, so a round the daemon saw is known.
     expect(lifecycleKnown([evt(1, "user_message", { text: "go" }), running(2), idle(3)])).toBe(true);
   });
+
+  it("recognizes a mirrored turn's completion without treating newer work as finished", () => {
+    const mirror = [evt(1, "user_message", { text: "rebuild and start" }),
+      call(2, "t-1", "Bash", {}), result(3, "t-1"),
+      evt(4, "assistant_text", { text: "Started." })];
+    for (const phase of ["turn_duration", "away_summary", "task_complete", "turn_aborted"]) {
+      const finished = [...mirror, evt(5, "status", { phase })];
+      expect(lifecycleKnown(finished)).toBe(true);
+      expect(lifecycleKnown([...finished, evt(6, "status", { phase: "stop_hook_summary" })])).toBe(true);
+      expect(lifecycleKnown([...finished, call(6, "t-2", "Bash", {})])).toBe(false);
+      expect(lifecycleKnown([...finished, evt(6, "status", { phase: "task_started" })])).toBe(false);
+      expect(lifecycleKnown([...finished, evt(6, "user_message", { text: "again" })])).toBe(false);
+    }
+  });
 });
 
 describe("sessionActivity", () => {

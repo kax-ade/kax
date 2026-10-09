@@ -179,8 +179,7 @@ export function RoundNav({
     return () => clearTimeout(timer);
   }, [pending]);
 
-  // Nothing to index. A rail holding one dot is chrome pretending to be a control.
-  if (rounds.length < 2) return null;
+  if (rounds.length === 0) return null;
 
   return (
     <nav
@@ -198,7 +197,9 @@ export function RoundNav({
       */
       // Centred only while it fits: auto margins on the ends, not `justify-center`, so a long rail
       // starts at its scroll origin instead of above it.
-      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
+      className={cn("scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto",
+        // A lone dot fits in the existing gutter without narrowing the conversation.
+        rounds.length === 1 && "absolute inset-y-0 left-0 z-10")}
     >
       {rounds.map((round) => {
         const running = round.key === runningKey;
