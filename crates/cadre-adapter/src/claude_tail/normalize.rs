@@ -23,7 +23,8 @@
 //!                              (system-reminders, hook output, skill/agent listings), not
 //!                              conversation the human sees
 //! last-prompt               -> dropped: duplicate of the user turn, for resume UI
-//! mode, permission-mode     -> dropped: status-bar state, rewritten every turn
+//! mode                      -> dropped: status-bar state, rewritten every turn
+//! permission-mode           -> status: the native approval mode for read-only viewers
 //! ai-title, custom-title,
 //!   agent-name              -> dropped: session-list metadata
 //! queue-operation           -> dropped: the queued text is replayed as a real user turn when it
@@ -54,7 +55,6 @@ const DROPPED_TYPES: &[&str] = &[
     "attachment",
     "last-prompt",
     "mode",
-    "permission-mode",
     "ai-title",
     "custom-title",
     "agent-name",
@@ -118,6 +118,16 @@ fn classify_record(
         // Named before the `DROPPED_TYPES` arm below, which is the whole point: this one used to be
         // *in* that list.
         Some("pr-link") => pr_link_record(rec),
+        Some("permission-mode") => rec
+            .get("permissionMode")
+            .and_then(Value::as_str)
+            .filter(|mode| !mode.trim().is_empty())
+            .map_or_else(Vec::new, |mode| {
+                vec![NormalizedEvent::new(
+                    EventKind::Status,
+                    json!({ "phase": "session_metadata", "permissionMode": mode }),
+                )]
+            }),
         Some(kind) if DROPPED_TYPES.contains(&kind) => Vec::new(),
         Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(rec)),
         None => unclassified_record(SCOPE, line, "undefined", opts, Some(rec)),
@@ -200,7 +210,18 @@ fn blocks_of(rec: &Value) -> &[Value] {
 /// deliberately not `assistant_text`: reasoning is not output, and conflating them is unrecoverable
 /// downstream.
 fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<NormalizedEvent> {
-    blocks_of(rec)
+    let mut events = rec
+        .get("message")
+        .and_then(|m| m.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| !model.trim().is_empty() && *model != "<synthetic>")
+        .map_or_else(Vec::new, |model| {
+            vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": "session_metadata", "model": model }),
+            )]
+        });
+    let blocks = blocks_of(rec)
         .iter()
         .flat_map(|block| match block.get("type").and_then(Value::as_str) {
             Some("text") => block
@@ -256,7 +277,9 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
                 Vec::new()
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    events.extend(blocks);
+    events
 }
 
 /// A `user` record is one of three things:
@@ -471,6 +494,36 @@ mod tests {
         for kind in DROPPED_TYPES {
             let line = json!({ "type": kind, "payload": { "a": 1 } }).to_string();
             assert!(normalize(&line).is_empty(), "{kind} must be dropped");
+        }
+    }
+
+    #[test]
+    fn mirror_metadata_preserves_the_model_and_native_approval_mode() {
+        let events = normalize(
+            &json!({ "type": "assistant", "message": {
+                "model": "claude-opus-5", "content": [{ "type": "text", "text": "Done." }]
+            }})
+            .to_string(),
+        );
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "session_metadata", "model": "claude-opus-5" })
+        );
+        assert_eq!(events[1].data, json!({ "text": "Done." }));
+        let events = normalize(
+            &json!({ "type": "permission-mode", "permissionMode": "bypassPermissions" })
+                .to_string(),
+        );
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "session_metadata", "permissionMode": "bypassPermissions" })
+        );
+        for model in [json!("<synthetic>"), json!(""), Value::Null, json!(1)] {
+            assert!(normalize(
+                &json!({ "type": "assistant", "message": { "model": model, "content": [] } })
+                    .to_string()
+            )
+            .is_empty());
         }
     }
 

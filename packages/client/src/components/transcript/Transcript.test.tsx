@@ -142,32 +142,24 @@ describe("transcript rendering", () => {
     expect(row?.textContent).toContain("Running");
   });
 
-  it("renders a session summary as an expandable activity row without a log prefix", () => {
+  it("renders a session summary as expanded, unframed markdown", () => {
     const { container } = mount([
-      evt(0, "status", { phase: "away_summary", detail: "The parser fix is ready for review." }),
+      evt(0, "status", { phase: "away_summary", detail: "## Ready for review\n\nThe **parser fix** is ready." }),
     ]);
-    const toggle = screen.getByRole("button", { name: "Info: Session summary" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(container.textContent).not.toContain("[info]");
-    expect(screen.queryByText("The parser fix is ready for review.")).toBeNull();
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(document.getElementById(toggle.getAttribute("aria-controls")!)?.textContent)
-      .toContain("The parser fix is ready for review.");
-    fireEvent.click(toggle);
-    expect(screen.queryByText("The parser fix is ready for review.")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Ready for review" })).toBeDefined();
+    expect(container.querySelector("strong")?.textContent).toBe("parser fix");
+    expect(screen.queryByRole("button", { name: "Info: Session summary" })).toBeNull();
+    expect(container.querySelector("[data-log-card]")).toBeNull();
   });
 
-  it("folds a long session summary with the same output control as tool calls", () => {
+  it("keeps long session summaries fully expanded", () => {
     const detail = "A line from the session summary.\n".repeat(80);
     const { container } = mount([evt(0, "status", { phase: "away_summary", detail })]);
-    fireEvent.click(screen.getByRole("button", { name: "Info: Session summary" }));
     const output = screen.getByRole("region", { name: "Session summary" });
-    expect(output.hasAttribute("data-tool-output-folded")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Show full output" }));
     expect(output.hasAttribute("data-tool-output-folded")).toBe(false);
     expect(output.textContent).toBe(detail.trimEnd());
-    expect(container.querySelector("[data-log-card]")?.textContent).toContain("Show less");
+    expect(container.querySelector("[data-log-card]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show full output" })).toBeNull();
   });
 
   /**

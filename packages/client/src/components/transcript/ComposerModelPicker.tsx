@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 // `Bot` is the provider's mark in the new-chat card too, deliberately: the same idea gets the same
 // glyph, so the pane and the card that made it read as one control set.
-import { Cpu } from "lucide-react";
+import { Cpu, ShieldQuestion } from "lucide-react";
 import { ProviderForkPicker } from "../branch/ProviderForkPicker.js";
-import { vendorCanSetModel } from "@cadre/protocol";
+import { vendorCanSetModel, type SessionEventMsg } from "@cadre/protocol";
+import { mirrorMetadata } from "./mirrorMetadata.js";
 import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
@@ -57,6 +58,7 @@ export function ComposerModelPicker({
   busy,
   vendorName,
   openRequest = 0,
+  mirrorEvents,
 }: {
   sessionId: string;
   /** False when this reader cannot write here at all - an observer, or a session that has ended. */
@@ -78,6 +80,8 @@ export function ComposerModelPicker({
    * dedup window, the 1M switch — reads the daemon's word exactly as before.
    */
   openRequest?: number;
+  /** Native transcript metadata for an occupied session, which has no CADRE binding. */
+  mirrorEvents?: readonly SessionEventMsg[];
 }) {
   const t = useT();
   const controller = useController();
@@ -87,7 +91,9 @@ export function ComposerModelPicker({
   const whyId = useId();
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
-  const current = useSessionState((s) => s.sessions.get(sessionId)?.model);
+  const bindingModel = useSessionState((s) => s.sessions.get(sessionId)?.model);
+  const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? []), [mirrorEvents]);
+  const current = mirrorEvents === undefined ? bindingModel : recorded.model ?? bindingModel;
   /*
     The approval mode the *daemon* reports for this session, never a local preference.
 
@@ -95,7 +101,8 @@ export function ComposerModelPicker({
     true of the running conversation, and it is what makes the pill agree across every window —
     including the one that did not switch it. See `SessionSummary.permissionMode`.
   */
-  const permissionMode = useSessionState((s) => s.sessions.get(sessionId)?.permissionMode);
+  const bindingPermissionMode = useSessionState((s) => s.sessions.get(sessionId)?.permissionMode);
+  const permissionMode = mirrorEvents === undefined ? bindingPermissionMode : recorded.permissionMode ?? bindingPermissionMode;
   const advertised = useAvailableModels(machineId ?? "", vendor);
 
   /*
@@ -272,7 +279,7 @@ export function ComposerModelPicker({
 
   return (
     <>
-      <ProviderForkPicker sessionId={sessionId} />
+      <ProviderForkPicker sessionId={sessionId} writable={writable} />
       <Select
         dropUp
         // The *option's* id rather than the running one, which differ by the modifier when the
@@ -364,13 +371,21 @@ export function ComposerModelPicker({
         `busy`: a turn in flight is the moment a person most wants to stop being asked (or to start),
         and the daemon's own gate on this command is about roles rather than about turns.
       */}
-      <PermissionModePicker
+      {mirrorEvents !== undefined && recorded.approvalPolicy !== undefined ? (
+        <button type="button" disabled data-testid="composer-native-approval-policy"
+          aria-label={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
+          title={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
+          className={`${COMPOSER_PILL} inline-flex min-w-0 items-center whitespace-nowrap`}>
+          <ShieldQuestion className={COMPOSER_PILL_ICON} aria-hidden />
+          <span className="truncate">{recorded.approvalPolicy}</span>
+        </button>
+      ) : mirrorEvents !== undefined && permissionMode === undefined ? null : <PermissionModePicker
         vendor={vendor}
         mode={permissionMode}
         disabled={!writable}
         {...(writable ? {} : { disabledWhy: t("session.transcript.modelUnavailableWhy") })}
         onChange={(next) => controller.setPermissionMode(sessionId, next)}
-      />
+      />}
       {/*
         The refusal in the accessibility tree as well as in the tooltip. A disabled trigger is not
         focusable, so neither its name nor its description is ever announced *on it* - but the text is

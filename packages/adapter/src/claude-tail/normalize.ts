@@ -40,7 +40,8 @@ export type { TranscriptNormalizeOptions };
  *                                (system-reminders, hook output, skill/agent
  *                                listings), not conversation the human sees
  *   last-prompt               -> dropped: duplicate of the user turn, for resume UI
- *   mode, permission-mode     -> dropped: status-bar state, rewritten every turn
+ *   mode                     -> dropped: transient status-bar state
+ *   permission-mode          -> session metadata for read-only approval display
  *   ai-title, custom-title,
  *     agent-name              -> dropped: session-list metadata
  *   queue-operation           -> dropped: the queued text is replayed as a real
@@ -107,6 +108,9 @@ function classifyRecord(
     // one used to be *in* that set.
     case "pr-link":
       return prLinkRecord(rec);
+    case "permission-mode":
+      return typeof rec.permissionMode === "string" && rec.permissionMode.trim()
+        ? [{ kind: "status", data: { phase: "session_metadata", permissionMode: rec.permissionMode } }] : [];
     default:
       if (typeof rec.type === "string" && DROPPED_TYPES.has(rec.type)) return [];
       return unclassified(line, String(rec.type), opts, rec);
@@ -162,7 +166,6 @@ const DROPPED_TYPES = new Set([
   "attachment",
   "last-prompt",
   "mode",
-  "permission-mode",
   "ai-title",
   "custom-title",
   "agent-name",
@@ -203,7 +206,10 @@ function blocksOf(rec: Record<string, any>): Record<string, any>[] {
  * unrecoverable downstream.
  */
 function assistantRecord(rec: Record<string, any>, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
-  return blocksOf(rec).flatMap((block): NormalizedEvent[] => {
+  const model = rec.message?.model;
+  const metadata: NormalizedEvent[] = typeof model === "string" && model.trim() && model !== "<synthetic>"
+    ? [{ kind: "status", data: { phase: "session_metadata", model } }] : [];
+  return [...metadata, ...blocksOf(rec).flatMap((block): NormalizedEvent[] => {
     switch (block?.type) {
       case "text":
         return typeof block.text === "string" ? [{ kind: "assistant_text", data: { text: block.text } }] : [];
@@ -223,7 +229,7 @@ function assistantRecord(rec: Record<string, any>, opts: TranscriptNormalizeOpti
         reportUnknown("claude-tail", `assistant/${String(block?.type)}`, opts);
         return [];
     }
-  });
+  })];
 }
 
 /**
