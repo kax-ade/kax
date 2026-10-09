@@ -13502,7 +13502,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0], MACHINES[1]]);
       const session = occupiedSession("session-ui-polish-offline", {
         vendor: "codex", machineId: "machine-laptop", name: "Completed Codex turn",
-        occupant: { kind: "process", pid: 4822, processName: "codex" }, lastSeq: 5,
+        occupant: { kind: "process", pid: 4822, processName: "codex 0.160.0" }, lastSeq: 5,
       });
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, [
@@ -13514,6 +13514,28 @@ export const SCENARIOS: Scenario[] = [
         { kind: "status", data: { phase: "task_complete" }, ts: minutesAgo(1) },
       ]);
       store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "session-process-version",
+    title: "Session - named external process with version",
+    description: "A named executable retains its version beside the process ID.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-process-version", {
+        vendor: "codex", name: "Client rebuild and start",
+        occupant: { kind: "process", pid: 4822, processName: new URLSearchParams(window.location.search).has("long-process")
+          ? `codex-${"development".repeat(12)} 0.160.0` : "codex 0.160.0" },
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, [
+        { kind: "user_message", data: { text: "Rebuild and restart the client." }, ts: minutesAgo(3) },
+        { kind: "status", data: { phase: "session_metadata", model: "gpt-6.1-sol", approvalPolicy: "never" }, ts: minutesAgo(3) },
+        { kind: "assistant_text", data: { text: "Rebuilt and restarted." }, ts: minutesAgo(1) },
+        { kind: "status", data: { phase: "task_complete" }, ts: minutesAgo(1) },
+      ]);
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
     },
   },

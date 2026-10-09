@@ -179,10 +179,10 @@ const COMMAND_ACK_MS = 10_000;
 /**
  * The layer over a locked composer while another process is running the conversation.
  *
- * Positioned against the input only, so the provider, model and approval mode remain readable.
+ * Covers the original blurred card; the notice sits over the input and metadata stays above it.
  */
 const OCCUPIED_OVERLAY =
-  "absolute inset-0 z-10 flex items-center justify-center rounded-t-xl bg-background/60 px-4 text-center text-xs text-muted-foreground backdrop-blur-[1.5px]";
+  "absolute inset-x-0 inset-y-2 z-20 flex items-start justify-center rounded-xl px-4 text-center text-xs text-muted-foreground";
 
 /**
  * The one take-over that interrupts a **person** rather than ending a process, and the three
@@ -2055,11 +2055,25 @@ export function SessionPanel({
             passes `writable` - a model chosen for a session that cannot be typed into is a change
             with no message to apply it to.
           */
-          <div className="relative">
+          <div data-occupied-composer className="relative">
+            <div
+              aria-hidden="true"
+              data-occupied-composer-backdrop
+              className="pointer-events-none absolute inset-x-0 inset-y-2 z-10 rounded-xl bg-background/60 backdrop-blur-[1.5px]"
+            />
             <TranscriptComposer
               leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
+              fieldOverlay={
+                <span
+                  aria-hidden="true"
+                  data-occupied-composer-notice
+                  className="pointer-events-none relative z-30 col-start-1 row-start-1 flex min-h-16 items-center justify-center px-4 py-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                >
+                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? occupancy.pending : occupancy.line}
+                </span>
+              }
               footer={
-                <div data-read-only-session-settings className="flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-100 [&_button[role=combobox]>svg:last-child]:hidden">
+                <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-100 [&_button[role=combobox]>svg:last-child]:hidden">
                   <ComposerModelPicker
                     sessionId={sessionId}
                     writable={false}
@@ -2069,7 +2083,7 @@ export function SessionPanel({
                   />
                 </div>
               }
-              fieldOverlay={isObserver ? (
+              overlay={isObserver ? (
                 /*
                   **Issue #251: the control this replaced was the defect.** An occupied session put
                   "Take over (stops that process)" here for every reader, role unread, so an observer -
@@ -2090,12 +2104,12 @@ export function SessionPanel({
                   aria-label={t("session.sessionPanel.takeoverUnavailableAria")}
                   className={OCCUPIED_OVERLAY}
                 >
-                  {occupancy.says} {t(OBSERVER_NO_TAKEOVER)}
+                  <span className="sr-only">{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</span>
                 </p>
               ) : (
                 /*
-                  The whole layer is the button. Its text is its name, so the sentence a test or a
-                  screen reader finds it by is the one the reader sees; there is no separate "Take
+                  The whole layer is the button. Its name matches the visible notice, so the sentence
+                  a screen reader finds it by is the one the reader sees; there is no separate "Take
                   over" to hunt for, because a button beside a sentence about a process was the old
                   shape and it made two things of one fact.
 
@@ -2109,11 +2123,12 @@ export function SessionPanel({
                 */
                 <button
                   type="button"
+                  data-occupied-takeover
                   className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
+                  aria-label={takeoverSent ? occupancy.pending : occupancy.line}
                   aria-busy={takeoverSent}
                   onClick={() => setConfirmingTakeover(true)}
                 >
-                  {takeoverSent ? occupancy.pending : occupancy.line}
                 </button>
               )}
             />

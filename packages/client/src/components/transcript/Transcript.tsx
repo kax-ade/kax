@@ -2128,7 +2128,7 @@ export function TranscriptComposer({
    * it sits below the input, which is where there is no room for a menu.
    */
   overlay?: ReactNode;
-  /** A read-only occupancy notice over the input, leaving the metadata toolbar visible. */
+  /** A notice sharing the input's grid cell, allowing wrapped text to reserve enough space. */
   fieldOverlay?: ReactNode;
 }) {
   const tr = useT();
@@ -2218,7 +2218,7 @@ export function TranscriptComposer({
             )}
           </ComposerPrimitive.Attachments>
         </div>
-        <div className="relative">
+        <div className={cn("relative", fieldOverlay !== undefined && "grid")}>
           <ComposerPrimitive.Input
             /*
               `minRows`/`maxRows` rather than `rows` plus a height class, because this is
@@ -2239,7 +2239,7 @@ export function TranscriptComposer({
             // of the rule either way.
             addAttachmentOnPaste={attachable}
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
-            className={COMPOSER_FIELD}
+            className={cn(COMPOSER_FIELD, fieldOverlay !== undefined && "col-start-1 row-start-1")}
           />
           {fieldOverlay}
         </div>

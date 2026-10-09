@@ -36,6 +36,12 @@ pub trait ProcessProbe: Send + Sync {
     fn name_of(&self, _pid: i64) -> Option<String> {
         None
     }
+    /// The OS-resolved full executable path, for metadata probes of the owning binary.
+    fn executable_of(&self, _pid: i64) -> Option<String> {
+        None
+    }
+    /// Prepare optional display metadata off the synchronous event-emission path.
+    async fn prepare_name(&self, _pid: i64) {}
 }
 
 /// The real probe.
@@ -120,7 +126,15 @@ impl ProcessProbe for DefaultProcessProbe {
         if pid <= 0 {
             return None;
         }
-        platform::name_of(pid)
+        platform::executable_of(pid)
+            .and_then(|path| file_name_of(path.strip_suffix(" (deleted)").unwrap_or(&path)))
+    }
+
+    fn executable_of(&self, pid: i64) -> Option<String> {
+        if pid <= 0 {
+            return None;
+        }
+        platform::executable_of(pid)
     }
 }
 
@@ -300,10 +314,10 @@ mod platform {
         super::now_ms() - i64::try_from(uptime_ms).unwrap_or(0)
     }
 
-    /// The executable's file name, from `QueryFullProcessImageNameW` on a limited-information handle —
+    /// The executable's path, from `QueryFullProcessImageNameW` on a limited-information handle —
     /// the same access `is_alive` already opens with, so a pid this crate can see alive it can also
     /// name. `None` for a pid that is gone, or one another user owns.
-    pub(super) fn name_of(pid: i64) -> Option<String> {
+    pub(super) fn executable_of(pid: i64) -> Option<String> {
         use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
         let pid = u32::try_from(pid).ok()?;
         // SAFETY: `OpenProcess` returns a handle or null; the handle is closed on every path below.
@@ -326,7 +340,7 @@ mod platform {
                 return None;
             }
             let path = String::from_utf16_lossy(&buffer[..len as usize]);
-            super::file_name_of(&path)
+            Some(path)
         }
     }
 
@@ -460,20 +474,18 @@ mod platform {
         unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
     }
 
-    /// The executable's file name: `/proc/<pid>/exe` on Linux (a symlink to the binary, so it names
+    /// The executable's path: `/proc/<pid>/exe` on Linux (a symlink to the binary, so it names
     /// `node` for a script-launched CLI exactly as `ps` would), `proc_pidpath` on macOS. `None`
     /// where the kernel refuses — another user's process — or on a platform with neither.
     #[cfg(target_os = "linux")]
-    pub(super) fn name_of(pid: i64) -> Option<String> {
+    pub(super) fn executable_of(pid: i64) -> Option<String> {
         let target = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-        // A binary replaced while running reads as `<path> (deleted)`; the name is still the name.
-        let text = target.to_string_lossy();
-        let text = text.strip_suffix(" (deleted)").unwrap_or(&text);
-        super::file_name_of(text)
+        // Keep Linux's deleted-image marker so version probes cannot execute a replacement.
+        Some(target.to_string_lossy().into_owned())
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn name_of(pid: i64) -> Option<String> {
+    pub(super) fn executable_of(pid: i64) -> Option<String> {
         let pid = libc::pid_t::try_from(pid).ok()?;
         let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: `proc_pidpath` writes at most `buffersize` bytes into `buffer` and returns the
@@ -483,11 +495,15 @@ mod platform {
         if len <= 0 {
             return None;
         }
-        super::file_name_of(&String::from_utf8_lossy(&buffer[..len as usize]))
+        Some(
+            String::from_utf8_lossy(&buffer[..len as usize])
+                .trim_end_matches('\0')
+                .to_string(),
+        )
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn name_of(_pid: i64) -> Option<String> {
+    pub(super) fn executable_of(_pid: i64) -> Option<String> {
         None
     }
 

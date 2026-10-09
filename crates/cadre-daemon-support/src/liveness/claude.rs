@@ -122,6 +122,7 @@ impl ClaudeLiveness {
             if !self.is_entry_live(&parsed) {
                 continue;
             }
+            self.processes.prepare_name(parsed.pid).await;
             live.insert(parsed.session_id.clone(), parsed);
         }
         RegistrySnapshot::Known { live }

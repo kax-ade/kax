@@ -290,7 +290,8 @@ in its toolbar. These settings are read-only while another program owns the conv
 model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
 are shown when recorded, including while the relay is unreachable.
 An unfamiliar native mode is labeled unknown rather than mapped to a different approval policy. The
-notice names that program before its version when its executable is named only by a version number.
+notice shows the process name followed by its executable version when available, then its process ID.
+The locked chatbox keeps its blurred appearance, with the notice and read-only settings readable above it.
 
 Click that line to take over. CADRE asks you to confirm, because **taking over ends the program
 that is running the conversation**, such as your own `claude` in a terminal. It asks that program to
