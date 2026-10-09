@@ -550,6 +550,8 @@ export interface SessionState {
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
   history: Map<string, SessionHistorySlice>;
+  /** Loaded edits and round prompts for Review, scoped to context and session; not persisted. */
+  roundHistoryViews: Map<string, readonly SessionEventMsg[]>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
@@ -2813,6 +2815,7 @@ export function createSessionStore(options: {
   const activeProjection = projectActive(contexts, active);
 
   return createStore<SessionState>((set, get) => ({
+    roundHistoryViews: new Map(),
     daemonUrl: initial.daemonUrl,
     registryUrl: initial.registryUrl,
     pluginCatalogCheckedAt: initial.pluginCatalogCheckedAt,

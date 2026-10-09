@@ -1,0 +1,734 @@
+use cadre_adapter::history::{
+    read_round_index_events, read_window, HistoryCursor, HistoryRequest, HISTORY_MAX_BYTES_MAX,
+    HISTORY_MAX_LINES_MAX,
+};
+use cadre_protocol::generated::{
+    EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
+    SessionRoundsCmd, SessionRoundsResult, Vendor,
+};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+
+#[derive(Clone, Debug)]
+pub struct IndexedRound {
+    pub summary: SessionRoundSummary,
+    pub start: u64,
+    pub end: u64,
+    pub event_seqs: HashSet<i64>,
+}
+
+pub fn build_index(
+    path: &Path,
+    vendor: Vendor,
+    session: &str,
+) -> Result<Vec<IndexedRound>, String> {
+    let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
+    let mut rounds: Vec<IndexedRound> = Vec::new();
+    for indexed in events {
+        let event = indexed.event;
+        let notice = event.event.kind == EventKind::Status
+            && event
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("phase"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|phase| matches!(phase, "compact_summary" | "session_summary"));
+        if event.event.kind == EventKind::UserMessage || rounds.is_empty() {
+            if let Some(previous) = rounds.last_mut() {
+                previous.end = if event.seq as u64 > indexed.record_start {
+                    indexed.record_end
+                } else {
+                    indexed.record_start
+                };
+                previous.summary.complete = true;
+            }
+            if rounds.is_empty()
+                && !notice
+                && !matches!(
+                    event.event.kind,
+                    EventKind::UserMessage | EventKind::AssistantText | EventKind::ToolCall
+                )
+            {
+                continue;
+            }
+            let start = indexed.record_start;
+            rounds.push(IndexedRound {
+                start,
+                end: indexed.record_end,
+                event_seqs: HashSet::new(),
+                summary: SessionRoundSummary {
+                    id: HistoryCursor {
+                        offset: start,
+                        session: session.to_owned(),
+                    }
+                    .encode(),
+                    revision: None,
+                    head: preview(event.clone(), 256, &mut false),
+                    tail: preview(event.clone(), 256, &mut false),
+                    prompt: None,
+                    response: None,
+                    responses: None,
+                    notices: None,
+                    started_at: event.ts.clone(),
+                    ended_at: event.ts.clone(),
+                    tool_calls: 0,
+                    complete: false,
+                    outcome: None,
+                    truncated: false,
+                },
+            });
+        }
+        let Some(round) = rounds.last_mut() else {
+            continue;
+        };
+        round.end = indexed.record_end;
+        round.event_seqs.insert(event.seq);
+        round.summary.tail = preview(event.clone(), 256, &mut false);
+        round.summary.ended_at = event.ts.clone();
+        if notice {
+            let mut event = event.clone();
+            if let Some(detail) = event
+                .event
+                .data
+                .as_ref()
+                .and_then(|data| data.get("detail"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+            {
+                if detail.len() > 8000 {
+                    let mut end = 8000;
+                    while !detail.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    event.event.data.as_mut().unwrap()["detail"] =
+                        serde_json::json!(&detail[..end]);
+                    round.summary.truncated = true;
+                }
+            }
+            let notices = round.summary.notices.get_or_insert_with(Vec::new);
+            if notices.len() == 4 {
+                notices.remove(0);
+            }
+            notices.push(event);
+        }
+        if let Some(reason) = indexed.stop_reason.as_deref() {
+            if matches!(reason, "end_turn" | "max_tokens" | "refusal") {
+                round.summary.complete = true;
+                round.summary.outcome = Some(SessionRoundSummaryOutcome::Done);
+            }
+        }
+        match event.event.kind {
+            EventKind::UserMessage => {
+                round.summary.prompt = Some(preview(event, 256, &mut round.summary.truncated))
+            }
+            EventKind::AssistantText => {
+                let response = preview(event, 32_000, &mut round.summary.truncated);
+                if let Some(previous) = round.summary.response.take() {
+                    let responses = round
+                        .summary
+                        .responses
+                        .get_or_insert_with(|| vec![previous]);
+                    responses.push(response.clone());
+                    let mut bytes: usize = responses
+                        .iter()
+                        .map(|event| {
+                            event
+                                .event
+                                .data
+                                .as_ref()
+                                .and_then(|d| d.get("text"))
+                                .and_then(serde_json::Value::as_str)
+                                .map_or(0, str::len)
+                        })
+                        .sum();
+                    while bytes > 32_000 && responses.len() > 1 {
+                        let removed = responses.remove(0);
+                        bytes -= removed
+                            .event
+                            .data
+                            .as_ref()
+                            .and_then(|d| d.get("text"))
+                            .and_then(serde_json::Value::as_str)
+                            .map_or(0, str::len);
+                        round.summary.truncated = true;
+                    }
+                }
+                round.summary.response = Some(response);
+            }
+            EventKind::ToolCall => {
+                round.summary.tool_calls += 1;
+                round.summary.response = None;
+                round.summary.responses = None;
+            }
+            EventKind::StateUpdate => {
+                let data = event.event.data.as_ref();
+                if data
+                    .and_then(|d| d.get("state"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("idle")
+                {
+                    round.summary.complete = true;
+                    let outcome = match data
+                        .and_then(|d| d.get("stopReason"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => {
+                            SessionRoundSummaryOutcome::Done
+                        }
+                        Some("cancelled" | "_exited" | "_stopped" | "_rebound") => {
+                            SessionRoundSummaryOutcome::Cancelled
+                        }
+                        Some("_error") => SessionRoundSummaryOutcome::Failed,
+                        _ => SessionRoundSummaryOutcome::Unknown,
+                    };
+                    round.summary.outcome = Some(outcome);
+                } else {
+                    round.summary.complete = false;
+                    round.summary.outcome = None;
+                }
+            }
+            EventKind::Status => {
+                if matches!(
+                    event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("phase"))
+                        .and_then(serde_json::Value::as_str),
+                    Some(
+                        "result"
+                            | "turn_complete"
+                            | "task_complete"
+                            | "completed"
+                            | "turn_aborted"
+                            | "interrupted"
+                            | "exited"
+                    )
+                ) {
+                    round.summary.complete = true;
+                    let phase = event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("phase"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    let outcome = if matches!(phase, "turn_aborted" | "interrupted" | "exited") {
+                        SessionRoundSummaryOutcome::Cancelled
+                    } else {
+                        SessionRoundSummaryOutcome::Done
+                    };
+                    round.summary.outcome = Some(outcome);
+                }
+            }
+            _ => {}
+        }
+    }
+    for round in &mut rounds {
+        let mut seqs: Vec<_> = round.event_seqs.iter().copied().collect();
+        seqs.sort_unstable();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        seqs.hash(&mut hash);
+        round.summary.revision = Some(format!("{:x}", hash.finish()));
+    }
+    Ok(rounds)
+}
+
+pub fn carry_forward_revisions(previous: &[IndexedRound], current: &mut [IndexedRound]) {
+    let previous: std::collections::HashMap<_, _> = previous
+        .iter()
+        .map(|round| (&round.summary.id, round))
+        .collect();
+    for round in current {
+        if let Some(older) = previous.get(&round.summary.id) {
+            if round.event_seqs.is_superset(&older.event_seqs) {
+                round.summary.revision.clone_from(&older.summary.revision);
+            }
+        }
+    }
+}
+
+fn preview(
+    mut event: SessionHistoryEvent,
+    limit: usize,
+    shortened: &mut bool,
+) -> SessionHistoryEvent {
+    if matches!(
+        event.event.kind,
+        EventKind::UserMessage | EventKind::AssistantText
+    ) {
+        if let Some(data) = event
+            .event
+            .data
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if data.contains_key("fullText") {
+                *shortened = true;
+            }
+            data.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "text" | "userId" | "name" | "automation" | "pluginOrigin"
+                )
+            });
+        }
+    }
+    if let Some(data) = event
+        .event
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if event.event.kind == EventKind::ToolCall {
+            data.retain(|key, _| matches!(key.as_str(), "toolCallId" | "name"));
+        } else if matches!(
+            event.event.kind,
+            EventKind::Status | EventKind::ToolResult | EventKind::StateUpdate | EventKind::Error
+        ) {
+            data.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "toolCallId" | "phase" | "state" | "stopReason"
+                )
+            });
+        }
+    }
+    if let Some(text) = event
+        .event
+        .data
+        .as_ref()
+        .and_then(|data| data.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    {
+        if text.len() > limit {
+            let mut end = limit;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if let Some(data) = event.event.data.as_mut() {
+                data["text"] = serde_json::json!(&text[..end]);
+            }
+            *shortened = true;
+        }
+    }
+    event
+}
+
+pub fn reply(
+    cmd: &SessionRoundsCmd,
+    path: &Path,
+    vendor: Vendor,
+    index: &[IndexedRound],
+) -> SessionRoundsResult {
+    let mut result = failure(cmd, "");
+    result.error = None;
+    result.count = i64::try_from(index.len()).unwrap_or(i64::MAX);
+    if let Some(id) = &cmd.round_id {
+        let Some(round) = index.iter().find(|round| &round.summary.id == id) else {
+            return failure(cmd, "that round is no longer in this session");
+        };
+        let upper = match &cmd.cursor {
+            None => round.end,
+            Some(raw) => match HistoryCursor::parse(raw) {
+                Some(cursor)
+                    if cursor.session == cmd.session_id
+                        && cursor.offset > round.start
+                        && cursor.offset <= round.end =>
+                {
+                    cursor.offset
+                }
+                _ => return failure(cmd, "invalid round detail cursor"),
+            },
+        };
+        let request = HistoryRequest {
+            before: Some(upper),
+            max_bytes: (upper - round.start).min(HISTORY_MAX_BYTES_MAX),
+            max_lines: 500.min(HISTORY_MAX_LINES_MAX),
+        };
+        match read_window(path, vendor, &request) {
+            Ok(window) => {
+                if window.start >= upper && upper > round.start {
+                    return failure(
+                        cmd,
+                        "a transcript record exceeds the 8 MiB detail page limit",
+                    );
+                }
+                result.events = window
+                    .events
+                    .into_iter()
+                    .filter(|event| round.event_seqs.contains(&event.seq))
+                    .collect();
+                result.has_more = window.start > round.start;
+                result.cursor = result.has_more.then(|| {
+                    HistoryCursor {
+                        offset: window.start,
+                        session: cmd.session_id.clone(),
+                    }
+                    .encode()
+                });
+            }
+            Err(error) => return failure(cmd, &error.to_string()),
+        }
+    } else {
+        let start = match &cmd.cursor {
+            None => 0,
+            Some(raw) => match HistoryCursor::parse(raw) {
+                Some(cursor) if cursor.session == cmd.session_id => {
+                    usize::try_from(cursor.offset).unwrap_or(usize::MAX)
+                }
+                _ => return failure(cmd, "invalid round index cursor"),
+            },
+        };
+        if start > index.len() {
+            return failure(cmd, "round index changed; reload the index");
+        }
+        let end = (start + 32).min(index.len());
+        result.rounds = index[start..end]
+            .iter()
+            .map(|round| round.summary.clone())
+            .collect();
+        result.has_more = end < index.len();
+        result.cursor = result.has_more.then(|| {
+            HistoryCursor {
+                offset: end as u64,
+                session: cmd.session_id.clone(),
+            }
+            .encode()
+        });
+    }
+    result
+}
+
+pub fn failure(cmd: &SessionRoundsCmd, error: &str) -> SessionRoundsResult {
+    SessionRoundsResult {
+        r#type: SessionRoundsResult::TYPE.to_owned(),
+        request_id: cmd.request_id.clone(),
+        machine_id: cmd.machine_id.clone(),
+        session_id: cmd.session_id.clone(),
+        round_id: cmd.round_id.clone(),
+        count: 0,
+        rounds: Vec::new(),
+        events: Vec::new(),
+        has_more: false,
+        cursor: None,
+        error: Some(error.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::io::Write;
+
+    fn fixture(records: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+        (dir, path)
+    }
+
+    fn codex(kind: &str, payload: Value) -> Value {
+        json!({ "type": kind, "timestamp": "2026-10-01T10:00:00.000Z", "payload": payload })
+    }
+
+    fn cmd(round_id: Option<String>, cursor: Option<String>) -> SessionRoundsCmd {
+        SessionRoundsCmd {
+            r#type: SessionRoundsCmd::TYPE.to_owned(),
+            machine_id: "m".into(),
+            session_id: "s".into(),
+            request_id: "r".into(),
+            round_id,
+            cursor,
+        }
+    }
+
+    fn text(event: &SessionHistoryEvent) -> &str {
+        event
+            .event
+            .data
+            .as_ref()
+            .and_then(|d| d.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn revisions_survive_appends_but_change_when_work_under_the_same_prompt_is_removed() {
+        let (_dir, path) = fixture(vec![
+            codex("session_meta", json!({"id":"s"})),
+            codex(
+                "event_msg",
+                json!({"type":"user_message","message":"prompt"}),
+            ),
+            codex(
+                "response_item",
+                json!({"type":"function_call","call_id":"a","name":"Read","arguments":"{}"}),
+            ),
+        ]);
+        let original = build_index(&path, Vendor::Codex, "s").unwrap();
+        let mut appended = original.clone();
+        appended[0].event_seqs.insert(99999);
+        appended[0].summary.revision = Some("appended".into());
+        carry_forward_revisions(&original, &mut appended);
+        assert_eq!(appended[0].summary.revision, original[0].summary.revision);
+        let mut rewound = appended.clone();
+        let removed = *original[0].event_seqs.iter().max().unwrap();
+        rewound[0].event_seqs.remove(&removed);
+        rewound[0].summary.revision = Some("rewound".into());
+        carry_forward_revisions(&appended, &mut rewound);
+        assert_eq!(rewound[0].summary.revision.as_deref(), Some("rewound"));
+    }
+
+    #[test]
+    fn final_response_preserves_all_text_blocks_after_the_last_tool_call() {
+        let (_dir, path) = fixture(vec![
+            json!({"type":"user","uuid":"u","parentUuid":null,"timestamp":"2026-10-01T10:00:00.000Z","message":{"role":"user","content":"prompt"}}),
+            json!({"type":"assistant","uuid":"a","parentUuid":"u","timestamp":"2026-10-01T10:01:00.000Z","message":{"role":"assistant","stop_reason":"end_turn","content":[
+                {"type":"tool_use","id":"a","name":"Read","input":{}},
+                {"type":"text","text":"first block"},{"type":"text","text":"second block"}
+            ]}}),
+        ]);
+        let index = build_index(&path, Vendor::Claude, "s").unwrap();
+        let responses = index[0].summary.responses.as_ref().unwrap();
+        assert_eq!(
+            responses.iter().map(text).collect::<Vec<_>>(),
+            vec!["first block", "second block"]
+        );
+    }
+
+    #[test]
+    fn a_huge_round_keeps_all_dots_and_loads_only_its_own_detail_pages() {
+        let mut records = vec![codex("session_meta", json!({"id":"s"}))];
+        for turn in 0..3 {
+            records.push(codex(
+                "event_msg",
+                json!({ "type": "user_message", "message": format!("prompt {turn}") }),
+            ));
+            if turn == 1 {
+                for call in 0..1200 {
+                    records.push(codex("response_item", json!({ "type": "function_call", "call_id": format!("t{call}"), "name": "exec_command", "arguments": "{\"cmd\":\"echo hello\"}" })));
+                    records.push(codex("response_item", json!({ "type": "function_call_output", "call_id": format!("t{call}"), "output": "x".repeat(4096) })));
+                }
+            }
+            records.push(codex("response_item", json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": format!("answer {turn}") }] })));
+            records.push(codex("event_msg", json!({ "type": "task_complete" })));
+        }
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        assert_eq!(index.len(), 3);
+        assert_eq!(index[1].summary.tool_calls, 1200);
+        let summary = reply(&cmd(None, None), &path, Vendor::Codex, &index);
+        assert_eq!(summary.count, 3);
+        assert!(summary.events.is_empty());
+        assert!(serde_json::to_vec(&summary).unwrap().len() < 6000);
+        assert_eq!(
+            text(index[1].summary.response.as_ref().unwrap()),
+            "answer 1"
+        );
+        assert!(index.iter().all(|round| round.summary.complete));
+
+        let full = cadre_adapter::history::read_full(&path, Vendor::Codex).unwrap();
+        let expected: Vec<_> = full
+            .entries
+            .into_iter()
+            .map(|entry| entry.event)
+            .filter(|event| index[1].event_seqs.contains(&event.seq))
+            .collect();
+        let id = index[1].summary.id.clone();
+        let first = reply(&cmd(Some(id.clone()), None), &path, Vendor::Codex, &index);
+        assert!(first.error.is_none());
+        assert!(first.has_more);
+        assert!(first.events.len() <= 500);
+        assert_eq!(
+            text(
+                first
+                    .events
+                    .iter()
+                    .find(|e| e.event.kind == EventKind::AssistantText)
+                    .unwrap()
+            ),
+            "answer 1"
+        );
+        let mut events = first.events;
+        let mut cursor = first.cursor;
+        let mut pages = 1;
+        while let Some(before) = cursor {
+            let page = reply(
+                &cmd(Some(id.clone()), Some(before.clone())),
+                &path,
+                Vendor::Codex,
+                &index,
+            );
+            assert!(page.error.is_none(), "{:?}", page.error);
+            assert_ne!(page.cursor.as_ref(), Some(&before));
+            events.splice(0..0, page.events);
+            cursor = page.cursor;
+            pages += 1;
+            assert!(pages < 20);
+        }
+        assert!(pages > 3);
+        assert_eq!(events, expected);
+        assert!(events
+            .iter()
+            .filter(|e| e.event.kind == EventKind::UserMessage)
+            .all(|e| text(e) == "prompt 1"));
+    }
+
+    #[test]
+    fn claude_multi_event_record_offsets_and_completion_match_original_details() {
+        let (_dir, path) = fixture(vec![
+            json!({ "type":"user", "uuid":"u", "parentUuid":null, "timestamp":"2026-10-01T10:00:00.000Z", "message":{"role":"user","content":"prompt"} }),
+            json!({ "type":"assistant", "uuid":"a", "parentUuid":"u", "timestamp":"2026-10-01T10:01:00.000Z", "message":{"role":"assistant","model":"claude", "stop_reason":"end_turn", "content":[
+                {"type":"thinking","thinking":"private reasoning"},
+                {"type":"tool_use","id":"todo","name":"TodoWrite","input":{"todos":[{"content":"Check","status":"completed","activeForm":"Checking"}]}},
+                {"type":"text","text":"reply"}
+            ]} }),
+        ]);
+        let index = build_index(&path, Vendor::Claude, "s").unwrap();
+        assert_eq!(index.len(), 1);
+        assert!(index[0].summary.complete);
+        assert_eq!(
+            index[0].summary.outcome,
+            Some(SessionRoundSummaryOutcome::Done)
+        );
+        let full = cadre_adapter::history::read_full(&path, Vendor::Claude).unwrap();
+        let expected: Vec<_> = full.entries.into_iter().map(|entry| entry.event).collect();
+        let details = reply(
+            &cmd(Some(index[0].summary.id.clone()), None),
+            &path,
+            Vendor::Claude,
+            &index,
+        );
+        assert_eq!(details.events, expected);
+        assert_eq!(
+            index[0].summary.response.as_ref().unwrap().seq,
+            details
+                .events
+                .iter()
+                .find(|e| e.event.kind == EventKind::AssistantText)
+                .unwrap()
+                .seq
+        );
+    }
+
+    #[test]
+    fn previews_are_utf8_safe_and_head_is_small_and_incomplete_eof_is_ignored() {
+        let (_dir, path) = fixture(vec![
+            codex("session_meta", json!({"id":"s"})),
+            codex(
+                "event_msg",
+                json!({"type":"user_message","message":"界".repeat(20_000)}),
+            ),
+            codex(
+                "response_item",
+                json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"界".repeat(20_000)}]}),
+            ),
+            codex("event_msg", json!({"type":"turn_aborted"})),
+        ]);
+        write!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
+            "{{\"type\":"
+        )
+        .unwrap();
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        assert_eq!(index.len(), 1);
+        assert!(index[0].summary.truncated);
+        assert!(text(&index[0].summary.head).len() <= 256);
+        assert!(text(index[0].summary.response.as_ref().unwrap()).len() <= 32_000);
+        assert_eq!(
+            index[0].summary.outcome,
+            Some(SessionRoundSummaryOutcome::Cancelled)
+        );
+        let details = reply(
+            &cmd(Some(index[0].summary.id.clone()), None),
+            &path,
+            Vendor::Codex,
+            &index,
+        );
+        assert!(details.error.is_none());
+        assert_eq!(
+            text(
+                details
+                    .events
+                    .iter()
+                    .find(|e| e.event.kind == EventKind::AssistantText)
+                    .unwrap()
+            )
+            .len(),
+            60_000
+        );
+    }
+
+    #[test]
+    fn index_pages_and_detail_cursors_are_session_scoped() {
+        let mut records = vec![codex("session_meta", json!({"id":"s"}))];
+        for turn in 0..70 {
+            records.push(codex(
+                "event_msg",
+                json!({"type":"user_message","message":format!("prompt {turn}")}),
+            ));
+        }
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        let first = reply(&cmd(None, None), &path, Vendor::Codex, &index);
+        assert_eq!(first.count, 70);
+        assert_eq!(first.rounds.len(), 32);
+        let second = reply(&cmd(None, first.cursor), &path, Vendor::Codex, &index);
+        assert_eq!(text(second.rounds[0].prompt.as_ref().unwrap()), "prompt 32");
+        for command in [
+            cmd(None, Some("32:other".into())),
+            cmd(Some(index[0].summary.id.clone()), Some("1:other".into())),
+            cmd(Some("0:other".into()), None),
+        ] {
+            assert!(reply(&command, &path, Vendor::Codex, &index)
+                .error
+                .is_some());
+        }
+    }
+
+    #[test]
+    fn claude_rewinds_prune_abandoned_rounds_and_keep_compaction_summaries_in_previews() {
+        let (_dir, path) = fixture(vec![
+            json!({"type":"attachment", "uuid":"root", "parentUuid":null}),
+            json!({"type":"user", "uuid":"draft", "parentUuid":"root", "message":{"role":"user","content":"abandoned"}}),
+            json!({"type":"user", "uuid":"sent", "parentUuid":"root", "message":{"role":"user","content":"sent prompt"}}),
+            json!({"type":"user", "uuid":"compact", "parentUuid":"sent", "isCompactSummary":true, "message":{"role":"user","content":"# Session summary\n\nEarlier context"}}),
+            json!({"type":"assistant", "uuid":"answer", "parentUuid":"compact", "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text","text":"final answer"}]}}),
+        ]);
+        let index = build_index(&path, Vendor::Claude, "s").unwrap();
+        assert_eq!(index.len(), 1);
+        assert_eq!(
+            text(index[0].summary.prompt.as_ref().unwrap()),
+            "sent prompt"
+        );
+        assert_eq!(
+            index[0].summary.notices.as_ref().unwrap()[0]
+                .event
+                .data
+                .as_ref()
+                .unwrap()["detail"],
+            "# Session summary\n\nEarlier context"
+        );
+        let details = reply(
+            &cmd(Some(index[0].summary.id.clone()), None),
+            &path,
+            Vendor::Claude,
+            &index,
+        );
+        assert!(details
+            .events
+            .iter()
+            .all(|event| text(event) != "abandoned"));
+    }
+}

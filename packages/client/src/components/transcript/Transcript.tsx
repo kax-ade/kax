@@ -44,6 +44,7 @@ import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { AssistantPart, USER_PART_COMPONENTS, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
+import { RoundHistoryContext, type RoundHistoryState } from "./roundHistory.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
 import {
   indexRounds,
@@ -347,9 +348,11 @@ export function TranscriptRuntimeProvider({
   unattributedAuthor,
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
+  roundHistory,
   children,
 }: {
   events: readonly SessionEventMsg[];
+  roundHistory?: RoundHistoryState | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
   onSend?: ((text: string) => void) | undefined;
@@ -450,7 +453,7 @@ export function TranscriptRuntimeProvider({
    * current, which is the pair a scroll handler needs.
    */
   const reachedStart = useRef(onReachedStart);
-  reachedStart.current = onReachedStart;
+  reachedStart.current = roundHistory?.extend ?? onReachedStart;
   /** The conversation this window's state belongs to; see the reset below. */
   const windowedSession = useRef(sessionId);
   /** The last *committed* window start, so `extend` can step from it without re-creating itself. */
@@ -463,12 +466,12 @@ export function TranscriptRuntimeProvider({
    * is a commit too late, and that commit is the expensive one.
    */
   const retargeted = windowedSession.current !== sessionId;
-  const start = windowHead(
+  const start = roundHistory === undefined ? windowHead(
     conversation,
     retargeted
       ? Math.max(0, conversation.length - WINDOW_STEP)
       : liveWindowStart(requestedStart, conversation.length, atBottom.current),
-  );
+  ) : 0;
   /**
    * The slice the library sees. Memoized on the slice's own inputs rather than rebuilt per render:
    * `useExternalMessageConverter` keys its work on the identity of this array, so a fresh one per
@@ -571,8 +574,14 @@ export function TranscriptRuntimeProvider({
   }, []);
 
   const liveWindow = useMemo<TranscriptWindow>(
-    () => ({ start, sessionId, atBottom, extend, rounds, reveal, reachedStart, revealInFlight }),
-    [start, sessionId, extend, rounds, reveal],
+    () => ({ start, sessionId, atBottom, extend: roundHistory?.extend ?? extend,
+      rounds: roundHistory?.rounds ?? rounds,
+      reveal: roundHistory === undefined ? reveal : (index: number) => {
+        atBottom.current = false;
+        revealInFlight.current = true;
+        roundHistory.reveal(index);
+      }, reachedStart, revealInFlight }),
+    [start, sessionId, extend, rounds, reveal, roundHistory],
   );
 
   const onNew = useCallback(
@@ -600,6 +609,7 @@ export function TranscriptRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <RoundHistoryContext.Provider value={roundHistory}>
       <WindowContext.Provider value={liveWindow}>
         <ViewerProvider
           userId={viewerUserId}
@@ -614,6 +624,7 @@ export function TranscriptRuntimeProvider({
           </TranscriptSessionProvider>
         </ViewerProvider>
       </WindowContext.Provider>
+      </RoundHistoryContext.Provider>
     </AssistantRuntimeProvider>
   );
 }
@@ -1713,6 +1724,7 @@ export function TranscriptThread({
   // The index of the *whole* conversation, for the rail. Computed above the runtime, because that is
   // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
   const { rounds: allRounds, reveal, sessionId } = useContext(WindowContext);
+  const indexedHistory = useContext(RoundHistoryContext);
   /*
     **At most the last round**, and only while the session says it is working.
 
@@ -1725,9 +1737,11 @@ export function TranscriptThread({
     with its tool runs closed.
   */
   const last = rounds.at(-1);
-  const runningKey = running ? last?.key : undefined;
+  const lastIdentity = last === undefined ? undefined : indexedHistory?.summaries.get(last.key)?.id ?? last.key;
+  const newestMounted = indexedHistory === undefined || lastIdentity === allRounds.at(-1)?.key;
+  const runningKey = running && newestMounted ? last?.key : undefined;
   // The other thing only the last round can be: not known to be over. See the `settled` prop.
-  const unsettledKey = settled ? undefined : last?.key;
+  const unsettledKey = settled || !newestMounted ? undefined : last?.key;
   /*
     The rail resolves the scroll box out of this, rather than taking a ref on the viewport itself:
     `ThreadPrimitive.Viewport` is the library's element and whether it forwards a ref is not our
@@ -1753,7 +1767,7 @@ export function TranscriptThread({
       */}
       <RoundNav
         rounds={allRounds}
-        runningKey={runningKey}
+        runningKey={runningKey === undefined ? undefined : indexedHistory?.summaries.get(runningKey)?.id ?? runningKey}
         sessionId={sessionId}
         frameRef={frame}
         onReveal={reveal}
@@ -1855,6 +1869,7 @@ export function TranscriptThread({
         */}
         <TranscriptSeamAtStart seam={seam} />
         <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} />
+        {indexedHistory?.hasLater ? <button type="button" className="py-3 text-xs text-muted-foreground underline" onClick={() => indexedHistory.advance()}>{tr("session.round.laterRounds")}</button> : null}
         {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>

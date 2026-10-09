@@ -1190,6 +1190,8 @@ pub enum ClientCommand {
     SessionSearchCmd(SessionSearchCmd),
     /// `type`: `session.history`
     SessionHistoryCmd(SessionHistoryCmd),
+    /// `type`: `session.rounds`
+    SessionRoundsCmd(SessionRoundsCmd),
     /// `type`: `session.taskOutput`
     SessionTaskOutputCmd(SessionTaskOutputCmd),
     /// `type`: `vcs.summary`
@@ -1478,6 +1480,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("session.history") => serde_json::from_value(value)
                 .map(Self::SessionHistoryCmd)
                 .map_err(D::Error::custom),
+            Some("session.rounds") => serde_json::from_value(value)
+                .map(Self::SessionRoundsCmd)
+                .map_err(D::Error::custom),
             Some("session.taskOutput") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputCmd)
                 .map_err(D::Error::custom),
@@ -1749,6 +1754,8 @@ pub enum DaemonEvent {
     SessionSearchResult(SessionSearchResult),
     /// `type`: `session.history.result`
     SessionHistoryResult(SessionHistoryResult),
+    /// `type`: `session.rounds.result`
+    SessionRoundsResult(SessionRoundsResult),
     /// `type`: `session.branchExport.result`
     SessionBranchExportResult(SessionBranchExportResult),
     /// `type`: `session.taskOutput.result`
@@ -1922,6 +1929,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.history.result") => serde_json::from_value(value)
                 .map(Self::SessionHistoryResult)
+                .map_err(D::Error::custom),
+            Some("session.rounds.result") => serde_json::from_value(value)
+                .map(Self::SessionRoundsResult)
                 .map_err(D::Error::custom),
             Some("session.branchExport.result") => serde_json::from_value(value)
                 .map(Self::SessionBranchExportResult)
@@ -9600,6 +9610,102 @@ pub struct SessionRotateKeyEvent {
 impl SessionRotateKeyEvent {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.rotate-key";
+}
+
+/// `#/$defs/SessionRoundSummary`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRoundSummary {
+    pub complete: bool,
+    #[serde(rename = "endedAt")]
+    pub ended_at: Timestamp,
+    pub head: SessionHistoryEvent,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub notices: Option<Vec<SessionHistoryEvent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub outcome: Option<SessionRoundSummaryOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub prompt: Option<SessionHistoryEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub response: Option<SessionHistoryEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub responses: Option<Vec<SessionHistoryEvent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub revision: Option<String>,
+    #[serde(rename = "startedAt")]
+    pub started_at: Timestamp,
+    pub tail: SessionHistoryEvent,
+    #[serde(rename = "toolCalls")]
+    pub tool_calls: i64,
+    pub truncated: bool,
+}
+
+/// `SessionRoundSummary.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRoundSummaryOutcome {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+/// `#/$defs/SessionRoundsCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRoundsCmd {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cursor: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "roundId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub round_id: Option<String>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionRoundsCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rounds";
+}
+
+/// `#/$defs/SessionRoundsResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRoundsResult {
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub events: Vec<SessionHistoryEvent>,
+    #[serde(rename = "hasMore")]
+    pub has_more: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "roundId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub round_id: Option<String>,
+    pub rounds: Vec<SessionRoundSummary>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionRoundsResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rounds.result";
 }
 
 /// `#/$defs/SessionSearchCmd`

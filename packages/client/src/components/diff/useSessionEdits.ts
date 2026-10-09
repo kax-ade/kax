@@ -1,8 +1,11 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useOptionalSessionState } from "../../react/context.js";
 import { joinHistory } from "../transcript/joinHistory.js";
 import { sessionEdits, type SessionEdits } from "../../diff/fileEdits.js";
+import { RoundHistoryContext, roundHistoryViewKey } from "../transcript/roundHistory.js";
+import { joinRoundReviewEvents } from "../transcript/roundReview.js";
+import { isSubagentEvent } from "../../store/subagents.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 
@@ -21,6 +24,20 @@ export function editsOfEvents(older: readonly SessionEventMsg[], live: readonly 
   return edits;
 }
 
+export function editsOfRoundEvents(events: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): SessionEdits {
+  const visible = events.filter((event) => !isSubagentEvent(event));
+  const joined = joinRoundReviewEvents(visible, live.filter((event) => !isSubagentEvent(event)));
+  const edits = sessionEdits(joined);
+  const positions = new Map(visible.map((event, index) => [event, index]));
+  const turnByPromptIndex: SessionEdits["turnByPromptIndex"] = new Map();
+  for (const turn of edits.turns) {
+    const prompt = turn.promptIndex === undefined ? undefined : joined[turn.promptIndex];
+    const index = prompt === undefined ? undefined : positions.get(prompt);
+    if (index !== undefined) turnByPromptIndex.set(index, { ...turn, promptIndex: index });
+  }
+  return { ...edits, turnByPromptIndex };
+}
+
 /**
  * The session's edits, derived once per change of its events.
  *
@@ -29,8 +46,11 @@ export function editsOfEvents(older: readonly SessionEventMsg[], live: readonly 
  * than throwing.
  */
 export function useSessionEdits(sessionId: string): SessionEdits {
+  const history = useContext(RoundHistoryContext);
   const live = useOptionalSessionState((s) => s.transcripts.get(sessionId), undefined) ?? NO_EVENTS;
   const older = useOptionalSessionState((s) => s.history.get(sessionId)?.events, undefined) ?? NO_EVENTS;
-  return useMemo(() => editsOfEvents(older, live), [older, live]);
+  const indexed = useOptionalSessionState((s) => s.roundHistoryViews.get(roundHistoryViewKey(s.active.contextId, sessionId)), undefined);
+  const events = history?.events;
+  return useMemo(() => events !== undefined ? editsOfRoundEvents(events, live) : indexed !== undefined ?
+    sessionEdits(joinRoundReviewEvents(indexed, live)) : editsOfEvents(older, live), [older, live, events, indexed]);
 }
-

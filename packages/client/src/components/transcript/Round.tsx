@@ -11,6 +11,7 @@ import { TurnSummary } from "./TurnSummary.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { RoundHistoryContext } from "./roundHistory.js";
 
 /**
  * What a message inside a round needs to know about the round it is in.
@@ -80,7 +81,7 @@ export function useRoundState(): RoundState {
  * of. See `Round.collapsible`.
  */
 export function RoundBlock({
-  round,
+  round: renderedRound,
   sessionId,
   running,
   settled,
@@ -114,10 +115,29 @@ export function RoundBlock({
    */
   reply: ReactNode;
 }) {
+  const history = useContext(RoundHistoryContext);
+  const summary = history?.summaries.get(renderedRound.key);
+  const round = summary === undefined ? renderedRound : {
+    ...renderedRound, key: summary.id, toolCalls: summary.toolCalls,
+    startedAt: summary.startedAt, endedAt: summary.endedAt,
+    outcome: summary.outcome ?? renderedRound.outcome,
+    collapsible: true, hasIntermediate: true,
+  };
+  running = running && summary?.complete !== true;
+  settled = settled || summary?.complete === true;
+  const tr = useT();
   const slot = roundSlot(sessionId, round.key);
   // The default the reader's choice overrides: watch the work while it happens, fold it once it is
   // over. This is requirement 5(a)/5(b), expressed as one boolean.
   const { expanded, toggle, reset } = useRoundExpansion(slot, running);
+  const loaded = summary !== undefined && history?.loaded.has(summary.id);
+  const summaryId = summary?.id;
+  const expand = history?.expand;
+  const loading = summaryId !== undefined && history?.loading.has(summaryId);
+  const error = summaryId !== undefined && history?.errors.has(summaryId);
+  useEffect(() => {
+    if (expanded && summaryId !== undefined && !loaded && !loading && !error) expand?.(summaryId);
+  }, [expanded, summaryId, loaded, loading, error, expand]);
   useAutoCollapseOnEnd(running, reset);
   // The same rule the header's colour uses, so the test handle and the row agree about one word.
   const broken = roundBroke(round, running, settled);
@@ -152,6 +172,17 @@ export function RoundBlock({
           closingMessageId: round.closingMessageId,
         }}
       >
+        {expanded && history?.hasMore.has(round.key) ? (
+          <button type="button" disabled={history.loading.has(round.key)} className={`py-2 text-xs text-muted-foreground underline ${FOCUS_RING_ROW}`} onClick={() => history.loadMore(round.key)}>{tr("session.round.earlierDetails")}</button>
+        ) : null}
+        {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
+        {expanded && history?.loading.has(round.key) ? <p role="status" className="py-2 text-xs text-muted-foreground">{tr("session.round.loadingDetails")}</p> : null}
+        {expanded && history?.errors.has(round.key) ? (
+          <p role="alert" className="py-2 text-xs text-destructive">
+            {history.errors.get(round.key)}{" "}
+            <button type="button" className="underline" onClick={() => history.retry(round.key)}>{tr("session.round.retryDetails")}</button>
+          </p>
+        ) : null}
         {reply}
       </RoundContext.Provider>
       {/* After the reply and outside the fold: what the turn produced stays on screen when its work

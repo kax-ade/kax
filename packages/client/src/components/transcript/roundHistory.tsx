@@ -1,0 +1,284 @@
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { Controller } from "../../store/controller.js";
+import type { RoundStub } from "./rounds.js";
+import { useOptionalSessionState, useOptionalStoreApi } from "../../react/context.js";
+import { mergeRoundReviewEvents } from "./roundReview.js";
+
+export const ROUND_PREVIEW_WINDOW = 12;
+const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
+type Detail = { events: readonly SessionEventMsg[]; cursor?: string };
+
+export interface RoundHistoryState {
+  initialLoading: boolean;
+  events: readonly SessionEventMsg[];
+  historyEvents: readonly SessionEventMsg[];
+  liveEvents: readonly SessionEventMsg[];
+  rounds: readonly RoundStub[];
+  summaries: ReadonlyMap<string, SessionRoundSummaryMsg>;
+  loading: ReadonlySet<string>;
+  errors: ReadonlyMap<string, string>;
+  hasMore: ReadonlySet<string>;
+  loaded: ReadonlySet<string>;
+  hasLater: boolean;
+  advance(): void;
+  reveal(index: number): void;
+  extend(): void;
+  expand(id: string): void;
+  retry(id: string): void;
+  loadMore(id: string): void;
+}
+
+export const RoundHistoryContext = createContext<RoundHistoryState | undefined>(undefined);
+
+export function roundMessageKey(sessionId: string, seq: number): string {
+  return `${sessionId}:${seq}:0`;
+}
+
+export function roundHistoryViewKey(contextId: string, sessionId: string): string {
+  return JSON.stringify([contextId, sessionId]);
+}
+
+function frame(sessionId: string, event: SessionRoundSummaryMsg["head"]): SessionEventMsg {
+  return { type: "session.event", sessionId, ...event };
+}
+
+export function roundPreviewEvents(round: SessionRoundSummaryMsg, sessionId: string): SessionEventMsg[] {
+  const events: SessionEventMsg[] = [];
+  if (round.prompt !== undefined) events.push(frame(sessionId, round.prompt));
+  else events.push(frame(sessionId, round.head));
+  if (round.responses !== undefined) events.push(...round.responses.map((event) => frame(sessionId, event)));
+  else if (round.response !== undefined) events.push(frame(sessionId, round.response));
+  events.push(...(round.notices ?? []).map((event) => frame(sessionId, event)));
+  return [...new Map(events.map((event) => [event.seq, event])).values()].sort((a, b) => a.seq - b.seq);
+}
+
+function detailEvents(round: SessionRoundSummaryMsg, sessionId: string, detail?: Detail): SessionEventMsg[] {
+  const events = new Map(roundPreviewEvents(round, sessionId).map((event) => [event.seq, event]));
+  for (const event of detail?.events ?? []) events.set(event.seq, event);
+  return [...events.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function duplicatesPreview(event: SessionEventMsg, preview: SessionEventMsg): boolean {
+  if (event.ts !== preview.ts || event.event.kind !== preview.event.kind) return false;
+  const data = event.event.data as Record<string, unknown> | undefined;
+  const other = preview.event.data as Record<string, unknown> | undefined;
+  if (typeof data?.text === "string" && typeof other?.text === "string") return data.text.startsWith(other.text);
+  if (typeof data?.toolCallId === "string") return data.toolCallId === other?.toolCallId;
+  if (typeof data?.phase === "string") return data.phase === other?.phase;
+  return JSON.stringify(data) === JSON.stringify(other);
+}
+
+function ambiguousReplaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: readonly SessionEventMsg[]): boolean {
+  const replies = round.responses ?? (round.response === undefined ? [] : [round.response]);
+  return round.prompt !== undefined && !live.some((event) => duplicatesPreview(event, frame(sessionId, round.prompt!))) &&
+    replies.some((event, index) => replies.slice(0, index).some((earlier) => duplicatesPreview(frame(sessionId, event), frame(sessionId, earlier))));
+}
+
+function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: readonly SessionEventMsg[]): number {
+  if (ambiguousReplaySeam(round, sessionId, live)) return -1;
+  let position = -1;
+  let lastSeq: number | undefined;
+  for (const preview of [round.prompt ?? round.head, ...(round.responses ?? (round.response === undefined ? [] : [round.response])), round.tail]) {
+    if (preview.seq === lastSeq) continue;
+    const match = live.findIndex((event, index) => index > position && duplicatesPreview(event, frame(sessionId, preview)));
+    if (match >= 0) {
+      position = match;
+      lastSeq = preview.seq;
+    } else if (preview === round.tail) return -1;
+  }
+  return position;
+}
+
+/** The rail uses the whole index; the renderer receives only a bounded group of round previews. */
+export function useRoundHistory(sessionId: string, controller: Controller, live: readonly SessionEventMsg[]): RoundHistoryState | undefined {
+  const store = useOptionalStoreApi();
+  const contextId = useOptionalSessionState((state) => state.active.contextId, undefined);
+  const scope = roundHistoryViewKey(contextId ?? "", sessionId);
+  const readRounds = controller.readSessionRounds;
+  const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number }>();
+  const [fallback, setFallback] = useState<string>();
+  const [start, setStart] = useState<number>();
+  const [details, setDetails] = useState<ReadonlyMap<string, Detail>>(new Map());
+  const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
+  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const generation = useRef(0);
+  const held = useRef(details);
+  held.current = details;
+  const pending = useRef(new Set<string>());
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const versions = useRef(new Map<string, string>());
+  const visible = useRef(new Set<string>());
+  const revision = live.filter((event) => event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update" || (event.event.kind === "status" &&
+    ["result", "task_complete", "turn_complete", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))).at(-1)?.seq;
+  const revisionRef = useRef(revision);
+  revisionRef.current = revision;
+
+  useEffect(() => {
+    generation.current += 1;
+    setIndex(undefined);
+    setFallback(undefined);
+    setStart(undefined);
+    setDetails(new Map());
+    setLoading(new Set());
+    setErrors(new Map());
+    pending.current.clear();
+    versions.current.clear();
+  }, [scope, controller]);
+
+  useEffect(() => {
+    if (readRounds === undefined) return;
+    const read = readRounds.bind(controller);
+    let cancelled = false;
+    let busy = false;
+    let disabled = false;
+    let needsRefresh = false;
+    let loadedRevision = revisionRef.current;
+    async function load() {
+      if (busy || disabled || pending.current.size > 0) return;
+      busy = true;
+      needsRefresh = false;
+      loadedRevision = revisionRef.current;
+      const watermark = liveRef.current.at(-1)?.seq ?? -1;
+      try {
+        const rounds: SessionRoundSummaryMsg[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await read(sessionId, undefined, cursor);
+          if (cancelled) return;
+          if (page.error !== undefined) throw new Error(page.error);
+          rounds.push(...page.rounds);
+          if (rounds.length > 100_000) throw new Error("round index exceeds the client limit");
+          if (page.hasMore && (page.cursor === undefined || page.cursor === cursor)) throw new Error("round index did not advance");
+          cursor = page.hasMore ? page.cursor : undefined;
+        } while (cursor !== undefined);
+        if (pending.current.size > 0) { needsRefresh = true; return; }
+        if (rounds.length > 0) {
+          const previous = versions.current;
+          versions.current = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          setIndex({ scope, rounds, watermark });
+          setDetails((cache) => {
+            const next = new Map(cache);
+            for (const id of next.keys()) if (previous.get(id) !== versions.current.get(id)) next.delete(id);
+            return next;
+          });
+        } else {
+          versions.current.clear();
+          setIndex(undefined);
+          setFallback(scope);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          versions.current.clear();
+          setIndex(undefined);
+          setFallback(scope);
+          disabled = /unsupported|unknown command|timeout/i.test(String(error));
+        }
+      } finally {
+        busy = false;
+      }
+    }
+    void load();
+    const timer = setInterval(() => { if (needsRefresh || loadedRevision !== revisionRef.current) void load(); }, 500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [sessionId, scope, controller, readRounds]);
+
+  const readDetails = useCallback((id: string, more: boolean) => {
+    if (readRounds === undefined) return;
+    const cached = held.current.get(id);
+    if (pending.current.has(id) || (!more && cached !== undefined) || (more && cached?.cursor === undefined)) return;
+    const cursor = more ? cached?.cursor : undefined;
+    const token = generation.current;
+    const version = versions.current.get(id);
+    pending.current.add(id);
+    setLoading((cache) => new Set(cache).add(id));
+    setErrors((cache) => { const next = new Map(cache); next.delete(id); return next; });
+    void readRounds.call(controller, sessionId, id, cursor).then((page) => {
+      if (generation.current !== token) return;
+      if (versions.current.get(id) !== version || !visible.current.has(id)) return;
+      if (page.error !== undefined) throw new Error(page.error);
+      if (page.hasMore && (page.cursor === undefined || page.cursor === cursor)) throw new Error("round details did not advance");
+      const events = [...page.events.map((event) => frame(sessionId, event)), ...(more ? cached?.events ?? [] : [])];
+      setDetails((cache) => {
+        if (versions.current.get(id) !== version || !visible.current.has(id)) return cache;
+        return new Map(cache).set(id, { events, cursor: page.hasMore ? page.cursor : undefined });
+      });
+    }).catch((error: unknown) => {
+      if (generation.current === token && versions.current.get(id) === version && visible.current.has(id)) setErrors((cache) => new Map(cache).set(id, String(error)));
+    }).finally(() => {
+      if (generation.current !== token) return;
+      pending.current.delete(id);
+      setLoading((cache) => { const next = new Set(cache); next.delete(id); return next; });
+    });
+  }, [sessionId, controller, readRounds]);
+  const expand = useCallback((id: string) => readDetails(id, false), [readDetails]);
+  const loadMore = useCallback((id: string) => readDetails(id, true), [readDetails]);
+  const retry = useCallback((id: string) => readDetails(id, held.current.get(id)?.cursor !== undefined), [readDetails]);
+
+  const current = index?.scope === scope ? index : undefined;
+  const begin = Math.min(start ?? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW), Math.max(0, (current?.rounds.length ?? 0) - 1));
+  const visibleIds = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW).map((round) => round.id).join("\n");
+  visible.current = new Set(visibleIds?.split("\n") ?? []);
+  useEffect(() => {
+    const visible = new Set(visibleIds?.split("\n") ?? []);
+    setDetails((cache) => {
+      if ([...cache.keys()].every((id) => visible.has(id))) return cache;
+      return new Map([...cache].filter(([id]) => visible.has(id)));
+    });
+  }, [visibleIds]);
+
+  const view = useMemo(() => {
+    if (readRounds === undefined || (current === undefined && fallback === scope)) return undefined;
+    const visible = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW) ?? [];
+    const summaries = new Map<string, SessionRoundSummaryMsg>();
+    const rounds: RoundStub[] = (current?.rounds ?? []).map((round, position) => {
+      for (const event of [round.head, round.prompt, round.response, ...(round.responses ?? []), ...(round.notices ?? [])]) {
+        if (event !== undefined) summaries.set(roundMessageKey(sessionId, event.seq), round);
+      }
+      return { key: round.id, index: position, prompt: String((round.prompt?.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: round.outcome };
+    });
+    const historyEvents = visible.flatMap((round) => detailEvents(round, sessionId, details.get(round.id)));
+    const events = [...historyEvents];
+    let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
+    if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
+      const boundary = current.rounds.at(-1)!.endedAt;
+      const latest = current.rounds.at(-1)!;
+      const seam = replaySeam(latest, sessionId, live);
+      const ambiguous = ambiguousReplaySeam(latest, sessionId, live);
+      liveEvents = seam >= 0 ? live.slice(seam + 1) : live.filter((event) => (event.ts >= boundary || event.seq > current.watermark) &&
+        ((ambiguous && event.event.kind === "assistant_text") || event.seq > current.watermark || !historyEvents.some((preview) => duplicatesPreview(event, preview))));
+      events.push(...liveEvents);
+      for (const event of liveEvents) {
+        if (event.event.kind === "user_message") rounds.push({ key: roundMessageKey(sessionId, event.seq), index: rounds.length,
+          prompt: String((event.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: undefined });
+      }
+    }
+    return { initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, loading, errors,
+      hasMore: new Set([...details].filter(([, detail]) => detail.cursor !== undefined).map(([id]) => id)), loaded: new Set(details.keys()), expand, retry, loadMore,
+      hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
+      advance: () => setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)),
+      reveal: (position: number) => setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))),
+      extend: () => setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)),
+    };
+  }, [current, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry, loadMore]);
+  const viewEvents = view?.events;
+  const reviewEvents = view?.historyEvents;
+  const initialLoading = view?.initialLoading;
+  useEffect(() => {
+    if (store === undefined || contextId === undefined || initialLoading === true) return;
+    const key = roundHistoryViewKey(contextId, sessionId);
+    const views = new Map(store.getState().roundHistoryViews);
+    if (viewEvents === undefined) {
+      if (views.delete(key)) store.setState({ roundHistoryViews: views });
+      return;
+    }
+    const merged = mergeRoundReviewEvents(views.get(key) ?? EMPTY_EVENTS, reviewEvents ?? EMPTY_EVENTS, current?.rounds ?? [], sessionId);
+    if (views.get(key) === merged) return;
+    views.delete(key);
+    views.set(key, merged);
+    if (views.size > 8) views.delete(views.keys().next().value!);
+    store.setState({ roundHistoryViews: views });
+  }, [store, contextId, sessionId, viewEvents, reviewEvents, current?.rounds, initialLoading]);
+  return view;
+}

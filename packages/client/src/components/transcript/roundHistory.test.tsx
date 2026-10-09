@@ -1,0 +1,209 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
+import type { Controller } from "../../store/controller.js";
+import { ROUND_PREVIEW_WINDOW, roundPreviewEvents, useRoundHistory } from "./roundHistory.js";
+
+const ts = "2026-10-01T10:00:00.000Z";
+function event(seq: number, kind: SessionEventMsg["event"]["kind"], text: string): SessionEventMsg {
+  return { type: "session.event", sessionId: "s", seq, ts, event: { kind, data: { text } } };
+}
+function summary(position: number): SessionRoundSummaryMsg {
+  const { seq, ts: at, event: data } = event(position * 100, "user_message", `prompt ${position}`);
+  return { id: `round-${position}`, head: {seq, ts: at, event: data}, tail: { seq: seq + 90, ts, event: {kind: "assistant_text", data: {text: `answer ${position}`} } }, prompt: { seq, ts: at, event: data },
+    response: { seq: seq + 90, ts, event: { kind: "assistant_text", data: { text: `answer ${position}` } } },
+    startedAt: ts, endedAt: ts, complete: true, toolCalls: 2000, truncated: false, outcome: "done" };
+}
+function result(rounds: SessionRoundSummaryMsg[], roundId?: string, events: SessionRoundsResultMsg["events"] = []): SessionRoundsResultMsg {
+  return { type: "session.rounds.result", requestId: "r", machineId: "m", sessionId: "s", roundId,
+    count: rounds.length, rounds, events, hasMore: false };
+}
+function harness(count = 40) {
+  const rounds = Array.from({ length: count }, (_, index) => summary(index));
+  const read = vi.fn(async (_session: string, id?: string, _cursor?: string) => result(id === undefined ? rounds : [], id));
+  const controller = { readSessionRounds: read } as unknown as Controller;
+  return { rounds, read, controller };
+}
+
+describe("round history loading", () => {
+  it("keeps each block of the final response in its preview", () => {
+    const round = summary(0);
+    round.responses = [{ seq: 80, ts, event: { kind: "assistant_text", data: { text: "first block" } } }, round.response!];
+    expect(roundPreviewEvents(round, "s").map((entry) => entry.seq)).toEqual([0, 80, 90]);
+  });
+
+  it("uses the first completion after its response when completion phases share a timestamp", async () => {
+    const { controller, rounds } = harness(1);
+    const completed = { kind: "status" as const, data: { phase: "task_complete" } };
+    rounds[0]!.tail = { seq: 99, ts, event: completed };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, [event(1, "assistant_text", "answer 0"),
+      { ...event(2, "status", ""), event: completed }, event(3, "user_message", "second"),
+      event(4, "assistant_text", "new response"), { ...event(5, "status", ""), event: completed }]));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(2));
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("starts the index request immediately while streaming revisions arrive", async () => {
+    const { controller, read } = harness(1);
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    expect(read).toHaveBeenCalledTimes(1);
+    for (let seq = 0; seq < 10; seq++) rerender({ live: [event(seq, "assistant_text", "streaming")] });
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+  });
+
+  it.each(["empty", "refused"])("clears stale index on a %s refresh", async (failure) => {
+    const { controller, read } = harness(1);
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    if (failure === "empty") read.mockResolvedValueOnce(result([]));
+    else read.mockRejectedValueOnce(new Error("refused"));
+    rerender({ live: [event(1, "assistant_text", "changed")] });
+    await waitFor(() => expect(hook.current).toBeUndefined());
+  });
+
+  it("discards an outstanding detail after navigating away", async () => {
+    const { controller, read } = harness();
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(40));
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    act(() => hook.current?.expand("round-39"));
+    act(() => hook.current?.reveal(0));
+    await act(async () => resolve(result([], "round-39", [{ seq: 3980, ts, event: { kind: "assistant_text", data: { text: "stale detail" } } }])));
+    expect(hook.current?.loaded.has("round-39")).toBe(false);
+    expect(hook.current?.events.some((entry) => entry.seq === 3980)).toBe(false);
+  });
+
+  it("lets pending details finish before publishing a streaming index refresh", async () => {
+    const { controller, read, rounds } = harness(1);
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    act(() => hook.current?.expand("round-0"));
+    rounds[0] = { ...rounds[0]!, toolCalls: 2001 };
+    rerender({ live: [event(1, "assistant_text", "streaming")] });
+    await act(async () => { await new Promise((done) => setTimeout(done, 600)); });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => resolve(result([], "round-0", [{ seq: 80, ts, event: { kind: "assistant_text", data: { text: "loaded detail" } } }])));
+    expect(hook.current?.loaded.has("round-0")).toBe(true);
+    expect(hook.current?.events.some((entry) => entry.seq === 80)).toBe(true);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  });
+
+  it("does not replay the second of two identical indexed reply blocks", async () => {
+    const { controller, rounds } = harness(1);
+    const first = { seq: 80, ts, event: { kind: "assistant_text" as const, data: { text: "same block" } } };
+    const second = { ...first, seq: 90 };
+    rounds[0] = { ...rounds[0]!, response: second, responses: [first, second], tail: second };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, [event(0, "user_message", "prompt 0"), event(1, "assistant_text", "same block"), event(2, "assistant_text", "same block")]));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents).toEqual([]);
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 80, 90]);
+  });
+
+  it("retains a fresh identical reply when earlier replay anchors have fallen out", async () => {
+    const { controller, rounds } = harness(1);
+    const first = { seq: 80, ts, event: { kind: "assistant_text" as const, data: { text: "same block" } } };
+    const second = { ...first, seq: 90 };
+    rounds[0] = { ...rounds[0]!, response: second, responses: [first, second], tail: second };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, [event(1, "assistant_text", "same block"), event(2, "assistant_text", "same block")]));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents.at(-1)?.seq).toBe(2);
+  });
+  it("indexes every dot without requesting details, and bounds both initial rendering and a first-dot jump", async () => {
+    const { controller, read } = harness();
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    expect(hook.current?.events).toEqual([]);
+    expect(hook.current?.initialLoading).toBe(true);
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(40));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[1]).toBeUndefined();
+    expect(hook.current?.events).toHaveLength(ROUND_PREVIEW_WINDOW * 2);
+    expect(hook.current?.events[0]?.seq).toBe(2800);
+    act(() => hook.current?.reveal(0));
+    expect(hook.current?.events[0]?.seq).toBe(0);
+    expect(hook.current?.events).toHaveLength(ROUND_PREVIEW_WINDOW * 2);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches one page on expansion, retains the prompt and answer, and fetches older work only on request", async () => {
+    const { controller, read } = harness(1);
+    read.mockImplementation(async (_s, id, cursor) => id === undefined ? result([summary(0)]) : {
+      ...result([], id, [{ seq: cursor === undefined ? 80 : 20, ts, event: { kind: "tool_call", data: { toolCallId: "t", name: "Read", input: { file_path: "/a" } } } }]),
+      hasMore: cursor === undefined, cursor: cursor === undefined ? "20:s" : undefined,
+    });
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    act(() => { hook.current?.expand("round-0"); hook.current?.expand("round-0"); });
+    await waitFor(() => expect(hook.current?.hasMore.has("round-0")).toBe(true));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 80, 90]);
+    act(() => hook.current?.loadMore("round-0"));
+    await waitFor(() => expect(hook.current?.hasMore.has("round-0")).toBe(false));
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 20, 80, 90]);
+    expect(read).toHaveBeenLastCalledWith("s", "round-0", "20:s");
+  });
+
+  it("releases details outside the visible group and fetches them again on returning", async () => {
+    const { controller, read } = harness();
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(40));
+    act(() => hook.current?.expand("round-39"));
+    await waitFor(() => expect(hook.current?.loaded.has("round-39")).toBe(true));
+    act(() => hook.current?.reveal(0));
+    await waitFor(() => expect(hook.current?.loaded.has("round-39")).toBe(false));
+    act(() => hook.current?.reveal(39));
+    act(() => hook.current?.expand("round-39"));
+    await waitFor(() => expect(hook.current?.loaded.has("round-39")).toBe(true));
+    expect(read.mock.calls.filter((call) => call[1] === "round-39")).toHaveLength(2);
+  });
+
+  it("retains a new live prompt with the same timestamp as the indexed response and immediately adds its dot", async () => {
+    const { controller } = harness(1);
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live),
+      { initialProps: { live: [event(1, "assistant_text", "answer 0")] } });
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    rerender({ live: [event(1, "assistant_text", "answer 0"), event(2, "user_message", "next prompt")] });
+    expect(hook.current?.rounds).toHaveLength(2);
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 90, 2]);
+  });
+
+  it("locates the replay seam when an already-received new prompt shares the snapshot timestamp", async () => {
+    const { controller } = harness(1);
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller,
+      [event(1, "assistant_text", "answer 0"), event(2, "user_message", "new prompt")]));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(2));
+    expect(hook.current?.events.at(-1)?.seq).toBe(2);
+  });
+
+  it("falls back on index refusal and exposes detail errors with retry", async () => {
+    const { controller, read } = harness(1);
+    read.mockRejectedValueOnce(new Error("unsupported"));
+    const fallback = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(fallback.result.current).toBeUndefined());
+    fallback.unmount();
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    read.mockRejectedValueOnce(new Error("read failed"));
+    act(() => hook.current?.expand("round-0"));
+    await waitFor(() => expect(hook.current?.errors.get("round-0")).toContain("read failed"));
+    act(() => hook.current?.retry("round-0"));
+    await waitFor(() => expect(hook.current?.loaded.has("round-0")).toBe(true));
+    expect(hook.current?.errors.size).toBe(0);
+  });
+
+  it("ignores an old detail request after switching sessions", async () => {
+    const { controller, read } = harness(1);
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    const { result: hook, rerender } = renderHook(({ session }) => useRoundHistory(session, controller, []), { initialProps: { session: "s" } });
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    act(() => hook.current?.expand("round-0"));
+    rerender({ session: "other" });
+    act(() => resolve(result([], "round-0", [{ seq: 50, ts, event: { kind: "assistant_text", data: {text:"old detail"} } }])));
+    expect(hook.current?.events).toEqual([]);
+    expect(hook.current?.loaded.size).toBe(0);
+  });
+});

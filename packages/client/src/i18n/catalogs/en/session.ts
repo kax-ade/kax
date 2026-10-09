@@ -1695,6 +1695,11 @@ export const session = {
     panelEmpty: "This image was shown in a chat and is no longer available.",
   },
   round: {
+    loadingDetails: "Loading round details...",
+    retryDetails: "Retry",
+    earlierDetails: "Load earlier work",
+    laterRounds: "Later conversations",
+    previewShortened: "Response preview",
     durationSeconds: "{{count}}s",
     durationMinutes: "{{minutes}}m {{seconds}}s",
     durationHours: "{{hours}}h {{minutes}}m",

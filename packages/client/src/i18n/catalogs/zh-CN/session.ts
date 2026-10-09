@@ -877,6 +877,11 @@ export const session = {
     panelEmpty: "这张图片曾在聊天中显示，现已不可用。",
   },
   round: {
+    loadingDetails: "正在加载本轮详情...",
+    retryDetails: "重试",
+    earlierDetails: "加载更早的过程",
+    laterRounds: "更晚的对话",
+    previewShortened: "回复预览",
     /** The units are the conventional Chinese ones rather than the Latin letters. */
     durationSeconds: "{{count}} 秒",
     durationMinutes: "{{minutes}} 分 {{seconds}} 秒",

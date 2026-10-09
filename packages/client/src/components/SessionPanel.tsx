@@ -61,6 +61,7 @@ import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 import { buttonVariants } from "./ui/button.js";
 import { SessionEnhancePrompt } from "./EnhancePrompt.js";
 import { useTranscriptGutter } from "./transcript/useTranscriptGutter.js";
+import { useRoundHistory } from "./transcript/roundHistory.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
@@ -376,14 +377,17 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
+  const roundHistory = useRoundHistory(sessionId, controller, live);
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
     dialog is open: a history page landing in between could otherwise move a `seq` from one space to
     the other and send a point the reader did not choose. The arrays are read through a ref so the
     callback stays stable for the transcript's memoized messages.
   */
-  const eventsRef = useRef({ older, live });
-  eventsRef.current = { older, live };
+  const eventsRef = useRef<{ older: readonly SessionEventMsg[]; live: readonly SessionEventMsg[] }>({ older, live });
+  eventsRef.current = { older: roundHistory?.historyEvents ?? older, live: roundHistory?.liveEvents ?? live };
+  const indexedHistoryRef = useRef(false);
+  indexedHistoryRef.current = roundHistory !== undefined;
   const [branchIntent, setBranchIntent] = useState<
     { intent: BranchIntent; point: BranchPoint | undefined; opening: number } | undefined
   >(undefined);
@@ -392,7 +396,7 @@ export function SessionPanel({
     const { older: pages, live: ring } = eventsRef.current;
     const point = intent.messageId === undefined
       ? undefined
-      : branchPointFor(intent.messageId, pages, ring, intent.side ?? "assistant");
+      : branchPointFor(intent.messageId, pages, ring, intent.side ?? "assistant", indexedHistoryRef.current);
     branchOpenings.current += 1;
     setBranchIntent({ intent, point, opening: branchOpenings.current });
   }, []);
@@ -409,7 +413,7 @@ export function SessionPanel({
    * daemon has not materialised, which is precisely the set that takes longest to open and the set
    * this whole line exists for.
    */
-  const transcriptPending = transcriptIsPending(session, events.length);
+  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, events.length) : roundHistory.initialLoading;
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -1826,7 +1830,8 @@ export function SessionPanel({
         />
       ) : null}
       <TranscriptRuntimeProvider
-        events={events}
+        events={roundHistory?.events ?? events}
+        roundHistory={roundHistory}
         sessionId={sessionId}
         onSend={sendInput}
         /*
