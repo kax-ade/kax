@@ -13518,6 +13518,26 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-partial-reply",
+    title: "Session - replay starts mid-reply",
+    description: "The loaded tail has no prompt yet, but its work has a history dot.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-partial-reply", {
+        vendor: "codex", name: "Current session", lastSeq: 2,
+        occupant: { kind: "process", pid: 4822, processName: "codex 0.160.1" },
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, [
+        { kind: "tool_call", data: { toolCallId: "build", name: "Bash", input: { command: "pnpm build" } }, ts: minutesAgo(2) },
+        { kind: "tool_result", data: { toolCallId: "build", output: "Build completed." }, ts: minutesAgo(1) },
+        { kind: "assistant_text", data: { text: "The rebuilt client is running." }, ts: minutesAgo(1) },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     id: "session-process-version",
     title: "Session - named external process with version",
     description: "A named executable retains its version beside the process ID.",

@@ -45,6 +45,14 @@ function agent(id: string, content: readonly unknown[]): RoundMessageLike {
 }
 
 describe("indexRounds", () => {
+  it("indexes the visible reply when a transcript opens before its first loaded prompt", () => {
+    const messages = [agent("a0", [text("continuing the rebuild")]), user("u1", "next"), agent("a1", [text("done")])];
+    expect(indexRounds(messages).map((round) => ({ key: round.key, index: round.index })))
+      .toEqual([{ key: "a0", index: 0 }, { key: "u1", index: 1 }]);
+    expect(indexRounds(messages).map((round) => round.key)).toEqual(splitRounds(messages).map((round) => round.key));
+    expect(indexRounds([messages[0]!])).toEqual([{ key: "a0", index: 0, prompt: "", outcome: undefined }]);
+    expect(indexRounds([])).toEqual([]);
+  });
   it("names every prompt, with where it sits and how its round ended", () => {
     const index = indexRounds([
       user("u1", "first\nand a second line nobody needs"),

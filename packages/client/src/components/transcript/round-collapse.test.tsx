@@ -114,6 +114,17 @@ describe("a round's expansion", () => {
     expect(expanded()).toBe(false);
   });
 
+  it("shows a working history dot when the loaded transcript begins mid-reply", () => {
+    render(<TranscriptRuntimeProvider sessionId={SESSION} events={events().slice(1)}>
+      <TranscriptThread running={true} />
+    </TranscriptRuntimeProvider>);
+    const dots = document.querySelectorAll<HTMLButtonElement>("[data-round-nav] button");
+    expect(dots).toHaveLength(1);
+    expect(dots[0]!.getAttribute("data-round-dot")).toBe(document.querySelector("[data-round]")!.getAttribute("data-round"));
+    fireEvent.click(dots[0]!);
+    expect(screen.getByText("Green.")).toBeDefined();
+  });
+
   it.each(["away_summary", "compact_summary", "compacted"])("keeps %s markdown visible when the round's work folds", (phase) => {
     render(<TranscriptRuntimeProvider sessionId={SESSION} events={[...events(), {
       type: "session.event", sessionId: SESSION, seq: 4, ts: "2026-09-01T10:02:05Z",
