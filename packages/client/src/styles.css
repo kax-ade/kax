@@ -72,15 +72,15 @@
     this box's content box (the column), and the column is centred on the pane.
   */
   .chat-column {
-    padding-left: max(1rem, calc((100% - var(--chat-measure)) / 2));
-    padding-right: max(1rem, calc((100% - var(--chat-measure)) / 2));
+    padding-left: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2));
+    padding-right: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2));
   }
   .chat-column > * {
     max-width: var(--chat-measure);
   }
 
   /*
-    **The dock's one difference: the round rail.** With two or more rounds the transcript puts
+    **The dock's one difference: the round rail.** With any visible round the transcript puts
     `RoundNav` (`w-7`, 1.75rem) to the *left* of its scroll box, inside the box its padding is
     measured against - so the text column starts one rail further right, and the right edge does not
     move. The dock has no rail, so it adds the same lead to its left padding exactly while the
@@ -90,11 +90,15 @@
   */
   .chat-dock {
     padding-left: calc(
-      max(1rem, calc((100% - var(--chat-measure)) / 2)) + var(--chat-dock-lead, 0px)
+      max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2)) + var(--chat-dock-lead, 0px)
     );
   }
   :has([data-round-nav-inline]) ~ .chat-dock {
     --chat-dock-lead: 1.75rem;
+    --chat-column-rail: 1.75rem;
+  }
+  [data-round-nav-inline] ~ [data-transcript-viewport] {
+    --chat-column-rail: 1.75rem;
   }
   [data-occupied-composer]:has([data-occupied-takeover]:hover) [data-occupied-composer-notice] {
     color: var(--foreground);
@@ -107,7 +111,7 @@
   */
   .chat-dock {
     padding-right: calc(
-      max(1rem, calc((100% - var(--chat-measure) - var(--summary-card-reserve, 0px)) / 2)) +
+      max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px) - var(--summary-card-reserve, 0px)) / 2)) +
         var(--chat-dock-scrollbar, 0px)
     );
   }

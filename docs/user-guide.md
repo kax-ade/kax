@@ -133,8 +133,9 @@ A burst of calls in a row collapses into a single "Ran 3 commands" line that ope
 When the agent explained its thinking between those calls, that line shows its latest thought
 instead, for both Claude and Codex.
 
-The history rail shows one dot per prompt, including a session with only one round. Finished
-rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
+The history rail shows one dot per prompt, including a session with only one round, with a minimum
+gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
+Finished rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
 when its transcript reports completion. Session and compaction summaries stay expanded as markdown
 in the conversation, without a tool-call frame.
 
