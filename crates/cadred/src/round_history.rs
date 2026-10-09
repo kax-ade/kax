@@ -26,7 +26,17 @@ pub fn build_index(
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
     let mut rounds: Vec<IndexedRound> = Vec::new();
     for indexed in events {
-        let event = indexed.event;
+        let mut event = indexed.event;
+        if indexed.timestamp_fallback {
+            if let Some(data) = event
+                .event
+                .data
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                data.insert("_historyUndated".into(), serde_json::json!(true));
+            }
+        }
         let notice = event.event.kind == EventKind::Status
             && event
                 .event
@@ -271,7 +281,7 @@ fn preview(
             data.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "text" | "userId" | "name" | "automation" | "pluginOrigin"
+                    "text" | "userId" | "name" | "automation" | "pluginOrigin" | "_historyUndated"
                 )
             });
         }
@@ -283,7 +293,7 @@ fn preview(
         .and_then(serde_json::Value::as_object_mut)
     {
         if event.event.kind == EventKind::ToolCall {
-            data.retain(|key, _| matches!(key.as_str(), "toolCallId" | "name"));
+            data.retain(|key, _| matches!(key.as_str(), "toolCallId" | "name" | "_historyUndated"));
         } else if matches!(
             event.event.kind,
             EventKind::Status | EventKind::ToolResult | EventKind::StateUpdate | EventKind::Error
@@ -291,7 +301,7 @@ fn preview(
             data.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "toolCallId" | "phase" | "state" | "stopReason"
+                    "toolCallId" | "phase" | "state" | "stopReason" | "_historyUndated"
                 )
             });
         }
@@ -458,6 +468,54 @@ mod tests {
             .and_then(|d| d.get("text"))
             .and_then(Value::as_str)
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn only_undated_previews_carry_the_fallback_marker() {
+        for undated in [false, true] {
+            let mut records = vec![
+                codex("session_meta", json!({"id":"s"})),
+                codex(
+                    "event_msg",
+                    json!({"type":"user_message","message":"prompt"}),
+                ),
+                codex(
+                    "response_item",
+                    json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}),
+                ),
+            ];
+            if undated {
+                for record in &mut records {
+                    record.as_object_mut().unwrap().remove("timestamp");
+                }
+            }
+            let (_dir, path) = fixture(records);
+            let index = build_index(&path, Vendor::Codex, "s").unwrap();
+            for preview in [&index[0].summary.prompt, &index[0].summary.response] {
+                let marker = preview
+                    .as_ref()
+                    .unwrap()
+                    .event
+                    .data
+                    .as_ref()
+                    .unwrap()
+                    .get("_historyUndated");
+                assert_eq!(marker, undated.then_some(&Value::Bool(true)));
+            }
+            let details = reply(
+                &cmd(Some(index[0].summary.id.clone()), None),
+                &path,
+                Vendor::Codex,
+                &index,
+            );
+            assert!(!details.events.is_empty());
+            assert!(details.events.iter().all(|event| event
+                .event
+                .data
+                .as_ref()
+                .and_then(|data| data.get("_historyUndated"))
+                .is_none()));
+        }
     }
 
     #[test]

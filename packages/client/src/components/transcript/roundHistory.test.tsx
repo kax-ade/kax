@@ -26,10 +26,102 @@ function harness(count = 40) {
 }
 
 describe("round history loading", () => {
+  it("deduplicates undated replay despite different synthesized timestamps", async () => {
+    const { controller, rounds } = harness(1);
+    const round = rounds[0]!;
+    for (const preview of [round.head, round.prompt!, round.response!, round.tail]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    const live = [event(1, "user_message", "prompt 0"), event(2, "assistant_text", "answer 0")].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, live));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents).toEqual([]);
+    expect(hook.current?.events).toHaveLength(2);
+  });
   it("keeps each block of the final response in its preview", () => {
     const round = summary(0);
     round.responses = [{ seq: 80, ts, event: { kind: "assistant_text", data: { text: "first block" } } }, round.response!];
     expect(roundPreviewEvents(round, "s").map((entry) => entry.seq)).toEqual([0, 80, 90]);
+  });
+
+  it("preserves an identical reply arriving during an initially empty index request", async () => {
+    const { controller, rounds, read } = harness(1);
+    for (const preview of [rounds[0]!.head, rounds[0]!.prompt!, rounds[0]!.response!, rounds[0]!.tail]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    rerender({ live: [event(1, "assistant_text", "answer 0")] });
+    await act(async () => resolve(result(rounds)));
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual([1]);
+  });
+
+  it("matches an undated state tail without comparing history metadata", async () => {
+    const { controller, rounds } = harness(1);
+    const state = { kind: "state_update" as const, data: { state: "idle" } };
+    rounds[0]!.tail = { seq: 99, ts, event: { ...state, data: { ...state.data, _historyUndated: true } } };
+    const live = [event(1, "user_message", "prompt 0"), event(2, "assistant_text", "answer 0"), { ...event(3, "state_update", ""), ts: "2026-10-01T11:00:00.000Z", event: state }];
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, live));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents).toEqual([]);
+  });
+
+  it.each([false, true])("never reconciles undated replay across a fresh prompt (already arrived: %s)", async (alreadyArrived) => {
+    const { controller, rounds, read } = harness(1);
+    const round = rounds[0]!;
+    round.tail = { seq: 99, ts, event: { kind: "state_update", data: { state: "idle" } } };
+    for (const preview of [round.head, round.prompt!, round.response!, round.tail]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const live = [event(1, "user_message", "prompt 0"), event(2, "user_message", "fresh prompt"), event(3, "assistant_text", "answer 0"), { ...event(4, "state_update", ""), event: { kind: "state_update" as const, data: { state: "idle" } } }].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: alreadyArrived ? live : [] as SessionEventMsg[] } });
+    rerender({ live });
+    await act(async () => resolve(result(rounds)));
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual(alreadyArrived ? [2, 3, 4] : [1, 2, 3, 4]);
+  });
+
+  it("does not let an unanchored undated completion hide a different live turn", async () => {
+    const { controller, rounds } = harness(1);
+    rounds[0]!.tail = { seq: 99, ts, event: { kind: "state_update", data: { state: "idle", _historyUndated: true } } };
+    const live = [event(1, "user_message", "new prompt"), event(2, "assistant_text", "new answer"), { ...event(3, "state_update", ""), event: { kind: "state_update" as const, data: { state: "idle" } } }].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, live));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("reconciles anchored initial replay while preserving the following identical reply", async () => {
+    const { controller, rounds, read } = harness(1);
+    for (const preview of [rounds[0]!.head, rounds[0]!.prompt!, rounds[0]!.response!, rounds[0]!.tail]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    const live = [event(1, "user_message", "prompt 0"), event(2, "assistant_text", "answer 0"), event(3, "assistant_text", "answer 0")].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    rerender({ live });
+    await act(async () => resolve(result(rounds)));
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual([3]);
+  });
+
+  it("retains undated replay provenance after loading original details without a tail match", async () => {
+    const { controller, rounds, read } = harness(1);
+    const round = rounds[0]!;
+    round.tail = { seq: 99, ts, event: { kind: "status", data: { phase: "task_complete" } } };
+    for (const preview of [round.head, round.prompt!, round.response!]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    const live = [event(1, "assistant_text", "answer 0")].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, live));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.liveEvents).toEqual([]);
+    read.mockResolvedValueOnce(result([], "round-0", [{ seq: 90, ts, event: { kind: "assistant_text", data: { text: "answer 0" } } }]));
+    act(() => hook.current?.expand("round-0"));
+    await waitFor(() => expect(hook.current?.loaded.has("round-0")).toBe(true));
+    expect(hook.current?.liveEvents).toEqual([]);
+  });
+
+  it("preserves a later identical reply after the undated replay watermark", async () => {
+    const { controller, rounds } = harness(1);
+    const round = rounds[0]!;
+    for (const preview of [round.head, round.prompt!, round.response!, round.tail]) preview.event.data = { ...preview.event.data as Record<string, unknown>, _historyUndated: true };
+    const replay = [event(1, "user_message", "prompt 0"), event(2, "assistant_text", "answer 0")].map((entry) => ({ ...entry, ts: "2026-10-01T11:00:00.000Z" }));
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: replay } });
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    rerender({ live: [...replay, { ...event(3, "assistant_text", "answer 0"), ts: "2026-10-01T12:00:00.000Z" }] });
+    expect(hook.current?.liveEvents.map((entry) => entry.seq)).toEqual([3]);
   });
 
   it("uses the first completion after its response when completion phases share a timestamp", async () => {

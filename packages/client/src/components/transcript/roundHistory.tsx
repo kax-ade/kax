@@ -60,13 +60,15 @@ function detailEvents(round: SessionRoundSummaryMsg, sessionId: string, detail?:
 }
 
 function duplicatesPreview(event: SessionEventMsg, preview: SessionEventMsg): boolean {
-  if (event.ts !== preview.ts || event.event.kind !== preview.event.kind) return false;
+  if (event.event.kind !== preview.event.kind) return false;
   const data = event.event.data as Record<string, unknown> | undefined;
   const other = preview.event.data as Record<string, unknown> | undefined;
+  if (event.ts !== preview.ts && other?._historyUndated !== true) return false;
   if (typeof data?.text === "string" && typeof other?.text === "string") return data.text.startsWith(other.text);
   if (typeof data?.toolCallId === "string") return data.toolCallId === other?.toolCallId;
   if (typeof data?.phase === "string") return data.phase === other?.phase;
-  return JSON.stringify(data) === JSON.stringify(other);
+  const payload = (value: Record<string, unknown> | undefined) => value === undefined ? undefined : Object.fromEntries(Object.entries(value).filter(([key]) => key !== "_historyUndated"));
+  return JSON.stringify(payload(data)) === JSON.stringify(payload(other));
 }
 
 function ambiguousReplaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: readonly SessionEventMsg[]): boolean {
@@ -75,13 +77,22 @@ function ambiguousReplaySeam(round: SessionRoundSummaryMsg, sessionId: string, l
     replies.some((event, index) => replies.slice(0, index).some((earlier) => duplicatesPreview(frame(sessionId, event), frame(sessionId, earlier))));
 }
 
-function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: readonly SessionEventMsg[]): number {
+function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: readonly SessionEventMsg[], watermark: number): number {
   if (ambiguousReplaySeam(round, sessionId, live)) return -1;
+  // An initial replay can arrive after the request starts; require its prompt anchor.
+  const anchoredInitialReplay = watermark < 0 && round.prompt !== undefined &&
+    live.some((event) => duplicatesPreview(event, frame(sessionId, round.prompt!)));
   let position = -1;
   let lastSeq: number | undefined;
   for (const preview of [round.prompt ?? round.head, ...(round.responses ?? (round.response === undefined ? [] : [round.response])), round.tail]) {
     if (preview.seq === lastSeq) continue;
-    const match = live.findIndex((event, index) => index > position && duplicatesPreview(event, frame(sessionId, preview)));
+    const data = preview.event.data as { _historyUndated?: unknown; text?: unknown; toolCallId?: unknown } | undefined;
+    const undated = data?._historyUndated === true;
+    if (undated && position < 0 && typeof data?.text !== "string" && typeof data?.toolCallId !== "string") continue;
+    if (undated && position < 0 && preview.event.kind !== "user_message" && live.some((event) => event.event.kind === "user_message")) continue;
+    const nextPrompt = position < 0 ? -1 : live.findIndex((event, index) => index > position && event.event.kind === "user_message");
+    const match = live.findIndex((event, index) => index > position && (nextPrompt < 0 || index < nextPrompt) &&
+      (!undated || anchoredInitialReplay || event.seq <= watermark) && duplicatesPreview(event, frame(sessionId, preview)));
     if (match >= 0) {
       position = match;
       lastSeq = preview.seq;
@@ -239,15 +250,19 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       return { key: round.id, index: position, prompt: String((round.prompt?.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: round.outcome };
     });
     const historyEvents = visible.flatMap((round) => detailEvents(round, sessionId, details.get(round.id)));
+    const replayPreviews = [...historyEvents, ...visible.flatMap((round) => roundPreviewEvents(round, sessionId))];
     const events = [...historyEvents];
     let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
     if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
       const boundary = current.rounds.at(-1)!.endedAt;
       const latest = current.rounds.at(-1)!;
-      const seam = replaySeam(latest, sessionId, live);
+      const seam = replaySeam(latest, sessionId, live, current.watermark);
       const ambiguous = ambiguousReplaySeam(latest, sessionId, live);
-      liveEvents = seam >= 0 ? live.slice(seam + 1) : live.filter((event) => (event.ts >= boundary || event.seq > current.watermark) &&
-        ((ambiguous && event.event.kind === "assistant_text") || event.seq > current.watermark || !historyEvents.some((preview) => duplicatesPreview(event, preview))));
+      const promptPosition = latest.prompt === undefined ? -1 : live.findIndex((event) => duplicatesPreview(event, frame(sessionId, latest.prompt!)));
+      const followingPrompt = live.findIndex((event, position) => position > promptPosition && event.event.kind === "user_message");
+      liveEvents = seam >= 0 ? live.slice(seam + 1) : live.filter((event, position) =>
+        (followingPrompt >= 0 && position >= followingPrompt) || ((event.ts >= boundary || event.seq > current.watermark) &&
+        ((ambiguous && event.event.kind === "assistant_text") || event.seq > current.watermark || !replayPreviews.some((preview) => duplicatesPreview(event, preview)))));
       events.push(...liveEvents);
       for (const event of liveEvents) {
         if (event.event.kind === "user_message") rounds.push({ key: roundMessageKey(sessionId, event.seq), index: rounds.length,

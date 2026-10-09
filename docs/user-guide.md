@@ -141,6 +141,7 @@ Expanding a round fetches its original messages and tool output; **Load earlier 
 another page of a long round. Long prompts and replies may initially show a preview; expansion
 loads the original text. Navigation mounts a small group of rounds around the selected dot.
 Sessions without a readable transcript, or on an older engine, use replay and history paging.
+Replay matching also handles older transcripts whose timestamps must be synthesized.
 File-edit and image summaries derived from tool output appear once that round's details are loaded.
 Finished rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
 when its transcript reports completion. Session and compaction summaries stay expanded as markdown
