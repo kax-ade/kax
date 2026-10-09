@@ -1052,6 +1052,44 @@ async fn refresh_liveness_says_nothing_when_nothing_changed() {
     assert!(h.out.lifecycle_changes().is_empty());
 }
 
+#[tokio::test]
+async fn refresh_liveness_publishes_a_newly_available_process_version() {
+    let mut occupant = process_occupant();
+    occupant.process_name = Some("codex".into());
+    let probe = MutableProbe::new(Some(occupant.clone()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Codex,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    h.out.clear();
+    occupant.process_name = Some("codex 0.160.0".into());
+    probe.set(Some(occupant));
+    h.manager.refresh_liveness().await;
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string()]);
+    assert_eq!(
+        h.manager.list_session_summaries()[0]
+            .occupant
+            .as_ref()
+            .unwrap()
+            .process_name
+            .as_deref(),
+        Some("codex 0.160.0")
+    );
+}
+
 /// **No probe is no signal, and no signal reads `dead`.** The cautious-looking alternative would
 /// make every discovered conversation permanently read-only, which is the old model's defect.
 #[tokio::test]

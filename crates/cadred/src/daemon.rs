@@ -410,18 +410,26 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
     // constructed, never conditional on mirroring being on: without it every discovered session
     // reads `occupied` forever, which is the cautious answer but also a permanently unusable one.
+    let occupant_processes: Arc<dyn cadre_daemon_support::liveness::ProcessProbe> =
+        Arc::new(crate::process_versions::VersionedProcessProbe::new());
     deps.liveness = Some(Arc::new(BridgedLiveness(Arc::new(
         cadre_daemon_support::liveness::VendorLiveness::new()
             .with(
                 cadre_protocol::generated::Vendor::Claude,
                 Arc::new(cadre_daemon_support::liveness::ClaudeLiveness::new(
-                    cadre_daemon_support::liveness::ClaudeLivenessOptions::default(),
+                    cadre_daemon_support::liveness::ClaudeLivenessOptions {
+                        processes: Some(Arc::clone(&occupant_processes)),
+                        ..Default::default()
+                    },
                 )),
             )
             .with(
                 cadre_protocol::generated::Vendor::Codex,
                 Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(
-                    cadre_daemon_support::liveness::CodexLivenessOptions::default(),
+                    cadre_daemon_support::liveness::CodexLivenessOptions {
+                        processes: Some(occupant_processes),
+                        ..Default::default()
+                    },
                 )),
             ),
     ))));

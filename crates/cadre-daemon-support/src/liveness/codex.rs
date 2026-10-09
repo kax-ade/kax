@@ -216,6 +216,9 @@ impl LivenessProbe for CodexLiveness {
             // but the same thread can be released and re-taken by a different process between two
             // sweeps, and a cached pid would then name a process that has moved on.
             let pid = pid_from_holders(self.processes.holders_of(&entry.path()).await);
+            if pid > 0 {
+                self.processes.prepare_name(pid).await;
+            }
             live.insert(
                 thread_id.clone(),
                 LiveSessionEntry {

@@ -3191,13 +3191,14 @@ pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>)
     match occupant {
         None => state.to_string(),
         Some(o) => format!(
-            "{state} {} {} {}",
+            "{state} {} {} {} {}",
             match o.kind {
                 SessionOccupantKind::Process => "process",
                 SessionOccupantKind::Unnamed => "unnamed",
             },
             o.pid.map(|p| p.to_string()).unwrap_or_default(),
-            o.proc_start.clone().unwrap_or_default()
+            o.proc_start.clone().unwrap_or_default(),
+            o.process_name.as_deref().unwrap_or_default()
         ),
     }
 }

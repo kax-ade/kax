@@ -93,8 +93,11 @@
       max(1rem, calc((100% - var(--chat-measure)) / 2)) + var(--chat-dock-lead, 0px)
     );
   }
-  :has([data-round-nav]) ~ .chat-dock {
+  :has([data-round-nav-inline]) ~ .chat-dock {
     --chat-dock-lead: 1.75rem;
+  }
+  [data-occupied-composer]:has([data-occupied-takeover]:hover) [data-occupied-composer-notice] {
+    color: var(--foreground);
   }
   /*
     And the other edge: a classic scrollbar (WebView2, WebKitGTK) is drawn inside the transcript's
