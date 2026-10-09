@@ -215,6 +215,7 @@ pub mod prompt_enhance;
 pub mod provider_probe;
 pub mod provider_settings;
 pub mod providers;
+mod round_history;
 pub mod search;
 pub mod session_commits;
 pub mod shell;

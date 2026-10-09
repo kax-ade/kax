@@ -19,7 +19,7 @@
 //! normalizing. The caller wraps it in `tokio::task::spawn_blocking`, which also makes every test
 //! below a plain `#[test]` over a `tempfile` fixture with no runtime.
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{BufRead as _, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use cadre_protocol::generated::{SessionHistoryEvent, SessionHistoryEventEvent, Timestamp, Vendor};
@@ -391,7 +391,7 @@ fn resolve_claude_tagged(
     modified_ms: i64,
 ) -> Vec<(SessionHistoryEvent, Option<String>)> {
     let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
-    let mut thread = ClaudeThread::default();
+    let mut thread = ClaudeThread::new(lines.len().max(4096));
     for line in lines {
         thread.push(line.text.clone());
     }
@@ -540,6 +540,121 @@ fn codex_turn_opened(line: &str) -> Option<String> {
 /// Ceiling on a whole-transcript read. Far above any conversation a branch could carry, and there
 /// so a pathological file costs a refusal instead of the daemon's memory.
 pub const FULL_READ_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Scan the whole DAG without retaining tool inputs, outputs or reasoning bodies.
+#[derive(Clone, Debug)]
+pub struct RoundIndexEvent {
+    pub event: SessionHistoryEvent,
+    pub record_start: u64,
+    pub record_end: u64,
+    pub stop_reason: Option<String>,
+}
+
+pub fn read_round_index_events(
+    path: &Path,
+    vendor: Vendor,
+) -> Result<Vec<RoundIndexEvent>, HistoryError> {
+    let file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
+    let metadata = file.metadata().map_err(|_| HistoryError::Unreadable)?;
+    if metadata.len() > FULL_READ_MAX_BYTES {
+        return Err(HistoryError::Unreadable);
+    }
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |at| i64::try_from(at.as_millis()).unwrap_or(i64::MAX));
+    let mut reader = std::io::BufReader::new(file.take(metadata.len()));
+    let mut lines = Vec::new();
+    let mut records = Vec::new();
+    let mut offset = 0u64;
+    let mut buffer = String::new();
+    loop {
+        buffer.clear();
+        let bytes = reader
+            .read_line(&mut buffer)
+            .map_err(|_| HistoryError::Unreadable)?;
+        if bytes == 0 || !buffer.ends_with('\n') {
+            break;
+        }
+        let parsed = serde_json::from_str::<Value>(&buffer);
+        if vendor == Vendor::Codex && offset == 0 {
+            if parsed
+                .as_ref()
+                .ok()
+                .and_then(|r| r.get("type"))
+                .and_then(Value::as_str)
+                != Some("session_meta")
+            {
+                return Err(HistoryError::NotARollout);
+            }
+        } else if let Ok(mut record) = parsed {
+            let stop_reason = record
+                .get("message")
+                .and_then(|m| m.get("stop_reason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            records.push((offset, offset + bytes as u64, stop_reason));
+            compact_index_record(&mut record);
+            lines.push(WindowLine {
+                offset,
+                text: record.to_string(),
+            });
+        }
+        offset += bytes as u64;
+    }
+    let events = match vendor {
+        Vendor::Claude => resolve_claude(&lines, modified_ms),
+        Vendor::Codex => resolve_codex(&lines, modified_ms),
+        Vendor::Gemini => return Err(HistoryError::UnsupportedVendor(vendor)),
+    };
+    Ok(events
+        .into_iter()
+        .filter_map(|event| {
+            let position = records
+                .partition_point(|(start, _, _)| *start <= event.seq as u64)
+                .checked_sub(1)?;
+            let (record_start, record_end, stop_reason) = &records[position];
+            Some(RoundIndexEvent {
+                event,
+                record_start: *record_start,
+                record_end: *record_end,
+                stop_reason: stop_reason.clone(),
+            })
+        })
+        .collect())
+}
+
+fn compact_index_record(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let tool_result = object.get("type").and_then(Value::as_str) == Some("tool_result");
+            let todo = object.get("name").and_then(Value::as_str) == Some("TodoWrite");
+            for (key, child) in object.iter_mut() {
+                if (key == "input" && !todo)
+                    || matches!(key.as_str(), "output" | "signature" | "toolUseResult")
+                    || (tool_result && key == "content")
+                {
+                    *child = if key == "input" {
+                        serde_json::json!({})
+                    } else {
+                        Value::String(String::new())
+                    };
+                } else if key == "arguments" {
+                    *child = Value::String("{}".to_owned());
+                } else if key == "thinking" {
+                    if let Some(text) = child.as_str() {
+                        *child = Value::String(text.chars().next().into_iter().collect());
+                    }
+                } else {
+                    compact_index_record(child);
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(compact_index_record),
+        _ => {}
+    }
+}
 
 /// One normalized event of a whole transcript, with the vendor ids a branch cut needs.
 #[derive(Clone, Debug)]

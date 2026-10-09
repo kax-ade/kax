@@ -16,6 +16,7 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
+import type { SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
@@ -9195,6 +9196,48 @@ export const SCENARIOS: Scenario[] = [
       const sessionId = seedActiveTranscript(store, "session-claude", windowedRoundsTranscriptSample());
       installStreamHook(store, sessionId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-rounds-lazy",
+    title: "Session - indexed rounds with a huge conversation",
+    description: "Forty rounds indexed independently of a replay containing only the newest tool work.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        { kind: "tool_call", data: { toolCallId: "tail", name: "Read", input: { file_path: "/repo/large.txt" } } },
+        { kind: "tool_result", data: { toolCallId: "tail", output: "replay tail" } },
+        { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+      ]);
+      const ts = "2026-10-01T10:00:00.000Z";
+      const rounds: SessionRoundSummaryMsg[] = Array.from({ length: 40 }, (_, index) => {
+        const prompt = { seq: index * 10_000, ts, event: { kind: "user_message" as const, data: { text: `Indexed prompt ${index + 1}` } } };
+        return { id: `indexed-${index}`, head: prompt, prompt, tail: {seq: index * 10_000 + 9001, ts, event: {kind: "status", data: {phase: "task_complete"}}},
+          response: { seq: index * 10_000 + 9000, ts, event: { kind: "assistant_text", data: { text: `Final answer ${index + 1}\n\n` + "The session history is available for review. ".repeat(12) } } },
+          notices: index === 0 ? [{ seq: 5000, ts, event: { kind: "status", data: {phase: "compact_summary", detail: "## Session summary\n\n**Earlier context** stays visible."} } }] : undefined,
+          startedAt: ts, endedAt: ts, complete: true, outcome: "done", toolCalls: index === 0 ? 2000 : 1, truncated: false };
+      });
+      const reads: { roundId?: string; cursor?: string }[] = [];
+      Object.assign(window, { __cadreRoundReads: reads });
+      const indexedController: Controller = { ...controller,
+        async readSessionRounds(_session, roundId, cursor) {
+          reads.push({ roundId, cursor });
+          if (roundId === undefined) {
+            const start = cursor === undefined ? 0 : Number(cursor);
+            return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,
+              count: 40, rounds: rounds.slice(start, start + 32), events: [], hasMore: start + 32 < 40,
+              cursor: start + 32 < 40 ? String(start + 32) : undefined };
+          }
+          const position = Number(roundId.slice("indexed-".length));
+          const seq = position * 10_000 + (cursor === undefined ? 8000 : 4000);
+          return { type: "session.rounds.result", machineId: "machine-local", requestId: "details", sessionId, roundId,
+            count: 40, rounds: [], events: [
+              { seq, ts, event: { kind: "tool_call", data: { toolCallId: `lazy-${seq}`, name: "Read", input: { file_path: cursor === undefined ? "/repo/newer-work.ts" : "/repo/earlier-work.ts" } } } },
+              { seq: seq + 1, ts, event: { kind: "tool_result", data: { toolCallId: `lazy-${seq}`, output: "Lazy tool payload" } } },
+            ], hasMore: cursor === undefined, cursor: cursor === undefined ? "older" : undefined };
+        },
+      };
+      return renderComponent(store, indexedController, <SessionPanel sessionId={sessionId} />);
     },
   },
   {

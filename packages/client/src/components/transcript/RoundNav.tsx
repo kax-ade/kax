@@ -411,8 +411,19 @@ function useRoundInView(frameRef: React.RefObject<HTMLElement>, rounds: readonly
         rootMargin: "0px 0px -70% 0px",
       },
     );
-    for (const element of viewport.querySelectorAll("[data-round]")) observer.observe(element);
-    return () => observer.disconnect();
+    const watched = new Set<Element>();
+    const retarget = () => {
+      for (const element of viewport.querySelectorAll("[data-round]")) {
+        if (!watched.has(element)) { watched.add(element); observer.observe(element); }
+      }
+      for (const element of watched) {
+        if (!viewport.contains(element)) { observer.unobserve(element); watched.delete(element); visible.delete(element); }
+      }
+    };
+    retarget();
+    const rows = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(retarget);
+    rows?.observe(viewport, { childList: true });
+    return () => { rows?.disconnect(); observer.disconnect(); };
   }, [frameRef, keys]);
 
   return current;

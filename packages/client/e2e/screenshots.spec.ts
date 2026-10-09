@@ -11,6 +11,13 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  test(`captures session-rounds-lazy-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "session-rounds-lazy");
+    await expect(page.locator("[data-round-dot]")).toHaveCount(40);
+    await expect(page.locator("[data-round]")).toHaveCount(12);
+    await page.screenshot({ path: `screenshots/session-rounds-lazy-${width}.png`, animations: "disabled" });
+  });
   test(`captures provider-fork-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "provider-fork-buddy");

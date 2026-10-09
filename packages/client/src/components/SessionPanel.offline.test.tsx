@@ -40,6 +40,7 @@ function noop(): Controller {
   const spies = new Map<string, (...args: unknown[]) => Promise<undefined>>();
   return new Proxy({}, {
     get(_target, key: string) {
+      if (key === "readSessionRounds") return undefined;
       const held = spies.get(key);
       if (held !== undefined) return held;
       const spy = vi.fn(async () => undefined);

@@ -1118,6 +1118,17 @@ impl SessionHost for DaemonHost {
         // reads up to eight megabytes off disk and resolves a thread over it, and holding the read
         // loop for it would stall every other command on this connection behind a scroll-up.
         if let Some(history) = &self.history {
+            if let ClientCommand::SessionRoundsCmd(cmd) = &command {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    ctx.reply(&DaemonEvent::SessionRoundsResult(
+                        history.rounds(&cmd).await,
+                    ));
+                });
+                return;
+            }
             if let Some(cmd) = crate::history::history_command(&command) {
                 let cmd = cmd.clone();
                 let history = Arc::clone(history);

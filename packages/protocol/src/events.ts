@@ -17,6 +17,7 @@ import {
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
+import { SessionRoundsResult } from "./round-history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
@@ -2370,6 +2371,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive for the same reason, and with the same asymmetry: a client that predates it drops
   // the reply, and a daemon whose reply is dropped has already read the file.
   SessionHistoryResult,
+  SessionRoundsResult,
   // Additive (#1027): only a client that asked for an export receives one.
   SessionBranchExportResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.

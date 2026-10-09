@@ -39,6 +39,7 @@ import type {
   DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
+  SessionRoundsResultMsg,
   SessionBranchExportResultMsg,
   BranchPoint,
   SessionSummary,
@@ -1130,6 +1131,8 @@ export interface Controller {
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
   loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  /** Embedded replay-only controllers can omit indexed history. */
+  readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
    * Read one window of a background shell's output — the file Claude appends to while a `Bash`
    * call runs in the background (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
@@ -3282,6 +3285,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * forgotten the session. This map had no machine at all until then, and that was the bug.
    */
   const pendingHistory = new Map<string, Pending<SessionHistoryResultMsg>>();
+  const pendingRounds = new Map<string, Pending<SessionRoundsResultMsg>>();
 
   /** `session.branchExport` replies in flight (#1027), correlated strictly like history pages. */
   const pendingBranchExport = new Map<string, Pending<SessionBranchExportResultMsg>>();
@@ -4249,6 +4253,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingCommandLists,
         pendingDiscovery,
         pendingHistory,
+        pendingRounds,
         pendingTaskOutput,
         pendingBranchExport,
         pendingVcsSummary,
@@ -4483,6 +4488,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.history.result") {
       settleHistory(event);
+    }
+    if (event.type === "session.rounds.result") {
+      if (pendingRounds.get(event.requestId)?.machineId === event.machineId) settleVcs(pendingRounds, event);
     }
     if (event.type === "session.branchExport.result") {
       settleBranchExport(event);
@@ -6706,6 +6714,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsRemote,
       );
     },
+    readSessionRounds(sessionId, roundId, cursor) {
+      return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
+        (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
+          ...(roundId === undefined ? {} : { roundId }), ...(cursor === undefined ? {} : { cursor }) }), pendingRounds).then((result) => {
+            if (result.sessionId !== sessionId || result.roundId !== roundId) throw new Error("round history reply names a different session or round");
+            return result;
+          });
+    },
     readSessionHistory(sessionId, before, maxBytes) {
       return askVcs<SessionHistoryResultMsg>(
         sessionId,
@@ -6852,6 +6868,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       lastConnect = undefined;
       pendingResume.clear();
       pendingPtyResume.clear();
+      for (const entry of pendingRounds.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error("round history controller disposed"));
+      }
+      pendingRounds.clear();
       disposeFanoutReconciler();
       // The cache writers are the last timers left. Cleared rather than left to fire: they read the
       // store on the way out, and a write scheduled by a controller nobody is using would record

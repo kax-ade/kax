@@ -23,13 +23,14 @@ export function branchPointFor(
   older: readonly SessionEventMsg[],
   live: readonly SessionEventMsg[],
   side: BranchSide,
+  indexedHistory = false,
 ): BranchPoint | undefined {
   const parsed = parseMessageId(messageId);
   if (parsed === undefined) return undefined;
   const { seq } = parsed;
   if (seq < 0) return undefined;
   const boundary = oldestLiveStamp(live);
-  const kept = boundary === undefined ? older : older.filter((event) => event.ts < boundary);
+  const kept = indexedHistory || boundary === undefined ? older : older.filter((event) => event.ts < boundary);
   const inHistory = kept.some((event) => event.seq === seq);
   const inLive = live.some((event) => event.seq === seq);
   if (inHistory === inLive) return undefined;

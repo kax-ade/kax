@@ -22,6 +22,10 @@ export class MockSessionTransport implements SessionTransport {
 
   send(command: ClientCommandMsg): void {
     this.sent.push(command);
+    if (command.type === "session.rounds") {
+      queueMicrotask(() => this.emit({ type: "session.rounds.result", machineId: command.machineId,
+        requestId: command.requestId, sessionId: command.sessionId, count: 0, rounds: [], events: [], hasMore: false }));
+    }
   }
 
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {
