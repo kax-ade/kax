@@ -22,7 +22,7 @@ import { truncateForTooltip } from "../../lib/tooltip.js";
  * below), what state it is in (pulsing while it runs, `destructive` when something in it failed), and
  * which prompt it is (the button's accessible name and its tooltip).
  *
- * A **headless** round has no dot: there is no prompt to navigate to. See `Round.collapsible`.
+ * A reply loaded without its prompt also gets a dot, named as an untitled round.
  *
  * # Accessibility
  *
@@ -185,7 +185,7 @@ export function RoundNav({
     <nav
       aria-label={tr("session.round.navAria")}
       data-round-nav
-      data-round-nav-inline={rounds.length > 1 ? "" : undefined}
+      data-round-nav-inline
       /*
         `justify-center`, so a handful of dots reads as a deliberate control in the gutter rather than
         as a stray cluster pinned under the title bar — which is what `justify-start` looked like with
@@ -198,9 +198,7 @@ export function RoundNav({
       */
       // Centred only while it fits: auto margins on the ends, not `justify-center`, so a long rail
       // starts at its scroll origin instead of above it.
-      className={cn("scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto",
-        // A lone dot fits in the existing gutter without narrowing the conversation.
-        rounds.length === 1 && "pointer-events-none absolute inset-y-0 left-0 z-10 [&_button]:pointer-events-auto")}
+      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       {rounds.map((round) => {
         const running = round.key === runningKey;

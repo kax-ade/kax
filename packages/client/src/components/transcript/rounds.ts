@@ -425,7 +425,8 @@ export function splitRounds(messages: readonly RoundMessageLike[]): readonly Rou
  * `splitRounds` runs {@link planAgentRun} over every part of every agent message, which is exactly
  * the linear cost the window exists to keep off the hot path — running it over the full conversation
  * on every event would put it straight back. This reads one field off each **human** turn and skips
- * everything else, so it is a scan of the array rather than of its contents.
+ * everything else except the first message of a reply loaded without its prompt, so it is a scan
+ * of the array rather than of its contents.
  *
  * The price is that a stub knows nothing about the round's tool calls, `failed` included. That is the
  * caller's to fill in: `RoundNav` merges the richer {@link Round} for whichever rounds are mounted
@@ -464,7 +465,9 @@ export function indexRounds(
 ): readonly RoundStub[] {
   const stubs: RoundStub[] = [];
   for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") continue;
+    // A replay can begin mid-reply, before the prompt is loaded. Its opening round uses the same
+    // first-message key as splitRounds, so the dot can reveal and scroll to the visible work.
+    if (message.role !== "user" && index !== 0) continue;
     const reused = cache?.get(message);
     if (reused !== undefined && reused.index === index) {
       stubs.push(reused);
@@ -474,7 +477,7 @@ export function indexRounds(
     const stub: RoundStub = {
       key: message.id ?? "",
       index,
-      prompt: firstLine(promptTextOf(message)),
+      prompt: message.role === "user" ? firstLine(promptTextOf(message)) : "",
       outcome: span?.outcome,
     };
     cache?.set(message, stub);
@@ -485,7 +488,7 @@ export function indexRounds(
 
 /** One round, as much of it as an index of the whole conversation can afford to know. */
 export interface RoundStub {
-  /** The prompt's id — the same key {@link Round.key} carries, so the two join on it. */
+  /** The prompt's id, or opening reply's id — the same key {@link Round.key} carries. */
   readonly key: string;
   /**
    * Where the prompt sits in the **conversation**, so a rail click can mount a round that is above
