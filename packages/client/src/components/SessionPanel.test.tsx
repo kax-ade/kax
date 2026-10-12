@@ -277,9 +277,9 @@ describe("SessionPanel", () => {
 
     /**
      * A pid is a number a person cannot act on; the executable's name says which window to look for.
-     * When the daemon read one it rides every sentence — the line, the dialog, and the button that
-     * names what it stops — and the pid stays beside it, because the name alone is ambiguous on a
-     * machine running three of them.
+     * When the daemon read one it rides every sentence — the line, and the dialog, which emphasises
+     * it because its confirm is the bare verb — and the pid stays beside it, because the name alone
+     * is ambiguous on a machine running three of them.
      */
     it("names the process, not only its pid, wherever it speaks of it", () => {
       const store = createSessionStore();
@@ -289,7 +289,9 @@ describe("SessionPanel", () => {
       fireEvent.click(region);
       const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
       expect(dialog.textContent).toMatch(/being run by claude\.exe, process 4821, working in \/x/);
-      expect(within(dialog).getByRole("button", { name: "Take over (stops claude.exe, process 4821)" })).toBeTruthy();
+      // The confirm is the bare verb; the process it stops stands out in the sentence instead.
+      expect(within(dialog).getByRole("button", { name: "Take over" })).toBeTruthy();
+      expect(within(dialog).getByText("claude.exe, process 4821").tagName).toBe("STRONG");
     });
 
     it("keeps a named process's reported version in the notice and take-over dialog", () => {
@@ -297,9 +299,7 @@ describe("SessionPanel", () => {
       seed(store, "occupied", { occupant: { kind: "process", pid: 4821, processName: "codex 0.160.0" } });
       render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
       fireEvent.click(screen.getByRole("button", { name: /\(codex 0\.160\.0, process 4821\)/ }));
-      expect(within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Take over (stops codex 0.160.0, process 4821)",
-      })).toBeTruthy();
+      expect(within(screen.getByRole("dialog")).getByText("codex 0.160.0, process 4821").tagName).toBe("STRONG");
     });
 
     it("asks before it stops anything, and Cancel sends nothing", () => {
@@ -320,9 +320,7 @@ describe("SessionPanel", () => {
       const controller = noop();
       render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
       fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
-      // Named for what it *ends*. This is the take-over that stops a process, and its label says so
-      // rather than describing the session it produces.
-      fireEvent.click(screen.getByRole("button", { name: "Take over (stops process 4821)" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
       expect(controller.takeover).toHaveBeenCalledTimes(1);
       expect(controller.takeover).toHaveBeenCalledWith("s-1");
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -1215,7 +1213,7 @@ describe("saying why there is no terminal", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
     expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
-    fireEvent.click(within(dialog).getByRole("button", { name: /stops process 4821/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
     // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
     // focus restore (the guard against a second send is the dialog's dead confirm).
@@ -1603,7 +1601,7 @@ describe("controls an observer's role forbids", () => {
 
     expect(screen.queryByLabelText("takeover unavailable")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /stops process 4821/ }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
     // Acknowledged as sent rather than left looking clickable.
     expect(screen.getByText(/Stopping that process/)).toBeDefined();

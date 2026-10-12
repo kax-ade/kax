@@ -155,7 +155,7 @@ test.describe("an expensive action clicked twice", () => {
 
     // The command is sent from the dialog's confirm, so that is where a double click lands.
     const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
-    await dialog.getByRole("button", { name: /^Take over \(stops claude\.exe, process/ }).dblclick();
+    await dialog.getByRole("button", { name: "Take over", exact: true }).dblclick();
 
     expect(await countSent(page, "session.takeover")).toBe(1);
     // Acknowledged, not merely inert: the pane cannot change until the daemon answers, so without

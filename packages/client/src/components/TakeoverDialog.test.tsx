@@ -10,7 +10,7 @@ function show(over: Partial<Parameters<typeof TakeoverDialog>[0]> = {}) {
       open
       process="Process 4821, working in /x, is running it."
       caveat="Taking over asks process 4821 to finish what it is writing and exit."
-      confirmLabel="Take over (stops process 4821)"
+      confirmLabel="Take over"
       pendingLabel="Stopping that process…"
       sent={false}
       onConfirm={onConfirm}
@@ -27,7 +27,7 @@ describe("TakeoverDialog", () => {
     const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
     expect(dialog.textContent).toMatch(/process 4821, working in \/x/i);
     expect(dialog.textContent).toMatch(/finish what it is writing/i);
-    fireEvent.click(screen.getByRole("button", { name: "Take over (stops process 4821)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -57,7 +57,7 @@ describe("TakeoverDialog", () => {
     expect(confirm.disabled).toBe(true);
     fireEvent.click(confirm);
     expect(onConfirm).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Take over (stops process 4821)" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
   });
 
   it("renders nothing while closed", () => {
