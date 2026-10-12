@@ -5,6 +5,7 @@ import { createTauriLocalDaemon } from "./localDaemon.js";
 import { createLocalConfigStore, createTauriConfigStore } from "../store/configStore.js";
 import { createLocalCredentialStore, createTauriCredentialStore } from "../store/credentials.js";
 import { readPersistedServers } from "../store/store.js";
+import { createTauriNotificationSink } from "./notify.js";
 import type { Platform } from "./types.js";
 
 export const tauriPlatform: Platform = {
@@ -67,4 +68,5 @@ export const tauriPlatform: Platform = {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("open_external_url", { url });
   },
+  notifications: createTauriNotificationSink(),
 };

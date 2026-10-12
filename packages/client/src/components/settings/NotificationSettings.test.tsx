@@ -1,0 +1,57 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { NotificationSettings } from "./NotificationSettings.js";
+import { AppProvider } from "../../react/context.js";
+import { PlatformProvider } from "../../platform/context.js";
+import { webPlatform } from "../../platform/index.js";
+import { createSessionStore, settingsFromDocument } from "../../store/store.js";
+import type { Controller } from "../../store/controller.js";
+import type { Platform } from "../../platform/types.js";
+
+const noop = () => ({}) as unknown as Controller;
+
+function mount(platform: Platform = webPlatform) {
+  const store = createSessionStore();
+  render(
+    <PlatformProvider value={platform}>
+      <AppProvider value={{ store, controller: noop() }}><NotificationSettings /></AppProvider>
+    </PlatformProvider>,
+  );
+  return store;
+}
+
+describe("NotificationSettings", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("offers the three modes, with background chosen out of the box", () => {
+    const store = mount();
+    expect(store.getState().notificationMode).toBe("background");
+    expect((screen.getByRole("radio", { name: /When CADRE is in the background/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("radio", { name: /Never/ })).toBeDefined();
+    expect(screen.getByRole("radio", { name: /Always/ })).toBeDefined();
+  });
+
+  it("saves the choice, and asks for permission when the choice posts", async () => {
+    const requestPermission = vi.fn(async () => {});
+    const store = mount({ ...webPlatform, notifications: { ...webPlatform.notifications!, requestPermission } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: /Never/ }));
+    expect(store.getState().notificationMode).toBe("off");
+    expect(requestPermission).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("radio", { name: /Always/ }));
+    expect(store.getState().notificationMode).toBe("always");
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    expect(createSessionStore({ settings: saved }).getState().notificationMode).toBe("always");
+  });
+
+  /** The settings document is a file somebody can edit: an unknown mode is the default, not trusted. */
+  it("reads an unrecognised stored mode as the default", () => {
+    for (const value of ["loud", 1, null, true]) {
+      const settings = settingsFromDocument(JSON.stringify({ notificationMode: value }));
+      expect(createSessionStore({ settings }).getState().notificationMode).toBe("background");
+    }
+  });
+});

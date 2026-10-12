@@ -3,6 +3,7 @@ import type { Vendor } from "@cadre/protocol";
 import { Modal } from "./Modal.js";
 import { cn } from "../lib/utils.js";
 import { AppearanceSettings } from "./settings/AppearanceSettings.js";
+import { NotificationSettings } from "./settings/NotificationSettings.js";
 import { EngineSettings } from "./settings/EngineSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AccountSettings } from "./settings/AccountSettings.js";
@@ -37,7 +38,7 @@ import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
  * See {@link normalizeSection}.
  */
 export type SettingsSection =
-  | "engine" | "machine" | "appearance" | "keybindings" | "account" | "experiments" | "about"
+  | "engine" | "machine" | "appearance" | "notifications" | "keybindings" | "account" | "experiments" | "about"
   | "connection" | "node" | "providers";
 
 /** The pages that really exist. The aliases are not among them. */
@@ -70,6 +71,7 @@ export function normalizeSection(section: SettingsSection): SettingsPlace {
  */
 const SECTIONS = [
   { id: "appearance", labelKey: "settings.modal.appearance" },
+  { id: "notifications", labelKey: "settings.modal.notifications" },
   { id: "keybindings", labelKey: "settings.modal.keybindings" },
   { id: "account", labelKey: "settings.modal.account" },
   { id: "experiments", labelKey: "settings.modal.experiments" },
@@ -80,6 +82,7 @@ const SECTIONS = [
 const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
   engine: "settings.modal.engine",
   appearance: "settings.modal.appearance",
+  notifications: "settings.modal.notifications",
   keybindings: "settings.modal.keybindings",
   account: "settings.modal.account",
   experiments: "settings.modal.experiments",
@@ -312,6 +315,7 @@ export function SettingsModal({
               )
             ) : null}
             {page === "appearance" ? <AppearanceSettings /> : null}
+            {page === "notifications" ? <NotificationSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}
             {page === "account" ? <AccountSettings /> : null}
             {page === "experiments" ? <ExperimentsSettings /> : null}

@@ -1,0 +1,233 @@
+/**
+ * What becomes a desktop notification, what does not, and where a click goes.
+ *
+ * Driven through a fake engine and a fake sink, so every case is the wire in and the posts out:
+ * the notifier reads nothing else.
+ */
+import { describe, expect, it } from "vitest";
+import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { createSessionStore } from "../store/store.js";
+import { createNotifier, FRESH_MS, SEED_WINDOW_MS, SETTLE_MS, type NotificationRequest, type NotificationTarget } from "./notifier.js";
+
+const T0 = Date.parse("2026-10-12T10:00:00.000Z");
+
+function summary(sessionId: string, extra: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    sessionId,
+    machineId: "m1",
+    vendor: "claude",
+    cwd: "/w",
+    name: "Fix the build",
+    status: "running",
+    startedAt: "2026-10-12T09:00:00.000Z",
+    lastSeq: 4,
+    state: "alive",
+    ...extra,
+  } as SessionSummary;
+}
+
+function harness(options: { connected?: boolean } = {}) {
+  const store = createSessionStore();
+  store.getState().setUserId("me");
+  store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s1")] } as DaemonEventMsg);
+  const handlers = new Set<(e: DaemonEventMsg) => void>();
+  let clock = T0;
+  const timers: { at: number; fn: () => void }[] = [];
+  const posted: { request: NotificationRequest; onlyInBackground: boolean }[] = [];
+  const clicks = new Set<(id: string) => void>();
+  const navigated: NotificationTarget[] = [];
+  let status: "connected" | "disconnected" = options.connected === false ? "disconnected" : "connected";
+  const statusHandlers = new Set<(s: "connected" | "disconnected") => void>();
+  const dispose = createNotifier({
+    store,
+    engine: {
+      onEvent: (h) => { handlers.add(h); return () => { handlers.delete(h); }; },
+      status: () => status,
+      onStatusChange: (h) => { statusHandlers.add(h); return () => { statusHandlers.delete(h); }; },
+    },
+    sink: {
+      async show(request, onlyInBackground) { posted.push({ request, onlyInBackground }); },
+      onActivated(handler) { clicks.add(handler); return () => { clicks.delete(handler); }; },
+    },
+    navigate: (target) => { navigated.push(target); },
+    now: () => clock,
+    setTimer: (fn, ms) => { timers.push({ at: clock + ms, fn }); },
+  });
+  return {
+    store,
+    posted,
+    navigated,
+    dispose,
+    fire: (e: DaemonEventMsg) => { for (const h of handlers) h(e); },
+    advance: (ms: number) => {
+      clock += ms;
+      for (const timer of timers.splice(0).filter((tm) => { if (tm.at <= clock) return true; timers.push(tm); return false; })) timer.fn();
+    },
+    click: (id: string) => { for (const c of clicks) c(id); },
+    setStatus: (next: "connected" | "disconnected") => { status = next; for (const h of statusHandlers) h(next); },
+  };
+}
+
+function ev(seq: number, kind: string, data: unknown, at = T0, sessionId = "s1"): SessionEventMsg {
+  return { type: "session.event", sessionId, seq, ts: new Date(at).toISOString(), event: { kind, data } } as SessionEventMsg;
+}
+
+describe("notifier", () => {
+  it("posts a finished turn with the agent's last words, and routes its click to the session", () => {
+    const h = harness();
+    h.fire(ev(5, "assistant_text", { text: "All tests\npass now." }));
+    h.fire(ev(6, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0].request).toMatchObject({ kind: "done", title: "Finished: Fix the build", body: "All tests pass now." });
+    expect(h.posted[0].onlyInBackground).toBe(true);
+    h.click(h.posted[0].request.id);
+    expect(h.navigated).toEqual([{ contextId: h.store.getState().active.contextId, sessionId: "s1" }]);
+  });
+
+  it("does not post a turn that was interrupted", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "cancelled" }));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("posts nothing for history the roster already accounted for, or a duplicate delivery", () => {
+    const h = harness();
+    h.fire(ev(4, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(0);
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("posts nothing for an event past the roster's seq that is long past", () => {
+    const h = harness();
+    h.fire(ev(9, "state_update", { state: "idle", stopReason: "end_turn" }, T0 - FRESH_MS - 1));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("posts a permission request once it has stayed unanswered", () => {
+    const h = harness();
+    h.fire(ev(5, "permission_request", { requestId: "r1", tool: "Bash" }));
+    expect(h.posted).toHaveLength(0);
+    h.advance(SETTLE_MS);
+    expect(h.posted.map((p) => p.request)).toMatchObject([{ kind: "approval", title: "Approval needed: Fix the build", body: "The agent wants to use Bash." }]);
+  });
+
+  it("drops a permission request answered before it would have been posted", () => {
+    const h = harness();
+    h.fire(ev(5, "permission_request", { requestId: "r1", tool: "Bash" }));
+    h.fire(ev(6, "approval_resolved", { requestId: "r1", userId: "u2", name: "Ana", decision: "allow", scope: "once" }));
+    h.advance(SETTLE_MS);
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("posts the agent's question with its prompt", () => {
+    const h = harness();
+    h.fire(ev(5, "agent_question", { requestId: "q1", vendorTool: "AskUserQuestion", allowNotes: false,
+      questions: [{ id: "a", prompt: "Which database?", kind: "single", options: [], allowOther: true }] }));
+    h.advance(SETTLE_MS);
+    expect(h.posted.map((p) => p.request)).toMatchObject([{ kind: "question", body: "Which database?" }]);
+  });
+
+  it("posts a message that mentions the reader, naming who wrote it, and not one the reader wrote", () => {
+    const h = harness();
+    h.fire(ev(5, "user_message", { userId: "me", name: "Me", text: "@me note to self", mentions: [{ userId: "me", name: "Me", start: 0, len: 3 }] }));
+    h.fire(ev(6, "user_message", { userId: "u2", name: "Ana", text: "@me can you look?", mentions: [{ userId: "me", name: "Me", start: 0, len: 3 }] }));
+    h.fire(ev(7, "user_message", { userId: "u2", name: "Ana", text: "@bo not you", mentions: [{ userId: "bo", name: "Bo", start: 0, len: 3 }] }));
+    expect(h.posted.map((p) => p.request)).toMatchObject([{ kind: "mention", title: "Ana mentioned you in Fix the build", body: "@me can you look?" }]);
+  });
+
+  it("treats the mention seed as a baseline, and a later rise as a mention", () => {
+    const h = harness();
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 2 } } as DaemonEventMsg);
+    expect(h.posted).toHaveLength(0);
+    h.advance(SEED_WINDOW_MS);
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 3 } } as DaemonEventMsg);
+    h.fire({ type: "mention.state", sessionId: "s1", pending: {} } as DaemonEventMsg);
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["mention"]);
+  });
+
+  it("does not post a mention twice when the message already said it", () => {
+    const h = harness();
+    h.advance(SEED_WINDOW_MS);
+    h.fire({ type: "mention.state", sessionId: "s1", pending: {} } as DaemonEventMsg);
+    h.fire(ev(5, "user_message", { userId: "u2", name: "Ana", text: "@me hi", mentions: [{ userId: "me", name: "Me", start: 0, len: 3 }] }, T0 + SEED_WINDOW_MS));
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 1 } } as DaemonEventMsg);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("is silent for scripts' sessions and subagents", () => {
+    const h = harness();
+    h.store.getState().applyEvent({ type: "session.list.result", sessions: [
+      summary("s1"), summary("auto", { automated: true }), summary("sub", { parentSessionId: "s1" }),
+    ] } as DaemonEventMsg);
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }, T0, "auto"));
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }, T0, "sub"));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("follows the setting: off posts nothing, always asks the sink to post in front too", () => {
+    const h = harness();
+    h.store.getState().setNotificationMode("off");
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(0);
+    h.store.getState().setNotificationMode("always");
+    h.fire(ev(6, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted.map((p) => p.onlyInBackground)).toEqual([false]);
+  });
+
+  it("treats a replay below a refreshed roster as history after a reconnect", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s1", { lastSeq: 10 })] } as DaemonEventMsg);
+    h.fire(ev(6, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("re-seeds mention counts on a reconnect instead of comparing against the old connection's", () => {
+    const h = harness();
+    h.advance(SEED_WINDOW_MS);
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 1 } } as DaemonEventMsg);
+    expect(h.posted).toHaveLength(1);
+    h.setStatus("disconnected");
+    h.setStatus("connected");
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 2 } } as DaemonEventMsg);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("does not post a mention twice when the count arrived before the message", () => {
+    const h = harness();
+    h.advance(SEED_WINDOW_MS);
+    h.fire({ type: "mention.state", sessionId: "s1", pending: { me: 1 } } as DaemonEventMsg);
+    h.fire(ev(5, "user_message", { userId: "u2", name: "Ana", text: "@me hi", mentions: [{ userId: "me", name: "Me", start: 0, len: 3 }] }, T0 + SEED_WINDOW_MS));
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("says a session stopped when its agent exits mid-turn, and nothing when it exits at rest", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.fire(ev(6, "state_update", { state: "idle", stopReason: "_exited" }));
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["error"]);
+    h.fire(ev(7, "state_update", { state: "idle", stopReason: "_exited" }));
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("ignores a subagent's own turn ending and words inside the parent's stream", () => {
+    const h = harness();
+    h.fire(ev(5, "assistant_text", { text: "parent words" }));
+    h.fire(ev(6, "assistant_text", { text: "child words", subagentId: "a1" }));
+    h.fire(ev(7, "state_update", { state: "idle", stopReason: "end_turn", subagentId: "a1" }));
+    expect(h.posted).toHaveLength(0);
+    h.fire(ev(8, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted.map((p) => p.request.body)).toEqual(["parent words"]);
+  });
+
+  it("ignores a click on a notification it did not post, and stops listening once disposed", () => {
+    const h = harness();
+    h.click("cadre-n999");
+    expect(h.navigated).toHaveLength(0);
+    h.dispose();
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.posted).toHaveLength(0);
+  });
+});

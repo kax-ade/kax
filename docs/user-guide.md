@@ -605,6 +605,34 @@ Two things to know:
   [§7](#7-when-you-are-not-actually-asked-what-approvals-cover) for exactly when that happens and
   what tells you.
 
+### Being told when a session needs you
+
+CADRE can put a notification on your desktop when a session needs you:
+
+- an agent **finished** its turn, or **stopped** before finishing;
+- an agent is waiting for you to **approve a permission**;
+- an agent **asked you a question**;
+- somebody **@-mentioned** you.
+
+Clicking the notification brings CADRE to the front and opens that session, switching workspace if
+it is in another one. Sessions started by scripts (see
+[Sessions started by scripts and agents](#sessions-started-by-scripts-and-agents)) and subagents never
+notify.
+
+**Settings › Notifications** chooses when:
+
+| Mode | Notifies |
+|---|---|
+| **Never** | not at all |
+| **When CADRE is in the background** (the default) | only while CADRE is minimised, hidden or behind another window |
+| **Always** | even while CADRE is the window in front |
+
+The choice is per device. If nothing appears, check that your operating system allows notifications
+from CADRE (on macOS, System Settings › Notifications; the first notification asks). In a browser
+tab, the browser asks for permission when you pick a mode that notifies. Only the workspace the window is showing
+can notify, and over a relay only the sessions you have open, except for mentions; see
+[known limitations](./known-limitations.md#notifications-cover-the-workspace-you-are-in).
+
 ## 5. Where things are stored
 
 Everything CADRE keeps on a machine is in `~/.cadre` (`%USERPROFILE%\.cadre` on Windows), or in
