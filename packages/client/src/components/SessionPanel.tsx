@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -538,7 +539,7 @@ export function SessionPanel({
    * `process` and `caveat` in the dialog; `confirm` on its button; `pending` back on the overlay
    * while the daemon is at work.
    */
-  const occupancy: { line: string; says: string; process: string; caveat: string; confirm: string; pending: string } =
+  const occupancy: { line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string } =
     occupant?.kind === "process" && occupant.pid !== undefined
       ? (() => {
           // The executable's name beside the pid when the daemon read one (`claude.exe, process
@@ -555,11 +556,19 @@ export function SessionPanel({
           says: t("session.sessionPanel.occupiedByPid", { who }),
           // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
           // prepositional phrase, and where it goes relative to the pid is the language's business.
-          process: occupant.cwd === undefined
-            ? t("session.sessionPanel.takeOverDialogProcess", { who })
-            : t("session.sessionPanel.takeOverDialogProcessInCwd", { who, cwd: occupant.cwd }),
+          // `Trans` so the name, version and pid stand out inside the one translatable sentence.
+          process: (
+            <Trans
+              i18nKey={occupant.cwd === undefined
+                ? "session.sessionPanel.takeOverDialogProcess"
+                : "session.sessionPanel.takeOverDialogProcessInCwd"}
+              values={{ who, cwd: occupant.cwd }}
+              components={{ who: <strong className="font-semibold text-foreground" /> }}
+            />
+          ),
           caveat: t("session.sessionPanel.takeOverPidCaveat", { who }),
-          confirm: t("session.sessionPanel.takeOverConfirmPid", { who }),
+          // The bare verb: what it stops is named, emphasised, in the sentence above it.
+          confirm: t("session.sessionPanel.takeOverCta"),
           // Says what is being waited *for*, not just that something is happening: this asks a
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.

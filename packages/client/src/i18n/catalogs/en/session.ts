@@ -146,13 +146,12 @@ export const session = {
     composerOccupied:
       "Another program outside CADRE is running this conversation, so it is read-only here.",
     takeOverDialogTitle: "Take over this conversation?",
-    takeOverDialogProcess: "It is being run by {{who}}.",
-    takeOverDialogProcessInCwd: "It is being run by {{who}}, working in {{cwd}}.",
     /**
-     * Named for what it *ends*. The unnamed path confirms with `takeOverCta` instead, because that
-     * path stops nothing and its label must not promise that it does.
+     * `<who>` is emphasised: the name, version and pid are what a reader checks before confirming,
+     * and the confirm button is the bare verb, so this sentence is where they have to stand out.
      */
-    takeOverConfirmPid: "Take over (stops {{who}})",
+    takeOverDialogProcess: "It is being run by <who>{{who}}</who>.",
+    takeOverDialogProcessInCwd: "It is being run by <who>{{who}}</who>, working in {{cwd}}.",
     takeOverCancel: "Cancel",
     /**
      * "Cannot be asked" is there for Windows, where the daemon refuses outright rather than asking
