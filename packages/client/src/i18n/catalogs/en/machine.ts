@@ -736,18 +736,31 @@ export const machine = {
       notValidated: "Nothing here has been checked against the endpoint above. An id can still be refused when a turn runs.",
 
       /**
-       * One list, one row per **model** — not per advertised string.
+       * One list, one row per **model** — not per advertised string, and not per source.
        *
-       * A real claude harvest returns `sonnet`, `sonnet[1m]` and (under a failed harvest) the
-       * floor's `claude-sonnet-5`: three strings, one model. Rows carry a badge per provenance
-       * instead, because a model really can be both CADRE's and the vendor's.
+       * A model can be known several ways at once: the CLI reported it, the profile's endpoint
+       * listed it, CADRE ships it in its built-in table, or a person added it. Each is a tag on the
+       * one row rather than a second row, and the filter above the list selects by tag.
        */
-      offeredHeading: "Models this machine offers",
-      /** On a row the vendor itself named. */
-      vendorBadge: "from {{vendor}}",
-      /** On a row that comes from the table CADRE ships. Derived from the id, never sent as one. */
-      floorBadge: "built in",
-      floorLead: "A row marked “built in” ships with CADRE and stands only until {{vendor}} reports its own list here.",
+      /** On the filter, before the tags. */
+      sourceFilterLabel: "Show",
+      sourceFilterAria: "show models from these sources",
+      /** The CLI itself reported this model when CADRE asked it. */
+      tagCli: "CLI",
+      tagCliTitle: "{{vendor}}'s own command line reported this model.",
+      /** The active profile's endpoint listed it ("Ask the endpoint"). */
+      tagUpstream: "Upstream",
+      tagUpstreamTitle: "{{endpoint}} listed this model when it was asked.",
+      tagUpstreamTitleBare: "This profile's endpoint listed this model when it was asked.",
+      /** Somebody added it to this machine's config. */
+      tagCustom: "User",
+      tagCustomTitle: "You added this id to this machine.",
+      /** From the table CADRE ships. Derived from the id, never sent as one. */
+      tagBuiltin: "Built-in",
+      tagBuiltinTitle: "Ships with CADRE, and stands only until {{vendor}} reports its own list here.",
+      floorLead: "A row tagged “Built-in” ships with CADRE and stands only until {{vendor}} reports its own list here.",
+      listEmpty: "No models known for {{vendor}} yet.",
+      filterEmpty: "No model comes from the sources selected above.",
       /**
        * `[1m]` is a **modifier, not a model**: the CLI offers `sonnet` and `sonnet[1m]` for one
        * model and, tellingly, offers no `haiku[1m]` at all. So the suffix is a property of the row
@@ -792,8 +805,6 @@ export const machine = {
       defaultHintNone: "{{machine}} starts {{vendor}} with whatever {{vendor}} itself is configured for. Pick a model above to choose for it instead.",
       defaultHint: "Every {{vendor}} session started on {{machine}} without a model of its own uses this — including ones started from a terminal, or by someone else sharing the machine. Nothing has checked that this machine can serve it.",
 
-      customHeading: "Added by you",
-      customEmpty: "No ids of your own for {{vendor}}.",
       /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
       customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
       addPlaceholder: "Model id",

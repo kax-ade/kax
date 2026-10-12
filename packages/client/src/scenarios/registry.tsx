@@ -12868,6 +12868,51 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /*
+      Every source at once, so the tags and the filter have something to show: the CLI's failed
+      harvest with the built-in floor under it, an endpoint that has been asked, and two ids a person
+      added — one of which (`claude-opus-5`) the CLI and the endpoint also name, so it is one row
+      wearing three tags.
+    */
+    id: "machine-settings-providers-model-sources",
+    title: "Machine Settings — models from every source, tagged",
+    description:
+      "One list of claude models where each row is tagged by every source that names it — CLI, "
+      + "Upstream, User, Built-in — with a filter over the tags above it, all on by default.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? {
+                    ...entry,
+                    profiles: entry.profiles.map((p) => ({
+                      ...p,
+                      models: ["claude-fable-5", "claude-opus-5", "claude-fable-5-1"],
+                    })),
+                  }
+                : entry,
+            ),
+            models: [
+              ...MACHINE_MODELS_HARVESTED,
+              { vendor: "claude" as const, id: "claude-opus-5", label: "Opus 5 via proxy", source: "custom" as const },
+            ],
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
+      );
+    },
+  },
+  {
     id: "machine-settings-providers-codex-file",
     title: "Machine Settings — Codex's two files",
     description:

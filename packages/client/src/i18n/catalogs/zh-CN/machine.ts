@@ -321,10 +321,20 @@ export const machine: Catalog["machine"] = {
 
       // 一行一个**模型**，而不是一行一个 id 字符串：`sonnet`、`sonnet[1m]` 和内置的
       // `claude-sonnet-5` 是同一个模型的三种写法，所以合成一行、按来源打标签。
-      offeredHeading: "这台机器提供的模型",
-      vendorBadge: "来自 {{vendor}}",
-      floorBadge: "内置",
+      sourceFilterLabel: "显示",
+      sourceFilterAria: "显示来自这些来源的模型",
+      tagCli: "CLI",
+      tagCliTitle: "{{vendor}} 自己的命令行报告了这个模型。",
+      tagUpstream: "上游",
+      tagUpstreamTitle: "询问 {{endpoint}} 时，它列出了这个模型。",
+      tagUpstreamTitleBare: "询问这个配置的端点时，它列出了这个模型。",
+      tagCustom: "用户",
+      tagCustomTitle: "这是你添加到这台机器上的 id。",
+      tagBuiltin: "内置",
+      tagBuiltinTitle: "随 CADRE 一起发布，只在 {{vendor}} 还没有在这里报告自己的列表之前有效。",
       floorLead: "标为“内置”的条目随 CADRE 一起发布，只在 {{vendor}} 还没有在这里报告自己的列表之前有效。",
+      listEmpty: "还不知道 {{vendor}} 有哪些模型。",
+      filterEmpty: "没有模型来自上面选中的来源。",
       // `[1m]` 是修饰符而不是模型：CLI 为 sonnet 提供了 `sonnet[1m]`，却没有 `haiku[1m]`。
       longContextBadge: "1M",
       longContextTitle: "{{vendor}} 也提供这个模型的 100 万 token 上下文版本。",
@@ -347,8 +357,6 @@ export const machine: Catalog["machine"] = {
       defaultHintNone: "{{machine}} 会按 {{vendor}} 自己的配置来启动它。要替它选一个，就在上面挑一个模型。",
       defaultHint: "在 {{machine}} 上启动、且自己没有指定模型的每一个 {{vendor}} 会话都会用它——包括从终端启动的，以及共用这台机器的其他人启动的。没有任何环节验证过这台机器能提供该模型。",
 
-      customHeading: "你添加的",
-      customEmpty: "还没有为 {{vendor}} 添加自己的 id。",
       customLead: "你添加的 id 保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",
       addPlaceholder: "模型 id",
       addNamePlaceholder: "名称（可选）",
