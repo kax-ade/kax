@@ -7,6 +7,7 @@ import {
   type TranscriptNormalizeOptions,
 } from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
+import { toolItem } from "./items.js";
 
 /**
  * Maps one line of a Codex rollout JSONL file to zero or more normalized
@@ -134,6 +135,9 @@ function eventMsg(
         rendered, so claiming those here would print every agent paragraph twice.
       */
       const item = payload.item;
+      // A tool that ran, as the call a live session draws for it. See `items.ts`.
+      const tool = toolItem(item);
+      if (tool) return tool;
       if (item && typeof item === "object" && (item as { type?: unknown }).type === "UserMessage") {
         // Through `humanTurn` like the event above it, so an `<agents-instructions>` wrapper is
         // stripped by the same rules rather than by a second copy of them.
@@ -245,9 +249,14 @@ function responseItem(
         },
       ];
     case "web_search_call":
-      // No call_id in any observed record, so there is no result to pair with;
-      // the converter synthesizes an id for an id-less call.
-      return [{ kind: "tool_call", data: { name: "web_search", input: payload.action } }];
+      // No call_id, but an `id` — the one the `WebSearch` item after it carries, which `items.ts`
+      // turns into this call's result. An id-less one (an older build) still renders, unpaired.
+      return [
+        {
+          kind: "tool_call",
+          data: { ...(typeof payload.id === "string" ? { toolCallId: payload.id } : {}), name: "web_search", input: payload.action },
+        },
+      ];
     case "function_call_output":
     case "custom_tool_call_output": {
       if (typeof payload.call_id !== "string") return unclassified(line, `response_item/${payload.type}`, opts, parsed);

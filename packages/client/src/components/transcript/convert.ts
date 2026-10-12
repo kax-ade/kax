@@ -535,6 +535,44 @@ function promotedTodoWrites(events: readonly SessionEventMsg[]): Set<number> {
   return promoted;
 }
 
+/**
+ * The indices of the Codex code-mode `exec` cells whose tools are drawn as rows of their own.
+ *
+ * A current Codex runs `apply_patch`, `exec_command` and `view_image` inside one JavaScript cell, and
+ * the rollout records the cell as an `exec` call *and* each tool that ran in it as an item, which the
+ * normalizer turns into a `fileChange`, `commandExecution` or `view_image` call whose id starts
+ * `exec-` (`codex_tail/items.rs`). A live session draws only the items — the app-server sends no
+ * event for the cell — so drawing the cell as well put a "Used exec" row beside every edit in a
+ * mirrored or archived session, and nowhere in a live one.
+ *
+ * **Only a cell that produced at least one such row is hidden**, for `promotedTodoWrites`' reason: a
+ * cell whose tools left no item (a patch that failed verification, a `write_stdin`) is the only trace
+ * of what the model tried, and hiding it would delete that rather than redraw it.
+ */
+function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
+  const drawn = new Set<number>();
+  const open = new Map<string, number>();
+  events.forEach((event, index) => {
+    const kind = event.event.kind;
+    if (kind !== "tool_call" && kind !== "tool_result") return;
+    const data = dataOf(event);
+    const id = rawToolCallId(data);
+    if (kind === "tool_call" && data.name === "exec" && id !== undefined) {
+      open.set(id, index);
+      return;
+    }
+    if (kind === "tool_call" && id?.startsWith("exec-")) {
+      // The cell opened most recently: Codex writes a cell's items between its call and its output.
+      const cells = [...open.values()];
+      const cell = cells[cells.length - 1];
+      if (cell !== undefined) drawn.add(cell);
+      return;
+    }
+    if (kind === "tool_result" && id !== undefined) open.delete(id);
+  });
+  return drawn;
+}
+
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
   const { data } = event.event;
   return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
@@ -1079,6 +1117,7 @@ export function eventsToMessages(
   const recordByIndex = new Map<number, CallRecord>();
   const callsByWireId = new Map<string, CallRecord[]>();
   const promoted = promotedTodoWrites(events);
+  const execCells = drawnExecCells(events);
   events.forEach((event, index) => {
     if (event.event.kind !== "tool_call") return;
     const data = dataOf(event);
@@ -1087,7 +1126,7 @@ export function eventsToMessages(
       toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
-      hidden: typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index),
+      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index),
     };
     recordByIndex.set(index, record);
     // A call with no id at all is unpairable - registering it under "" would let it swallow an

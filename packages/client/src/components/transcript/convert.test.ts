@@ -1547,6 +1547,32 @@ describe("eventsToMessages - tool call/result pairing", () => {
     expect(JSON.stringify(messages)).not.toContain("TodoWrite");
   });
 
+  /**
+   * A Codex code-mode cell (`exec`) whose tools are drawn as rows of their own — here a patch,
+   * normalized from the rollout's `FileChange` item — is not drawn a second time as "Used exec". A
+   * live session never shows the cell (the app-server sends no event for it), so this is also what
+   * makes a mirrored session read like a live one.
+   */
+  it("hides a Codex exec cell whose tools have rows of their own, and keeps one whose tools do not", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "call_1", name: "exec", input: { input: "text(await tools.apply_patch(…))" } }),
+        evt(1, "tool_call", { toolCallId: "exec-a", name: "fileChange", input: { changes: [] } }),
+        evt(2, "tool_result", { toolCallId: "exec-a", output: "completed" }),
+        evt(3, "tool_result", { toolCallId: "call_1", output: "Script completed\nWall time 0.1 seconds\nOutput:\n" }),
+        // A cell whose patch failed verification left no item: it is the only trace of the attempt.
+        evt(4, "tool_call", { toolCallId: "call_2", name: "exec", input: { input: "text(await tools.apply_patch(…))" } }),
+        evt(5, "tool_result", { toolCallId: "call_2", output: "Script failed\nWall time 0.0 seconds\nOutput:\n\nScript error: invalid patch" }),
+      ],
+      SESSION,
+    );
+    const calls = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
+    expect(calls.map((part) => [part.toolCallId, part.toolName])).toEqual([
+      ["exec-a", "fileChange"],
+      ["call_2", "exec"],
+    ]);
+  });
+
   it("keeps an unpromoted TodoWrite visible even after a later one was promoted", () => {
     // The mixed case, and the reason the test is per call rather than "is there a plan anywhere":
     // one late success must not retroactively hide an earlier call whose own promotion failed.

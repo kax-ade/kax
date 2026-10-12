@@ -763,6 +763,14 @@
         "string"
       ]
     },
+    "ServerNotification|item/started|params|item.action": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
+      ]
+    },
     "ServerNotification|item/started|params|item.arguments": {
       "present": true,
       "stringValues": [],
@@ -782,7 +790,35 @@
         "string"
       ]
     },
+    "ServerNotification|item/started|params|item.commandActions": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
+    "ServerNotification|item/started|params|item.cwd": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
     "ServerNotification|item/started|params|item.id": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|item/started|params|item.path": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|item/started|params|item.query": {
       "present": true,
       "stringValues": [],
       "types": [
