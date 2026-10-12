@@ -157,3 +157,74 @@ describe("ProvidersSection - re-reading a vendor's model list", () => {
     expect(controller.refreshMachineModels).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * **The page stays where it is through a Refresh.** The re-read after a harvest used to blank the
+ * snapshot, so the whole page became "Loading…" and back — one line tall for a round trip, which
+ * clamped the settings scroll to the top and lost the reader's place every time.
+ */
+describe("ProvidersSection - a Refresh keeps the page on screen", () => {
+  it("never swaps the list for the loading line while it re-reads", async () => {
+    let answer: (value: MachineProvidersSnapshot) => void = () => {};
+    const models = [{ vendor: "claude" as const, id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" as const }];
+    const readMachineProviders = vi
+      .fn<[string], Promise<MachineProvidersSnapshot>>()
+      .mockResolvedValueOnce(snapshot({ models }))
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const controller = stubController({ readMachineProviders } as unknown as Partial<Controller>);
+    mount(controller);
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(readMachineProviders).toHaveBeenCalledTimes(2));
+    // The second read is out and unanswered: the list must still be there, and no loading line.
+    expect(screen.getByText("Opus 5.5")).toBeTruthy();
+    expect(screen.queryByText(/^Loading/)).toBeNull();
+    // And the answer, when it lands, does replace what was kept.
+    answer(snapshot({ models: [{ ...models[0]!, id: "claude-opus-6", label: "Opus 6" }] }));
+    expect(await screen.findByText("Opus 6")).toBeTruthy();
+    expect(screen.queryByText("Opus 5.5")).toBeNull();
+  });
+});
+
+/** **Filtering by source**: a chip per tag present, all on by default, a row shown if any tag is on. */
+describe("ProvidersSection - filtering models by source", () => {
+  const models = [
+    { vendor: "claude" as const, id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" as const },
+    { vendor: "claude" as const, id: "claude-opus-5-5", label: "claude-opus-5-5", source: "custom" as const },
+    { vendor: "claude" as const, id: "my-proxy-model", label: "My proxy", source: "custom" as const },
+  ];
+
+  it("shows every source by default and hides a row only when all its tags are off", async () => {
+    const controller = stubController({ readMachineProviders: vi.fn(async () => snapshot({ models })) });
+    mount(controller);
+    const filter = await screen.findByRole("group", { name: "show models from these sources" });
+    const cli = screen.getByRole("button", { name: "CLI", pressed: true });
+    const user = screen.getByRole("button", { name: "User", pressed: true });
+    // Only the tags some row carries: nothing here came from an endpoint or the built-in table.
+    expect(filter.textContent).not.toMatch(/Upstream|Built-in/);
+    expect(screen.getByText("Opus 5.5")).toBeTruthy();
+    expect(screen.getByText("My proxy")).toBeTruthy();
+
+    await userEvent.click(user);
+    expect(screen.getByRole("button", { name: "User", pressed: false })).toBeTruthy();
+    // `claude-opus-5-5` is the CLI's as well as the user's, so it stays; the proxy is only the user's.
+    expect(screen.getByText("Opus 5.5")).toBeTruthy();
+    expect(screen.queryByText("My proxy")).toBeNull();
+
+    await userEvent.click(cli);
+    expect(screen.getByText("No model comes from the sources selected above.")).toBeTruthy();
+  });
+});
+
+describe("ProvidersSection - the default picker names a model as the list does", () => {
+  it("shows a custom id by the name somebody gave it", async () => {
+    const models = [{ vendor: "claude" as const, id: "my-proxy-model", label: "My proxy", source: "custom" as const }];
+    const controller = stubController({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({ models, modelDefaults: [{ vendor: "claude", modelId: "my-proxy-model" }] })),
+    });
+    mount(controller);
+    const picker = await screen.findByRole("combobox", { name: "the model Claude starts with on this machine" });
+    expect(picker.textContent).toBe("My proxy — my-proxy-model");
+  });
+});

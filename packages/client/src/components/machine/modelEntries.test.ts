@@ -1,0 +1,91 @@
+import type { MachineModel } from "@cadre/protocol";
+import { describe, expect, it } from "vitest";
+import { bestModelLabel, modelEntries, modelRows } from "./ProvidersSection.js";
+
+/**
+ * **One tagged list out of every source**: what the CLI reported, what the endpoint listed, what a
+ * person added, and the built-in floor. One model id can come from several, and is one row wearing
+ * every tag that applies rather than a row per source.
+ *
+ * Its own file rather than more of `modelRows.test.ts`, which is about folding one machine's
+ * advertisement; this is about the sources beside it.
+ */
+
+function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">): MachineModel {
+  return { label: over.id, source: "vendor", ...over };
+}
+
+/** A successful claude harvest: aliases, no floor merged under them. */
+const HARVESTED: MachineModel[] = [
+  model({ vendor: "claude", id: "default", label: "Default" }),
+  model({ vendor: "claude", id: "sonnet", label: "Sonnet" }),
+  model({ vendor: "claude", id: "claude-opus-5-5[1m]", label: "Opus 5.5 (1M)" }),
+  model({ vendor: "claude", id: "claude-opus-5-5", source: "custom" }),
+  model({ vendor: "claude", id: "my-proxy-model", label: "My proxy", source: "custom" }),
+];
+const OK = [{ vendor: "claude" as const, outcome: "ok" as const }];
+
+const entries = (served?: string[]) =>
+  modelEntries("claude", modelRows(HARVESTED, "claude", OK), served === undefined ? {} : { served });
+const find = (list: ReturnType<typeof entries>, key: string) => list.find((entry) => entry.key === key);
+
+describe("modelEntries", () => {
+  it("gives one id every tag that names it, on one row", () => {
+    // `claude-opus-5-5` is reported by the CLI (as its 1M form), listed by the endpoint and added by
+    // hand: three sources, one model.
+    const list = entries(["claude-opus-5-5", "claude-fable-5-1"]);
+    expect(list.filter((entry) => entry.key === "claude-opus-5-5")).toHaveLength(1);
+    expect(find(list, "claude-opus-5-5")?.tags).toEqual(["cli", "upstream", "custom"]);
+  });
+
+  it("adds a row for a model only the endpoint lists", () => {
+    const list = entries(["claude-fable-5-1"]);
+    expect(find(list, "claude-fable-5-1")?.tags).toEqual(["upstream"]);
+  });
+
+  it("folds an endpoint's complete id onto the row the CLI calls by its alias", () => {
+    // `sonnet` resolves to `claude-sonnet-5`, so the endpoint listing that id corroborates the row
+    // rather than adding a second one beside it.
+    const list = entries(["claude-sonnet-5"]);
+    expect(list.filter((entry) => entry.key === "claude-sonnet-5")).toHaveLength(1);
+    expect(find(list, "claude-sonnet-5")?.tags).toEqual(["cli", "upstream"]);
+  });
+
+  it("marks a 1M variant from the endpoint, not only one the CLI reported", () => {
+    const list = entries(["claude-fable-5-1", "claude-fable-5-1[1m]"]);
+    expect(list.filter((entry) => entry.key === "claude-fable-5-1")).toHaveLength(1);
+    expect(find(list, "claude-fable-5-1")?.longContext).toBe(true);
+  });
+
+  it("takes no upstream tag when no endpoint has been asked", () => {
+    expect(entries().some((entry) => entry.tags.includes("upstream"))).toBe(false);
+  });
+
+  it("keeps a custom row's own ids, so Remove takes away what the person added", () => {
+    expect(find(entries(), "claude-opus-5-5")?.customIds).toEqual(["claude-opus-5-5"]);
+    expect(find(entries(), "claude-sonnet-5")?.customIds).toEqual([]);
+  });
+
+  it("names a row by the best name any source gives it", () => {
+    // The CLI says "Sonnet" (the alias); the built-in table, for the id the endpoint listed, says
+    // "Sonnet 5". The version is the better name.
+    expect(find(entries(["claude-sonnet-5"]), "claude-sonnet-5")?.label).toBe("Sonnet 5");
+    // A name a person gave wins over everything a source reported.
+    expect(find(entries(), "my-proxy-model")?.label).toBe("My proxy");
+    // An endpoint-only id the table does not know is called by its id.
+    expect(find(entries(["claude-fable-5-1"]), "claude-fable-5-1")?.label).toBe("claude-fable-5-1");
+  });
+});
+
+describe("bestModelLabel", () => {
+  it("prefers a person's name, then a versioned name, then any name, then the id", () => {
+    expect(bestModelLabel([{ label: "Sonnet" }, { label: "Sonnet 5" }], "x")).toBe("Sonnet 5");
+    expect(bestModelLabel([{ label: "Sonnet 5" }, { label: "Mine", mine: true }], "x")).toBe("Mine");
+    expect(bestModelLabel([{ label: "claude-sonnet-5" }, { label: "Sonnet" }], "x")).toBe("Sonnet");
+    expect(bestModelLabel([{ label: "claude-sonnet-5" }], "claude-sonnet-5")).toBe("claude-sonnet-5");
+  });
+
+  it("keeps the earlier of two equally good names", () => {
+    expect(bestModelLabel([{ label: "Opus 5.5" }, { label: "Opus 5.5 (1M)" }], "x")).toBe("Opus 5.5");
+  });
+});
