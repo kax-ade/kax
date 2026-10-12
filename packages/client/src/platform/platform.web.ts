@@ -2,6 +2,7 @@ import { BUILD_VERSION } from "./buildVersion.js";
 import { createLocalConfigStore } from "../store/configStore.js";
 import { createLocalCredentialStore } from "../store/credentials.js";
 import { readPersistedServers } from "../store/store.js";
+import { createWebNotificationSink } from "./notify.js";
 import type { Platform } from "./types.js";
 
 export const webPlatform: Platform = {
@@ -43,4 +44,5 @@ export const webPlatform: Platform = {
       throw new Error("the browser blocked the new tab");
     }
   },
+  notifications: createWebNotificationSink(),
 };

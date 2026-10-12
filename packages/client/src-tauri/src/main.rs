@@ -15,6 +15,7 @@ mod loopback_token;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
+mod notify;
 mod paths;
 mod plugin_archive;
 mod recovery;
@@ -65,6 +66,11 @@ use tauri::Manager;
 // only for a `ws://` loopback URL on the port that lock records — the daemon requires it in
 // `client.hello` by default, and the page has no other way to read the file. See
 // `loopback_token.rs`.
+//
+// `cadre_notify` posts one desktop notification and routes its click back to the page as an event
+// carrying the id the page chose. It replaces nothing and is a small widening — a page can put text
+// of its own on the desktop under CADRE's name — bounded to short text and a token id. It exists
+// because `tauri-plugin-notification` cannot report a click on any desktop target. See `notify.rs`.
 //
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
@@ -398,7 +404,9 @@ fn main() {
         .setup(|app| {
             #[cfg(all(target_os = "macos", feature = "godot-embed-probe"))]
             godot_play::start_packaged_probe(app.handle());
-            let _ = app;
+            // On the main thread, before anything can post: macOS routes a click through the
+            // notification center's delegate, and that has to be installed here. See `notify.rs`.
+            notify::init(app.handle());
             Ok(())
         })
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
@@ -434,7 +442,8 @@ fn main() {
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
-            loopback_token::cadre_loopback_token
+            loopback_token::cadre_loopback_token,
+            notify::cadre_notify
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");

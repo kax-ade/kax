@@ -385,6 +385,25 @@ The web build of the client, which a relay can serve, reaches machines **only th
 including the machine it is running on. It cannot start or stop a local engine. For those, use the
 desktop app or the CLI.
 
+## Notifications cover the workspace you are in
+
+CADRE holds one connection at a time, so only the workspace the window is showing can notify; a
+session in another workspace cannot until you switch to it.
+
+Within that workspace, over a relay, a client receives a session's events only while it has that
+session open. A finished turn, a permission request or an agent's question **in a session you have
+not opened in this window** therefore does not produce a notification. An @-mention does, because
+the relay sends mention counts for every session. In the local workspace every session on this
+machine can notify, open or not.
+
+A few platform limits apply too:
+
+- **macOS:** only the packaged app can post notifications. A development build run from `target/`
+  has no bundle identifier, and macOS refuses it.
+- **Windows:** a development build's notifications are labelled "Windows PowerShell", because only
+  the installer registers CADRE's own application id.
+- **Linux:** notifications need a running notification daemon (most desktops have one).
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under

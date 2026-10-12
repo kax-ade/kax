@@ -13907,6 +13907,15 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-notifications",
+    title: "Settings - Notifications",
+    description: "Settings modal open on Notifications: never, in the background (the default), or always.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="notifications" onClose={() => {}} />);
+    },
+  },
+  {
     id: "settings-appearance-dark",
     title: "Settings - Appearance (dark)",
     description: "Settings modal under the dark theme - guards against stray non-themed borders.",

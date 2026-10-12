@@ -90,7 +90,26 @@ export const settings = {
     // English -- see the note on `deviceApprovals`.
     keybindings: "Keybindings",
     experiments: "Experiments",
+    notifications: "Notifications",
     about: "About",
+  },
+  /**
+   * Desktop notifications (`notifications/mode.ts`). Each mode says when it posts, because "on" alone
+   * does not say whether a window in front still gets one.
+   */
+  notifications: {
+    lead: "CADRE can tell you on the desktop when a session needs you: a task finished, a permission to approve, a question from the agent, or someone @-mentioned you. Clicking the notification opens that session.",
+    mode: "Show notifications",
+    modeOff: "Never",
+    modeOffHint: "No desktop notifications at all.",
+    modeBackground: "When CADRE is in the background",
+    modeBackgroundHint: "Only while CADRE is minimised, hidden or behind another window.",
+    modeAlways: "Always",
+    modeAlwaysHint: "Even while CADRE is the window in front.",
+    blocked: "Your browser is blocking notifications from this page. Allow them in the browser's site settings.",
+    unsupported: "This browser cannot show notifications.",
+    perDevice: "This setting is per device.",
+    systemHint: "If nothing appears, check that notifications for CADRE are allowed in your system settings.",
   },
   /**
    * Things that are built and that the alpha is testing, each off until somebody switches it on.

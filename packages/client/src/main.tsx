@@ -24,6 +24,9 @@ import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { startI18nBootstrap } from "./i18n/bootstrap.js";
 import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "./workbench/problems.js";
+import { openSessionEditor } from "./workbench/panes.js";
+import { closeWorkspacePage } from "./components/workspacePages/route.js";
+import { createNotifier } from "./notifications/notifier.js";
 import { noteTransportLine } from "./diagnostics/clientLog.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
@@ -368,6 +371,37 @@ async function main(): Promise<void> {
   // Beside the theme bootstrap because it is the same kind of thing: a stored preference that has
   // to be resolved against the host and re-resolved when it changes.
   startI18nBootstrap(store);
+
+  /*
+    Desktop notifications for the moments a session needs the person (`notifications/notifier.ts`).
+    Started once, beside the controller, for the same reason the plugin host is: it outlives every
+    mount, and a remount must neither drop a click nor post everything twice.
+
+    A click lands where a chat-list press does: the workspace page goes, the session opens, its tab
+    is focused. A session in another workspace switches to it first.
+  */
+  if (platform.notifications !== undefined) {
+    // Only the newest click is followed: a slow workspace switch must not land an earlier click's
+    // session in whatever workspace the reader has moved to since.
+    let navigation = 0;
+    createNotifier({
+      store,
+      engine,
+      sink: platform.notifications,
+      navigate: ({ contextId, sessionId }) => {
+        const mine = ++navigation;
+        void (async () => {
+          if (store.getState().active.contextId !== contextId) await controller.switchContext({ contextId });
+          if (mine !== navigation || store.getState().active.contextId !== contextId) return;
+          closeWorkspacePage();
+          controller.openSession(sessionId);
+          await openSessionEditor(sessionId);
+        })().catch((error: unknown) => {
+          reportWorkbenchProblem("Could not open the session", error);
+        });
+      },
+    });
+  }
 
   /**
    * The store narrowed to the project the window is on, memoized on the state

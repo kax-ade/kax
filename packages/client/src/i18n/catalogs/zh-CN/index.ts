@@ -3,6 +3,7 @@ import { common } from "./common.js";
 import { connection } from "./connection.js";
 import { machine } from "./machine.js";
 import { misc } from "./misc.js";
+import { notifications } from "./notifications.js";
 import { project } from "./project.js";
 import { search } from "./search.js";
 import { session } from "./session.js";
@@ -33,6 +34,7 @@ export const zhCN: Catalog = {
   connection,
   machine,
   misc,
+  notifications,
   project,
   search,
   session,
