@@ -255,6 +255,148 @@ export function shownModelId(vendor: Vendor, row: ModelRow, endpoint: EndpointMo
 }
 
 /**
+ * Where CADRE learned about a model. A row carries every tag that applies, because one id can be
+ * reported by the CLI, listed by the endpoint, shipped in the built-in table and added by hand.
+ */
+export type ModelSourceTag = "cli" | "upstream" | "custom" | "builtin";
+
+/** The order tags are drawn and filtered in: the CLI's own word first, CADRE's fallback last. */
+export const MODEL_SOURCE_TAGS: readonly ModelSourceTag[] = ["cli", "upstream", "custom", "builtin"];
+
+/** Each tag's chip text and tooltip. `upstream`'s tooltip names the endpoint, so it is built apart. */
+const TAG_KEYS: Record<ModelSourceTag, { label: MessageKey; title: MessageKey }> = {
+  cli: { label: "machine.providers.models.tagCli", title: "machine.providers.models.tagCliTitle" },
+  upstream: { label: "machine.providers.models.tagUpstream", title: "machine.providers.models.tagUpstreamTitleBare" },
+  custom: { label: "machine.providers.models.tagCustom", title: "machine.providers.models.tagCustomTitle" },
+  builtin: { label: "machine.providers.models.tagBuiltin", title: "machine.providers.models.tagBuiltinTitle" },
+};
+
+/** One row of the models list: a model, every source that names it, and the best name for it. */
+export interface ModelEntry {
+  /** The fold key, which is the complete id. See `modelIdentity.ts`. */
+  key: string;
+  /** The best name any source offers. See {@link bestModelLabel}. */
+  label: string;
+  /** The id printed beside the name. See {@link shownModelId} for a row the machine advertised. */
+  shownId: string;
+  description?: string;
+  tags: ModelSourceTag[];
+  longContext: boolean;
+  /** The ids a person added that fold into this row — what Remove takes away. */
+  customIds: string[];
+}
+
+interface NameCandidate {
+  label: string;
+  /** A name a person gave the model, which outranks every name a source reported. */
+  mine?: boolean;
+}
+
+/** A label that is really a slug: lower case and no spaces, as an id or an alias is spelt. */
+function idLike(label: string): boolean {
+  return !/\s/u.test(label) && label === label.toLowerCase();
+}
+
+/**
+ * **The best name for a model**, out of every name its sources offer.
+ *
+ * In order: a name a person gave it, because that is a decision; then a name that carries a version
+ * (`Sonnet 5` over the CLI's `Sonnet`, which names the alias rather than the model); then any real
+ * name; then the id. An endpoint lists bare ids, so without this a model the endpoint listed and the
+ * CLI labelled would be called by whichever source happened to arrive first.
+ *
+ * `candidates` is in preference order already, so a tie keeps the earlier one.
+ */
+export function bestModelLabel(candidates: readonly NameCandidate[], fallback: string): string {
+  const rank = ({ label, mine }: NameCandidate): number => {
+    if (mine === true) return 0;
+    if (idLike(label)) return 3;
+    return /\d/u.test(label) ? 1 : 2;
+  };
+  let best = { label: fallback, rank: 3 };
+  for (const candidate of candidates) {
+    const next = rank(candidate);
+    if (next < best.rank) best = { label: candidate.label, rank: next };
+  }
+  return best.label;
+}
+
+/**
+ * **Every source's models, folded into one tagged list.**
+ *
+ * {@link modelRows} has already folded what the *machine* advertises — the CLI's harvest and the
+ * built-in floor. This adds the other two sources: the active profile's endpoint list (`upstream`)
+ * and the ids a person added (`custom`). Both fold through the same identity, so `claude-sonnet-5`
+ * listed by an endpoint lands on the row the CLI calls `sonnet` — the same corroboration
+ * {@link shownModelId} already uses to name that row.
+ *
+ * The built-in table's label is offered as a name only for an id that literally *is* in the table.
+ * Reaching it through the alias table would put a version on a row nothing has confirmed: the alias
+ * table is a hypothesis (see {@link shownModelId}).
+ */
+export function modelEntries(
+  vendor: Vendor,
+  rows: ReturnType<typeof modelRows>,
+  endpoint: EndpointModels,
+): ModelEntry[] {
+  const tableLabel = new Map(BUILTIN_MODELS[vendor].map((model) => [model.id, model.label]));
+  const tableName = (id: string): NameCandidate[] => {
+    const label = tableLabel.get(splitModifier(id).base);
+    return label === undefined ? [] : [{ label }];
+  };
+  const entries: ModelEntry[] = [];
+  const byKey = new Map<string, { entry: ModelEntry; names: NameCandidate[] }>();
+  const tag = (entry: ModelEntry, next: ModelSourceTag) => {
+    if (!entry.tags.includes(next)) entry.tags.push(next);
+  };
+
+  for (const row of rows.offered) {
+    const entry: ModelEntry = {
+      key: row.id,
+      label: row.label,
+      shownId: shownModelId(vendor, row, endpoint),
+      ...(row.description === undefined ? {} : { description: row.description }),
+      tags: [],
+      longContext: row.longContext,
+      customIds: [],
+    };
+    if (row.harvested) tag(entry, "cli");
+    if (row.builtin) tag(entry, "builtin");
+    entries.push(entry);
+    byKey.set(row.id, { entry, names: [{ label: row.label }, ...row.advertisedIds.flatMap(tableName)] });
+  }
+
+  const fold = (id: string, source: ModelSourceTag, names: NameCandidate[]): ModelEntry => {
+    const { identity, longContext } = modelIdentity(vendor, id);
+    const key = id === DEFAULT_MODEL_ID ? id : identity;
+    let found = byKey.get(key);
+    if (found === undefined) {
+      found = { entry: { key, label: id, shownId: id, tags: [], longContext: false, customIds: [] }, names: [] };
+      entries.push(found.entry);
+      byKey.set(key, found);
+    }
+    tag(found.entry, source);
+    // A `[1m]` id from any source says the 1M variant exists, not only one the CLI reported.
+    found.entry.longContext ||= longContext;
+    found.names.push(...names, ...tableName(id));
+    return found.entry;
+  };
+
+  for (const id of endpoint.served ?? []) fold(id, "upstream", []);
+  for (const row of rows.custom) {
+    // A custom row whose label is its id was given no name, and the id is not a name to prefer.
+    const entry = fold(row.id, "custom", row.label === row.id ? [] : [{ label: row.label, mine: true }]);
+    entry.customIds.push(row.id);
+  }
+
+  for (const { entry, names } of byKey.values()) {
+    entry.label = bestModelLabel(names, entry.shownId);
+    entry.tags.sort((a, b) => MODEL_SOURCE_TAGS.indexOf(a) - MODEL_SOURCE_TAGS.indexOf(b));
+  }
+  return entries;
+}
+
+/**
  * What to say about the last harvest, or `undefined` when it succeeded and there is nothing to say.
  *
  * **Three silences, three sentences**, which is the whole point of `MachineModelHarvest` and the lie
@@ -369,10 +511,18 @@ export function ProvidersSection({
   /** Guards a `setState` after unmount and -- more importantly -- a *stale* one. */
   const generation = useRef(0);
 
+  /**
+   * Read the page, **keeping what is on screen while the answer is out**.
+   *
+   * It used to blank the snapshot first, so every re-read — the one after Refresh, after a failed
+   * write — swapped the whole page for "Loading…" and back. The page shrank to one line under the
+   * reader, the scroll container clamped to the top, and they lost their place every time. Only a
+   * different machine, or a read that fails, starts from nothing; see the effect below.
+   */
   const read = useCallback(() => {
     if (offline) return;
     const mine = ++generation.current;
-    setLoaded({ snapshot: undefined });
+    setLoaded((current) => ({ snapshot: current.snapshot }));
     void controller
       .readMachineProviders(machineId)
       .then((snapshot) => {
@@ -380,9 +530,16 @@ export function ProvidersSection({
       })
       .catch((err: unknown) => {
         if (generation.current !== mine) return;
+        // A failed read does replace the page: what is on screen is the state a refused write
+        // disagreed with, and leaving it up would invite a retry carrying the same stale token.
         setLoaded({ snapshot: undefined, error: err instanceof Error ? err.message : String(err) });
       });
   }, [controller, machineId, offline]);
+
+  /** Another machine's answer is not this one's, so a change of machine does start from nothing. */
+  useEffect(() => {
+    setLoaded({ snapshot: undefined });
+  }, [machineId]);
 
   useEffect(() => {
     read();
@@ -2382,6 +2539,23 @@ function ModelsGroup({
   const t = useT();
   const [draft, setDraft] = useState({ id: "", name: "" });
   const label = VENDOR_LABELS[vendor];
+  const entries = modelEntries(vendor, rows, endpoint);
+  const presentTags = MODEL_SOURCE_TAGS.filter((tag) => entries.some((entry) => entry.tags.includes(tag)));
+  /**
+   * The tags switched **off**, rather than the ones switched on, so that "all selected" is the
+   * default and stays true of a tag that first appears later — a profile asked for its list, an id
+   * added. Kept across a Refresh, because the reader chose it and the list underneath is the same.
+   */
+  const [hiddenTags, setHiddenTags] = useState<ReadonlySet<ModelSourceTag>>(() => new Set());
+  const shown = entries.filter((entry) => entry.tags.some((tag) => !hiddenTags.has(tag)));
+  const tagTitle = (tag: ModelSourceTag): string => {
+    if (tag === "upstream") {
+      return endpoint.endpoint === undefined
+        ? t("machine.providers.models.tagUpstreamTitleBare")
+        : t("machine.providers.models.tagUpstreamTitle", { endpoint: endpoint.endpoint });
+    }
+    return t(TAG_KEYS[tag].title, { vendor: label });
+  };
   const customIds = rows.custom.map((row) => row.id);
   /**
    * The custom list as the command wants it — **id and name**, which is what makes every write on
@@ -2423,12 +2597,17 @@ function ModelsGroup({
       .filter((row) => row.advertisedIds[0] !== undefined && row.advertisedIds[0] !== DEFAULT_MODEL_ID)
       .map((row) => {
         const value = (row.advertisedIds.includes(defaultModel) ? defaultModel : row.advertisedIds[0]) as string;
-        // The vendor's name for it *and* the string that will be sent, because on this page they
-        // are routinely different — `Sonnet 5` is the row `sonnet` is displayed under. A custom id
-        // is its own label, so repeating it would read as "mine — mine".
-        return { value, text: row.label === value ? value : t("machine.providers.models.defaultOption", { label: row.label, id: value }) };
+        // The row's best name — the one the list above shows — *and* the string that will be sent,
+        // because on this page they are routinely different: `Sonnet 5` is the row `sonnet` is
+        // displayed under. A custom id is its own label, so repeating it would read as "mine — mine".
+        const name = entries.find((entry) => entry.key === row.id)?.label ?? row.label;
+        return { value, text: name === value ? value : t("machine.providers.models.defaultOption", { label: name, id: value }) };
       }),
-    ...customIds.map((id) => ({ value: id, text: id })),
+    // A custom id by the same best name as its row, when it has one other than itself.
+    ...customIds.map((id) => {
+      const name = entries.find((entry) => entry.customIds.includes(id))?.label ?? id;
+      return { value: id, text: name === id ? id : t("machine.providers.models.defaultOption", { label: name, id }) };
+    }),
   ];
   /*
     **A stored value the list does not offer is added rather than dropped.**
@@ -2519,43 +2698,110 @@ function ModelsGroup({
         </p>
       )}
 
-      {rows.offered.length === 0 ? null : (
+      {/*
+        **One list, every source, a tag per source** — and a filter over the tags. A model one
+        source reports and another lists is one row wearing both tags, not two rows: `claude-opus-5`
+        reported by the CLI and listed by the endpoint is still one model.
+
+        The filter offers only the tags some row carries, so it never holds a chip that would
+        filter to nothing. All are on by default; a row shows when *any* of its tags is on.
+      */}
+      {presentTags.length === 0 ? (
+        <p className="mt-1 text-xs text-muted-foreground">{t("machine.providers.models.listEmpty", { vendor: label })}</p>
+      ) : (
         <>
-          <p className={`${EYEBROW} mt-1`}>
-            {t("machine.providers.models.offeredHeading")}
-          </p>
-          <ul className="flex flex-col gap-1">
-            {rows.offered.map((row) => (
-              <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
-                <span className="min-w-0 flex-1">
-                  {/* The id beside the label — the complete one where something *corroborates* it,
-                      and otherwise the string a spawn sends. See `shownModelId`: the row's own `id`
-                      is a fold key that runs through a table this endpoint contradicts. */}
-                  {/* Wraps rather than truncates: the suffix of an id is often what tells two apart. */}
-                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                    <span className="min-w-0 break-all font-medium">{row.label}</span>
-                    <span className="break-all font-mono text-xs text-muted-foreground">
-                      {shownModelId(vendor, row, endpoint)}
+          <div
+            role="group"
+            aria-label={t("machine.providers.models.sourceFilterAria")}
+            className="mt-1 flex flex-wrap items-center gap-1"
+          >
+            <span className={EYEBROW}>{t("machine.providers.models.sourceFilterLabel")}</span>
+            {presentTags.map((tag) => {
+              const on = !hiddenTags.has(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() =>
+                    setHiddenTags((current) => {
+                      const next = new Set(current);
+                      if (on) next.add(tag);
+                      else next.delete(tag);
+                      return next;
+                    })
+                  }
+                  className={cn(
+                    "rounded-full border px-2 py-0.5 text-2xs",
+                    on
+                      ? "border-primary/40 bg-primary/10 text-foreground"
+                      : "border-border text-muted-foreground line-through",
+                    FOCUS_RING,
+                  )}
+                >
+                  {t(TAG_KEYS[tag].label)}
+                </button>
+              );
+            })}
+          </div>
+          {shown.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t("machine.providers.models.filterEmpty")}</p>
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {shown.map((entry) => (
+                <li key={entry.key} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
+                  <span className="min-w-0 flex-1">
+                    {/* The id beside the label — the complete one where something *corroborates* it,
+                        and otherwise the string a spawn sends. See `shownModelId`. A row whose best
+                        name is its id says it once rather than twice. */}
+                    {/* Wraps rather than truncates: the suffix of an id is often what tells two apart. */}
+                    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 break-all font-medium">{entry.label}</span>
+                      {entry.label === entry.shownId ? null : (
+                        <span className="break-all font-mono text-xs text-muted-foreground">{entry.shownId}</span>
+                      )}
                     </span>
+                    {entry.description ? (
+                      <span className="block break-words text-xs text-muted-foreground">{entry.description}</span>
+                    ) : null}
                   </span>
-                  {row.description ? (
-                    <span className="block break-words text-xs text-muted-foreground">{row.description}</span>
-                  ) : null}
-                </span>
-                {/* One badge per provenance, because a model really can be both. */}
-                <span className="flex shrink-0 items-baseline gap-1 text-2xs text-muted-foreground">
-                  {row.longContext ? (
-                    <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
-                      {t("machine.providers.models.longContextBadge")}
-                    </span>
-                  ) : null}
-                  {row.harvested ? <span>{t("machine.providers.models.vendorBadge", { vendor: label })}</span> : null}
-                  {row.builtin ? <span>{t("machine.providers.models.floorBadge")}</span> : null}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {rows.offered.some((row) => row.builtin) ? (
+                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-1 text-2xs text-muted-foreground">
+                    {entry.longContext ? (
+                      <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
+                        {t("machine.providers.models.longContextBadge")}
+                      </span>
+                    ) : null}
+                    {entry.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        data-model-tag={tag}
+                        title={tagTitle(tag)}
+                        className="rounded-full border border-border px-1.5 py-px"
+                      >
+                        {t(TAG_KEYS[tag].label)}
+                      </span>
+                    ))}
+                  </span>
+                  {entry.customIds.length === 0 ? null : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy || readOnly}
+                      aria-label={t("machine.providers.models.removeAria", { id: entry.customIds[0], vendor: label })}
+                      onClick={() =>
+                        // The whole list minus this row's own ids, **names and all**: a removal that
+                        // sent bare ids would strip every other row's name on its way past.
+                        void onWrite(vendor, customModels.filter((other) => !entry.customIds.includes(other.id)))
+                      }
+                    >
+                      {t("machine.providers.models.remove")}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {entries.some((entry) => entry.tags.includes("builtin")) ? (
             <p className="text-xs text-muted-foreground">
               {t("machine.providers.models.floorLead", { vendor: label })}
             </p>
@@ -2636,44 +2882,7 @@ function ModelsGroup({
         </p>
       </div>
 
-      <p className={`${EYEBROW} mt-1`}>
-        {t("machine.providers.models.customHeading")}
-      </p>
-      {rows.custom.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("machine.providers.models.customEmpty", { vendor: label })}</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {rows.custom.map((row) => (
-            <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
-              {/*
-                **Name and id, in the offered list's layout** — which is the whole point of storing
-                a name. A row that carries none is its own label, so the `id` line beside it would
-                be the same string twice and is dropped rather than repeated.
-              */}
-              <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                <span className="min-w-0 break-all font-medium">{row.label}</span>
-                {row.label === row.id ? null : (
-                  <span className="min-w-0 break-all text-xs text-muted-foreground">{row.id}</span>
-                )}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy || readOnly}
-                aria-label={t("machine.providers.models.removeAria", { id: row.id, vendor: label })}
-                onClick={() =>
-                  // The whole list minus this one, **names and all**: a removal that sent bare ids
-                  // would strip every other row's name on its way past.
-                  void onWrite(vendor, customModels.filter((other) => other.id !== row.id))
-                }
-              >
-                {t("machine.providers.models.remove")}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="text-xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
 
       <form
         className="mt-1 flex items-center gap-2"

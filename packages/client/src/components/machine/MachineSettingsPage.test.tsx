@@ -889,9 +889,10 @@ describe("MachineSettingsPage - providers", () => {
     renderProviders(seed(), withProviders());
     // `sonnet` is a harvested alias and `claude-sonnet-5` is the built-in id for the same model.
     // Two rows would be the eleven-rows-for-five-models bug; one row with two badges is the truth.
-    expect(await screen.findByText("Sonnet")).toBeTruthy();
+    // Named by the best name any source gave it: the floor's "Sonnet 5" over the CLI's alias name.
+    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
     expect(screen.getByText("claude-sonnet-5")).toBeTruthy();
-    expect(screen.queryByText("Sonnet 5")).toBeNull();
+    expect(screen.queryByText("Sonnet")).toBeNull();
     // The alias is not a row of its own, and neither is the 1M variant.
     expect(screen.queryByText("sonnet")).toBeNull();
     expect(screen.queryByText("claude-opus-5[1m]")).toBeNull();
@@ -900,8 +901,8 @@ describe("MachineSettingsPage - providers", () => {
     expect(screen.getAllByText("1M")).toHaveLength(1);
     // Two harvested models (Sonnet, Opus 5), three the floor supplies (default, opus-4-8, sonnet-5
     // — the last of which is also harvested, so it wears both).
-    expect(screen.getAllByText("from Claude")).toHaveLength(2);
-    expect(screen.getAllByText("built in")).toHaveLength(3);
+    expect(document.querySelectorAll('[data-model-tag="cli"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-model-tag="builtin"]')).toHaveLength(3);
     // Nothing here is editable: these are statements rather than settings.
     for (const id of ["sonnet", "claude-sonnet-5"]) {
       expect(screen.queryByLabelText(`remove ${id} from Claude`)).toBeNull();
@@ -917,9 +918,9 @@ describe("MachineSettingsPage - providers", () => {
         readMachineProviders: vi.fn(async () => snapshot({ harvest: [{ vendor: "claude", outcome: "ok" }] })),
       }),
     );
-    expect(await screen.findByText("Sonnet")).toBeTruthy();
-    expect(screen.queryByText("built in")).toBeNull();
-    expect(screen.getAllByText("from Claude")).toHaveLength(4);
+    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
+    expect(document.querySelectorAll('[data-model-tag="builtin"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-model-tag="cli"]')).toHaveLength(4);
   });
 
   it("tells a harvest that ran and failed apart from one that never ran", async () => {
@@ -1142,7 +1143,7 @@ describe("MachineSettingsPage - providers", () => {
     // this page displays the row under. Read off the closed trigger, which is where a Radix select
     // renders the chosen row -- and the id is in that text, so this still fails if the control
     // lands on a different spelling.
-    expect(picker.textContent).toBe("Sonnet \u2014 sonnet");
+    expect(picker.textContent).toBe("Sonnet 5 \u2014 sonnet");
 
     await pickOption(userEvent.setup(), picker, /claude-opus-5\[1m]/);
     await waitFor(() =>
@@ -1195,7 +1196,7 @@ describe("MachineSettingsPage - providers", () => {
     expect(screen.queryByText("claude-sonnet-5 (not offered here any more)")).toBeNull();
     // The stored spelling *and* the row it belongs to, in one assertion now that the trigger shows
     // the chosen row's own text: it is the Sonnet row wearing that spelling, not a nameless extra.
-    expect(picker.textContent).toBe("Sonnet — claude-sonnet-5");
+    expect(picker.textContent).toBe("Sonnet 5 — claude-sonnet-5");
   });
 
   /**
@@ -1429,7 +1430,7 @@ describe("MachineSettingsPage - providers", () => {
     // older than the command answers nothing at all.
     expect(screen.getByText(/A daemon older than this feature does not answer/)).toBeTruthy();
     await userEvent.click(screen.getByText("Try again"));
-    expect(await screen.findByText("Sonnet")).toBeTruthy();
+    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
     expect(readMachineProviders).toHaveBeenCalledTimes(2);
   });
 
