@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import {
@@ -37,8 +38,8 @@ export function TakeoverDialog({
   onClose,
 }: {
   open: boolean;
-  /** Which process holds the conversation, as a sentence. */
-  process: string;
+  /** Which process holds the conversation, as a sentence; may emphasise the process within it. */
+  process: ReactNode;
   /** What confirming will and will not do. */
   caveat: string;
   confirmLabel: string;

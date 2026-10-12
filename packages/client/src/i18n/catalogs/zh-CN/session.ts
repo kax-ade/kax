@@ -42,9 +42,8 @@ export const session = {
     occupiedLineUnnamed: "CADRE 之外的另一个程序似乎正在运行这段对话——点击接管。",
     composerOccupied: "CADRE 之外的另一个程序正在运行这段对话，因此这里只能只读查看。",
     takeOverDialogTitle: "要接管这段对话吗？",
-    takeOverDialogProcess: "{{who}} 正在运行它。",
-    takeOverDialogProcessInCwd: "{{who}}（工作目录 {{cwd}}）正在运行它。",
-    takeOverConfirmPid: "接管（停止 {{who}}）",
+    takeOverDialogProcess: "<who>{{who}}</who> 正在运行它。",
+    takeOverDialogProcessInCwd: "<who>{{who}}</who>（工作目录 {{cwd}}）正在运行它。",
     takeOverCancel: "取消",
     takeOverPidCaveat:
       "接管会请求{{who}}写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并告知你。",

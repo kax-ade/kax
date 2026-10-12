@@ -230,9 +230,9 @@ describe("SessionPanel take-over overlay for occupied running sessions", () => {
     // The composer is drawn and locked; the line over it is the control.
     expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
-    // Nothing is sent until the dialog's confirm, which is named exactly for what it ends.
+    // Nothing is sent until the dialog's confirm.
     expect(controller.takeover).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /take over \(stops process 4821\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
