@@ -323,7 +323,9 @@ test("an occupied session names the process, and taking it over runs it here in 
   await region.click();
   const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
   await expect(dialog).toContainText(new RegExp(`being run by \\S+, process ${pid}`));
-  await dialog.getByRole("button", { name: new RegExp(`stops \\S+, process ${pid}`) }).click();
+  // The confirm is the bare verb (#1241); the process it stops is named, in bold, in the sentence.
+  await expect(dialog.locator("strong")).toHaveText(new RegExp(`^\\S+, process ${pid}$`));
+  await dialog.getByRole("button", { name: "Take over", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   /**
