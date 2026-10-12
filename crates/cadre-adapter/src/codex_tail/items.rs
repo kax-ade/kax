@@ -105,8 +105,10 @@ fn file_change(id: &str, item: &Value) -> Vec<NormalizedEvent> {
     ]
 }
 
-/// The rollout's path-keyed object as the app-server's list. Keys are kept in file order, which
-/// is the order the patch named them.
+/// The rollout's path-keyed object as the app-server's list, in the order the patch named the files.
+/// That order survives only because the workspace builds `serde_json` with `preserve_order` (another
+/// crate enables it, and features unify); a build of this crate alone sorts the keys instead, which
+/// changes the order of the card's rows and nothing else.
 fn changes_of(raw: Option<&Value>) -> Value {
     let Some(Value::Object(by_path)) = raw else {
         return json!([]);
@@ -118,10 +120,12 @@ fn changes_of(raw: Option<&Value>) -> Value {
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or("update");
+            // Each candidate by type, as the TypeScript twin reads them: a `null` `unified_diff`
+            // beside a real `content` must yield the content, not an empty diff.
             let diff = change
                 .get("unified_diff")
-                .or_else(|| change.get("content"))
                 .and_then(Value::as_str)
+                .or_else(|| change.get("content").and_then(Value::as_str))
                 .unwrap_or("");
             let mut kind_obj = Map::new();
             kind_obj.insert("type".into(), json!(kind));

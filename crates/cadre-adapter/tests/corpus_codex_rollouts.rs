@@ -14,7 +14,7 @@
 //! `changes` as a list whose every element has a `path`, a `kind.type` and a string `diff`. And every
 //! `web_search_call` that has an id is answered, so no search row is left running for ever.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -69,66 +69,71 @@ fn every_persisted_file_change_becomes_a_paired_file_change_call() {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        let mut open: HashMap<String, usize> = HashMap::new();
-        let mut answered: HashSet<String> = HashSet::new();
-        let mut search_ids: Vec<String> = Vec::new();
+        // Every call, of every tool, queued under its id; a result answers the *earliest unanswered*
+        // one — the rule the client's diff model and transcript pair by. So a result consumed by a
+        // different tool's call under the same id shows up here as the edit left unanswered.
+        //
+        // A result may also arrive *before* its call: Codex writes a `WebSearch` item one line ahead
+        // of its `web_search_call` (measured). `convert.ts` indexes every call before pairing for
+        // exactly that case, so a result with no call yet is held for the call that follows.
+        let mut unanswered: HashMap<String, VecDeque<Option<&'static str>>> = HashMap::new();
+        let mut early: HashMap<String, usize> = HashMap::new();
         for line in text.lines() {
             if line.contains("\"FileChange\"") && line.contains("\"item_completed\"") {
                 items += 1;
             }
             for event in normalize_codex_rollout(line, &opts) {
-                let id = event
-                    .data
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let name = event.data.get("name").and_then(Value::as_str);
-                match (event.kind, id) {
-                    (EventKind::ToolCall, Some(id)) if name == Some("fileChange") => {
-                        calls += 1;
-                        let changes = event.data["input"]["changes"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default();
-                        let well_formed = !changes.is_empty()
-                            && changes.iter().all(|c| {
-                                c["path"].is_string()
-                                    && c["kind"]["type"].is_string()
-                                    && c["diff"].is_string()
-                            });
-                        if !well_formed {
-                            problems.push(format!("{}: malformed changes on {id}", file.display()));
+                let Some(id) = event.data.get("toolCallId").and_then(Value::as_str) else {
+                    continue;
+                };
+                let id = id.to_string();
+                match event.kind {
+                    EventKind::ToolCall => {
+                        let tracked = match event.data.get("name").and_then(Value::as_str) {
+                            Some("fileChange") => {
+                                calls += 1;
+                                let changes = event.data["input"]["changes"]
+                                    .as_array()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let well_formed = !changes.is_empty()
+                                    && changes.iter().all(|c| {
+                                        c["path"].is_string()
+                                            && c["kind"]["type"].is_string()
+                                            && c["diff"].is_string()
+                                    });
+                                if !well_formed {
+                                    problems.push(format!(
+                                        "{}: malformed changes on {id}",
+                                        file.display()
+                                    ));
+                                }
+                                Some("fileChange")
+                            }
+                            Some("web_search") => {
+                                searches += 1;
+                                Some("web_search")
+                            }
+                            _ => None,
+                        };
+                        match early.get_mut(&id) {
+                            Some(held) if *held > 0 => *held -= 1,
+                            _ => unanswered.entry(id).or_default().push_back(tracked),
                         }
-                        *open.entry(id).or_default() += 1;
                     }
-                    (EventKind::ToolCall, Some(id)) if name == Some("web_search") => {
-                        searches += 1;
-                        search_ids.push(id);
-                    }
-                    (EventKind::ToolResult, Some(id)) => {
-                        if let Some(count) = open.get_mut(&id) {
-                            *count -= 1;
+                    EventKind::ToolResult => match unanswered.get_mut(&id) {
+                        Some(queue) if !queue.is_empty() => {
+                            queue.pop_front();
                         }
-                        answered.insert(id);
-                    }
+                        _ => *early.entry(id).or_default() += 1,
+                    },
                     _ => {}
                 }
             }
         }
-        for (id, count) in open {
-            if count != 0 {
-                problems.push(format!(
-                    "{}: fileChange {id} has {count} unanswered call(s)",
-                    file.display()
-                ));
-            }
-        }
-        for id in search_ids {
-            if !answered.contains(&id) {
-                problems.push(format!(
-                    "{}: web search {id} is never answered",
-                    file.display()
-                ));
+        for (id, queue) in unanswered {
+            for tool in queue.into_iter().flatten() {
+                problems.push(format!("{}: {tool} {id} is never answered", file.display()));
             }
         }
     }

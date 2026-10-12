@@ -204,7 +204,10 @@ function commandAction(input: unknown, command: string | undefined): ToolDescrip
     case "read": {
       const path = text(action["path"]);
       if (path === undefined) return undefined;
-      return { kind: "read", verb: "read", keep: "tail", target: path, filePath: path, ...shell };
+      // The header says the path as Codex wrote it; the link goes to the file the command read,
+      // which for a relative path is under the command's own `cwd` — not necessarily the session's.
+      const filePath = underCwd(path, text(record(input)?.["cwd"]));
+      return { kind: "read", verb: "read", keep: "tail", target: path, filePath, ...shell };
     }
     case "search": {
       // The query, as a `Grep` row names its pattern; the path searched is in the `$ command` line.
@@ -218,6 +221,17 @@ function commandAction(input: unknown, command: string | undefined): ToolDescrip
     default:
       return undefined;
   }
+}
+
+/**
+ * `path` resolved against `cwd` when it is relative and a `cwd` is known; otherwise as it is. Absolute
+ * means a POSIX root, a Windows drive or UNC root, or `~` — the spellings a link can already follow.
+ */
+function underCwd(path: string, cwd: string | undefined): string {
+  if (cwd === undefined || /^(?:[/\\~]|[A-Za-z]:[/\\])/u.test(path)) return path;
+  const base = cwd.replace(/[/\\]+$/u, "");
+  const rest = path.replace(/^\.[/\\]/u, "");
+  return `${base}${base.includes("\\") && !base.includes("/") ? "\\" : "/"}${rest}`;
 }
 
 /** What a web search was for: Claude's `query`, or a Codex action's `query`, `queries` or `url`. */
@@ -388,7 +402,9 @@ export function toolOutcome(
   const durationMs = meta.durationMs ?? parsed.durationMs ?? meta.elapsedMs;
   return {
     running,
-    failed: !running && (isError === true || parsed.failed === true || (exitCode !== undefined && exitCode !== 0)),
+    // A parsed "Script failed" only when nothing better is known: an exit code off the wire or out of
+    // the header outranks a line that output could have printed itself.
+    failed: !running && (isError === true || (exitCode === undefined ? parsed.failed === true : exitCode !== 0)),
     output: parsed.output,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),

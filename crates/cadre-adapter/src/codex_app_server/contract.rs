@@ -759,7 +759,7 @@ pub const CONTRACT: &[MethodSpec] = &[
                 Shape::Array,
                 "normalize.rs::item_started",
             ),
-            Claim::reads(At::Params, "item.cwd", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.cwd", Shape::Text, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.action", Shape::Opaque, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.query", Shape::Opaque, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.path", Shape::Opaque, "normalize.rs::item_started"),

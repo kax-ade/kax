@@ -1554,23 +1554,56 @@ describe("eventsToMessages - tool call/result pairing", () => {
    * makes a mirrored session read like a live one.
    */
   it("hides a Codex exec cell whose tools have rows of their own, and keeps one whose tools do not", () => {
+    const completed = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+    const cell = (seq: number, id: string, script: string) => evt(seq, "tool_call", { toolCallId: id, name: "exec", input: { input: script } });
     const messages = eventsToMessages(
       [
-        evt(0, "tool_call", { toolCallId: "call_1", name: "exec", input: { input: "text(await tools.apply_patch(…))" } }),
+        // Hidden: only a patch, and it completed. Its item is the row.
+        cell(0, "call_1", "text(await tools.apply_patch(…))"),
         evt(1, "tool_call", { toolCallId: "exec-a", name: "fileChange", input: { changes: [] } }),
         evt(2, "tool_result", { toolCallId: "exec-a", output: "completed" }),
-        evt(3, "tool_result", { toolCallId: "call_1", output: "Script completed\nWall time 0.1 seconds\nOutput:\n" }),
-        // A cell whose patch failed verification left no item: it is the only trace of the attempt.
-        evt(4, "tool_call", { toolCallId: "call_2", name: "exec", input: { input: "text(await tools.apply_patch(…))" } }),
-        evt(5, "tool_result", { toolCallId: "call_2", output: "Script failed\nWall time 0.0 seconds\nOutput:\n\nScript error: invalid patch" }),
+        evt(3, "tool_result", { toolCallId: "call_1", output: completed }),
+        // Hidden even though its command's item lands *after* the cell's output, which is the
+        // ordinary order for a command (measured): the decision never depends on where items fall.
+        cell(4, "call_2", "text((await tools.exec_command({cmd: 'pnpm test'})).output)"),
+        evt(5, "tool_result", { toolCallId: "call_2", output: `${completed}{"exit_code":0,"output":"ok"}` }),
+        evt(6, "tool_call", { toolCallId: "exec-b", name: "commandExecution", input: { command: "pnpm test" } }),
+        evt(7, "tool_result", { toolCallId: "exec-b", output: "ok" }),
+        // Kept: a patch that failed verification left no item, so the cell is the only trace.
+        cell(8, "call_3", "text(await tools.apply_patch(…))"),
+        evt(9, "tool_result", { toolCallId: "call_3", output: "Script failed\nWall time 0.0 seconds\nOutput:\n\nScript error: invalid patch" }),
+        // Kept: `write_stdin` leaves no item of its own.
+        cell(10, "call_4", "text(await tools.write_stdin({session_id: 4714, chars: ''}))"),
+        evt(11, "tool_result", { toolCallId: "call_4", output: completed }),
+        // Kept: the cell returned while its command was still running — the command's row comes
+        // only when it ends, so until then this is the only place it is drawn.
+        cell(12, "call_5", "text((await tools.exec_command({cmd: 'cargo build'})).output)"),
+        evt(13, "tool_result", { toolCallId: "call_5", output: `${completed}{"session_id":11766,"output":"Compiling…"}` }),
       ],
       SESSION,
     );
     const calls = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
     expect(calls.map((part) => [part.toolCallId, part.toolName])).toEqual([
       ["exec-a", "fileChange"],
-      ["call_2", "exec"],
+      ["exec-b", "commandExecution"],
+      ["call_3", "exec"],
+      ["call_4", "exec"],
+      ["call_5", "exec"],
     ]);
+  });
+
+  it("answers a Codex web search whose result is written one line before its call", () => {
+    // The rollout's own order (measured): the `WebSearch` item, then the `web_search_call`.
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_result", { toolCallId: "ws_1", output: "", isError: false }),
+        evt(1, "tool_call", { toolCallId: "ws_1", name: "web_search", input: { type: "search", query: "rust stable" } }),
+      ],
+      SESSION,
+    );
+    const calls = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ toolCallId: "ws_1", toolName: "web_search", result: "" });
   });
 
   it("keeps an unpromoted TodoWrite visible even after a later one was promoted", () => {

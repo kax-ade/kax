@@ -120,11 +120,18 @@ function commandActions(raw: unknown): Json[] | undefined {
   });
 }
 
+/**
+ * Rust's `{secs, nanos}` as whole milliseconds, read exactly as `items.rs::duration_ms` reads it:
+ * `secs` must be a non-negative integer; `nanos` that is not an integer counts as `0`, and a negative
+ * integer one makes the whole duration unknown.
+ */
 function durationMs(raw: unknown): number | undefined {
   const duration = obj(raw);
   const secs = duration?.secs;
   if (typeof secs !== "number" || !Number.isInteger(secs) || secs < 0) return undefined;
-  const nanos = typeof duration?.nanos === "number" && duration.nanos >= 0 ? duration.nanos : 0;
+  const rawNanos = duration?.nanos;
+  const nanos = typeof rawNanos === "number" && Number.isInteger(rawNanos) ? rawNanos : 0;
+  if (nanos < 0) return undefined;
   return secs * 1000 + Math.floor(nanos / 1_000_000);
 }
 

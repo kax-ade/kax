@@ -536,41 +536,68 @@ function promotedTodoWrites(events: readonly SessionEventMsg[]): Set<number> {
 }
 
 /**
- * The indices of the Codex code-mode `exec` cells whose tools are drawn as rows of their own.
+ * The tools a code-mode cell may call and still be hidden: each one, when it runs, leaves an item
+ * the normalizer draws as a row of its own (`fileChange`, `commandExecution`, `view_image`).
+ */
+const ITEM_TOOLS = new Set(["apply_patch", "exec_command", "view_image"]);
+
+/**
+ * The indices of the Codex code-mode `exec` cells that are drawn by their tools instead.
  *
  * A current Codex runs `apply_patch`, `exec_command` and `view_image` inside one JavaScript cell, and
  * the rollout records the cell as an `exec` call *and* each tool that ran in it as an item, which the
- * normalizer turns into a `fileChange`, `commandExecution` or `view_image` call whose id starts
- * `exec-` (`codex_tail/items.rs`). A live session draws only the items — the app-server sends no
- * event for the cell — so drawing the cell as well put a "Used exec" row beside every edit in a
- * mirrored or archived session, and nowhere in a live one.
+ * normalizer turns into a row of its own (`codex_tail/items.rs`). A live session draws only the
+ * items — the app-server sends no event for the cell — so drawing the cell as well put a "Used exec"
+ * row beside every edit in a mirrored or archived session, and nowhere in a live one.
  *
- * **Only a cell that produced at least one such row is hidden**, for `promotedTodoWrites`' reason: a
- * cell whose tools left no item (a patch that failed verification, a `write_stdin`) is the only trace
- * of what the model tried, and hiding it would delete that rather than redraw it.
+ * **Decided per cell, from the cell alone**, never by which items arrive near it. A command's item
+ * is written when the *command* ends, which is often after its cell's output or inside a later cell
+ * (a long build started in one and polled with `write_stdin` from the next) — measured over a real
+ * rollout, so timing cannot say which cell an item belongs to. Instead a cell is hidden when both:
+ *
+ * - **every tool its script calls leaves a row** ({@link ITEM_TOOLS}). A cell that polls
+ *   (`write_stdin`), sleeps or calls anything else is the only place that call is drawn, so it stays;
+ * - **it says it completed.** A cell that failed (a patch that did not verify, a thrown error) or
+ *   yielded (`Script running with cell ID …`) is the only place that is said, so it stays too — even
+ *   when some of its tools did run and were drawn.
  */
 function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
   const drawn = new Set<number>();
-  const open = new Map<string, number>();
+  const cells = new Map<string, number>();
   events.forEach((event, index) => {
     const kind = event.event.kind;
     if (kind !== "tool_call" && kind !== "tool_result") return;
     const data = dataOf(event);
     const id = rawToolCallId(data);
-    if (kind === "tool_call" && data.name === "exec" && id !== undefined) {
-      open.set(id, index);
+    if (id === undefined) return;
+    if (kind === "tool_call") {
+      if (data.name === "exec" && cellCallsOnlyItemTools(data.input)) cells.set(id, index);
       return;
     }
-    if (kind === "tool_call" && id?.startsWith("exec-")) {
-      // The cell opened most recently: Codex writes a cell's items between its call and its output.
-      const cells = [...open.values()];
-      const cell = cells[cells.length - 1];
-      if (cell !== undefined) drawn.add(cell);
-      return;
+    const cell = cells.get(id);
+    if (cell === undefined) return;
+    cells.delete(id);
+    if (typeof data.output === "string" && /^Script completed\r?\n/u.test(data.output) && !LEFT_RUNNING.test(data.output)) {
+      drawn.add(cell);
     }
-    if (kind === "tool_result" && id !== undefined) open.delete(id);
   });
   return drawn;
+}
+
+/**
+ * A command the cell started and returned from while it was still running: its sub-result carries
+ * the process's `session_id` rather than an `exit_code`. The command's own row only arrives when it
+ * ends — and never, for one that is killed — so until then the cell's output is the only trace of it.
+ * 1,853 of 17,538 `exec_command` sub-results in a real sample were this shape.
+ */
+const LEFT_RUNNING = /"session_id"\s*:/u;
+
+/** Whether a cell's script calls at least one tool, and only tools in {@link ITEM_TOOLS}. */
+function cellCallsOnlyItemTools(input: unknown): boolean {
+  const body = typeof input === "object" && input !== null ? (input as { input?: unknown }).input : undefined;
+  if (typeof body !== "string") return false;
+  const tools = [...body.matchAll(/\btools\.([A-Za-z_][\w]*)/gu)].map((match) => match[1]!);
+  return tools.length > 0 && tools.every((tool) => ITEM_TOOLS.has(tool));
 }
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {

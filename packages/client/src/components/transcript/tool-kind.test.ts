@@ -59,6 +59,19 @@ describe("describeTool", () => {
     expect(describeTool("commandExecution", list)).toMatchObject({ kind: "search", target: "ls" });
   });
 
+  it("links a relative read to the file under the command's own cwd", () => {
+    const action = (path: string) => [{ type: "read", command: `cat ${path}`, name: "a.ts", path }];
+    expect(describeTool("commandExecution", { command: "cat src/a.ts", cwd: "/repo/sub", commandActions: action("src/a.ts") })).toMatchObject({
+      target: "src/a.ts", filePath: "/repo/sub/src/a.ts",
+    });
+    expect(describeTool("commandExecution", { command: "cat ./a.ts", cwd: "C:\\work\\cadre", commandActions: action("./a.ts") })).toMatchObject({
+      filePath: "C:\\work\\cadre\\a.ts",
+    });
+    // Absolute already, or nowhere to resolve it from: as written.
+    expect(describeTool("commandExecution", { command: "cat /etc/hosts", cwd: "/repo", commandActions: action("/etc/hosts") })).toMatchObject({ filePath: "/etc/hosts" });
+    expect(describeTool("commandExecution", { command: "cat a.ts", commandActions: action("a.ts") })).toMatchObject({ filePath: "a.ts" });
+  });
+
   it("names a Codex fileChange by its first file, as an Edit or apply_patch row is named", () => {
     const changes = [{ path: "/p/a.rs", kind: { type: "update" }, diff: "" }, { path: "/p/b.rs", kind: { type: "add" }, diff: "" }];
     expect(describeTool("fileChange", { changes })).toMatchObject({
@@ -139,6 +152,9 @@ describe("parseShellOutput", () => {
       failed: true,
     });
     expect(toolOutcome("other", "Script failed\nWall time 0.1 seconds\nOutput:\nboom", false, undefined).failed).toBe(true);
+    // An exit code off the wire outranks a line the output might have printed itself.
+    const zero = { cadre: { exitCode: 0 } };
+    expect(toolOutcome("shell", "Script failed\nWall time 0.1 seconds\nOutput:\nlog", false, zero).failed).toBe(false);
   });
 });
 
