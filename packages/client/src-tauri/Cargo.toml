@@ -55,6 +55,22 @@ tokio = { version = "1", features = ["full"] }
 # replaces did. Both are already in the tree through tauri's window layer.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+# System notifications whose click routes back to the page (`notify.rs`). `UNUserNotificationCenter`
+# rather than `notify-rust`'s macOS backend, which is the deprecated `NSUserNotificationCenter` and
+# holds a thread per notification until it leaves Notification Center. All three are already in the
+# tree through tauri's window layer.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+block2 = "0.6"
+
+# The same feature on Windows: a WinRT toast whose `Activated` handler routes the click — also from
+# Action Center after the banner times out. The crate `tauri-plugin-notification` uses. See `notify.rs`.
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+
+# And on Linux: a freedesktop notification over D-Bus, which reports the click. See `notify.rs`.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+notify-rust = "4"
 
 [dev-dependencies]
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.

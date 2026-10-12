@@ -1,0 +1,80 @@
+import { useState } from "react";
+import { useSessionState } from "../../react/context.js";
+import { usePlatform } from "../../platform/context.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
+import { NOTIFICATION_MODES, type NotificationMode } from "../../notifications/mode.js";
+
+const MODE_KEYS = {
+  off: { label: "settings.notifications.modeOff", hint: "settings.notifications.modeOffHint" },
+  background: { label: "settings.notifications.modeBackground", hint: "settings.notifications.modeBackgroundHint" },
+  always: { label: "settings.notifications.modeAlways", hint: "settings.notifications.modeAlwaysHint" },
+} as const satisfies Record<NotificationMode, { label: MessageKey; hint: MessageKey }>;
+
+/** What the browser says about this page's notifications, or `undefined` where that is not the question. */
+function browserPermission(kind: "tauri" | "web"): NotificationPermission | "unsupported" | undefined {
+  if (kind !== "web") return undefined;
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  return Notification.permission;
+}
+
+/**
+ * When CADRE notifies the desktop (`notifications/notifier.ts`): never, only from the background, or
+ * always. Radio buttons rather than a switch, because the choice that matters most — "even while I
+ * am looking at it?" — is neither on nor off.
+ */
+export function NotificationSettings() {
+  const t = useT();
+  const platform = usePlatform();
+  const mode = useSessionState((s) => s.notificationMode);
+  const setMode = useSessionState((s) => s.setNotificationMode);
+  // Re-read after asking, so a "blocked" the browser just decided is said at once.
+  const [permission, setPermission] = useState(() => browserPermission(platform.kind));
+
+  const choose = (next: NotificationMode) => {
+    setMode(next);
+    // From the click, because a browser only prompts from a user gesture.
+    if (next !== "off") {
+      void platform.notifications?.requestPermission?.()
+        .then(() => setPermission(browserPermission(platform.kind)))
+        .catch(() => {});
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <p className="text-xs text-muted-foreground">{t("settings.notifications.lead")}</p>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.notifications.mode")}</legend>
+        {NOTIFICATION_MODES.map((option) => (
+          <label key={option} className="flex cursor-pointer items-start gap-2">
+            <input
+              type="radio"
+              name="settings-notification-mode"
+              value={option}
+              checked={mode === option}
+              onChange={() => choose(option)}
+              aria-describedby={`settings-notification-mode-${option}-hint`}
+              className="mt-0.5"
+            />
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{t(MODE_KEYS[option].label)}</span>
+              <span id={`settings-notification-mode-${option}-hint`} className="block text-xs text-muted-foreground">
+                {t(MODE_KEYS[option].hint)}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {mode !== "off" && permission === "denied" ? (
+        <p role="status" className="text-xs text-destructive">{t("settings.notifications.blocked")}</p>
+      ) : null}
+      {mode !== "off" && permission === "unsupported" ? (
+        <p role="status" className="text-xs text-destructive">{t("settings.notifications.unsupported")}</p>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {platform.kind === "tauri" ? `${t("settings.notifications.systemHint")} ` : ""}
+        {t("settings.notifications.perDevice")}
+      </p>
+    </div>
+  );
+}

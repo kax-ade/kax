@@ -2,6 +2,7 @@ import type { ThemeFileReader } from "../theme/tauriThemes.js";
 import type { ConfigStore } from "../store/configStore.js";
 import type { CredentialStore } from "../store/credentials.js";
 import type { LocalDaemon } from "./localDaemon.js";
+import type { NotificationSink } from "../notifications/notifier.js";
 
 export interface Platform {
   kind: "tauri" | "web";
@@ -40,4 +41,9 @@ export interface Platform {
    * pretend it worked.
    */
   openExternal(url: string): Promise<void>;
+  /**
+   * Desktop notifications whose click comes back to the page. Optional so a test's platform can
+   * leave it out; absent means this target posts none.
+   */
+  notifications?: NotificationSink;
 }

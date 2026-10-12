@@ -88,6 +88,7 @@ import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
+import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
 import { keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
@@ -805,6 +806,13 @@ export interface SessionState {
    */
   showAutomatedSessions: boolean;
   /**
+   * When a session that needs the person — a finished task, a permission to approve, a question, an
+   * @-mention — becomes a desktop notification. See `notifications/mode.ts` for the three values;
+   * `background` out of the box. Persisted per device like `showAutomatedSessions`: whether this
+   * machine should make noise is a fact about the machine the person is sitting at.
+   */
+  notificationMode: NotificationMode;
+  /**
    * Whether a chat's Summary card starts open, per mode (#1031): `wide` — pinned beside the text
    * column in a panel of its own at or above the breakpoint — and `narrow`, a popover behind the
    * header's toggle. **Global**, not per workspace: it describes how a person likes to read a chat,
@@ -1140,6 +1148,8 @@ export interface SessionState {
   setTurnLockExperiment(on: boolean): void;
   /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
   setShowAutomatedSessions(on: boolean): void;
+  /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
+  setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
   setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
   /**
@@ -1348,6 +1358,7 @@ interface PersistedSettings {
   autoInstallUpdates: boolean;
   turnLockExperiment: boolean;
   showAutomatedSessions: boolean;
+  notificationMode: NotificationMode;
   summaryCard: SummaryCardPrefs;
   /** See {@link SessionState.summaryCardSections}. */
   summaryCardSections: SummaryCardSections;
@@ -1466,6 +1477,8 @@ function defaultSettings(): PersistedSettings {
     turnLockExperiment: false,
     // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
     showAutomatedSessions: false,
+    // Only while the app is not in front. See {@link SessionState.notificationMode}.
+    notificationMode: DEFAULT_NOTIFICATION_MODE,
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
     summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
     // Every section expanded, and every session's Subagents section in its default state: the
@@ -1948,6 +1961,10 @@ function parseSettings(raw: string | null | undefined): {
       pluginConfirmationsOff: persistedFields.pluginConfirmationsOff === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
+      // An unrecognised value takes the default alone, as `logLevel` does.
+      notificationMode: isNotificationMode(persistedFields.notificationMode)
+        ? persistedFields.notificationMode
+        : fallback.notificationMode,
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
       summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
       // Both validated entry by entry, and both drop what they cannot read rather than defaulting
@@ -2433,6 +2450,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     autoInstallUpdates: s.autoInstallUpdates,
     turnLockExperiment: s.turnLockExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
+    notificationMode: s.notificationMode,
     summaryCard: s.summaryCard,
     summaryCardSections: s.summaryCardSections,
     summarySubagents: s.summarySubagents,
@@ -2835,6 +2853,7 @@ export function createSessionStore(options: {
     autoInstallUpdates: initial.autoInstallUpdates,
     turnLockExperiment: initial.turnLockExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
+    notificationMode: initial.notificationMode,
     summaryCard: initial.summaryCard,
     summaryCardSections: initial.summaryCardSections,
     summarySubagents: initial.summarySubagents,
@@ -3950,6 +3969,7 @@ export function createSessionStore(options: {
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
+    setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
     setSummaryCardDefault: (mode, open) => {
       if (get().summaryCard[mode] === open) return;
       set((s) => ({ summaryCard: { ...s.summaryCard, [mode]: open } }));
