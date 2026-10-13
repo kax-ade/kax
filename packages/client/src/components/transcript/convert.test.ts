@@ -1566,7 +1566,7 @@ describe("eventsToMessages - tool call/result pairing", () => {
         // Hidden even though its command's item lands *after* the cell's output, which is the
         // ordinary order for a command (measured): the decision never depends on where items fall.
         cell(4, "call_2", "text((await tools.exec_command({cmd: 'pnpm test'})).output)"),
-        evt(5, "tool_result", { toolCallId: "call_2", output: `${completed}{"exit_code":0,"output":"ok"}` }),
+        evt(5, "tool_result", { toolCallId: "call_2", output: `${completed}{"chunk_id":"a3d830","wall_time_seconds":0.1,"exit_code":0,"output":"ok"}` }),
         evt(6, "tool_call", { toolCallId: "exec-b", name: "commandExecution", input: { command: "pnpm test" } }),
         evt(7, "tool_result", { toolCallId: "exec-b", output: "ok" }),
         // Kept: a patch that failed verification left no item, so the cell is the only trace.
@@ -1585,9 +1585,18 @@ describe("eventsToMessages - tool call/result pairing", () => {
         // Kept: `tools` aliased, so the script could call anything through `t`.
         cell(16, "call_7", "const t = tools; await tools.apply_patch(p); text(await t.write_stdin({}))"),
         evt(17, "tool_result", { toolCallId: "call_7", output: completed }),
-        // Kept: the name in a string is not a call.
-        cell(18, "call_8", "text('tools.apply_patch')"),
+        // Kept: the name in a string is not a call, parentheses or not.
+        cell(18, "call_8", "text('tools.apply_patch()')"),
         evt(19, "tool_result", { toolCallId: "call_8", output: completed }),
+        // Kept: a comment after `tools.` does not hide the poll beside the patch.
+        cell(20, "call_9", "await tools.apply_patch(p); text((await tools./* poll */write_stdin({})).output)"),
+        evt(21, "tool_result", { toolCallId: "call_9", output: completed }),
+        // Kept: an `exit_code` the script printed itself is not a command's exit.
+        cell(22, "call_10", "text({exit_code: 0}); text((await tools.exec_command({cmd: 'sleep 60'})).output)"),
+        evt(23, "tool_result", { toolCallId: "call_10", output: `${completed}{"exit_code":0}\nstarted` }),
+        // Kept: a loop can start more commands than it has call sites.
+        cell(24, "call_11", "for (const cmd of a) text(await tools.exec_command({cmd}))"),
+        evt(25, "tool_result", { toolCallId: "call_11", output: `${completed}{"chunk_id":"x","exit_code":0}` }),
       ],
       SESSION,
     );
@@ -1601,6 +1610,9 @@ describe("eventsToMessages - tool call/result pairing", () => {
       ["call_6", "exec"],
       ["call_7", "exec"],
       ["call_8", "exec"],
+      ["call_9", "exec"],
+      ["call_10", "exec"],
+      ["call_11", "exec"],
     ]);
   });
 

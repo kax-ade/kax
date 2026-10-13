@@ -567,8 +567,8 @@ const ITEM_TOOLS = new Set(["apply_patch", "exec_command", "view_image"]);
  *   command's own row arrives only when it ends, and never for one that is killed, so a cell that
  *   printed just `.output` cannot show the command finished and is kept.
  *
- * Measured over 8,796 real cells on 2026-10-13: 4,487 hidden, and every kept one is a cell this rule
- * cannot vouch for. Results pair with calls **earliest-unanswered-first**, as the transcript pairs them, so a reused
+ * Measured over 8,807 real cells on 2026-10-13: 3,304 hidden. Every rule here errs towards keeping a
+ * cell, because a kept cell costs one redundant row and a wrongly hidden one loses the only record. Results pair with calls **earliest-unanswered-first**, as the transcript pairs them, so a reused
  * id cannot hide the wrong cell.
  */
 function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
@@ -594,7 +594,7 @@ function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
     if (cell === undefined) return;
     if (typeof data.output !== "string" || !/^Script completed\r?\n/u.test(data.output)) return;
     if (LEFT_RUNNING.test(data.output)) return;
-    if ((data.output.match(EXITED) ?? []).length < cell.commands) return;
+    if (exitedCommands(data.output) < cell.commands) return;
     drawn.add(cell.index);
   });
   return drawn;
@@ -602,17 +602,47 @@ function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
 
 /** A command the cell returned from while it was still running. 1,853 of 17,538 in a real sample. */
 const LEFT_RUNNING = /"session_id"\s*:/u;
-/** A command's sub-result saying it exited. */
-const EXITED = /"exit_code"\s*:/gu;
+
+/**
+ * How many of the output's lines are an `exec_command` sub-result saying its command exited: a JSON
+ * object carrying the tool's own `chunk_id` and an integer `exit_code`. Anything the script printed
+ * itself (`text({exit_code: 0})`) lacks the `chunk_id`, so it cannot stand in for a command's exit.
+ */
+function exitedCommands(output: string): number {
+  let count = 0;
+  for (const line of output.split(/\r?\n/u)) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as Record<string, unknown>;
+      if (typeof value.chunk_id === "string" && Number.isInteger(value.exit_code)) count += 1;
+    } catch {
+      // Not a sub-result.
+    }
+  }
+  return count;
+}
+
+/** Comments and string literals out of a script, so a tool named in either is not read as a call. */
+function codeOnly(script: string): string {
+  return script.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/gu, (match) =>
+    match.startsWith("/") ? " " : '""',
+  );
+}
 
 /**
  * The tools a cell's script calls, when every one is in {@link ITEM_TOOLS} and there is at least one;
- * otherwise `undefined`. A bare `tools` (an alias, a spread, `Object.keys(tools)`) disqualifies it.
+ * otherwise `undefined`. A bare `tools` (an alias, a spread, `Object.keys(tools)`) disqualifies it,
+ * and so does a loop around `exec_command`: one call site could then start any number of commands,
+ * and the count of exits this checks against would be a guess.
  */
 function itemToolCalls(input: unknown): string[] | undefined {
-  const body = typeof input === "object" && input !== null ? (input as { input?: unknown }).input : undefined;
-  if (typeof body !== "string") return undefined;
+  const raw = typeof input === "object" && input !== null ? (input as { input?: unknown }).input : undefined;
+  if (typeof raw !== "string") return undefined;
+  const body = codeOnly(raw);
   if (/\btools\b(?!\s*\.)/u.test(body)) return undefined;
+  if (/\btools\s*\.\s*exec_command\b/u.test(body) && /\b(?:for|while|do)\b|\.(?:map|forEach|flatMap|reduce)\s*\(|Promise\s*\./u.test(body)) {
+    return undefined;
+  }
   const named = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)/gu)].map((match) => match[1]!);
   const called = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)\s*\(/gu)].map((match) => match[1]!);
   // A tool named but not called (`tools.write_stdin.bind(…)`, a reference passed on) is not provably
