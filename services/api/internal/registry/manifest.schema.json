@@ -232,6 +232,9 @@
         },
         "urlTtlSeconds": {
           "type": "number"
+        },
+        "projection": {
+          "$ref": "#/$defs/ArchiveProjectionEntry"
         }
       },
       "required": [
@@ -367,6 +370,10 @@
             "string",
             "null"
           ]
+        },
+        "projectionRevision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
         }
       },
       "required": [
@@ -429,6 +436,36 @@
         "owner",
         "org"
       ]
+    },
+    "ArchiveProjectionEntry": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "keyId": {
+          "type": "number"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "getUrl": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "revision",
+        "keyId",
+        "nonce",
+        "size",
+        "getUrl"
+      ],
+      "additionalProperties": true
     },
     "ArchiveRotateKeyRequest": {
       "type": "object",
@@ -7543,6 +7580,169 @@
       ],
       "additionalProperties": true
     },
+    "PortableExecutionEvidence": {
+      "type": "object",
+      "properties": {
+        "executionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "callSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resultSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "executionId",
+        "source",
+        "succeeded"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscript": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "const": "cadre.portable-transcript"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "producedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "producer": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reader": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "name",
+            "reader"
+          ],
+          "additionalProperties": true
+        },
+        "coverage": {
+          "$ref": "#/$defs/PortableTranscriptCoverage"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortableTranscriptEvent"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortableExecutionEvidence"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "provider",
+        "revision",
+        "sessionId",
+        "producedAt",
+        "producer",
+        "coverage",
+        "events",
+        "evidence"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscriptCoverage": {
+      "type": "object",
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "sourceBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedEvents": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "complete",
+        "sourceBytes",
+        "omittedEvents"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscriptEvent": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ts": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "event": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "data": {}
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "event"
+      ],
+      "additionalProperties": true
+    },
     "PrData": {
       "type": "object",
       "properties": {
@@ -7790,6 +7990,87 @@
       "required": [
         "type",
         "projectId"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectionConfirmRequest": {
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "expectedKeyId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fenceEpoch": {
+          "$ref": "#/$defs/Shared_fenceEpoch"
+        },
+        "writerId": {
+          "$ref": "#/$defs/Shared_writerId"
+        }
+      },
+      "required": [
+        "nonce",
+        "size"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectionRegisterRequest": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
+        },
+        "expectedKeyId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fenceEpoch": {
+          "$ref": "#/$defs/Shared_fenceEpoch"
+        },
+        "writerId": {
+          "$ref": "#/$defs/Shared_writerId"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectionRegisterResponse": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "number"
+        },
+        "objectKey": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "number"
+        },
+        "putUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "ttlSeconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "revision",
+        "objectKey",
+        "keyId",
+        "putUrl",
+        "ttlSeconds"
       ],
       "additionalProperties": true
     },

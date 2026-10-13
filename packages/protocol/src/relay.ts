@@ -1412,6 +1412,15 @@ export const ArchiveInfo = z.object({
   updatedAt: z.number(),
   ownerRecoveryPublicKey: z.string().nullable(),
   orgRecoveryPublicKey: z.string().nullable(),
+  /**
+   * The newest **confirmed** portable-transcript revision this archive holds (see
+   * `portable-history.ts`), absent when it holds none — every archive written before portable
+   * history existed, and every one whose daemon has not finalized yet.
+   *
+   * Carried so a resuming daemon can seal the *next* revision rather than collide with one already
+   * confirmed. Optional and additive: an older relay never sends it, and an older daemon drops it.
+   */
+  projectionRevision: z.number().int().positive().optional(),
 });
 export type ArchiveInfo = z.infer<typeof ArchiveInfo>;
 
@@ -1471,6 +1480,39 @@ export const ChunkConfirmRequest = z.object({
 }).merge(WriterLeaseFields);
 export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
 
+/**
+ * Claim the slot for one portable-transcript revision: `POST /archives/:sessionId/projections`.
+ *
+ * The same register / PUT / confirm shape as a chunk, and the same epoch rule: the relay stamps the
+ * `keyId`, refuses a stale `expectedKeyId` with `key_epoch_changed`, and an already-confirmed
+ * revision is immutable (`projection_already_confirmed`). The daemon chooses the revision — one past
+ * {@link ArchiveInfo}'s `projectionRevision` — because a revision is a statement about *which
+ * reconstruction of the history* this is, and only the writer knows when that changed.
+ */
+export const ProjectionRegisterRequest = z.object({
+  revision: z.number().int().positive().max(2147483647),
+  expectedKeyId: z.number().int().nonnegative().optional(),
+}).merge(WriterLeaseFields);
+export type ProjectionRegisterRequest = z.infer<typeof ProjectionRegisterRequest>;
+
+export const ProjectionRegisterResponse = z.object({
+  revision: z.number(),
+  objectKey: z.string(),
+  /** The epoch actually stamped on the revision. */
+  keyId: z.number(),
+  putUrl: z.string().url(),
+  ttlSeconds: z.number(),
+});
+export type ProjectionRegisterResponse = z.infer<typeof ProjectionRegisterResponse>;
+
+/** `PUT /archives/:sessionId/projections/:revision`. */
+export const ProjectionConfirmRequest = z.object({
+  nonce: z.string().min(1),
+  size: z.number().int().positive(),
+  expectedKeyId: z.number().int().nonnegative().optional(),
+}).merge(WriterLeaseFields);
+export type ProjectionConfirmRequest = z.infer<typeof ProjectionConfirmRequest>;
+
 export const ChunkInfo = z.object({
   index: z.number(),
   keyId: z.number(),
@@ -1505,11 +1547,35 @@ export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
 ]);
 export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
 
+/**
+ * One sealed portable-transcript revision, addressed like a chunk: a presigned GET for its
+ * ciphertext, the nonce, and the key epoch whose wraps open it. `size` is the plaintext length the
+ * daemon confirmed, which is what lets a reader decline an oversized projection before fetching it.
+ *
+ * Deliberately **not** in `chunks`. `chunks` is the vendor's transcript byte for byte, reassembled
+ * by concatenation (a fork restore writes it back to disk), so a projection mixed into it would
+ * corrupt every reader that predates this field. A separate member is one an older reader strips.
+ */
+export const ArchiveProjectionEntry = z.object({
+  revision: z.number().int().positive(),
+  keyId: z.number(),
+  nonce: z.string(),
+  size: z.number(),
+  getUrl: z.string().url(),
+});
+export type ArchiveProjectionEntry = z.infer<typeof ArchiveProjectionEntry>;
+
 export const ArchiveContentsResponse = z.object({
   archive: ArchiveInfo,
   chunks: z.array(ArchiveChunkEntry),
   unwraps: z.array(ArchiveUnwrapMaterial),
   urlTtlSeconds: z.number(),
+  /**
+   * The newest confirmed portable transcript, when the archive has one. Its `keyId` is covered by
+   * `unwraps` exactly as a chunk's is. Absent from an older relay and from an older archive, and the
+   * reader then falls back to the vendor's raw-transcript normalizer — when one exists.
+   */
+  projection: ArchiveProjectionEntry.optional(),
 });
 export type ArchiveContentsResponse = z.infer<typeof ArchiveContentsResponse>;
 
