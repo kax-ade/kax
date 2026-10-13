@@ -65,7 +65,7 @@ export const METHOD = {
   START: "start",
   /** A user turn. `text` is sent as-is; the host never rewrites a prompt. */
   INPUT: "input",
-  /** `setModel` / `interrupt` / `setPermissionMode`, forwarded to the `Query` object. */
+  /** `setModel` / `interrupt` / `setPermissionMode` / `setEffort`, forwarded to the `Query` object. */
   CONTROL: "control",
   /** End the session and exit. */
   CLOSE: "close",

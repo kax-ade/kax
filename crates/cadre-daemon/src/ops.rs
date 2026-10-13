@@ -1632,6 +1632,17 @@ impl SessionManager {
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
             let has_terminal = self.has_terminal(&session_id);
+            // The level this message asked for, which travels with it — delivered now, or queued and
+            // delivered with the turn it starts. A word that is not a level is dropped rather than
+            // handed to the vendor: the wire type is a bare string in Rust, so its pattern is checked
+            // here. Held messages (mentions) carry none: the turn they ride is somebody else's.
+            let effort = command
+                .effort
+                .clone()
+                .filter(|effort| is_effort_word(effort));
+            // The level of the turn this send starts: its own, or — when it carries waiting messages
+            // in front of it and chose none — the newest one they chose, as a flush would.
+            let mut turn_effort = effort.clone();
             if let Some(refusal) = command
                 .plugin_origin
                 .as_ref()
@@ -1802,6 +1813,7 @@ impl SessionManager {
                                 &command.text,
                                 &now,
                                 command.plugin_origin.clone(),
+                                effort.clone(),
                             )
                         });
                         match queued {
@@ -1934,6 +1946,9 @@ impl SessionManager {
                     .unwrap_or_default();
                 if !queued.is_empty() {
                     state.emit_queue_state(&session_id);
+                }
+                if turn_effort.is_none() {
+                    turn_effort = queued.iter().rev().find_map(|message| message.effort.clone());
                 }
                 if let Some(session) = state.sessions.get_mut(&session_id) {
                     if session.clear_pending(&who.user_id) {
@@ -2207,7 +2222,12 @@ impl SessionManager {
                     // two, also logged** — see the `Err` arm: those refuse before anything is
                     // written, while this one refuses after a `user_message` is already in the
                     // numbered stream.
-                    match agent.send(&to_send).await {
+                    let effort_turn = self
+                        .apply_effort(&session_id, &agent, turn_effort.clone())
+                        .await;
+                    let delivered = agent.send(&to_send).await;
+                    drop(effort_turn);
+                    match delivered {
                         // **The lifecycle's only input that is evidence without output**, and on a
                         // `pty` binding the only evidence a turn was submitted at all — the vendor
                         // transcript is the sole witness there and may never be written. Fed here
@@ -2927,6 +2947,59 @@ impl SessionManager {
         }
     }
 
+    /// Hand the agent the reasoning effort the message being delivered asked for, if it is not the
+    /// one it already has, and return the session's delivery lock — which the caller holds until its
+    /// send returns, so no other delivery's level or text can come between the two.
+    ///
+    /// **A refusal does not stop the message.** The level is a preference about how the turn runs,
+    /// not part of what was said, so the turn goes ahead at the vendor's level and the session hears
+    /// why in an `error` event — once per level, not per message. A refused level is not recorded as
+    /// applied, so the next message asking for it tries again.
+    pub(crate) async fn apply_effort(
+        &self,
+        session_id: &str,
+        agent: &Arc<dyn crate::adapter::AgentSession>,
+        effort: Option<String>,
+    ) -> Option<tokio::sync::OwnedMutexGuard<crate::session::EffortApplied>> {
+        let lock = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(session_id)
+                .map(|s| Arc::clone(&s.effort))
+        })?;
+        let mut turn = lock.lock_owned().await;
+        let Some(effort) = effort else {
+            return Some(turn);
+        };
+        if turn.applied.as_ref() == Some(&effort) {
+            return Some(turn);
+        }
+        match agent.set_effort(&effort).await {
+            Ok(()) => {
+                turn.applied = Some(effort);
+                turn.refused = None;
+            }
+            Err(err) => {
+                if turn.refused.as_ref() != Some(&effort) {
+                    self.inner.with_state(|state| {
+                        state.emit_session_event(
+                            session_id,
+                            EventKind::Error,
+                            json!({
+                                "message": format!(
+                                    "the reasoning effort was not changed to {effort}: {}",
+                                    err.0
+                                ),
+                            }),
+                        );
+                    });
+                }
+                turn.refused = Some(effort);
+            }
+        }
+        Some(turn)
+    }
+
     /// Deliver everything queued as one turn. The shared tail of every release path.
     ///
     /// **Doing nothing is the ordinary outcome and must stay cheap**: this is called on every
@@ -2987,17 +3060,25 @@ impl SessionManager {
                 .get_mut(session_id)
                 .map(Session::drain_held)
                 .unwrap_or_default();
+            // The newest message that chose a level decides the turn's: they are delivered as one.
+            let effort = queued
+                .iter()
+                .rev()
+                .find_map(|message| message.effort.clone());
             let queued_text = state.emit_queued(session_id, &queued);
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
             };
-            Some((agent, to_send, started_the_turn))
+            Some((agent, to_send, started_the_turn, effort))
         });
-        let Some((agent, to_send, started_the_turn)) = next else {
+        let Some((agent, to_send, started_the_turn, effort)) = next else {
             return;
         };
-        match agent.send(&to_send).await {
+        let effort_turn = self.apply_effort(session_id, &agent, effort).await;
+        let delivered = agent.send(&to_send).await;
+        drop(effort_turn);
+        match delivered {
             Ok(()) => self.inner.with_state(|state| {
                 state.note_operation(session_id, LifecycleOperation::Send);
             }),
@@ -4542,6 +4623,15 @@ enum StopScope {
     Turn,
     /// The turn and every subagent and workflow: `session.interrupt`.
     Everything,
+}
+
+/// `ModelEffort`'s pattern, `^[a-z][a-z0-9_-]{0,31}$`: the generated Rust type is a bare `String`,
+/// so the daemon checks the shape before a level is handed to a vendor.
+fn is_effort_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && word.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 #[cfg(test)]

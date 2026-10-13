@@ -5,7 +5,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { CustomModelInput, ModelEffort, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -313,6 +313,16 @@ export const SessionInput = z.object({
    * Optional, so every client built before this field keeps sending exactly what it sent.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /**
+   * The reasoning effort this message is sent at, as the composer's picker chose it.
+   *
+   * Applied by the daemon just before the message reaches the agent — immediately, or when a queued
+   * message is released — and only when it differs from the level last applied, so a client may send
+   * it on every message. It then holds for later turns, as the vendors' own `/effort` does. `default`
+   * hands the choice back to the vendor. Absent changes nothing, which is what every client built
+   * before this field sends.
+   */
+  effort: ModelEffort.optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 

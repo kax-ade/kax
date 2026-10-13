@@ -319,6 +319,7 @@ impl Session {
             mentions: vec![],
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         }));
     }
 

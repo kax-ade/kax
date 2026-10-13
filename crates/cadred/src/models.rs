@@ -104,6 +104,8 @@ impl ModelsStore {
                     description: None,
                     source: ModelSource::Custom,
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 });
             }
         }
@@ -370,6 +372,8 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
             source: ModelSource::Vendor,
             // The provider endpoint answered `GET /v1/models`, not the local command line.
             origin: Some(cadre_protocol::generated::ModelOrigin::Endpoint),
+            efforts: None,
+            default_effort: None,
         });
     }
     out
@@ -1489,6 +1493,8 @@ mod tests {
             description: None,
             source: ModelSource::Vendor,
             origin: None,
+            efforts: None,
+            default_effort: None,
         }
     }
 
@@ -2252,6 +2258,8 @@ mod tests {
             ),
             source: ModelSource::Vendor,
             origin: None,
+            efforts: None,
+            default_effort: None,
         };
 
         // Nothing configured: the vendor's own sentence stands rather than being replaced by a guess.
@@ -2276,6 +2284,8 @@ mod tests {
                     description: Some("codex's own".to_string()),
                     source: ModelSource::Vendor,
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 },
             ],
         );
@@ -3337,6 +3347,8 @@ mod tests {
                     description: None,
                     source: ModelSource::Vendor,
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 },
                 MachineModel {
                     vendor: Vendor::Claude,
@@ -3345,6 +3357,8 @@ mod tests {
                     description: None,
                     source: ModelSource::Vendor,
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 },
             ],
         );
@@ -3429,6 +3443,8 @@ mod tests {
                     description: None,
                     source: ModelSource::Vendor,
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 }],
             );
             Some(ModelHarvestOutcome::Ok)

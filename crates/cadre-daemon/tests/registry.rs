@@ -339,6 +339,8 @@ fn model(vendor: Vendor, id: &str) -> MachineModel {
         description: None,
         source: ModelSource::Vendor,
         origin: None,
+        efforts: None,
+        default_effort: None,
     }
 }
 

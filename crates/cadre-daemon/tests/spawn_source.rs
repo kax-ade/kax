@@ -113,6 +113,7 @@ async fn a_taken_over_sdk_run_is_no_longer_automated_and_keeps_its_origin() {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Alice"))),
         )
@@ -205,6 +206,7 @@ async fn a_taken_over_sdk_run_stays_visible_after_a_restart() {
                     mentions: vec![],
                     queue_when_busy: false,
                     plugin_origin: None,
+                    effort: None,
                 }),
                 &quiet_ctx("c-1", Some(("u-1", "Alice"))),
             )

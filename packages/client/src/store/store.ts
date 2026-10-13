@@ -93,6 +93,7 @@ import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
 import { loadHiddenModelSources, type HiddenModelSources, type ModelSourceTag } from "../components/modelSources.js";
+import { DEFAULT_EFFORT, loadEffortByVendor, type EffortByVendor } from "../components/effort.js";
 import { keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
@@ -828,6 +829,18 @@ export interface SessionState {
    */
   hiddenModelSources: HiddenModelSources;
   /**
+   * The reasoning effort each vendor's new chats start at: the level last picked for that vendor,
+   * in a chat or on the new-chat card. Persisted per device, like the model preferences beside it.
+   * Absent leaves the level to the vendor.
+   */
+  effortByVendor: EffortByVendor;
+  /**
+   * The reasoning effort picked in a chat, by session id, for this run of the app. A chat with no
+   * entry follows {@link effortByVendor}. Not persisted: the level a session runs at is the vendor's
+   * once it restarts, so a stored entry would describe a choice the next message has to make again.
+   */
+  sessionEfforts: Readonly<Record<string, string>>;
+  /**
    * Whether a chat's Summary card starts open, per mode (#1031): `wide` — pinned beside the text
    * column in a panel of its own at or above the breakpoint — and `narrow`, a popover behind the
    * header's toggle. **Global**, not per workspace: it describes how a person likes to read a chat,
@@ -1167,6 +1180,13 @@ export interface SessionState {
   setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
   setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
+  /**
+   * Pick a reasoning effort for `vendor`: for the chat `sessionId` when there is one, and as what the
+   * vendor's next new chat starts at either way. See {@link SessionState.effortByVendor}.
+   */
+  setEffort(vendor: Vendor, sessionId: string | undefined, effort: string): void;
+  /** Record `effort` as the chat's own, leaving the vendor's preference alone. */
+  pinSessionEffort(sessionId: string, effort: string): void;
   /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
   setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
   /**
@@ -1378,6 +1398,7 @@ interface PersistedSettings {
   showAutomatedSessions: boolean;
   notificationMode: NotificationMode;
   hiddenModelSources: HiddenModelSources;
+  effortByVendor: EffortByVendor;
   summaryCard: SummaryCardPrefs;
   /** See {@link SessionState.summaryCardSections}. */
   summaryCardSections: SummaryCardSections;
@@ -1501,6 +1522,8 @@ function defaultSettings(): PersistedSettings {
     notificationMode: DEFAULT_NOTIFICATION_MODE,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
     hiddenModelSources: {},
+    // The vendor's own level. See {@link SessionState.effortByVendor}.
+    effortByVendor: {},
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
     summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
     // Every section expanded, and every session's Subagents section in its default state: the
@@ -1990,6 +2013,8 @@ function parseSettings(raw: string | null | undefined): {
         : fallback.notificationMode,
       // Entry by entry: an unknown vendor or tag costs that entry alone.
       hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
+      // Entry by entry, like the map above.
+      effortByVendor: loadEffortByVendor(persistedFields.effortByVendor),
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
       summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
       // Both validated entry by entry, and both drop what they cannot read rather than defaulting
@@ -2479,6 +2504,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     showAutomatedSessions: s.showAutomatedSessions,
     notificationMode: s.notificationMode,
     hiddenModelSources: s.hiddenModelSources,
+    effortByVendor: s.effortByVendor,
     summaryCard: s.summaryCard,
     summaryCardSections: s.summaryCardSections,
     summarySubagents: s.summarySubagents,
@@ -2890,6 +2916,8 @@ export function createSessionStore(options: {
     showAutomatedSessions: initial.showAutomatedSessions,
     notificationMode: initial.notificationMode,
     hiddenModelSources: initial.hiddenModelSources,
+    effortByVendor: initial.effortByVendor,
+    sessionEfforts: {},
     summaryCard: initial.summaryCard,
     summaryCardSections: initial.summaryCardSections,
     summarySubagents: initial.summarySubagents,
@@ -4012,6 +4040,20 @@ export function createSessionStore(options: {
       else next[vendor] = [...hidden];
       set({ hiddenModelSources: next });
       saveSettings(currentSettings(get));
+    },
+    setEffort: (vendor, sessionId, effort) => {
+      const effortByVendor: EffortByVendor = { ...get().effortByVendor };
+      // `default` is no preference: a new chat then starts wherever the vendor puts it.
+      if (effort === DEFAULT_EFFORT) delete effortByVendor[vendor];
+      else effortByVendor[vendor] = effort;
+      set({
+        effortByVendor,
+        ...(sessionId === undefined ? {} : { sessionEfforts: { ...get().sessionEfforts, [sessionId]: effort } }),
+      });
+      saveSettings(currentSettings(get));
+    },
+    pinSessionEffort: (sessionId, effort) => {
+      set({ sessionEfforts: { ...get().sessionEfforts, [sessionId]: effort } });
     },
     setSummaryCardDefault: (mode, open) => {
       if (get().summaryCard[mode] === open) return;

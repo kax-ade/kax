@@ -215,6 +215,16 @@ export type ModelOrigin = OpenEnum<(typeof MODEL_ORIGINS)[number]>;
  * picker shows; a custom id has no vendor label, and the daemon fills it with the id rather than
  * leaving a picker with a blank row.
  */
+/**
+ * One reasoning-effort level, as the vendor spells it: `low`, `high`, `xhigh`, `max`, …
+ *
+ * A bounded word rather than an enum: both vendors add levels between releases (claude added `xhigh`
+ * and `max`, codex `minimal` and `xhigh`), and the level is passed through to the vendor untouched,
+ * so a list this file pinned would only go stale.
+ */
+export const ModelEffort = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
+export type ModelEffort = z.infer<typeof ModelEffort>;
+
 export const MachineModel = z.object({
   vendor: Vendor,
   /** Exactly what a spawn sends as its `model`. */
@@ -226,6 +236,14 @@ export const MachineModel = z.object({
   source: ModelSource,
   /** Which side of the vendor listed it, for a `vendor` entry. See {@link ModelOrigin}. */
   origin: ModelOrigin.optional(),
+  /**
+   * The reasoning-effort levels the vendor says this model accepts, in its own order and spelling
+   * (claude's `supportedEffortLevels`, codex's `supportedReasoningEfforts`). Absent is "not reported"
+   * — a picker falls back to the vendor's usual levels; empty is "this model takes no effort".
+   */
+  efforts: z.array(ModelEffort).max(16).optional(),
+  /** The level the vendor uses when none is chosen (codex's `defaultReasoningEffort`), where it says. */
+  defaultEffort: ModelEffort.optional(),
 });
 export type MachineModel = z.infer<typeof MachineModel>;
 

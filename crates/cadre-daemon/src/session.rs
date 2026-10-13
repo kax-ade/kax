@@ -82,6 +82,11 @@ pub(crate) struct Session {
     pub epoch: u64,
     /// Hold queue delivery and new sends until Stop has settled or failed.
     pub interrupting: bool,
+    /// The reasoning effort this agent was last given, behind the lock every delivery holds from
+    /// applying a message's level until its send returns — so two deliveries cannot interleave one's
+    /// level with the other's text. Per registration, like the agent: a rebuilt process starts at the
+    /// vendor's level, and the next message (which carries its level again) sets it.
+    pub effort: Arc<tokio::sync::Mutex<EffortApplied>>,
     pub activity: tokio::sync::watch::Sender<cadre_protocol::generated::SessionActivityState>,
     /// §3b's per-session state machine, and **the one production instance of it**.
     ///
@@ -167,6 +172,16 @@ pub(crate) struct Session {
 /// here needs total equality — the comparisons are test assertions and a same-author check — so the
 /// honest derive is the one the fields actually satisfy.
 #[derive(Clone, Debug, PartialEq)]
+/// See [`Session::effort`].
+#[derive(Default)]
+pub(crate) struct EffortApplied {
+    /// The level the agent accepted last. Only a success moves it, so a refused level is tried
+    /// again by the next message that asks for it.
+    pub applied: Option<String>,
+    /// The level the agent last refused, so one refusal is reported once rather than per message.
+    pub refused: Option<String>,
+}
+
 pub(crate) struct QueuedMessage {
     /// Unique within this session, and **minted here rather than taken from `clientMsgId`**: the
     /// queue is shared state that any member may name, so a client-side counter is not a namespace
@@ -184,6 +199,9 @@ pub(crate) struct QueuedMessage {
     /// the person whose connection it arrived on, which is exactly the failure the protocol field
     /// exists to prevent.
     pub plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+    /// The reasoning effort this message was sent at, which waits with it: the turn it starts is the
+    /// one the level was chosen for.
+    pub effort: Option<String>,
 }
 
 /// How many messages one session will hold for a turn boundary.
@@ -264,6 +282,7 @@ impl Session {
             agent,
             epoch,
             interrupting: false,
+            effort: Arc::default(),
             activity: tokio::sync::watch::channel(
                 cadre_protocol::generated::SessionActivityState::Idle,
             )
@@ -563,6 +582,7 @@ impl Session {
         text: &str,
         at: &str,
         plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+        effort: Option<String>,
     ) -> Result<(), QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
             return Err(QueueRefusal::TooMany);
@@ -584,6 +604,7 @@ impl Session {
             text: text.to_string(),
             at: at.to_string(),
             plugin_origin,
+            effort,
         });
         Ok(())
     }

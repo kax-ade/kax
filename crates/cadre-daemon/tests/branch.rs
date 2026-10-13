@@ -326,6 +326,7 @@ async fn a_codex_branch_at_a_turn_still_running_is_seeded() {
                 text: "work".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
+                effort: None,
             }),
             &local(&Sink::new()),
         )
@@ -369,6 +370,7 @@ async fn a_deferred_provider_fork_waits_for_input_and_prepends_the_frozen_seed_o
         user_id: OWNER.0.into(),
         plugin_origin: None,
         r#type: SessionInput::TYPE.into(),
+        effort: None,
     };
     b.manager
         .handle(
@@ -433,6 +435,7 @@ async fn a_deferred_seed_survives_a_manager_restart_until_accepted() {
                 user_id: OWNER.0.into(),
                 plugin_origin: None,
                 r#type: SessionInput::TYPE.into(),
+                effort: None,
             }),
             &local(&Sink::new()),
         )
@@ -493,6 +496,7 @@ async fn a_rejected_first_input_restarts_without_resuming_an_empty_native_thread
             mentions: Vec::new(),
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         })
     };
     b.manager
@@ -556,6 +560,7 @@ async fn an_accepted_input_with_a_failed_recovery_save_preserves_the_native_thre
             mentions: Vec::new(),
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         })
     };
     let replies = Sink::new();
@@ -707,6 +712,7 @@ async fn a_live_point_is_named_to_the_reader_by_its_prompt() {
                 text: "the  first ask".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
+                effort: None,
             }),
             &local(&Sink::new()),
         )
@@ -1009,6 +1015,7 @@ async fn a_refused_first_send_leaves_the_seed_for_the_next_message() {
                 text: "second".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
+                effort: None,
             }),
             &local(&Sink::new()),
         )

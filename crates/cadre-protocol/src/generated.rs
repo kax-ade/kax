@@ -3795,8 +3795,12 @@ impl MachineJoin {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineModel {
+    #[serde(rename = "defaultEffort", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub default_effort: Option<ModelEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub efforts: Option<Vec<ModelEffort>>,
     pub id: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -5197,6 +5201,9 @@ impl<'de> serde::Deserialize<'de> for ModeRefusalReason {
     }
 }
 
+
+/// `#/$defs/ModelEffort`
+pub type ModelEffort = String;
 
 /// `#/$defs/ModelHarvestOutcome`
 ///
@@ -9868,6 +9875,8 @@ pub type SessionId = String;
 pub struct SessionInput {
     #[serde(rename = "clientMsgId")]
     pub client_msg_id: ClientMsgId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub effort: Option<ModelEffort>,
     #[serde(default = "default_session_input_mentions")]
     pub mentions: Vec<MentionRef>,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

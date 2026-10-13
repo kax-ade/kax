@@ -131,12 +131,57 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
             source: ModelSource::Vendor,
             // The vendor's own command line answered, in its handshake.
             origin: Some(ModelOrigin::Cli),
+            // `supportsEffort: false` is a model that takes no effort at all (an empty list); a
+            // reply that says nothing either way leaves the picker to its fallback.
+            efforts: if entry.get("supportsEffort").and_then(Value::as_bool) == Some(false) {
+                Some(Vec::new())
+            } else {
+                effort_words(entry.get("supportedEffortLevels"), |level| Some(level))
+            },
+            default_effort: None,
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
         }
     }
     out
+}
+
+/// The longest effort list one model may carry. Both vendors list five or six.
+const MAX_EFFORTS_PER_MODEL: usize = 16;
+
+/// One effort level as the vendor spells it, or `None` for anything that is not a short lower-case
+/// word — the same shape `ModelEffort` declares on the wire, because the level is passed back to the
+/// vendor untouched when someone picks it.
+#[must_use]
+pub fn effort_word(value: &Value) -> Option<String> {
+    let word = value.as_str()?;
+    is_effort_word(word).then(|| word.to_string())
+}
+
+/// Whether `word` has `ModelEffort`'s shape: `^[a-z][a-z0-9_-]{0,31}$`.
+#[must_use]
+pub fn is_effort_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && word.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// An array of effort levels, each read through `level` (claude lists words, codex lists objects).
+/// `None` when the field is absent or not an array; malformed entries are skipped.
+fn effort_words(
+    field: Option<&Value>,
+    level: impl for<'a> Fn(&'a Value) -> Option<&'a Value>,
+) -> Option<Vec<String>> {
+    let entries = field?.as_array()?;
+    Some(
+        entries
+            .iter()
+            .filter_map(|entry| level(entry).and_then(effort_word))
+            .take(MAX_EFFORTS_PER_MODEL)
+            .collect(),
+    )
 }
 
 /// Read codex's `data[]` out of a `model/list` result.
@@ -183,6 +228,10 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
             source: ModelSource::Vendor,
             // The vendor's own command line answered, in its handshake.
             origin: Some(ModelOrigin::Cli),
+            efforts: effort_words(entry.get("supportedReasoningEfforts"), |option| {
+                option.get("reasoningEffort")
+            }),
+            default_effort: entry.get("defaultReasoningEffort").and_then(effort_word),
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
@@ -634,6 +683,38 @@ mod tests {
     }
 
     #[test]
+    fn each_vendors_effort_levels_are_read_and_a_bad_one_is_dropped() {
+        let claude = claude_models_from_initialize(&json!({ "models": [
+            { "value": "opus", "supportsEffort": true,
+              "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max", "Bad Level"] },
+            { "value": "haiku", "supportsEffort": false },
+            { "value": "sonnet" },
+        ] }));
+        assert_eq!(
+            claude[0].efforts.as_deref(),
+            Some(&["low", "medium", "high", "xhigh", "max"].map(String::from)[..])
+        );
+        // A model that takes no effort says so, and the picker offers nothing for it.
+        assert_eq!(claude[1].efforts.as_deref(), Some(&[][..]));
+        // Silence is not "none": the picker falls back to the vendor's usual levels.
+        assert_eq!(claude[2].efforts, None);
+
+        let codex = codex_models_from_list(&json!({ "data": [
+            { "id": "gpt-5.6-sol", "displayName": "Sol",
+              "supportedReasoningEfforts": [
+                  { "reasoningEffort": "low", "description": "fast" },
+                  { "reasoningEffort": "high", "description": "deep" },
+                  { "description": "no level" }],
+              "defaultReasoningEffort": "medium" },
+        ] }));
+        assert_eq!(
+            codex[0].efforts.as_deref(),
+            Some(&["low", "high"].map(String::from)[..])
+        );
+        assert_eq!(codex[0].default_effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
     fn a_vendor_list_longer_than_the_cap_is_truncated() {
         let entries: Vec<Value> = (0..MAX_MODELS_PER_VENDOR + 10)
             .map(|i| json!({ "value": format!("m{i}") }))
@@ -650,6 +731,8 @@ mod tests {
             description: None,
             source: ModelSource::Vendor,
             origin: Some(ModelOrigin::Cli),
+            efforts: None,
+            default_effort: None,
         }
     }
 

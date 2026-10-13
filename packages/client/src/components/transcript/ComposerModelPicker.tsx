@@ -15,6 +15,7 @@ import { ModelIdLine } from "../ModelIdLine.js";
 import { splitModifier } from "../modelIdentity.js";
 import { modelIdToSend, modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
+import { EffortPicker } from "../EffortPicker.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -193,6 +194,9 @@ export function ComposerModelPicker({
     return [...own, ...advertised];
   }, [advertised, current, selected, vendor]);
   const option = selected ?? (current === undefined ? undefined : models[0]);
+  // The chat's own pick, else what its vendor's new chats start at. See `effort.ts`.
+  const effort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
+  const setEffort = useSessionState((s) => s.setEffort);
 
   /*
     Whether the *session* is running at 1M - the daemon's word, never the stored preference.
@@ -366,6 +370,21 @@ export function ComposerModelPicker({
             if (option?.longContextId === undefined) return;
             switchTo(modelIdToSend(option, next));
           }}
+        />
+      ) : null}
+      {/*
+        How hard the next message is thought about, beside the model it applies to. Not under `busy`:
+        like a message typed mid-turn, the level waits with the message for the turn it starts.
+      */}
+      {mirrorEvents === undefined ? (
+        <EffortPicker
+          vendor={vendor}
+          model={option}
+          value={effort}
+          disabled={!writable}
+          {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
+          testId="composer-effort"
+          onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
         />
       ) : null}
       {/*

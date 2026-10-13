@@ -1903,6 +1903,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     }));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -2081,6 +2082,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             mentions: vec![],
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         }));
     }));
     client
@@ -2328,6 +2330,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             mentions: vec![],
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         }));
         // **The precondition, asserted rather than hoped for.** `send(SessionAttach)` opens the gate
         // synchronously and the `session.input` above was put into it on this same stack, with no
@@ -2911,6 +2914,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     }));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let delivered = loop {
@@ -2983,6 +2987,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     }));
     // **Handed to nobody at all.** A receive-side check cannot tell "dropped" from "broadcast and
     // refused by the relay", so it would pass against a pool that kept a broadcast fallback for a
@@ -3676,6 +3681,7 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     }));
     wait_until("the collaborator's input at the agent", || {
         adapter.last_session().is_some_and(|session| {

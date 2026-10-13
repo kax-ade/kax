@@ -27,6 +27,7 @@ fn input_as(user: (&str, &str), text: &str, queue_when_busy: bool) -> ClientComm
         mentions: vec![],
         queue_when_busy,
         plugin_origin: None,
+        effort: None,
     })
 }
 
@@ -966,6 +967,171 @@ async fn the_queue_is_broadcast_rather_than_answered_to_its_sender() {
     assert_eq!(
         states[0].entries[0].name, "Ann",
         "the entry says who is waiting"
+    );
+    h.manager.stop_all().await;
+}
+
+// ------------------------------------------------------------------ reasoning effort
+
+fn with_effort(text: &str, effort: &str) -> ClientCommand {
+    match queued(text) {
+        ClientCommand::SessionInput(mut input) => {
+            input.effort = Some(effort.to_string());
+            input.client_msg_id = format!("m-{text}-{effort}");
+            ClientCommand::SessionInput(input)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn efforts(h: &Harness) -> Vec<String> {
+    h.adapter
+        .last_session()
+        .map(|session| session.efforts())
+        .unwrap_or_default()
+}
+
+/// A level reaches the agent once per change, and a word that is not a level never does.
+#[tokio::test]
+async fn a_messages_effort_is_applied_once_per_change() {
+    let h = Harness::build(HarnessOptions::default());
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    let agent = h.adapter.last_session().expect("one session").queue();
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    for (text, effort) in [
+        ("one", "high"),
+        ("two", "high"),
+        ("three", "low"),
+        ("four", "Not A Level"),
+    ] {
+        h.manager.handle(with_effort(text, effort), &ctx).await;
+        h.settle().await;
+        end_turn(&h, &agent).await;
+    }
+    assert_eq!(efforts(&h), vec!["high".to_string(), "low".to_string()]);
+    assert_eq!(sent(&h).len(), 4, "every message is delivered");
+    h.manager.stop_all().await;
+}
+
+/// A queued message's level waits with it, so the turn it was chosen for is the one that gets it.
+#[tokio::test]
+async fn a_queued_messages_effort_waits_for_its_turn() {
+    let (h, agent) = busy().await;
+    h.manager
+        .handle(
+            with_effort("later", "max"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        efforts(&h),
+        Vec::<String>::new(),
+        "nothing is applied mid-turn"
+    );
+
+    end_turn(&h, &agent).await;
+    assert_eq!(efforts(&h), vec!["max".to_string()]);
+    assert_eq!(sent(&h), vec!["later".to_string()]);
+    h.manager.stop_all().await;
+}
+
+/// A session that cannot change its level still gets the message, and says why once.
+#[tokio::test]
+async fn a_refused_effort_is_reported_and_the_message_still_goes() {
+    let h = Harness::build(HarnessOptions::default());
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    let session = h.adapter.last_session().expect("one session");
+    session.fail_effort("no effort here");
+    let agent = session.queue();
+    h.out.clear();
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(with_effort("one", "high"), &ctx).await;
+    h.settle().await;
+    end_turn(&h, &agent).await;
+    h.manager.handle(with_effort("two", "high"), &ctx).await;
+    h.settle().await;
+
+    assert_eq!(sent(&h), vec!["one".to_string(), "two".to_string()]);
+    let errors: Vec<String> = h
+        .out
+        .session_events(EventKind::Error)
+        .into_iter()
+        .filter_map(|e| {
+            e.event
+                .data
+                .and_then(|d| d.get("message").and_then(Value::as_str).map(str::to_string))
+        })
+        .collect();
+    assert_eq!(
+        errors,
+        vec!["the reasoning effort was not changed to high: no effort here".to_string()]
+    );
+    h.manager.stop_all().await;
+}
+
+/// Each message keeps its own level until its turn: a message held for a colleague, which reaches no
+/// agent, does not change the level of one already waiting.
+#[tokio::test]
+async fn a_waiting_messages_effort_is_its_own_not_the_latest_senders() {
+    let (h, agent) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(with_effort("later", "max"), &ctx).await;
+    h.settle().await;
+    // A second waiting message that chose nothing leaves the first one's level standing.
+    h.manager.handle(queued("and also this"), &ctx).await;
+    h.settle().await;
+    assert_eq!(efforts(&h), Vec::<String>::new());
+
+    end_turn(&h, &agent).await;
+    assert_eq!(efforts(&h), vec!["max".to_string()]);
+    h.manager.stop_all().await;
+}
+
+/// A message sent straight through carries the queue in front of it, and the turn is at its level.
+#[tokio::test]
+async fn a_send_that_carries_the_queue_starts_its_turn_at_its_own_level() {
+    let (h, _agent) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(with_effort("later", "max"), &ctx).await;
+    h.settle().await;
+    let straight = match with_effort("now", "low") {
+        ClientCommand::SessionInput(mut input) => {
+            input.queue_when_busy = false;
+            ClientCommand::SessionInput(input)
+        }
+        _ => unreachable!(),
+    };
+    h.manager.handle(straight, &ctx).await;
+    h.settle().await;
+    assert_eq!(efforts(&h), vec!["low".to_string()]);
+    h.manager.stop_all().await;
+}
+
+/// A refusal is not remembered as success: once the agent can take the level, the next message
+/// asking for it applies it.
+#[tokio::test]
+async fn a_refused_effort_is_tried_again_by_the_next_message() {
+    let h = Harness::build(HarnessOptions::default());
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    let session = h.adapter.last_session().expect("one session");
+    let agent = session.queue();
+    session.fail_effort("busy right now");
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(with_effort("one", "high"), &ctx).await;
+    h.settle().await;
+    end_turn(&h, &agent).await;
+    session.allow_effort();
+    h.manager.handle(with_effort("two", "high"), &ctx).await;
+    h.settle().await;
+    end_turn(&h, &agent).await;
+    h.manager.handle(with_effort("three", "high"), &ctx).await;
+    h.settle().await;
+
+    assert_eq!(
+        efforts(&h),
+        vec!["high".to_string(), "high".to_string()],
+        "tried twice, then applied"
     );
     h.manager.stop_all().await;
 }

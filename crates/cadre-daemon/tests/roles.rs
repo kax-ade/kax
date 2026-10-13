@@ -63,6 +63,7 @@ fn input(user_id: &str, text: &str, msg_id: &str) -> ClientCommand {
         // A person at a keyboard, which is what every role case here is about. A plugin's
         // attribution has its own coverage, not in the role matrix.
         plugin_origin: None,
+        effort: None,
     })
 }
 

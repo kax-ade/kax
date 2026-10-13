@@ -44,6 +44,7 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
       setModel: vi.fn(async () => fail()),
       interrupt: vi.fn(async () => fail()),
       setPermissionMode: vi.fn(async () => fail()),
+      applyFlagSettings: (state.applyFlagSettings = vi.fn(async () => fail())),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
       /*
         The handshake. `start` awaits it so a bad `claude` is refused there rather than becoming a
@@ -295,6 +296,20 @@ describe("controls", () => {
     expect((await session.control("setModel", "claude-opus-5")).ok).toBe(true);
     expect((await session.control("interrupt")).ok).toBe(true);
     expect((await session.control("setPermissionMode", "plan")).ok).toBe(true);
+  });
+
+  it("sets the effort on the session's flag layer, and `default` clears it", async () => {
+    const { session, state } = await started();
+    expect((await session.control("setEffort", "high")).ok).toBe(true);
+    expect((await session.control("setEffort", "default")).ok).toBe(true);
+    expect(state.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: "high" }], [{ effortLevel: null }]]);
+  });
+
+  it("reports a claude without flag settings as unable to set the effort", async () => {
+    const { query } = fakeQuery({ controlFailure: "Unsupported control request subtype: apply_flag_settings" });
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(await session.control("setEffort", "high")).toMatchObject({ ok: false, unsupported: true });
   });
 
   it("reports an unknown control as unsupported rather than failing the session", async () => {

@@ -1,5 +1,23 @@
 /** spawn strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const spawn = {
+  effort: {
+    aria: "下一条消息的推理强度",
+    pill: "推理强度",
+    levels: {
+      default: "默认",
+      none: "无",
+      minimal: "最低",
+      low: "低",
+      medium: "中",
+      high: "高",
+      xhigh: "超高",
+      max: "最高",
+    },
+    defaultDetail: "使用智能体自身的配置",
+    modelDefault: "模型默认：{{level}}",
+    notOffered: "此模型不支持该强度，将使用智能体自身的设置",
+    unavailableWhy: "只有可在此对话中发言的人才能更改推理强度",
+  },
   draft: {
     tabTitle: "新对话 · {{machine}}",
     controlsAria: "新对话设置",

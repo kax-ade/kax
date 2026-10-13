@@ -129,6 +129,8 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
             description: None,
             source: cadre_protocol::generated::ModelSource::Vendor,
             origin: None,
+            efforts: None,
+            default_effort: None,
         }],
     );
 
