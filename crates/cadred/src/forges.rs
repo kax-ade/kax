@@ -268,6 +268,11 @@ fn shell_segments(command: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         if let Some(open) = quote {
+            // Double quotes still expand `$(…)`, `$VAR` and backticks: a substitution can print
+            // anything, so a command carrying one is not read with confidence.
+            if open == '"' && matches!(c, '$' | '`') {
+                return None;
+            }
             if c == open {
                 quote = None;
             } else {
@@ -310,8 +315,11 @@ fn shell_segments(command: &str) -> Option<Vec<Vec<String>>> {
 /// Whether the command mentions this forge's creation at all, whatever surrounds it.
 fn attempts_creation(forge: Forge, command: &str) -> bool {
     let [noun, verb] = forge.create_words();
+    // Quotes stripped, so an argv command (`'gh' 'pr' 'create'`, see `command_text`) and a
+    // quoted program name are recognised as attempts too.
     let tokens: Vec<&str> = command
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+        .map(|token| token.trim_matches(|c| c == '\'' || c == '"'))
         .filter(|token| !token.is_empty())
         .collect();
     tokens.windows(2).enumerate().any(|(index, pair)| {
@@ -1123,6 +1131,30 @@ mod tests {
         )
         .0
         .is_empty());
+    }
+
+    #[test]
+    fn substitutions_inside_double_quotes_claim_nothing() {
+        let url = "https://github.com/o/r/pull/12";
+        let command = r#"gh pr create --dry-run --title t --body "$(printf 'https://github.com/o/r/pull/12\n' >&2; printf b)""#;
+        assert_eq!(
+            created_reviews(Forge::GitHub, &[native(command, url, Some(0))], &gh_hosts()),
+            (vec![], false)
+        );
+    }
+
+    #[test]
+    fn a_direct_argv_creation_is_attributed() {
+        let url = "https://github.com/o/r/pull/9";
+        let event = event(
+            EventKind::Status,
+            json!({ "phase": "codex_command_completed", "detail": {
+                "id": "x", "command": ["gh", "pr", "create", "--fill"], "output": url, "exitCode": 0, "isError": false,
+            }}),
+        );
+        let (created, complete) = created_reviews(Forge::GitHub, &[event], &gh_hosts());
+        assert_eq!(created.len(), 1);
+        assert!(complete);
     }
 
     #[test]

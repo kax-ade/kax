@@ -181,29 +181,74 @@ pub fn blocked_reasons(
     blocked
 }
 
-/// Every elementary cycle's members, each listed once in edge order. A depth-first walk; the graph
-/// is a handful of plugins, so nothing cleverer is needed.
+/// The members of every dependency cycle: each strongly connected component with more than one
+/// plugin, or one plugin requiring itself, in edge order. Tarjan's algorithm, so the work is linear
+/// in the graph -- an enumeration of paths is exponential in it, and this runs on every roster
+/// read and every service admission.
 fn cycles(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-    let mut found: Vec<Vec<String>> = Vec::new();
-    let mut seen_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
-    for start in edges.keys() {
-        let mut stack = vec![(start.clone(), vec![start.clone()])];
-        while let Some((node, path)) = stack.pop() {
-            for next in edges.get(&node).into_iter().flatten() {
-                if next == start {
-                    let set: BTreeSet<String> = path.iter().cloned().collect();
-                    if seen_sets.insert(set) {
-                        found.push(path.clone());
+    struct Walk<'a> {
+        edges: &'a BTreeMap<String, BTreeSet<String>>,
+        index: BTreeMap<&'a str, usize>,
+        low: BTreeMap<&'a str, usize>,
+        stack: Vec<&'a str>,
+        on_stack: BTreeSet<&'a str>,
+        next: usize,
+        found: Vec<Vec<String>>,
+    }
+    impl<'a> Walk<'a> {
+        fn visit(&mut self, node: &'a str) {
+            self.index.insert(node, self.next);
+            self.low.insert(node, self.next);
+            self.next += 1;
+            self.stack.push(node);
+            self.on_stack.insert(node);
+            let edges = self.edges;
+            for next in edges.get(node).into_iter().flatten() {
+                let next = next.as_str();
+                if !self.index.contains_key(next) {
+                    if !edges.contains_key(next) {
+                        continue;
                     }
-                } else if !path.contains(next) {
-                    let mut longer = path.clone();
-                    longer.push(next.clone());
-                    stack.push((next.clone(), longer));
+                    self.visit(next);
+                    let low = self.low[node].min(self.low[next]);
+                    self.low.insert(node, low);
+                } else if self.on_stack.contains(next) {
+                    let low = self.low[node].min(self.index[next]);
+                    self.low.insert(node, low);
+                }
+            }
+            if self.low[node] == self.index[node] {
+                let mut component = Vec::new();
+                while let Some(top) = self.stack.pop() {
+                    self.on_stack.remove(top);
+                    component.push(top.to_owned());
+                    if top == node {
+                        break;
+                    }
+                }
+                component.reverse();
+                let looped = edges.get(node).is_some_and(|needs| needs.contains(node));
+                if component.len() > 1 || looped {
+                    self.found.push(component);
                 }
             }
         }
     }
-    found
+    let mut walk = Walk {
+        edges,
+        index: BTreeMap::new(),
+        low: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        next: 0,
+        found: Vec::new(),
+    };
+    for node in edges.keys() {
+        if !walk.index.contains_key(node.as_str()) {
+            walk.visit(node);
+        }
+    }
+    walk.found
 }
 
 #[cfg(test)]
@@ -331,6 +376,29 @@ mod tests {
             blocked["cadre.github"],
             vec!["Needs cadre.git-panel >=0.2.0, and this machine has 0.1.0.".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_dense_requirement_graph_is_answered_in_linear_time() {
+        // Every plugin requiring every other: exponential to enumerate by paths, instant by SCC.
+        let ids: Vec<String> = (0..40).map(|n| format!("a.p{n}")).collect();
+        let manifests = ids
+            .iter()
+            .map(|id| {
+                let requires: serde_json::Map<String, serde_json::Value> = ids
+                    .iter()
+                    .filter(|other| *other != id)
+                    .map(|other| (other.clone(), serde_json::json!("*")))
+                    .collect();
+                manifest(id, "1.0.0", serde_json::json!({ "requires": requires }))
+            })
+            .collect();
+        let roster = roster(manifests);
+        let enabled: BTreeSet<String> = ids.iter().cloned().collect();
+        let started = std::time::Instant::now();
+        let blocked = blocked_reasons(&roster, &enabled);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(blocked.len(), 40);
     }
 
     #[test]

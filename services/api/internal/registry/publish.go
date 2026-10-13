@@ -717,15 +717,21 @@ func ownedBy(name, pluginID string) bool {
 	return ok && rest != "" && !strings.Contains(rest, ".")
 }
 
+// semverRange is the grammar Rust's `semver::VersionReq` accepts: comma-separated comparators,
+// each an optional operator and a partial version whose missing or wildcard parts are `*`/`x`/`X`,
+// or a bare `*`. Held here so a range the daemon would refuse is refused at publish instead.
+var semverRange = regexp.MustCompile(`^\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?)(?:\s*,\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?))*\s*$`)
+
 // checkComposition holds `requires`, extension points and extensions to the daemon's load rules
 // (`crates/cadred/src/plugins/packages.rs::check_package`), sentence for sentence, so a package the
-// catalog accepts is one a daemon will load. Semver ranges are the daemon's to parse; this checks
-// only that they are present, since a range Go reads differently from Rust's `semver` would be a
-// refusal the publisher could not reproduce.
+// catalog accepts is one a daemon will load.
 func checkComposition(manifest publishedManifest) error {
-	for id := range manifest.Requires {
+	for id, rangeText := range manifest.Requires {
 		if id == manifest.ID || !pluginID.MatchString(id) {
 			return refuse("requires %q is not another plugin's id", id)
+		}
+		if !semverRange.MatchString(rangeText) {
+			return refuse("requires %q: %q is not a semver range", id, rangeText)
 		}
 	}
 	var methods []string
@@ -744,6 +750,13 @@ func checkComposition(manifest publishedManifest) error {
 				return refuse("%s: an extension point must be named under %s", where, manifest.ID)
 			}
 		case "extension":
+			if contribution.Version == nil || !semverRange.MatchString(*contribution.Version) {
+				version := ""
+				if contribution.Version != nil {
+					version = *contribution.Version
+				}
+				return refuse("%s: %q is not a semver range", where, version)
+			}
 			if contribution.Target != nil && ownedBy(*contribution.Target, manifest.ID) {
 				return refuse("%s: a plugin cannot extend its own point %s", where, *contribution.Target)
 			}
