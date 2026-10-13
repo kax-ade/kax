@@ -1038,6 +1038,15 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 	}
 
+	// **The projection goes only to a caller who could read every chunk it was built from.** The
+	// daemon seals the whole reconstructed history under the epoch it was writing at, so a grantee
+	// keyed from a later epoch -- holding no wrap for an earlier one -- would otherwise read the
+	// earlier epochs' messages through it. The chunks carry their own epochs; such a caller gets those
+	// and nothing more, which is exactly what its grants cover.
+	if projection != nil && !unwrapsCoverChunks(unwraps, chunks) {
+		projection = nil
+	}
+
 	info, err := a.decorate(ctx, row)
 	if err != nil {
 		a.storeFailure(w, err, "read an archive's recovery material")
@@ -1438,4 +1447,18 @@ func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (m
 		return nil, false
 	}
 	return members, true
+}
+
+// unwrapsCoverChunks reports whether the material handed back opens every confirmed chunk's epoch.
+func unwrapsCoverChunks(unwraps []archiveUnwrap, chunks []ArchiveChunk) bool {
+	held := make(map[int]bool, len(unwraps))
+	for _, unwrap := range unwraps {
+		held[unwrap.KeyID] = true
+	}
+	for _, chunk := range chunks {
+		if !held[chunk.KeyID] {
+			return false
+		}
+	}
+	return true
 }
