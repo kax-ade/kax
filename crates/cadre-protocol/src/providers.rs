@@ -367,8 +367,14 @@ mod tests {
             "codex-app-server"
         );
         assert_eq!(descriptor(Vendor::Gemini).default_driver(), "gemini-acp");
-        assert_eq!(descriptor(Vendor::Claude).mirror_driver(), Some("claude-tail"));
-        assert_eq!(descriptor(Vendor::Codex).mirror_driver(), Some("codex-tail"));
+        assert_eq!(
+            descriptor(Vendor::Claude).mirror_driver(),
+            Some("claude-tail")
+        );
+        assert_eq!(
+            descriptor(Vendor::Codex).mirror_driver(),
+            Some("codex-tail")
+        );
         assert_eq!(descriptor(Vendor::Gemini).mirror_driver(), None);
         assert_eq!(
             descriptor(Vendor::Claude).session_driver(SessionMode::Pty),

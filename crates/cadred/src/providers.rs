@@ -3455,6 +3455,24 @@ mod tests {
     /// Gemini has no file CADRE reads, so the mode is **honestly empty** rather than quietly
     /// equivalent to `cli`. The client disables the choice and says why; this is the daemon half of
     /// the same statement, so the two cannot drift into offering a mode that does nothing.
+    /// Every provider row advertises the built-in descriptor (Stage 4). Additive: a client that
+    /// predates the field strips it, and one that reads it gets exactly the table it also ships.
+    #[test]
+    fn every_provider_row_advertises_its_descriptor() {
+        let dir = temp_dir("descriptor-advertised");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        let (providers, _) = store.describe();
+        assert_eq!(providers.len(), VENDORS.len());
+        for provider in &providers {
+            assert_eq!(
+                provider.descriptor.as_ref(),
+                Some(&cadre_protocol::providers::descriptor(provider.vendor).to_wire()),
+            );
+        }
+        let wire = serde_json::to_value(&providers[0]).expect("serialises");
+        assert_eq!(wire["descriptor"]["providerId"], "claude");
+    }
+
     #[test]
     fn gemini_has_no_settings_file_to_read_and_says_so_by_injecting_nothing() {
         let dir = temp_dir("settings-file-gemini");
