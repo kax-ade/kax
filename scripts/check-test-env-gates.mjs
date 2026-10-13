@@ -185,6 +185,14 @@ const REGISTRY = {
       "directory, so cargo reports it as not run rather than as passing — and the variable is an " +
       "override for where to look, never the thing that decides whether it looks.",
   },
+  CADRE_CODEX_CORPUS: {
+    kind: "ignored-by-default",
+    why:
+      "The root of Codex rollouts `cadre-adapter`'s `corpus_codex_rollouts` walks, replacing the " +
+      "`~/.codex/sessions` it defaults to: `CADRE_CORPUS`'s twin for Codex. The test is `#[ignore]`d " +
+      "because CI has no person's Codex history, so cargo reports it as not run rather than as " +
+      "passing -- and the variable says where to look, never whether to.",
+  },
   CADRE_TRANSCRIPT: {
     kind: "ignored-by-default",
     why:
