@@ -36,20 +36,23 @@ function header(container: HTMLElement, id = "Bash"): HTMLButtonElement {
 }
 
 describe("a tool row", () => {
-  it("uses native executed commands for reversed, unprinted parallel results and separates input from CLI output", () => {
+  /**
+   * A `codex_command_completed` status, as a daemon built from the recovered work recorded it. No
+   * normalizer emits it any more (#1246 draws a nested command as a tool call), so these events are
+   * fed in as stored rather than produced from a rollout.
+   */
+  it("uses recorded native commands for reversed, unprinted parallel results and separates input from CLI output", () => {
     const script = 'await Promise.all([tools.exec_command({cmd: "first", workdir: "/one"}), tools.exec_command({cmd: "second", workdir: "/two"})]);';
-    const native = (id: string, cmd: string, cwd: string, output: string, durationMs: number, exitCode: number) => ({
-      type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id,
-        command: ["/bin/zsh", "-lc", cmd], cwd, aggregated_output: output, exit_code: exitCode,
-        duration: { secs: durationMs / 1000, nanos: 0 }, status: "completed" } },
-    });
-    const normalized = [
-      { type: "response_item", payload: { type: "custom_tool_call", call_id: "native-batch", name: "exec", input: script } },
-      native("second-id", "second", "file:///two", "second output", 2300, 1),
-      native("first-id", "first", "file:///one", "first output", 1200, 0),
-      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "native-batch", output: "Script completed\nWall time: 2.4 seconds\nOutput:\n\n" } },
-    ].flatMap((line) => normalizeCodexRollout(JSON.stringify(line)));
-    const { container } = mount(normalized.map((record, index) => evt(index, record.kind, record.data)));
+    const completed = (seq: number, id: string, cmd: string, cwd: string, output: string, durationMs: number, exitCode: number) =>
+      evt(seq, "status", { phase: "codex_command_completed", detail: {
+        id, command: ["/bin/zsh", "-lc", cmd], cwd, output, exitCode, durationMs, isError: exitCode !== 0,
+      } });
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "native-batch", name: "exec", input: script }),
+      completed(1, "second-id", "second", "file:///two", "second output", 2300, 1),
+      completed(2, "first-id", "first", "file:///one", "first output", 1200, 0),
+      result(3, "native-batch", "Script completed\nWall time: 2.4 seconds\nOutput:\n\n"),
+    ]);
     const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
     expect(group.textContent).toContain("Ran 2 commands");
     if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
@@ -66,6 +69,47 @@ describe("a tool row", () => {
     expect(rows[0]?.getAttribute("data-tool-state")).toBe("failed");
     expect(container.querySelector("[data-tool-combined-output]")).toBeNull();
   });
+
+  /**
+   * The current wire (#1246): a command Codex ran inside an `exec` cell is a `commandExecution` call
+   * and result of its own, and whether the cell is drawn too is decided from the cell alone
+   * (`drawnExecCells`). Whichever way that goes, no command's output may be lost.
+   */
+  describe("a command Codex ran inside an exec cell", () => {
+    const nested = (id: string, cmd: string, output: string, exitCode: number) => ({
+      type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id,
+        command: ["/bin/zsh", "-lc", cmd], cwd: "file:///repo", aggregated_output: output, exit_code: exitCode,
+        duration: { secs: 1, nanos: 200_000_000 }, status: "completed" } },
+    });
+    const rollout = (cellOutput: string) => [
+      { type: "response_item", payload: { type: "custom_tool_call", call_id: "cell", name: "exec", input: 'text(await tools.exec_command({cmd: "pnpm test"}));' } },
+      nested("exec-1", "pnpm test", "all green", 0),
+      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "cell", output: cellOutput } },
+    ].flatMap((line) => normalizeCodexRollout(JSON.stringify(line)));
+    const mountRollout = (cellOutput: string) =>
+      mount(rollout(cellOutput).map((record, index) => evt(index, record.kind, record.data)));
+
+    it("keeps the command and its output when the cell is drawn by its tools", () => {
+      // The cell says its command exited, so `drawnExecCells` hides it: the command row is all there is.
+      const exited = JSON.stringify({ chunk_id: "c1", output: "all green", wall_time_seconds: 1.2, exit_code: 0 });
+      const { container } = mountRollout(`Script completed\nWall time: 1.2 seconds\nOutput:\n\n${exited}`);
+      const rows = container.querySelectorAll('[data-tool-call="commandExecution"]');
+      expect(rows).toHaveLength(1);
+      fireEvent.click(rows[0]!.querySelector("button")!);
+      expect(rows[0]!.textContent).toContain("all green");
+    });
+
+    it("keeps the command and its output when the cell is kept", () => {
+      // Nothing in the cell's output shows the command exited, so the cell stays drawn — and the
+      // command's own row must still carry what it printed.
+      const { container } = mountRollout("Script completed\nWall time: 1.2 seconds\nOutput:\n\n");
+      const rows = container.querySelectorAll('[data-tool-call="commandExecution"]');
+      expect(rows).toHaveLength(1);
+      fireEvent.click(rows[0]!.querySelector("button")!);
+      expect(rows[0]!.textContent).toContain("all green");
+    });
+  });
+
   it("groups a lone parallel batch and puts each ordinary Promise result in its own card", () => {
     const script = 'const results = await Promise.allSettled([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]); results.forEach(text);';
     const values = [

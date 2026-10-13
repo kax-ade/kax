@@ -24,8 +24,8 @@ it("recommends updates only for a known version below the floor", () => {
   expect(recommendsCliUpdate("claude", "2.1.287")).toBe(false);
   expect(recommendsCliUpdate("claude", "2.1.300")).toBe(false);
   expect(recommendsCliUpdate("codex", "v0.147.0")).toBe(true);
-  expect(recommendsCliUpdate("codex", "0.160.0-beta.1")).toBe(true);
-  expect(recommendsCliUpdate("codex", "0.160.0+build")).toBe(false);
+  expect(recommendsCliUpdate("codex", "0.162.1-beta.1")).toBe(true);
+  expect(recommendsCliUpdate("codex", "0.162.1+build")).toBe(false);
   expect(recommendsCliUpdate("gemini", "0.55.0")).toBe(true);
   expect(recommendsCliUpdate("gemini", undefined)).toBe(false);
   expect(recommendsCliUpdate("claude", "unknown")).toBe(false);

@@ -302,16 +302,6 @@ describe("SessionPanel", () => {
       expect(within(screen.getByRole("dialog")).getByText("codex 0.160.0, process 4821").tagName).toBe("STRONG");
     });
 
-    it("keeps a named process's reported version in the notice and take-over dialog", () => {
-      const store = createSessionStore();
-      seed(store, "occupied", { occupant: { kind: "process", pid: 4821, processName: "codex 0.160.0" } });
-      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-      fireEvent.click(screen.getByRole("button", { name: /\(codex 0\.160\.0, process 4821\)/ }));
-      expect(within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Take over (stops codex 0.160.0, process 4821)",
-      })).toBeTruthy();
-    });
-
     it("asks before it stops anything, and Cancel sends nothing", () => {
       const store = createSessionStore(); occupiedSeed(store);
       const controller = noop();

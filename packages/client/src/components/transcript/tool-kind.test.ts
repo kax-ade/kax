@@ -157,6 +157,8 @@ describe("describeTool", () => {
     expect(describeTool("web_search", { type: "search", query: "rust stable" })).toMatchObject({ kind: "web", target: "rust stable" });
     expect(describeTool("web_search", { type: "search", queries: ["a", "b"] })).toMatchObject({ target: "a" });
     expect(describeTool("web_search", { type: "open_page", url: "https://doc.rust-lang.org" })).toMatchObject({ target: "https://doc.rust-lang.org" });
+  });
+
   it("labels the activities inside modern Codex exec calls", () => {
     const script = 'text(await tools.apply_patch("*** Begin Patch\\n*** Update File: src/a.ts\\n@@\\n-a\\n+b\\n*** End Patch"));';
     expect(describeTool("exec", script)).toMatchObject({

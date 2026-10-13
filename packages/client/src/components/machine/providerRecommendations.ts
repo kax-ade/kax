@@ -6,7 +6,7 @@ import { compareVersions } from "../../plugins/pluginUpdates.js";
 // Gemini: cadre-acp/src/interop.rs's live ACP v1 reference.
 export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
   claude: "2.1.287",
-  codex: "0.160.0",
+  codex: "0.162.1",
   gemini: "0.55.1",
 };
 

@@ -218,21 +218,6 @@ describe("normalizeCodexRollout", () => {
     expect((events[0]!.data as { text: string }).text).toBe("run the tests");
   });
 
-  it("preserves authoritative completed commands and their exact output", () => {
-    const line = JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item: {
-      type: "CommandExecution", id: "exec-1", command: ["/bin/zsh", "-lc", "git status --short"],
-      cwd: "file:///project", aggregated_output: " M file.ts\n", exit_code: 1,
-      duration: { secs: 1, nanos: 250_000_000 }, status: "completed",
-    } } });
-    expect(normalizeCodexRollout(line)).toEqual([{ kind: "status", data: { phase: "codex_command_completed", detail: {
-      id: "exec-1", command: ["/bin/zsh", "-lc", "git status --short"], cwd: "file:///project",
-      output: " M file.ts\n", exitCode: 1, durationMs: 1250, isError: true,
-    } } }]);
-    expect(normalizeCodexRollout(JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item: {
-      type: "CommandExecution", id: "invalid", command: [null], aggregated_output: "unsafe",
-    } } }))).toEqual([{ kind: "status", data: { phase: "item_completed" } }]);
-  });
-
   // `AgentMessage` and `Reasoning` items have exact `response_item` twins that
   // are already rendered, so claiming those here would print every agent paragraph twice.
   it("leaves a non-user item_completed as the status it always was", () => {
