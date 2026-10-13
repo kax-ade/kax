@@ -289,10 +289,13 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        // With no hook yet, the stream stays open: [`WorkerProcess::on_failure`] runs the hook it is
+        // given and closes it then. Closing here would end the stream with no `error` event — which
+        // the daemon would read as a session that simply finished.
         if let Some(hook) = hook {
             hook(&failure, &self.sink);
+            self.sink.close();
         }
-        self.sink.close();
     }
 
     /// End after a requested stop: outstanding requests are told so, the stream closes.
@@ -529,10 +532,12 @@ impl WorkerProcess {
         self.shared.current_failure()
     }
 
-    /// Install the failure hook. If the connection already failed, it runs now.
+    /// Install the failure hook. If the connection already failed, it runs now. Either way the
+    /// stream closes only **after** the hook has emitted, never before.
     pub fn on_failure(&self, hook: FailureHook) {
         if let Some(failure) = self.shared.current_failure() {
             hook(&failure, &self.shared.sink);
+            self.shared.sink.close();
             return;
         }
         *self
@@ -540,7 +545,8 @@ impl WorkerProcess {
             .on_failure
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
-        // A failure that landed between the check and the store would have found no hook.
+        // A failure that landed between the check and the store found no hook and left the stream
+        // open for us. If the hook is still in its slot, nobody has run it yet.
         if let Some(failure) = self.shared.current_failure() {
             let hook = self
                 .shared
@@ -550,8 +556,26 @@ impl WorkerProcess {
                 .take();
             if let Some(hook) = hook {
                 hook(&failure, &self.shared.sink);
+                self.shared.sink.close();
             }
         }
+    }
+
+    /// End the worker now, without the stop handshake: kill the child and close the stream. For a
+    /// session that is being dropped or a start that was refused after the handshake — the pipe
+    /// readers hold the process, so without this it would outlive every handle to it.
+    pub fn kill(&self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        if let Some(child) = self
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            let _ = child.start_kill();
+        }
+        self.shared.close_clean();
     }
 
     /// Install the event observer.
@@ -583,28 +607,6 @@ impl WorkerProcess {
             name,
             params,
             self.shared.limits.request_timeout,
-        )
-        .await
-    }
-
-    /// A request whose write is announced to `before_write` once it is certain to be attempted —
-    /// the moment after which the worker may have received it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::request`].
-    pub async fn request_noting<P: Serialize, R: DeserializeOwned>(
-        &self,
-        name: &str,
-        params: &P,
-        before_write: impl FnOnce(),
-    ) -> Result<R, CallError> {
-        request_inner(
-            &self.shared,
-            name,
-            params,
-            self.shared.limits.request_timeout,
-            before_write,
         )
         .await
     }
@@ -655,18 +657,36 @@ async fn request_with<P: Serialize, R: DeserializeOwned>(
     params: &P,
     deadline: Duration,
 ) -> Result<R, CallError> {
-    request_inner(shared, name, params, deadline, || {}).await
-}
-
-async fn request_inner<P: Serialize, R: DeserializeOwned>(
-    shared: &Arc<Shared>,
-    name: &str,
-    params: &P,
-    deadline: Duration,
-    before_write: impl FnOnce(),
-) -> Result<R, CallError> {
     let params = serde_json::to_value(params)
         .map_err(|err| CallError::Rpc(RpcError::internal(err.to_string())))?;
+    /*
+      **On its own task**, so a caller that drops this future cannot cancel the exchange half-way:
+      a write abandoned mid-frame would corrupt the next request, a pending entry would leak, and
+      the deadline that should fail an unanswered worker would be dropped with the future.
+    */
+    let task = tokio::spawn(exchange(
+        Arc::clone(shared),
+        name.to_owned(),
+        params,
+        deadline,
+    ));
+    let value = task.await.unwrap_or(Err(CallError::Closed))?;
+    serde_json::from_value(value).map_err(|err| {
+        let why = format!("the worker's answer to {name} was malformed: {err}");
+        shared.fail(FailureCause::Protocol(why.clone()));
+        CallError::Failed(shared.current_failure().unwrap_or(WorkerFailure {
+            cause: FailureCause::Protocol(why),
+            stderr_tail: Vec::new(),
+        }))
+    })
+}
+
+async fn exchange(
+    shared: Arc<Shared>,
+    name: String,
+    params: Value,
+    deadline: Duration,
+) -> Result<Value, CallError> {
     let _turn = shared.call_lock.lock().await;
     if let Some(failure) = shared.current_failure() {
         return Err(CallError::Failed(failure));
@@ -683,12 +703,18 @@ async fn request_inner<P: Serialize, R: DeserializeOwned>(
         .insert(id, tx);
     let bytes = Message::Request {
         id,
-        method: name.to_owned(),
+        method: name.clone(),
         params,
     }
     .encode();
-    before_write();
-    let exchange = async {
+    let failed = |shared: &Shared, cause: FailureCause| {
+        shared.fail(cause.clone());
+        CallError::Failed(shared.current_failure().unwrap_or(WorkerFailure {
+            cause,
+            stderr_tail: Vec::new(),
+        }))
+    };
+    let round_trip = async {
         {
             let mut stdin = shared.stdin.lock().await;
             let Some(stdin) = stdin.as_mut() else {
@@ -701,48 +727,27 @@ async fn request_inner<P: Serialize, R: DeserializeOwned>(
                             "the request is {len} bytes, over the {limit}-byte frame limit"
                         )))
                     }
-                    other => {
-                        shared.fail(FailureCause::Io(other.to_string()));
-                        CallError::Failed(shared.current_failure().unwrap_or(WorkerFailure {
-                            cause: FailureCause::Io(other.to_string()),
-                            stderr_tail: Vec::new(),
-                        }))
-                    }
+                    other => failed(&shared, FailureCause::Io(other.to_string())),
                 });
             }
         }
         rx.await.unwrap_or(Err(CallError::Closed))
     };
-    let outcome = match tokio::time::timeout(deadline, exchange).await {
+    let outcome = match tokio::time::timeout(deadline, round_trip).await {
         Ok(outcome) => outcome,
-        Err(_) => {
-            shared.fail(FailureCause::Deadline {
-                method: name.to_owned(),
-            });
-            Err(CallError::Failed(shared.current_failure().unwrap_or(
-                WorkerFailure {
-                    cause: FailureCause::Deadline {
-                        method: name.to_owned(),
-                    },
-                    stderr_tail: Vec::new(),
-                },
-            )))
-        }
+        Err(_) => Err(failed(
+            &shared,
+            FailureCause::Deadline {
+                method: name.clone(),
+            },
+        )),
     };
     shared
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&id);
-    let value = outcome?;
-    serde_json::from_value(value).map_err(|err| {
-        let why = format!("the worker's answer to {name} was malformed: {err}");
-        shared.fail(FailureCause::Protocol(why.clone()));
-        CallError::Failed(shared.current_failure().unwrap_or(WorkerFailure {
-            cause: FailureCause::Protocol(why),
-            stderr_tail: Vec::new(),
-        }))
-    })
+    outcome
 }
 
 /// stderr is logs: forwarded to the daemon's stderr with a prefix, the last few lines kept for a
