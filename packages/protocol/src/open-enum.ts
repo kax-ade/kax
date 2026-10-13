@@ -132,6 +132,9 @@ export const OPEN_ENUM_EXPORTS = [
   // whole `machine.plugins.result` -- the defect the tolerant reader exists to undo.
   "PluginUnreadableReason",
   "ProviderAuthMode",
+  // What a provider driver is for (Stage 4). Open so a kind a later build adds -- a worker driver,
+  // an archive reader -- does not cost an older client the providers row it rides on.
+  "ProviderDriverKind",
   // Why a prompt enhancement failed or cannot run (#1001). Open so a newer daemon's reason
   // reaches an older composer as a word it can show.
   "PromptEnhanceErrorCode",

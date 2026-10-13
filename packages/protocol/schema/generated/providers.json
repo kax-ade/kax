@@ -1,0 +1,144 @@
+{
+  "providers": [
+    {
+      "providerId": "claude",
+      "label": "Claude",
+      "productName": "Claude",
+      "experimental": false,
+      "newChat": true,
+      "drivers": [
+        {
+          "id": "claude",
+          "kind": "session",
+          "mode": "sdk",
+          "enabled": true
+        },
+        {
+          "id": "claude-pty",
+          "kind": "session",
+          "mode": "pty",
+          "enabled": false
+        },
+        {
+          "id": "claude-tail",
+          "kind": "mirror",
+          "enabled": true
+        }
+      ],
+      "executable": {
+        "command": "claude",
+        "envVar": "CADRE_CLAUDE_PATH"
+      },
+      "installUrl": "https://docs.claude.com/en/docs/claude-code/setup",
+      "loginCommand": "claude auth login",
+      "endpointEnv": "ANTHROPIC_BASE_URL",
+      "capabilities": {
+        "setsModel": true,
+        "requeriesMcp": false,
+        "planMode": true,
+        "branching": true,
+        "forkNeedsSameFolder": true,
+        "rewindCaveat": true,
+        "readsSettingsFile": true,
+        "appServerRestart": false,
+        "promptEnhancement": true
+      },
+      "models": {
+        "aliases": {
+          "opus": "claude-opus-4-8",
+          "sonnet": "claude-sonnet-5",
+          "haiku": "claude-haiku-4-5"
+        },
+        "longContext": [
+          "claude-opus-4-8",
+          "claude-sonnet-5"
+        ]
+      },
+      "cliVersion": {
+        "minimum": "2.1.218"
+      }
+    },
+    {
+      "providerId": "codex",
+      "label": "Codex",
+      "productName": "Codex",
+      "experimental": false,
+      "newChat": true,
+      "drivers": [
+        {
+          "id": "codex-app-server",
+          "kind": "session",
+          "mode": "sdk",
+          "enabled": true
+        },
+        {
+          "id": "codex-tail",
+          "kind": "mirror",
+          "enabled": true
+        }
+      ],
+      "executable": {
+        "command": "codex",
+        "envVar": "CADRE_CODEX_PATH"
+      },
+      "installUrl": "https://github.com/openai/codex",
+      "loginCommand": "codex login",
+      "endpointEnv": "OPENAI_BASE_URL",
+      "capabilities": {
+        "setsModel": false,
+        "requeriesMcp": true,
+        "planMode": false,
+        "branching": true,
+        "forkNeedsSameFolder": false,
+        "rewindCaveat": false,
+        "readsSettingsFile": true,
+        "appServerRestart": true,
+        "promptEnhancement": true
+      },
+      "models": {
+        "aliases": {},
+        "longContext": []
+      },
+      "cliVersion": {
+        "minimum": "0.160.0"
+      }
+    },
+    {
+      "providerId": "gemini",
+      "label": "Gemini",
+      "productName": "Gemini CLI",
+      "experimental": true,
+      "newChat": false,
+      "drivers": [
+        {
+          "id": "gemini-acp",
+          "kind": "session",
+          "mode": "acp",
+          "enabled": true
+        }
+      ],
+      "executable": {
+        "command": "gemini",
+        "envVar": "CADRE_GEMINI_PATH"
+      },
+      "installUrl": "https://github.com/google-gemini/gemini-cli",
+      "loginCommand": "gemini",
+      "endpointEnv": "GOOGLE_GEMINI_BASE_URL",
+      "capabilities": {
+        "setsModel": false,
+        "requeriesMcp": false,
+        "planMode": false,
+        "branching": false,
+        "forkNeedsSameFolder": false,
+        "rewindCaveat": false,
+        "readsSettingsFile": false,
+        "appServerRestart": false,
+        "promptEnhancement": false
+      },
+      "models": {
+        "aliases": {},
+        "longContext": []
+      }
+    }
+  ]
+}

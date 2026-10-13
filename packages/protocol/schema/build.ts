@@ -1,5 +1,6 @@
 import { ZodSchema } from "zod";
 import { BUILTIN_MODELS } from "../src/binding.js";
+import { PROVIDERS, PROVIDER_IDS } from "../src/providers.js";
 import { collectSchemas, emit, type Artifact, type Variant } from "./emit.js";
 import { canonicalAliases, hoistDeepRefs } from "./hoist.js";
 
@@ -58,3 +59,19 @@ export const MODELS_ARTIFACT = "builtin-models.json";
 /** The committed bytes of {@link MODELS_ARTIFACT}. */
 export const serialiseModels = (): string =>
   `${JSON.stringify({ builtinModels: BUILTIN_MODELS }, null, 2)}\n`;
+
+/**
+ * The built-in provider descriptors, as a fourth committed artifact — the same arrangement as
+ * {@link MODELS_ARTIFACT} and for the same reason: `PROVIDERS` (`src/providers.ts`) is a data table
+ * the Rust daemon also needs (it resolves default and mirror drivers from it, and advertises it on
+ * `machine.providers.result`), and `crates/cadre-protocol/tests/providers_fresh.rs` compares the
+ * hand-written Rust copy against these bytes.
+ *
+ * Serialised as an **array in {@link PROVIDER_IDS} order** rather than as the keyed record, so the
+ * artifact's order is a decision rather than whatever key order the object literal happened to have.
+ */
+export const PROVIDERS_ARTIFACT = "providers.json";
+
+/** The committed bytes of {@link PROVIDERS_ARTIFACT}. */
+export const serialiseProviders = (): string =>
+  `${JSON.stringify({ providers: PROVIDER_IDS.map((id) => PROVIDERS[id]) }, null, 2)}\n`;

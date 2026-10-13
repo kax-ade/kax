@@ -74,6 +74,7 @@ pub mod legacy;
 pub mod lifecycle;
 pub mod plugin_anchors;
 pub mod plugin_roster;
+pub mod providers;
 pub mod serde_support;
 pub mod spawn_source;
 
@@ -98,6 +99,12 @@ pub const CODEGEN_ARTIFACT: &str = "protocol.codegen.schema.json";
 /// zod → JSON Schema → Rust pipeline, so this is what stops the two hand-maintained copies
 /// drifting apart.
 pub const BUILTIN_MODELS_ARTIFACT: &str = "builtin-models.json";
+
+/// The built-in provider descriptors, emitted verbatim from `packages/protocol/src/providers.ts`.
+///
+/// Not a JSON Schema, for the reason [`BUILTIN_MODELS_ARTIFACT`] is not: `tests/providers_fresh.rs`
+/// compares [`providers::descriptor`] for every vendor against these bytes.
+pub const PROVIDERS_ARTIFACT: &str = "providers.json";
 
 /// `daemon.info.result`'s `nodeVersion` when the daemon spawns no Node at all.
 ///
