@@ -1513,6 +1513,9 @@ export function attachPluginBridge(
   let cancelLoadedWait: (() => void) | undefined;
 
   const closeChannel = (): void => {
+    // Native content is the channel's: once the frame can no longer answer its actions, the host must
+    // stop drawing them, whichever way the channel ended (an `end` fence, revocation, disposal).
+    if (session !== undefined) options.onPanelRender?.(undefined);
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
     cancelLoadedWait?.();

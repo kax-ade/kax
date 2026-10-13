@@ -16,7 +16,15 @@ export function PluginPanelContent({ document, namespace, onAction }: {
 }) {
   const tr = useT();
   const platform = usePlatform();
-  const text = (label: Text) => typeof label === "string" ? label : tr(label.message as MessageKey, label.values);
+  // A plugin's `values` are interpolation values, never i18next options: `returnObjects` would hand
+  // React a catalog subtree. Forced off, and anything that is still not a string falls back to the key.
+  // A message must name a leaf string; a key naming a catalog subtree shows the key itself.
+  const text = (label: Text) => {
+    if (typeof label === "string") return label;
+    const subtree: unknown = tr(label.message as MessageKey, { returnObjects: true });
+    if (typeof subtree !== "string") return label.message;
+    return tr(label.message as MessageKey, { ...label.values, returnObjects: false });
+  };
   const row = (item: PluginPanelRow) => {
     const Icon = item.icon === undefined ? undefined : ICONS[item.icon];
     const action = item.action;
@@ -53,7 +61,8 @@ export function PluginPanelContent({ document, namespace, onAction }: {
       {block.disclosure === undefined ? null : <PanelDisclosure key={block.disclosure.id} title={text(block.disclosure.title)} rows={block.disclosure.rows} render={row} />}
   </>;
   const section = (block: PluginPanelSection, group?: string, flat = false) => {
-    const id = `${namespace}.sections.${group === undefined ? "" : `${encodeURIComponent(group)}.`}${encodeURIComponent(block.id)}`;
+    // Block IDs are slugs with no `.` (`blockId` in the schema), so this join cannot collide.
+    const id = `${namespace}.sections.${group === undefined ? "" : `${group}.`}${block.id}`;
     if (flat) return <section key={block.id} data-summary-section={id} data-panel-flat-section aria-label={text(block.title)} className="pb-1.5">
       {block.heading === "hidden" ? null : <h4 className="flex items-baseline gap-2 px-1 pb-0.5 pt-2 text-2xs font-medium text-muted-foreground">{text(block.title)}{refresh(block.refresh)}</h4>}
       {block.heading === "hidden" && block.refresh !== undefined ? <div className="flex px-1">{refresh(block.refresh)}</div> : null}
@@ -62,7 +71,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     return <Section key={block.id} id={id} title={text(block.title)} aside={refresh(block.refresh)}>{body(block)}</Section>;
   };
   return <div data-cadre-native-panel className="contents">{document.blocks.map((block) => block.kind === "section" ? section(block) : (
-    <SectionGroup key={block.id} id={`${namespace}.groups.${encodeURIComponent(block.id)}`} title={text(block.title)} aside={refresh(block.refresh)}>{block.sections.map((child) => section(child, block.id, block.layout === "flat"))}</SectionGroup>
+    <SectionGroup key={block.id} id={`${namespace}.groups.${block.id}`} title={text(block.title)} aside={refresh(block.refresh)}>{block.sections.map((child) => section(child, block.id, block.layout === "flat"))}</SectionGroup>
   ))}</div>;
 }
 

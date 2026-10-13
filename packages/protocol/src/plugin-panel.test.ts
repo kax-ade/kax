@@ -22,4 +22,12 @@ describe("native plugin panel documents", () => {
     expect(PluginPanelDocument.safeParse({ version: 1, blocks: [section, section] }).success).toBe(false);
     expect(PluginPanelDocument.safeParse({ version: 1, blocks: [{ kind: "group", id: "git", title: "Git", sections: [section] }] }).success).toBe(true);
   });
+  it("holds section, group and disclosure IDs to a slug, so fold keys cannot collide or throw", () => {
+    for (const bad of ["a.b", "\uD800", "", "a b", "x".repeat(65)]) {
+      expect(PluginPanelDocument.safeParse({ version: 1, blocks: [{ kind: "section", id: bad, title: "t" }] }).success).toBe(false);
+      expect(PluginPanelDocument.safeParse({ version: 1, blocks: [{ kind: "group", id: bad, title: "t", sections: [] }] }).success).toBe(false);
+    }
+    // Row IDs are not part of a fold key and stay free-form.
+    expect(PluginPanelDocument.safeParse(document({ id: "commit:abc.def", text: "x" })).success).toBe(true);
+  });
 });

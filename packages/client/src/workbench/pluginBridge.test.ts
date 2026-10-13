@@ -1606,6 +1606,24 @@ describe("attachPluginBridge", () => {
     iframe.remove();
   });
 
+  it("withdraws native content when the frame ends its channel, so no dead action stays drawn", async () => {
+    const iframe = fakeIframe();
+    const { port: posted } = capturePostedPort(iframe);
+    const render = vi.fn();
+    const host = attachPluginBridge(iframe, IDENTITY, () => false, { onPanelRender: render });
+    iframe.dispatchEvent(new Event("load"));
+    const port = await posted;
+    const rendered = new Promise<unknown>((resolve) => { port.onmessage = (event) => resolve(event.data); });
+    port.postMessage(request({ nonce: "native", method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [{ kind: "section", id: "s", title: "S", rows: [{ id: "r", text: "Row", action: { url: "https://example.com/" } }] }] } }));
+    await rendered;
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ version: 1 }));
+    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "end" }));
+    await vi.waitFor(() => expect(render).toHaveBeenLastCalledWith(undefined));
+    host.dispose();
+    port.close();
+    iframe.remove();
+  });
+
   it("refuses native panel rendering outside an opted-in panel host", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     expect(await session.handle(request({ method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [] } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
