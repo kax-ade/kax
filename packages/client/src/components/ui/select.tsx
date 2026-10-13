@@ -63,6 +63,10 @@ const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(({ cl
     read();
     watch.current = new MutationObserver(read);
     watch.current.observe(element, { attributes: true, attributeFilter: ["data-side"] });
+    // The last input, for `SelectItem`'s ring: the row the pointer moves over is highlighted by its fill, and the ring
+    // returns with the first key. On the popup rather than in state so a pointer move costs no render.
+    element.addEventListener("pointermove", () => element.setAttribute("data-input", "pointer"));
+    element.addEventListener("keydown", () => element.setAttribute("data-input", "keyboard"), true);
   }, [report]);
   const mergedRef = useMergedRefs(attach, ref);
   return <SelectPrimitive.Portal><SelectPrimitive.Positioner className="z-50" side={side ?? preferred} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} alignItemWithTrigger={position === "item-aligned"}>
@@ -76,13 +80,16 @@ const SelectLabel = React.forwardRef<HTMLDivElement, SelectPrimitive.GroupLabel.
 // Passing `aside` — even `null` — makes a two-line row: the label and the aside share the first line, the aside
 // right-aligned (a model's id beside its name) and giving way first, then the `description`. Both are announced as
 // the option's description. The label truncates rather than wraps there, so the row cannot grow past two lines.
+// Base UI focuses the row under the pointer, and that focus counts as `:focus-visible` even after a click, so the
+// ring is dropped while the pointer was the last input (`SelectContent`'s `data-input`): the fill already says where
+// the pointer is, and the ring is the keyboard's — including on the row the pointer happens to rest on.
 const SelectItem = React.forwardRef<HTMLDivElement, SelectPrimitive.Item.Props & { description?: React.ReactNode; aside?: React.ReactNode; textValue?: string }>(({ className, children, description, aside, textValue, ...props }, ref) => {
   const labelId = React.useId();
   const asideId = React.useId();
   const descriptionId = React.useId();
   const twoLine = aside !== undefined;
   const describedBy = twoLine ? [aside === null ? undefined : asideId, description === undefined ? undefined : descriptionId].filter(Boolean).join(" ") : "";
-  return <SelectPrimitive.Item ref={ref} label={textValue} aria-labelledby={labelId} {...(describedBy === "" ? {} : { "aria-describedby": describedBy })} className={cn(`relative flex w-full cursor-default select-none items-center border-b border-divider py-2 pl-2 pr-8 text-sm outline-none last:border-b-0 data-[selected]:bg-accent/50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`, className)} {...props}>
+  return <SelectPrimitive.Item ref={ref} label={textValue} aria-labelledby={labelId} {...(describedBy === "" ? {} : { "aria-describedby": describedBy })} className={cn(`group relative flex w-full cursor-default select-none items-center rounded-sm border-b border-divider py-2 pl-2 pr-8 text-sm outline-none last:border-b-0 data-[selected]:bg-accent/50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET} [[data-input=pointer]_&]:[outline:none]`, className)} {...props}>
   <span className="absolute right-2 flex h-3.5 w-3.5 items-center justify-center"><SelectPrimitive.ItemIndicator><Check className="h-4 w-4" /></SelectPrimitive.ItemIndicator></span>
   {twoLine
     ? <span className="flex min-w-0 flex-1 flex-col">

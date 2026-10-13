@@ -340,7 +340,7 @@ export function ComposerModelPicker({
               aside={vendor === undefined ? null : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
               description={
                 option.description === undefined ? undefined : (
-                  <span className="line-clamp-1 text-2xs text-muted-foreground" title={option.description}>
+                  <span className="line-clamp-1 text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80" title={option.description}>
                     {option.description}
                   </span>
                 )

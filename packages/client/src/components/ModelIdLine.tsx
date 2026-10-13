@@ -80,7 +80,7 @@ export function ModelIdLine({
     for a screen reader, its text — rather than a third line.
   */
   return (
-    <span className="text-2xs text-muted-foreground/70" data-testid="model-id-line" title={note}>
+    <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line" title={note}>
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
           copies into a config file, and a sentence around it makes that harder for no gain. */}
       <span data-testid="model-id">{shown}</span>
