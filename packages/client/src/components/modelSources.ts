@@ -1,4 +1,4 @@
-import type { MachineModel, Vendor } from "@cadre/protocol";
+import { BUILTIN_MODELS, type MachineModel, type Vendor } from "@cadre/protocol";
 
 /**
  * Where CADRE learned about a model. A row carries every tag that applies, because one id can be
@@ -45,7 +45,10 @@ export function modelSourceTagOf(model: MachineModel, stamped: boolean): ModelSo
   if (model.origin === "endpoint") return "upstream";
   if (model.origin === "cli") return "cli";
   if (model.origin !== undefined) return undefined;
-  return stamped ? "builtin" : "cli";
+  if (stamped) return "builtin";
+  // A daemon that stamps nothing: an id from CADRE's own table is the floor, as `modelRows` reads
+  // it before any harvest, and anything else is what the command line reported.
+  return BUILTIN_MODELS[model.vendor].some((row) => row.id === model.id) ? "builtin" : "cli";
 }
 
 /** Whether a daemon stamps origins on this vendor's list at all. See {@link modelSourceTagOf}. */

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { longContextIdFor, splitModifier } from "./modelIdentity.js";
+import { longContextIdFor, modelIdentity, splitModifier } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -121,13 +121,18 @@ export function shownModelOptions(
   hidden: readonly ModelSourceTag[] | undefined,
   keep: string | undefined,
   served?: readonly string[],
+  vendor?: Vendor,
 ): readonly ModelOption[] {
   if (hidden === undefined || hidden.length === 0) return options;
   const off = new Set(hidden);
+  // Compared by identity, as the Models page folds them: the endpoint serving `claude-sonnet-5`
+  // corroborates the CLI's `sonnet`.
+  const identity = (id: string) => (vendor === undefined ? id : modelIdentity(vendor, id).identity);
+  const servedIdentities = new Set((served ?? []).map(identity));
   const shown = options.filter((option) => {
     if (option.source === "default" || option.id === keep || option.sourceTag === undefined) return true;
     if (!off.has(option.sourceTag)) return true;
-    return !off.has("upstream") && served?.includes(option.id) === true;
+    return !off.has("upstream") && servedIdentities.has(identity(option.id));
   });
   return shown.length === options.length ? options : shown;
 }

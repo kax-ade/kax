@@ -395,7 +395,27 @@ enum EndpointAnswer {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedEndpoint {
     endpoint: String,
+    /// [`endpoint_fingerprint`] of the base URL and credential the list was fetched with, so two
+    /// accounts on one gateway — which can be offered different models — never share a list.
+    fingerprint: String,
     models: Vec<PersistedEndpointModel>,
+}
+
+/// A one-way digest of the endpoint *and* its credential, as a short hex string. Not the secret and
+/// not reversible to it; what it allows is "is this still the same account", which the redacted URL
+/// alone cannot answer.
+fn endpoint_fingerprint(base_url: &str, token: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(base_url.trim().as_bytes())
+        .chain_update([0u8])
+        .chain_update(token.unwrap_or("").trim().as_bytes())
+        .finalize();
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -416,12 +436,24 @@ fn read_persisted_endpoints(
 
 /// Remember `found` as `vendor`'s endpoint list. Best effort: a failed write costs the next boot's
 /// fallback, never this refresh, so it is logged and not returned.
-fn persist_endpoint(state_dir: &Path, vendor: Vendor, found: &crate::discovery::Discovered) {
+fn persist_endpoint(
+    state_dir: &Path,
+    vendor: Vendor,
+    fingerprint: String,
+    found: &crate::discovery::Discovered,
+) {
+    // One writer at a time: the file holds every vendor, so the start-up fetch for one and a
+    // Refresh for another would otherwise each read it and lose the other's update.
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut all = read_persisted_endpoints(state_dir);
     all.insert(
         vendor_wire_name(vendor).to_string(),
         PersistedEndpoint {
             endpoint: found.endpoint.clone(),
+            fingerprint,
             models: found
                 .models
                 .iter()
@@ -462,13 +494,10 @@ pub fn restore_endpoint_models(
         let Some(vendor) = vendor_from_wire(&name) else {
             continue;
         };
-        let Some((base_url, _)) = providers.harvest_endpoint(vendor) else {
+        let Some((base_url, token)) = providers.harvest_endpoint(vendor) else {
             continue;
         };
-        let Ok(url) = crate::discovery::models_url(&base_url) else {
-            continue;
-        };
-        if cadre_protocol::binding::redact_endpoint(&url) != persisted.endpoint {
+        if endpoint_fingerprint(&base_url, token.as_deref()) != persisted.fingerprint {
             continue;
         }
         let found = crate::discovery::Discovered {
@@ -502,8 +531,23 @@ async fn harvest_endpoint_half(
     vendor: Vendor,
 ) -> Option<EndpointAnswer> {
     let (base_url, token) = providers.harvest_endpoint(vendor)?;
+    let fingerprint = endpoint_fingerprint(&base_url, token.as_deref());
     Some(
         match crate::discovery::discover(transport, &base_url, token.as_deref()).await {
+            // The provider changed while this request was out (a profile switched during the fetch at
+            // start): this answer is for an endpoint the machine no longer uses, so it files nothing and
+            // cannot replace the list of the one it does.
+            Ok(_)
+                if providers
+                    .harvest_endpoint(vendor)
+                    .map(|(url, token)| endpoint_fingerprint(&url, token.as_deref()))
+                    .as_deref()
+                    != Some(fingerprint.as_str()) =>
+            {
+                EndpointAnswer::Failed {
+                    note: "the provider changed while it was being asked".to_string(),
+                }
+            }
             Ok(found) => {
                 let count = found.models.len();
                 let note = format!("{count} from {}", found.endpoint);
@@ -516,7 +560,7 @@ async fn harvest_endpoint_half(
                     &format!("{ENDPOINT_KEY_PREFIX}{}", found.endpoint),
                     endpoint_models(vendor, &found),
                 ) {
-                    persist_endpoint(providers.state_dir(), vendor, &found);
+                    persist_endpoint(providers.state_dir(), vendor, fingerprint, &found);
                     EndpointAnswer::Listed { note, count }
                 } else {
                     EndpointAnswer::Failed { note }
@@ -542,10 +586,16 @@ pub async fn fetch_endpoint_models_at_start(
     catalog: &cadre_adapter::models::ModelCatalog,
 ) {
     for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
-        if let Some(EndpointAnswer::Failed { note }) =
+        // The log names the vendor and nothing about the endpoint: a base URL too malformed to
+        // redact would otherwise reach it whole, credentials included. The reason is the page's to
+        // show, on the next Refresh.
+        if let Some(EndpointAnswer::Failed { .. }) =
             harvest_endpoint_half(providers, transport, catalog, vendor).await
         {
-            eprintln!("[cadre] {} models: the endpoint was not read at start ({note}); keeping the last list", vendor_wire_name(vendor));
+            eprintln!(
+                "[cadre] {} models: the provider endpoint was not read at start; keeping the last list",
+                vendor_wire_name(vendor)
+            );
         }
     }
 }
@@ -3091,6 +3141,20 @@ mod tests {
         let written = std::fs::read_to_string(dir.join(ENDPOINT_MODELS_FILE)).expect("file");
         assert!(!written.contains("sk-x"), "{written}");
 
+        // A different account on the same gateway: its models may differ, so nothing is restored.
+        std::fs::write(
+            crate::paths::providers_path(&dir),
+            serde_json::json!({ "providers": { "claude": {
+                "mode": "profile", "activeProfileId": "p1",
+                "profiles": [{ "id": "p1", "name": "Proxy", "baseUrl": "http://gw.example", "token": "sk-other" }],
+            } } })
+            .to_string(),
+        )
+        .expect("providers.json");
+        let other_account = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        restore_endpoint_models(&providers, &other_account);
+        assert!(endpoint_ids(&other_account).is_empty());
+
         // Third boot, profile switched to another gateway: the old gateway's ids are not offered.
         let (moved, _moved_dir) =
             store_with_profile("endpoint-persist-moved", "http://other.example");
@@ -3102,6 +3166,44 @@ mod tests {
         let third = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
         restore_endpoint_models(&moved, &third);
         assert!(endpoint_ids(&third).is_empty());
+    }
+
+    /// An endpoint that answers after the profile was switched away from it files nothing: its ids
+    /// are not the machine's endpoint's any more. Raised by an independent review.
+    #[tokio::test]
+    async fn an_answer_for_a_provider_switched_away_from_files_nothing() {
+        struct SwitchesWhileAsked {
+            providers_json: PathBuf,
+        }
+        #[async_trait::async_trait]
+        impl cadre_archive::HttpTransport for SwitchesWhileAsked {
+            async fn send(
+                &self,
+                _request: cadre_archive::HttpRequest,
+            ) -> Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError> {
+                std::fs::write(
+                    &self.providers_json,
+                    serde_json::json!({ "providers": { "claude": {
+                        "mode": "profile", "activeProfileId": "p2",
+                        "profiles": [{ "id": "p2", "name": "Other", "baseUrl": "http://other.example", "token": "sk-y" }],
+                    } } })
+                    .to_string(),
+                )
+                .expect("switch");
+                Ok(cadre_archive::HttpResponse {
+                    status: 200,
+                    body: ENDPOINT_BODY.as_bytes().to_vec(),
+                })
+            }
+        }
+        let (providers, dir) = store_with_profile("endpoint-switched", "http://gw.example");
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        let transport = SwitchesWhileAsked {
+            providers_json: crate::paths::providers_path(&dir),
+        };
+        fetch_endpoint_models_at_start(&providers, &transport, &catalog).await;
+        assert!(endpoint_ids(&catalog).is_empty());
+        assert!(!dir.join(ENDPOINT_MODELS_FILE).exists());
     }
 
     /// A refresh against a new endpoint replaces the old endpoint's ids rather than adding to them.

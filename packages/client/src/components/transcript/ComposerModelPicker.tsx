@@ -266,8 +266,8 @@ export function ComposerModelPicker({
   // The Models list's "Show" filter, honoured here. The running model always stays listed.
   const hiddenSources = useSessionState((s) => (vendor === undefined ? undefined : s.hiddenModelSources[vendor]));
   const menu = useMemo(
-    () => shownModelOptions(models, hiddenSources, option?.id, endpoint.served),
-    [models, hiddenSources, option?.id, endpoint.served],
+    () => shownModelOptions(models, hiddenSources, option?.id, endpoint.served, vendor),
+    [models, hiddenSources, option?.id, endpoint.served, vendor],
   );
 
   /*

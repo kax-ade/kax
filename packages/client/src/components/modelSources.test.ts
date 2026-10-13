@@ -24,9 +24,18 @@ describe("the Models list's Show filter in a model menu", () => {
     expect(ids(shownModelOptions(options, ["upstream"], "claude-fable-5-1"))).toContain("claude-fable-5-1");
   });
 
-  it("keeps a CLI model the endpoint also serves while Upstream is shown", () => {
-    expect(ids(shownModelOptions(options, ["cli"], undefined, ["sonnet"]))).toContain("sonnet");
-    expect(ids(shownModelOptions(options, ["cli", "upstream"], undefined, ["sonnet"]))).not.toContain("sonnet");
+  it("keeps a CLI model the endpoint also serves while Upstream is shown, by identity", () => {
+    // The endpoint lists `claude-sonnet-5`, which is what the CLI's `sonnet` names.
+    expect(ids(shownModelOptions(options, ["cli"], undefined, ["claude-sonnet-5"], "claude"))).toContain("sonnet");
+    expect(ids(shownModelOptions(options, ["cli", "upstream"], undefined, ["claude-sonnet-5"], "claude"))).not.toContain("sonnet");
+  });
+
+  it("reads an older daemon's built-in table rows as Built-in, as the Models page does", () => {
+    const unstamped = modelOptionsFor([
+      { vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor" },
+      { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+    ], "claude");
+    expect(unstamped.map((option) => option.sourceTag)).toEqual(["cli", "builtin"]);
   });
 
   it("shows everything when nothing is hidden", () => {

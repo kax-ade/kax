@@ -175,8 +175,8 @@ export function DraftControls({
   // The Models list's "Show" filter, honoured here. The chosen model always stays listed.
   const hiddenSources = useSessionState((s) => (draft.vendor === undefined ? undefined : s.hiddenModelSources[draft.vendor]));
   const menu = useMemo(
-    () => shownModelOptions(models, hiddenSources, selectedModel?.id, endpoint.served),
-    [models, hiddenSources, selectedModel?.id, endpoint.served],
+    () => shownModelOptions(models, hiddenSources, selectedModel?.id, endpoint.served, draft.vendor),
+    [models, hiddenSources, selectedModel?.id, endpoint.served, draft.vendor],
   );
   /*
     **The verdicts, and the ask that produces them** (provider-probe spec §6.2).
