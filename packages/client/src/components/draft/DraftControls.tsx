@@ -422,7 +422,7 @@ export function DraftControls({
               aside={draft.vendor === undefined ? null : <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />}
               description={
                 model.description === undefined ? undefined : (
-                  <span className="line-clamp-1 text-2xs text-muted-foreground" title={model.description}>
+                  <span className="line-clamp-1 text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80" title={model.description}>
                     {model.description}
                   </span>
                 )
