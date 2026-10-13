@@ -1247,6 +1247,10 @@ pub enum ClientCommand {
     MachineNodeInstallCmd(MachineNodeInstallCmd),
     /// `type`: `machine.codexDaemon.restart`
     MachineCodexDaemonRestartCmd(MachineCodexDaemonRestartCmd),
+    /// `type`: `machine.providerCli.plan`
+    MachineProviderCliPlanCmd(MachineProviderCliPlanCmd),
+    /// `type`: `machine.providerCli.update`
+    MachineProviderCliUpdateCmd(MachineProviderCliUpdateCmd),
     /// `type`: `machine.promptEnhancement.read`
     MachinePromptEnhancementReadCmd(MachinePromptEnhancementReadCmd),
     /// `type`: `machine.promptEnhancement.write`
@@ -1555,6 +1559,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("machine.codexDaemon.restart") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonRestartCmd)
                 .map_err(D::Error::custom),
+            Some("machine.providerCli.plan") => serde_json::from_value(value)
+                .map(Self::MachineProviderCliPlanCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerCli.update") => serde_json::from_value(value)
+                .map(Self::MachineProviderCliUpdateCmd)
+                .map_err(D::Error::custom),
             Some("machine.promptEnhancement.read") => serde_json::from_value(value)
                 .map(Self::MachinePromptEnhancementReadCmd)
                 .map_err(D::Error::custom),
@@ -1803,6 +1813,10 @@ pub enum DaemonEvent {
     MachineNodeResult(MachineNodeResult),
     /// `type`: `machine.codexDaemon.result`
     MachineCodexDaemonResult(MachineCodexDaemonResult),
+    /// `type`: `machine.providerCli.planned`
+    MachineProviderCliPlan(MachineProviderCliPlan),
+    /// `type`: `machine.providerCli.updated`
+    MachineProviderCliUpdated(MachineProviderCliUpdated),
     /// `type`: `machine.promptEnhancement.result`
     MachinePromptEnhancementResult(MachinePromptEnhancementResult),
     /// `type`: `prompt.enhance.result`
@@ -1992,6 +2006,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.codexDaemon.result") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonResult)
+                .map_err(D::Error::custom),
+            Some("machine.providerCli.planned") => serde_json::from_value(value)
+                .map(Self::MachineProviderCliPlan)
+                .map_err(D::Error::custom),
+            Some("machine.providerCli.updated") => serde_json::from_value(value)
+                .map(Self::MachineProviderCliUpdated)
                 .map_err(D::Error::custom),
             Some("machine.promptEnhancement.result") => serde_json::from_value(value)
                 .map(Self::MachinePromptEnhancementResult)
@@ -4415,6 +4435,85 @@ pub struct MachineProvider {
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProviderCliPlan`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderCliPlan {
+    pub command: Vec<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub processes: Vec<ProviderCliProcess>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub sessions: i64,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderCliPlan {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerCli.planned";
+}
+
+/// `#/$defs/MachineProviderCliPlanCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderCliPlanCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderCliPlanCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerCli.plan";
+}
+
+/// `#/$defs/MachineProviderCliUpdateCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderCliUpdateCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderCliUpdateCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerCli.update";
+}
+
+/// `#/$defs/MachineProviderCliUpdated`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderCliUpdated {
+    pub ended: i64,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub output: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub sessions: i64,
+    pub survivors: Vec<ProviderCliProcess>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderCliUpdated {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerCli.updated";
 }
 
 /// `#/$defs/MachineProviderExecutableWriteCmd`
@@ -7652,6 +7751,15 @@ pub struct ProviderCapabilities {
     pub sets_model: Option<bool>,
 }
 
+/// `#/$defs/ProviderCliProcess`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderCliProcess {
+    pub executable: String,
+    pub pid: i64,
+}
+
 /// `#/$defs/ProviderCliVersion`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -7667,6 +7775,8 @@ pub struct ProviderCliVersion {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderDescriptor {
     pub capabilities: ProviderCapabilities,
+    #[serde(rename = "cliUpdate", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cli_update: Option<Vec<String>>,
     #[serde(rename = "cliVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cli_version: Option<ProviderCliVersion>,
     pub drivers: Vec<ProviderDriver>,

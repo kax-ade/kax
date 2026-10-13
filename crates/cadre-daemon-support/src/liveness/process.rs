@@ -280,6 +280,39 @@ fn now_ms() -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+/// Every process this user can see, with the executable the OS names for it: `(pid, path)`.
+///
+/// A process whose executable the kernel will not name -- another user's, or one that exited
+/// between the listing and the read -- is left out rather than reported nameless, since a caller
+/// matching on the path could do nothing with it. `pid <= 0` never appears.
+#[must_use]
+pub fn running_executables() -> Vec<(i64, String)> {
+    platform::list_pids()
+        .into_iter()
+        .filter(|pid| *pid > 0)
+        .filter_map(|pid| platform::executable_of(pid).map(|path| (pid, path)))
+        .collect()
+}
+
+/// Whether `pid` is still running (or exists and belongs to somebody else).
+///
+/// A **zombie** is not running: it has exited and is waiting for its parent to read its status, so
+/// `kill(pid, 0)` still succeeds on it. Ending a process the caller itself started leaves exactly
+/// that until it is reaped, and counting it as alive would report a process that has stopped as
+/// one that ignored the request.
+#[must_use]
+pub fn is_running(pid: i64) -> bool {
+    pid > 0 && platform::is_alive(pid) && !platform::is_zombie(pid)
+}
+
+/// End `pid`. `force` is `SIGKILL` rather than `SIGTERM` on Unix; Windows has no polite request a
+/// console-less process answers, so it is always `TerminateProcess` there. Returns whether the
+/// request was delivered, not whether the process has exited yet -- see [`is_running`].
+#[must_use]
+pub fn terminate(pid: i64, force: bool) -> bool {
+    pid > 0 && platform::terminate(pid, force)
+}
+
 #[cfg(windows)]
 mod platform {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
@@ -346,6 +379,50 @@ mod platform {
 
     pub(super) fn request_stop(_pid: i64) -> bool {
         false
+    }
+
+    /// `K32EnumProcesses`, grown until the pids fit: it reports bytes written, and a full buffer
+    /// may mean there were more.
+    pub(super) fn list_pids() -> Vec<i64> {
+        use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+        let mut capacity = 1024usize;
+        loop {
+            let mut pids = vec![0u32; capacity];
+            let mut written = 0u32;
+            let bytes = u32::try_from(pids.len() * std::mem::size_of::<u32>()).unwrap_or(u32::MAX);
+            // SAFETY: the buffer holds `bytes` bytes and `written` receives how many were used.
+            if unsafe { K32EnumProcesses(pids.as_mut_ptr(), bytes, &mut written) } == 0 {
+                return Vec::new();
+            }
+            let count = written as usize / std::mem::size_of::<u32>();
+            if count < capacity || capacity >= 1 << 20 {
+                return pids[..count].iter().map(|&pid| i64::from(pid)).collect();
+            }
+            capacity *= 4;
+        }
+    }
+
+    /// Windows has no zombie state: an exited process's handle can be held open, but `is_alive`
+    /// already answers from `OpenProcess`, which fails once nothing references it.
+    pub(super) fn is_zombie(_pid: i64) -> bool {
+        false
+    }
+
+    pub(super) fn terminate(pid: i64, _force: bool) -> bool {
+        use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+        let Ok(pid) = u32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: a handle or null; closed on every path that opened one.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let ok = TerminateProcess(handle, 1) != 0;
+            CloseHandle(handle);
+            ok
+        }
     }
 
     /// Who has `path` open, from the Restart Manager — the API behind Windows' own "this file
@@ -472,6 +549,91 @@ mod platform {
         };
         // SAFETY: as above; `pid > 0`, so this is one process and not a group.
         unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
+    }
+
+    /// `Z` in `/proc/<pid>/stat`'s state field -- the first character after the parenthesised
+    /// command name, found from the *last* `)` because the name may itself contain one.
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_zombie(pid: i64) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rfind(')')
+                    .and_then(|end| stat[end + 1..].trim_start().chars().next())
+            })
+            == Some('Z')
+    }
+
+    /// A pid that exists (`kill(pid, 0)` succeeded, which the caller checked first) but has no
+    /// BSD task info: `proc_pidinfo` fails with `ESRCH` only for a process that has exited and not
+    /// been reaped. Measured on macOS: a live process answers the full struct, a zombie answers 0
+    /// with `ESRCH`, and another user's process never gets here (`kill` fails with `EPERM`).
+    /// `SZOMB` itself is not readable this way -- the struct is not filled for a zombie.
+    #[cfg(target_os = "macos")]
+    pub(super) fn is_zombie(pid: i64) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: zeroed is a valid `proc_bsdinfo` (plain integers and byte arrays); the call writes
+        // at most `size` bytes into it and returns how many it wrote.
+        let written = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        written <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn is_zombie(_pid: i64) -> bool {
+        false
+    }
+
+    pub(super) fn terminate(pid: i64, force: bool) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: as above; `pid > 0`, so this is one process and not a group.
+        unsafe { libc::kill(pid, signal) == 0 }
+    }
+
+    /// Every numeric entry under `/proc`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn list_pids() -> Vec<i64> {
+        std::fs::read_dir("/proc")
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `proc_listallpids`, asked once for the count and again into a buffer with headroom, since
+    /// processes start between the two calls.
+    #[cfg(target_os = "macos")]
+    pub(super) fn list_pids() -> Vec<i64> {
+        // SAFETY: a null buffer asks only for the count.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+        let bytes =
+            i32::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(i32::MAX);
+        // SAFETY: the buffer holds `bytes` bytes; the return value is how many pids were written.
+        let written = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if written <= 0 {
+            return Vec::new();
+        }
+        pids.truncate(written as usize);
+        pids.into_iter().map(i64::from).collect()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn list_pids() -> Vec<i64> {
+        Vec::new()
     }
 
     /// The executable's path: `/proc/<pid>/exe` on Linux (a symlink to the binary, so it names
@@ -611,6 +773,44 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    /// An exited child its parent has not reaped is a zombie, and a zombie is not running: the
+    /// update flow ends processes the daemon itself may have started, and waiting on one that has
+    /// already exited would cost the whole grace period and report it as a survivor.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreaped_exited_child_is_not_running() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn");
+        let pid = i64::from(child.id());
+        assert!(super::is_running(pid), "running before it is ended");
+        assert!(super::terminate(pid, false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while super::is_running(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "an exited, unreaped child still reads as running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Still unreaped at this point: the zombie is what was just judged.
+        assert!(child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[test]
+    fn this_process_is_listed_with_its_executable() {
+        let own = i64::from(std::process::id());
+        let listed = super::running_executables();
+        assert!(
+            listed
+                .iter()
+                .any(|(pid, path)| *pid == own && !path.is_empty()),
+            "{} processes listed, this one missing",
+            listed.len()
+        );
+    }
+
     use super::*;
 
     /// The one process every test can name: itself. Proves the platform reader is wired (a `None`

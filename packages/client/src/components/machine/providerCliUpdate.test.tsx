@@ -1,0 +1,138 @@
+import type { MachineProvider, MachineProviderCliPlanMsg, ProviderExecutable } from "@cadre/protocol";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { AppProvider } from "../../react/context.js";
+import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
+import { createSessionStore } from "../../store/store.js";
+import { ProvidersSection } from "./ProvidersSection.js";
+
+/**
+ * **Update Claude / Update Codex** runs the vendor's own update command on the machine, after a
+ * confirmation that lists every process it will close. What this pins: pressing the button changes
+ * nothing by itself; the dialog names the command and each process, CADRE's own and the rest; only
+ * Confirm runs the update; and a vendor with no update command still gets its install page.
+ */
+
+const FOUND: ProviderExecutable = {
+  path: "/usr/local/bin/claude",
+  version: "2.1.251",
+  raw: "2.1.251 (Claude Code)",
+  method: "auto",
+  envVar: "CADRE_CLAUDE_PATH",
+  state: "ok",
+  configVersion: "exec-1",
+};
+
+const PLAN: MachineProviderCliPlanMsg = {
+  type: "machine.providerCli.planned",
+  machineId: "m-1",
+  requestId: "r-1",
+  vendor: "claude",
+  command: ["/usr/local/bin/claude", "update"],
+  processes: [
+    { pid: 2008, executable: "/Users/u/.local/share/claude/versions/2.1.251" },
+    { pid: 4101, executable: "/usr/local/bin/claude" },
+  ],
+  sessions: 2,
+};
+
+function snapshot(vendor: "claude" | "gemini"): MachineProvidersSnapshot {
+  const providers: MachineProvider[] = (["claude", "codex", "gemini"] as const).map((v) => ({
+    vendor: v,
+    mode: "cli",
+    profiles: [],
+    ...(v === vendor ? { executable: { ...FOUND, path: `/usr/local/bin/${v}` } } : {}),
+  }));
+  return {
+    providers,
+    models: [],
+    harvest: providers.map((p) => ({ vendor: p.vendor, outcome: "ok" as const })),
+    modelVersions: [],
+    providerVersions: [],
+    modelDefaults: [],
+  };
+}
+
+function mount(vendor: "claude" | "gemini", over: Partial<Controller> = {}) {
+  const controller = {
+    readMachineProviders: vi.fn(async () => snapshot(vendor)),
+    writeMachineProviders: vi.fn(async () => snapshot(vendor)),
+    writeMachineProviderExecutable: vi.fn(async () => snapshot(vendor)),
+    refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
+    planProviderCliUpdate: vi.fn(async () => PLAN),
+    updateProviderCli: vi.fn(async () => ({
+      type: "machine.providerCli.updated" as const,
+      machineId: "m-1",
+      requestId: "r-2",
+      vendor: "claude" as const,
+      sessions: 2,
+      ended: 2,
+      survivors: [],
+      output: "Successfully updated from 2.1.251 to version 2.1.290",
+    })),
+    ...over,
+  } as unknown as Controller;
+  const store = createSessionStore();
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-27T00:00:00.000Z" },
+  ]);
+  render(
+    <AppProvider value={{ store, controller }}>
+      <ProvidersSection machineId="m-1" machineName="Studio" vendor={vendor} />
+    </AppProvider>,
+  );
+  return controller;
+}
+
+describe("updating a provider's CLI", () => {
+  it("lists every process it will close and updates only once confirmed", async () => {
+    const user = userEvent.setup();
+    const controller = mount("claude");
+    await user.click(await screen.findByRole("button", { name: "Update Claude" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(controller.planProviderCliUpdate).toHaveBeenCalledWith("m-1", "claude");
+    expect(controller.updateProviderCli).not.toHaveBeenCalled();
+    expect(within(dialog).getByText("/usr/local/bin/claude update")).toBeTruthy();
+    expect(within(dialog).getByText(/2 CADRE chats using Claude will be stopped/)).toBeTruthy();
+    const listed = within(dialog).getByRole("list").textContent ?? "";
+    expect(listed).toContain("PID 2008 · /Users/u/.local/share/claude/versions/2.1.251");
+    expect(listed).toContain("PID 4101 · /usr/local/bin/claude");
+
+    await user.click(within(dialog).getByRole("button", { name: "Close and update" }));
+    await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", "claude"));
+    expect(await screen.findByText(/Claude updated\. Closed 2 process/)).toBeTruthy();
+    expect(screen.getByText(/Successfully updated from 2\.1\.251/)).toBeTruthy();
+    // The page re-reads, so the version it shows is the new one.
+    await waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalledTimes(2));
+  });
+
+  it("does nothing when cancelled", async () => {
+    const user = userEvent.setup();
+    const controller = mount("claude");
+    await user.click(await screen.findByRole("button", { name: "Update Claude" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(controller.updateProviderCli).not.toHaveBeenCalled();
+  });
+
+  it("says why when the daemon refuses", async () => {
+    const user = userEvent.setup();
+    mount("claude", {
+      planProviderCliUpdate: vi.fn(async () => {
+        throw new Error("only the machine's owner can update Claude on it");
+      }),
+    });
+    await user.click(await screen.findByRole("button", { name: "Update Claude" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("only the machine's owner can update Claude");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the install page for a vendor with no update command", async () => {
+    const user = userEvent.setup();
+    const controller = mount("gemini");
+    await user.click(await screen.findByRole("button", { name: "Update Gemini" }));
+    expect(controller.planProviderCliUpdate).not.toHaveBeenCalled();
+  });
+});

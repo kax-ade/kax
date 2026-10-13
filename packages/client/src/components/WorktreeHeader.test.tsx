@@ -48,6 +48,8 @@ function noopController(): Controller {
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),
     restartMachineCodexDaemon: vi.fn(async () => {}),
+    planProviderCliUpdate: vi.fn(async () => { throw new Error("no CLI update in this test"); }),
+    updateProviderCli: vi.fn(async () => { throw new Error("no CLI update in this test"); }),
     setModel: vi.fn(),
     setPermissionMode: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
