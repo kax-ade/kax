@@ -875,7 +875,7 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
             let resolver = node.unwrap_or_else(ad::claude_host::fallback_node_resolver);
             BridgedAdapter::new(
                 Arc::new(ad::claude_host::ClaudeHostAdapter::new(script, resolver)),
-                true,
+                sets_model(cadre_protocol::generated::Vendor::Claude),
             )
         }
         None => {
@@ -887,7 +887,10 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
               same shape the mirrors use for a vendor that writes no transcript: `None` is a
               statement rather than a gap.
             */
-            BridgedAdapter::new(Arc::new(MissingClaudeHostAdapter), true)
+            BridgedAdapter::new(
+                Arc::new(MissingClaudeHostAdapter),
+                sets_model(cadre_protocol::generated::Vendor::Claude),
+            )
         }
     };
 
@@ -895,13 +898,24 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
         claude,
         BridgedAdapter::new(
             Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
-            false,
+            sets_model(cadre_protocol::generated::Vendor::Codex),
         ),
-        BridgedAdapter::new(Arc::new(cadre_acp::GeminiAcpAdapter::new()), false),
+        BridgedAdapter::new(
+            Arc::new(cadre_acp::GeminiAcpAdapter::new()),
+            sets_model(cadre_protocol::generated::Vendor::Gemini),
+        ),
         // `ad::pty::ClaudePtyAdapter` is **deliberately absent** — D9's Preview gate, whose other
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
         // retained and this is one line to restore.
     ]
+}
+
+/// Whether `vendor`'s driver changes model in place — the provider descriptor's `sets_model`, the
+/// same flag the client's `vendorCanSetModel` reads, so the registration and the UI cannot disagree.
+fn sets_model(vendor: cadre_protocol::generated::Vendor) -> bool {
+    cadre_protocol::providers::descriptor(vendor)
+        .capabilities
+        .sets_model
 }
 
 /// The `claude` registration when this build cannot find its host script.
@@ -964,18 +978,29 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
 /// argument D12 rests on, and returning `None` is where it becomes code rather than prose. An
 /// `Option` rather than a panic because "this vendor has no mirror" is an ordinary fact about the
 /// product, and a caller that has to handle it is a caller that cannot forget it.
+///
+/// **Which mirror a vendor has is the provider descriptor's answer** (its enabled `mirror` driver,
+/// `cadre_protocol::providers`), and [`compiled_mirror`] maps that driver id to the compiled adapter
+/// that implements it. The two halves are split on purpose: the descriptor is data a future provider
+/// package also supplies, while the id → implementation map is where this build's compiled drivers
+/// live. A Stage 6 worker-backed provider plugs in at `compiled_mirror`'s fallthrough — an id with no
+/// compiled implementation is where a supervised worker would be looked up instead.
 #[must_use]
 pub fn tail_adapter(
     vendor: cadre_protocol::generated::Vendor,
 ) -> Option<Arc<dyn ad::AgentAdapter>> {
-    match vendor {
-        cadre_protocol::generated::Vendor::Claude => {
-            Some(Arc::new(ad::claude_tail::ClaudeTailAdapter))
-        }
-        cadre_protocol::generated::Vendor::Codex => {
-            Some(Arc::new(ad::codex_tail::CodexTailAdapter))
-        }
-        cadre_protocol::generated::Vendor::Gemini => None,
+    cadre_protocol::providers::descriptor(vendor)
+        .mirror_driver()
+        .and_then(compiled_mirror)
+}
+
+/// The compiled adapter behind a mirror driver id, or `None` for an id this build has no compiled
+/// implementation of.
+fn compiled_mirror(driver_id: &str) -> Option<Arc<dyn ad::AgentAdapter>> {
+    match driver_id {
+        "claude-tail" => Some(Arc::new(ad::claude_tail::ClaudeTailAdapter)),
+        "codex-tail" => Some(Arc::new(ad::codex_tail::CodexTailAdapter)),
+        _ => None,
     }
 }
 
@@ -983,6 +1008,36 @@ pub fn tail_adapter(
 mod tests {
     use super::*;
     use cadre_protocol::generated::{SessionMode, Vendor};
+
+    /// The provider descriptor (`cadre_protocol::providers`) is a hand-written table of facts the
+    /// compiled drivers own: their adapter ids, their `CADRE_*_PATH` variables, and the CLI build
+    /// their wire contract was recorded against. `cadre-protocol` cannot depend on the drivers, so
+    /// this is where the two are held together — a renamed adapter id or a re-recorded contract that
+    /// is not also a descriptor edit fails here.
+    #[test]
+    fn the_provider_descriptors_name_the_compiled_drivers() {
+        use cadre_protocol::providers::descriptor;
+        let registry = create_adapter_registry();
+        for vendor in cadre_protocol::binding::VENDORS {
+            let d = descriptor(vendor);
+            let default = registry.resolve(vendor, None).expect("a default driver");
+            assert_eq!(default.id(), d.default_driver());
+            assert_eq!(
+                tail_adapter(vendor).map(|adapter| adapter.id()),
+                d.mirror_driver()
+            );
+            assert_eq!(crate::executables::override_env(vendor), d.env_var);
+        }
+        let recorded = |line: &str| ad::version::Version::find_in(line).map(|v| v.to_string());
+        assert_eq!(
+            descriptor(Vendor::Claude).cli_minimum.map(str::to_owned),
+            recorded(ad::claude::wire::RECORDED_AGAINST)
+        );
+        assert_eq!(
+            descriptor(Vendor::Codex).cli_minimum.map(str::to_owned),
+            recorded(ad::codex_app_server::contract::RECORDED_AGAINST)
+        );
+    }
 
     /// An adapter that starts nothing and remembers what it was asked to start with.
     #[derive(Debug, Default)]
