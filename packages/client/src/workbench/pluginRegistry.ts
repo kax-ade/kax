@@ -55,6 +55,11 @@ export function hasMachinePlugins(machineId: string): boolean {
   return byMachine.has(machineId);
 }
 
+/** Every cached roster entry for one machine, in no particular order. Empty when nothing was read. */
+export function machinePlugins(machineId: string): MachinePluginStateMsg[] {
+  return [...(byMachine.get(machineId)?.values() ?? [])];
+}
+
 /** One machine's cached roster entry for one plugin, or `undefined` if nothing has been read yet. */
 export function machinePlugin(machineId: string, pluginId: string): MachinePluginStateMsg | undefined {
   return byMachine.get(machineId)?.get(pluginId);

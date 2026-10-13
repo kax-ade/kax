@@ -99,6 +99,8 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
   widget: "workspace.pluginStore.kindWidget",
   theme: "workspace.pluginStore.kindTheme",
   service: "workspace.pluginStore.kindService",
+  extensionPoint: "workspace.pluginStore.kindExtensionPoint",
+  extension: "workspace.pluginStore.kindExtension",
 };
 
 /** Why the Store could not open a plugin, in the reader's words. */
@@ -149,6 +151,7 @@ function unreadableKey(reason: PluginUnreadableReasonMsg): MessageKey {
 }
 
 function contributionName(contribution: Contribution): string {
+  if (contribution.kind === "extensionPoint" || contribution.kind === "extension") return contribution.title ?? contribution.id;
   return "title" in contribution ? contribution.title : contribution.name;
 }
 
@@ -1957,6 +1960,13 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                             className="mt-0.5 block text-xs text-destructive"
                           >
                             {t("workspace.pluginStore.needsNode")}
+                          </span>
+                        ) : null}
+                        {/* Loaded but unable to run: a requirement or the point it extends is missing,
+                            off, or incompatible. The daemon's sentences, because it is the one that knows. */}
+                        {plugin.blocked !== undefined && plugin.blocked.length > 0 ? (
+                          <span role="note" data-plugin-blocked="" className="mt-0.5 block text-xs text-destructive [overflow-wrap:anywhere]">
+                            {t("workspace.pluginStore.blocked")}: {plugin.blocked.join(" ")}
                           </span>
                         ) : null}
                         {plugin.manifest.description ? (

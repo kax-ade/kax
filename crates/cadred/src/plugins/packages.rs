@@ -112,6 +112,19 @@ pub struct LoadedPackage {
 }
 
 impl LoadedPackage {
+    /// A package with a bundled record and no icon, for tests that build a roster by hand.
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_tests(manifest: PluginManifest, dir: PathBuf) -> Self {
+        Self {
+            installed: bundled_record(&manifest),
+            manifest,
+            dir,
+            shadowed: None,
+            icon_file: None,
+        }
+    }
+
     /// The service contribution's script, when the package has one that names an entry.
     ///
     /// A `daemon` service may name an entry too (its compiled-in router supervises a Node child),
@@ -163,7 +176,9 @@ impl LoadedPackage {
                     paths.push(view.entry.clone())
                 }
                 PluginContribution::PluginContributionTheme(_)
-                | PluginContribution::PluginContributionService(_) => {}
+                | PluginContribution::PluginContributionService(_)
+                | PluginContribution::PluginContributionExtensionPoint(_)
+                | PluginContribution::PluginContributionExtension(_) => {}
             }
         }
         paths
@@ -296,8 +311,62 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
     // the client falls back to the manifest's glyph, then to the contribution kind.
     let mut named: Vec<&str> = Vec::new();
     let mut services = 0;
+    for (name, range) in manifest.requires.iter().flatten() {
+        if !is_plugin_id(name) || name == &manifest.id {
+            return Err(PackageRefusal::malformed(format!(
+                "requires {name:?} is not another plugin's id"
+            )));
+        }
+        if semver::VersionReq::parse(range).is_err() {
+            return Err(PackageRefusal::malformed(format!(
+                "requires {name:?}: {range:?} is not a semver range"
+            )));
+        }
+    }
+    let service_methods: Vec<&str> = manifest
+        .contributions
+        .iter()
+        .find_map(|contribution| match contribution {
+            PluginContribution::PluginContributionService(service) => service.methods.as_ref(),
+            _ => None,
+        })
+        .map(|methods| methods.iter().map(|method| method.name.as_str()).collect())
+        .unwrap_or_default();
     for (index, contribution) in manifest.contributions.iter().enumerate() {
         match contribution {
+            // A point is named under its owner, so no package can declare one in another's
+            // namespace and claim to own it.
+            PluginContribution::PluginContributionExtensionPoint(point) => {
+                if !crate::plugins::extensions::owned_by(&point.id, &manifest.id) {
+                    return Err(PackageRefusal::malformed(format!(
+                        "contributions[{index}] ({}): an extension point must be named under {}",
+                        point.id, manifest.id
+                    )));
+                }
+            }
+            // A handler is one of this package's own service methods -- never another
+            // package's, never an executable -- and its range must parse.
+            PluginContribution::PluginContributionExtension(extension) => {
+                let place = format!("contributions[{index}] ({})", extension.id);
+                if crate::plugins::extensions::owned_by(&extension.target, &manifest.id) {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: a plugin cannot extend its own point {}",
+                        extension.target
+                    )));
+                }
+                if semver::VersionReq::parse(&extension.version).is_err() {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: {:?} is not a semver range",
+                        extension.version
+                    )));
+                }
+                if !service_methods.contains(&extension.handler.as_str()) {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: handler {:?} is not a method of this package's service",
+                        extension.handler
+                    )));
+                }
+            }
             PluginContribution::PluginContributionEditor(editor) => named.push(&editor.entry),
             PluginContribution::PluginContributionWidget(widget) => named.push(&widget.entry),
             PluginContribution::PluginContributionPanelSection(section) => {
@@ -1263,6 +1332,44 @@ mod tests {
         assert_eq!(
             validate_package(&dir, &manifest).unwrap_err(),
             "contributions[1] (two.node): a package declares at most one service"
+        );
+    }
+
+    /// Composition rules hold at load: a point is owned only under the package's id, an extension
+    /// names one of its own service methods and not its own point, and `requires` is ids and ranges.
+    #[test]
+    fn composition_declarations_are_held_to_their_owner_and_their_own_service() {
+        let root = temp("composition");
+        let dir = root.join("pkg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |extra: &str| {
+            std::fs::write(dir.join("manifest.json"), format!(r#"{{
+                "id": "acme.forge", "name": "Forge", "version": "1.0.0", "engines": {{ "cadre": "*" }}, "permissions": [],
+                {extra}
+            }}"#)).unwrap();
+            let manifest = read_manifest(&dir.join("manifest.json")).unwrap();
+            validate_package(&dir, &manifest)
+        };
+        let service = r#"{ "kind": "service", "id": "acme.forge.s", "name": "S", "runtime": "daemon", "methods": [{ "name": "reviews", "access": "read" }], "scope": { "min": "session", "max": "session" } }"#;
+        assert!(check(&format!(r#""requires": {{ "cadre.git-panel": ">=0.2.0" }}, "contributions": [{service},
+            {{ "kind": "extension", "id": "acme.forge.r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews" }}]"#)).is_ok());
+        assert!(check(r#""contributions": [{ "kind": "extensionPoint", "id": "cadre.git-panel.reviewRequests", "version": "1.0.0", "mode": "collection" }]"#)
+            .unwrap_err().contains("must be named under acme.forge"));
+        assert!(check(&format!(r#""contributions": [{service},
+            {{ "kind": "extension", "id": "acme.forge.r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "other" }}]"#))
+            .unwrap_err().contains("is not a method of this package's service"));
+        assert!(check(&format!(r#""contributions": [{service},
+            {{ "kind": "extension", "id": "acme.forge.r", "target": "acme.forge.points", "version": "^1.0.0", "handler": "reviews" }}]"#))
+            .unwrap_err().contains("cannot extend its own point"));
+        assert!(
+            check(r#""requires": { "acme.forge": "*" }, "contributions": []"#)
+                .unwrap_err()
+                .contains("not another plugin's id")
+        );
+        assert!(
+            check(r#""requires": { "cadre.git-panel": "soon" }, "contributions": []"#)
+                .unwrap_err()
+                .contains("not a semver range")
         );
     }
 

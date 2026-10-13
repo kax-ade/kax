@@ -1222,11 +1222,13 @@ impl SessionHost for DaemonHost {
                     );
                     return;
                 }
-                if let Some(message) = self
-                    .plugins
-                    .as_ref()
-                    .and_then(|shared| shared.scope_refusal(call))
-                {
+                // Blocked before scope: a plugin whose requirement is missing cannot run at any
+                // level, and saying which requirement is what a person acts on.
+                if let Some(message) = self.plugins.as_ref().and_then(|shared| {
+                    shared
+                        .blocked_refusal(&call.plugin_id)
+                        .or_else(|| shared.scope_refusal(call))
+                }) {
                     service.refuse(service_ctx.as_ref(), call, &message);
                     return;
                 }

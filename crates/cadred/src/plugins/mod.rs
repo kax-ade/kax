@@ -35,6 +35,7 @@ use cadre_protocol::generated::{
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod extensions;
 pub mod install;
 pub mod node_service;
 pub mod packages;
@@ -183,6 +184,7 @@ impl PluginsStore {
         let pending = crate::paths::read_awaiting_permission_answer(&self.roots.state_dir)
             .unwrap_or_default();
         let roster = self.roster();
+        let mut blocked = extensions::blocked_reasons(&roster, &enabled);
         let plugins = roster
             .packages
             .into_values()
@@ -207,6 +209,7 @@ impl PluginsStore {
                     // the client draws it only when it is here, so a package with no file falls
                     // back to the manifest's glyph rather than asking for bytes that do not exist.
                     icon_file: package.icon_file,
+                    blocked: blocked.remove(&package.manifest.id),
                     manifest: package.manifest,
                 }
             })
@@ -935,6 +938,18 @@ impl PluginsShared {
     pub fn scope_refusal(&self, call: &PluginCall) -> Option<String> {
         self.package(&call.plugin_id)
             .and_then(|package| scope_refusal(&package.manifest, call))
+    }
+
+    /// The sentence a call to a **blocked** plugin is refused with (see [`extensions`]), or `None`
+    /// when it may run. Read from one roster snapshot and the persisted enabled set, per call, so
+    /// installing or enabling a requirement takes effect on the next call.
+    #[must_use]
+    pub fn blocked_refusal(&self, plugin_id: &str) -> Option<String> {
+        let roster = self.roster();
+        let name = roster.packages.get(plugin_id)?.manifest.name.clone();
+        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let reasons = extensions::blocked_reasons(&roster, &enabled).remove(plugin_id)?;
+        Some(format!("{name} cannot run here: {}", reasons.join(" ")))
     }
 
     /// Attach one service plugin's router under its id.
@@ -1781,7 +1796,11 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                         );
                         return;
                     }
-                    if let Some(message) = self.shared.scope_refusal(call) {
+                    if let Some(message) = self
+                        .shared
+                        .blocked_refusal(&call.plugin_id)
+                        .or_else(|| self.shared.scope_refusal(call))
+                    {
                         service.refuse(ctx.as_ref(), call, &message);
                         return;
                     }
@@ -2004,7 +2023,9 @@ pub(crate) mod test_support {
                     PluginContribution::PluginContributionPanelView(view) => {
                         Some(view.entry.clone())
                     }
-                    PluginContribution::PluginContributionTheme(_) => None,
+                    PluginContribution::PluginContributionTheme(_)
+                    | PluginContribution::PluginContributionExtensionPoint(_)
+                    | PluginContribution::PluginContributionExtension(_) => None,
                 };
                 if let Some(entry) = entry {
                     let path = entry
