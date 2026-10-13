@@ -151,6 +151,45 @@ async fn a_stream_failure_carries_its_structured_record_onto_the_error_event() {
     );
 }
 
+/// A CLI update stops the chats the person confirmed and no others: one started after the plan was
+/// read was never shown, so it keeps running.
+#[tokio::test]
+async fn stopping_confirmed_sessions_leaves_a_later_one_running() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h
+        .manager
+        .executing_for(cadre_protocol::generated::Vendor::Claude);
+    assert_eq!(confirmed.len(), 1, "one running chat when the plan is read");
+
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let running = h
+        .manager
+        .executing_for(cadre_protocol::generated::Vendor::Claude);
+    assert_eq!(running.len(), 2);
+
+    let stopped = h
+        .manager
+        .stop_sessions(cadre_protocol::generated::Vendor::Claude, &confirmed)
+        .await;
+    h.settle().await;
+    assert_eq!(stopped, 1);
+    let left = h
+        .manager
+        .executing_for(cadre_protocol::generated::Vendor::Claude);
+    assert_eq!(left.len(), 1);
+    assert!(
+        !confirmed.contains(&left[0]),
+        "the later chat is the one still running"
+    );
+}
+
 #[tokio::test]
 async fn refuses_a_spawn_for_a_vendor_with_no_adapter() {
     let h = Harness::build(HarnessOptions::default());

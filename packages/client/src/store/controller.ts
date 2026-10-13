@@ -6417,8 +6417,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           reject(new Error(`machine.providerCli.update ${machineId} timeout`));
         }, 630_000);
         pendingCliUpdate.set(requestId, { resolve, reject, timer, machineId });
-        const { vendor, command, processes } = plan;
-        if (!engine.send({ type: "machine.providerCli.update", machineId, requestId, vendor, command, processes })) {
+        const { vendor, command, processes, sessionIds } = plan;
+        if (!engine.send({ type: "machine.providerCli.update", machineId, requestId, vendor, command, processes, sessionIds })) {
           failCli(requestId, "the update was not sent: no connection to this machine");
         }
       });

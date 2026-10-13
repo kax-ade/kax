@@ -4934,6 +4934,12 @@
         "sessions": {
           "type": "integer",
           "minimum": 0
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -4943,7 +4949,8 @@
         "vendor",
         "command",
         "processes",
-        "sessions"
+        "sessions",
+        "sessionIds"
       ],
       "additionalProperties": true
     },
@@ -4999,6 +5006,12 @@
           "items": {
             "$ref": "#/$defs/ProviderCliProcess"
           }
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -5007,7 +5020,8 @@
         "requestId",
         "vendor",
         "command",
-        "processes"
+        "processes",
+        "sessionIds"
       ],
       "additionalProperties": true
     },

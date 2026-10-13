@@ -4448,6 +4448,8 @@ pub struct MachineProviderCliPlan {
     pub processes: Vec<ProviderCliProcess>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
+    #[serde(rename = "sessionIds")]
+    pub session_ids: Vec<String>,
     pub sessions: i64,
     pub r#type: String,
     pub vendor: Vendor,
@@ -4487,6 +4489,8 @@ pub struct MachineProviderCliUpdateCmd {
     pub processes: Vec<ProviderCliProcess>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
+    #[serde(rename = "sessionIds")]
+    pub session_ids: Vec<String>,
     pub r#type: String,
     pub vendor: Vendor,
 }
