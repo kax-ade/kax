@@ -12,6 +12,70 @@
  * which are lowercase in the DOM and capitalised by CSS.
  */
 export const settings = {
+  quickSetup: {
+    heading: "Setup this machine",
+    appearance: "Appearance",
+    appearanceLead: "Choose your language, mode and theme.",
+    import: "Import sessions",
+    importLead: "Choose which local session folders to import.",
+    engineAddress: "Connection settings",
+    process: "Process ID",
+    startedBy: "Started by",
+    stateDirectory: "State directory",
+    logFile: "Log file",
+    runtimeStatus: "Runtime status",
+    runtimeUnchecked: "Not checked",
+    runtimeUnavailable: "Unavailable",
+    runtimeError: "Node.js error",
+    available: "Available",
+    authenticated: "Authenticated",
+    version: "Version",
+    source: "Source",
+    executable: "Executable",
+    runtimeTooOld: "Node.js {{current}} is too old. Update to {{minimum}} or newer.",
+    selectAll: "Select all folders",
+    sessions: "Sessions: {{count}}",
+    importSelected: "Import selected folders ({{count}})",
+    importNotice: "If this machine is shared with a workspace, chats in imported folders can be seen there.",
+    imported: "Imported folders: {{count}}",
+    title: "Quick setups",
+    full: "Set up this machine",
+    resume: "Resume setup",
+    engine: "Daemon",
+    node: "Node runtime",
+    agent: "Agents",
+    connection: "Agent connection",
+    project: "Project",
+    complete: "Ready to work",
+    back: "Back",
+    next: "Continue",
+    later: "Set up later",
+    workspace: "Open workspace",
+    resumeDraft: "Resume draft",
+    completionChanged: "This machine's setup changed. Review the steps and try again.",
+    review: "Review steps",
+    finish: "Done",
+    checking: "Checking this machine…",
+    closing: "Finishing the current operation…",
+    engineLead: "Check the local engine and its version.",
+    nodeLead: "Choose the Node.js runtime your agents and plugins use.",
+    agentLead: "Choose an agent and configure its connection.",
+    connectionLead: "Connect {{vendor}} to its account or model provider.",
+    projectLead: "Choose a folder to work in, or import your existing local sessions.",
+    completeLead: "Your configuration is saved on this machine.",
+    installed: "Installed",
+    missing: "Not installed",
+    unknown: "Checking installation…",
+    desktopOnly: "Local machine setup is available in the desktop app.",
+    switchLocal: "Setup switches to This machine. Running sessions continue; your workspace is restored when you close setup.",
+    prerequisite: "An earlier step needs attention.",
+    refresh: "Check again",
+    advanced: "Provider settings",
+    step: "Step {{current}} of {{count}}",
+    stale: "This setup is no longer connected to its machine. Check the connection and try again.",
+    workspaceChanged: "The workspace connection changed. Try again.",
+    projects: "{{count}} projects",
+  },
   localProfile: {
     heading: "Local workspace",
     displayName: "Display name",
@@ -23,8 +87,9 @@ export const settings = {
     mode: "Mode",
     modeLight: "light",
     modeDark: "dark",
-    modeSystem: "system",
+    modeSystem: "System",
     fonts: "Fonts",
+    useThemeFonts: "Use theme fonts",
     fontDisplay: "display",
     fontBody: "body",
     fontMono: "mono",
@@ -77,14 +142,14 @@ export const settings = {
     /** The header over a grouped page: "This machine › Engine", "This machine › General". */
     thisMachineCrumb: "This machine › {{page}}",
     /** The header over one agent's page under This machine, naming both groups it sits in. */
-    thisMachineProviderCrumb: "This machine › Providers › {{vendor}}",
-    engine: "Engine",
+    thisMachineProviderCrumb: "This machine › Agents › {{vendor}}",
+    engine: "Daemon",
     /**
      * This machine's sections with no machine to be about: the web build, or a daemon that has not
      * connected yet. Said rather than rendering nothing, because a rail entry that opens onto a
      * header and a close button reads as broken -- and it points at the page that fixes it.
      */
-    noLocalMachine: "There is no engine on this machine, so there is nothing to configure yet. Start one under Engine.",
+    noLocalMachine: "There is no daemon on this machine, so there is nothing to configure yet. Start one under Daemon.",
     account: "Account",
     // `settings.account.*` lives below, beside this. The rest of the Account section is hard-coded
     // English -- see the note on `deviceApprovals`.
@@ -210,7 +275,7 @@ export const settings = {
       Node.js became a destination of its own. Two strings rather than one because they are different
       facts: the first names a prerequisite and is durable, the second lasts one round trip.
     */
-    nodeNoEngine: "There is no engine on this machine, so there is no runtime to configure. Start one under Engine.",
+    nodeNoEngine: "There is no daemon on this machine, so there is no runtime to configure. Start one under Daemon.",
     nodeChecking: "Asking this machine which Node.js it would use…",
     nodeUsing: "Using {{source}} Node v{{version}} at {{path}}",
     nodeResolvedSource: "Resolved from {{source}} Node.",
@@ -245,6 +310,9 @@ export const settings = {
     nodeSaved: "Saved.",
     nodeErrorAria: "node runtime error",
     nodeDownload: "Download Node v{{version}} (about 30 MB)",
+    nodeDownloadCompact: "Download",
+    nodeUpdateCompact: "Update",
+    nodeDownloadingCompact: "Downloading…",
     nodeDownloadAria: "download node runtime",
     /** Same button, when one is already installed and CADRE now ships a different version. */
     nodeUpdate: "Update to Node v{{version}}",

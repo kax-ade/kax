@@ -1,29 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, Split } from "lucide-react";
 import type { BranchSide } from "@cadre/protocol";
-import { useT } from "../../i18n/index.js";
+import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { buttonVariants } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
 import { useBranchAction } from "../branch/BranchContext.js";
 
-/**
- * The icon row under a message: Copy, and "Branch in new chat" (#1027).
- *
- * Icons only, at the 24px an icon control takes here, each with its name as `aria-label` and a real
- * tooltip (#1079).
- *
- * **The row is always drawn, on both sides** -- `opacity-0` holding it back until a hover was the
- * bug the owner reported, and it was the worst on the user side, where `MessageActions` is the only
- * thing under the prompt: nothing on screen hinted that a prompt has a Copy button at all (#1079).
- * What keeps a long transcript from becoming a column of shouting buttons is therefore no longer
- * *presence* but *weight*: the row rests at `muted-foreground` and lifts to `foreground` under the
- * pointer, which is the same quiet-then-sharp affordance the rest of the app's icon controls use.
- *
- * That is also why it must be `opacity-100` rather than merely not-hidden: the row has to occupy
- * its box from the first paint, because a row that appears on hover is a row that reflows the
- * message it belongs to at the exact moment the pointer arrives.
- */
+/** Hover reveals reserved space, so message geometry never changes. Focus and touch retain access. */
 const ACTION = cn(
   buttonVariants({ variant: "ghost", size: "icon" }),
   "h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
@@ -34,6 +18,8 @@ export function MessageActions({
   side,
   text,
   align = "start",
+  sentAt,
+  details,
 }: {
   messageId: string;
   side: BranchSide;
@@ -41,8 +27,12 @@ export function MessageActions({
   text: string;
   /** The layout side: "end" under one of the reader's own prompts, "start" under the agent's. */
   align?: "start" | "end";
+  sentAt?: string | undefined;
+  details?: ReactNode;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const sent = sentAt === undefined ? NaN : Date.parse(sentAt);
   const branch = useBranchAction();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -67,16 +57,15 @@ export function MessageActions({
     <div
       data-message-actions={side}
       className={cn(
-        "flex items-center gap-0.5",
+        "group/actions flex min-h-6 items-center gap-0.5 text-xs text-muted-foreground",
         // `flex-wrap` so the row wraps rather than widening its message when a long, unbroken
         // prompt leaves it no room on a narrow pane.
         "flex-wrap",
-        // No `transition-opacity` and no hover gate: the row never changes opacity now. What marks
-        // the hover is the controls' own `hover:text-foreground` above.
-        "opacity-100",
+        side === "user" ? "message-hover-only" : "opacity-100",
         align === "end" && "self-end",
       )}
     >
+      {side === "user" && Number.isFinite(sent) ? <time data-message-sent dateTime={sentAt} title={new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(sent)} className="mr-1.5 tabular-nums">{new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(sent)}</time> : null}
       {text === "" ? null : (
         <Tooltip label={copyLabel}>
           <button
@@ -110,6 +99,7 @@ export function MessageActions({
           </button>
         </Tooltip>
       )}
+      {details ? <span data-response-details className="message-hover-only ml-2 flex min-w-0 flex-wrap items-center gap-1.5">{details}</span> : null}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LONG_CONTEXT_FLOOR, longContextIdFor, modelIdentity, nameModel, splitModifier } from "./modelIdentity.js";
+import { hasNativeLongContext, longContextIdFor, modelIdentity, nameModel, splitModifier } from "./modelIdentity.js";
 
 /**
  * The `[1m]` rules, tested where they are **authored** rather than where they are rendered.
@@ -33,6 +33,22 @@ const ADVERTISED = [
 ];
 
 describe("longContextIdFor", () => {
+  it("does not mistake a dated Opus 4 id for a newer minor version", () => {
+    expect(hasNativeLongContext("claude", "claude-opus-4-20250514")).toBe(false);
+    expect(hasNativeLongContext("claude", "claude-opus-4-6-20260205")).toBe(false);
+    expect(hasNativeLongContext("claude", "claude-opus-4-7-20260401")).toBe(true);
+  });
+  it.each(["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-fable-5", "claude-fable-5-1", "claude-haiku-5-5"])("does not offer a redundant 1M switch for %s", (id) => {
+    expect(longContextIdFor("claude", id, [id, `${id}[1m]`])).toBeUndefined();
+    expect(longContextIdFor("claude", `${id}[1m]`, [`${id}[1m]`])).toBeUndefined();
+  });
+
+  it("retains advertised variants for the legacy 4.6 models", () => {
+    for (const id of ["claude-opus-4-6", "claude-sonnet-4-6"]) {
+      expect(longContextIdFor("claude", id, [id, `${id}[1m]`])).toBe(`${id}[1m]`);
+      expect(longContextIdFor("claude", id, [id])).toBeUndefined();
+    }
+  });
   /** The primary signal, and the only one that is evidence rather than a table: the vendor said so. */
   it("sends the sibling the vendor actually advertised", () => {
     expect(longContextIdFor("claude", "sonnet", ADVERTISED)).toBe("sonnet[1m]");
@@ -55,15 +71,10 @@ describe("longContextIdFor", () => {
     expect(longContextIdFor("claude", "default", [...ADVERTISED, "default[1m]"])).toBeUndefined();
   });
 
-  /**
-   * The fallback, for the models **only the floor knows**: a machine whose harvest failed advertises
-   * `claude-sonnet-5` with no sibling beside it, because the floor is a flat table rather than a
-   * vendor's answer. Without this the switch would vanish on exactly the machines that most need a
-   * model chosen for them.
-   */
-  it("falls back to the built-in capability table for a floor id with no sibling", () => {
+  /** The built-in catalogue never invents a legacy context variant. */
+  it("does not synthesize variants for models in the built-in catalogue", () => {
     expect(longContextIdFor("claude", "claude-sonnet-5", ["claude-sonnet-5", "claude-opus-4-8"]))
-      .toBe("claude-sonnet-5[1m]");
+      .toBeUndefined();
     expect(longContextIdFor("claude", "claude-fable-5", ["claude-fable-5"])).toBeUndefined();
   });
 
@@ -78,14 +89,13 @@ describe("longContextIdFor", () => {
 
   /** An id that already carries the modifier is its own 1M form; there is nothing to append. */
   it("leaves an id that is already the 1M variant alone", () => {
-    expect(longContextIdFor("claude", "claude-opus-5[1m]", ADVERTISED)).toBe("claude-opus-5[1m]");
+    expect(longContextIdFor("claude", "claude-opus-4-6[1m]", ["claude-opus-4-6[1m]"])).toBe("claude-opus-4-6[1m]");
   });
 
   /** No vendor but claude has ever served a `[1m]` id, so the concept does not exist for them. */
   it("offers nothing for a vendor with no 1M models", () => {
     expect(longContextIdFor("codex", "gpt-5.6-sol", ["gpt-5.6-sol"])).toBeUndefined();
-    expect(LONG_CONTEXT_FLOOR.codex).toEqual([]);
-    expect(LONG_CONTEXT_FLOOR.gemini).toEqual([]);
+    expect(longContextIdFor("codex", "gpt-5.6-sol", ["gpt-5.6-sol", "gpt-5.6-sol[1m]"])).toBeUndefined();
   });
 });
 

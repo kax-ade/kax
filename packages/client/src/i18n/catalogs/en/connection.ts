@@ -53,6 +53,8 @@ export const connection = {
 
     // The state line. The double spaces are load-bearing column separators, not typos.
     stateChecking: "checking...",
+    portLabel: "Listening port",
+    stateLabels: { running: "running", starting: "starting", stopped: "stopped", failed: "failed" },
     stateRunning: "running  {{url}}",
     stateRunningInfo: "running  {{url}}  pid {{pid}}, port {{port}}",
     stateStarting: "starting  {{url}}",

@@ -636,14 +636,7 @@ describe("SessionPanel", () => {
     // `Message`, not `getByRole("textbox")`: `SessionHeader`'s rename box is one too.
     const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
     expect(box.disabled).toBe(false);
-    // And it says what sending will do, because a resume restarts the agent process - naming the
-    // agent it restarts, and promising the continuity that makes the restart safe to accept.
-    const note = screen.getByRole("note", { name: "session resumes on send" }).textContent ?? "";
-    // Leads with *what this is* - a Claude session that has exited - and then with the fact that
-    // it can be resumed here. "Nothing is running this session" was true and answered neither.
-    expect(note).toMatch(/a Claude session that has exited/);
-    expect(note).toMatch(/resume it here in CADRE/);
-    expect(note).toMatch(/nothing is lost/i);
+    expect(screen.queryByRole("note", { name: "session resumes on send" })).toBeNull();
 
     fireEvent.change(box, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));

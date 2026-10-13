@@ -218,7 +218,7 @@ describe("normalizeCodexRollout", () => {
     expect((events[0]!.data as { text: string }).text).toBe("run the tests");
   });
 
-  // Only `UserMessage`: `AgentMessage` and `Reasoning` items have exact `response_item` twins that
+  // `AgentMessage` and `Reasoning` items have exact `response_item` twins that
   // are already rendered, so claiming those here would print every agent paragraph twice.
   it("leaves a non-user item_completed as the status it always was", () => {
     const line = JSON.stringify({
@@ -561,10 +561,10 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
-  it("preserves the turn's model, drops world_state, and maps compacted to a status", () => {
+  it("preserves turn model and effort, drops world_state, and maps compacted to a status", () => {
     const turnContext = JSON.stringify({
       type: "turn_context",
-      payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never" },
+      payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never", effort: "high" },
     });
     const worldState = JSON.stringify({
       type: "world_state",
@@ -574,9 +574,7 @@ describe("normalizeCodexRollout", () => {
       type: "compacted",
       payload: { message: "Another language model started to solve this problem…" },
     });
-    expect(normalizeCodexRollout(turnContext)).toEqual([
-      { kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" } },
-    ]);
+    expect(normalizeCodexRollout(turnContext)).toEqual([{ kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never", reasoningEffort: "high" } }]);
     expect(normalizeCodexRollout(worldState)).toEqual([]);
     expect(normalizeCodexRollout(compacted)).toEqual([
       { kind: "status", data: { phase: "compacted", detail: "Another language model started to solve this problem…" } },

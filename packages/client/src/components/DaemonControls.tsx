@@ -299,18 +299,10 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
   );
 }
 
-/** `stopped  ws://...` / `running  ws://...  pid 61176, port 7878` - facts only, all from the engine. */
+/** The state is the headline; process and storage facts are listed underneath. */
 function stateLine(status: DaemonStatus | null): string {
   if (status === null) return t("connection.daemonControls.stateChecking");
-  if (status.state === "running") {
-    const info = status.info;
-    return info === undefined
-      ? t("connection.daemonControls.stateRunning", { url: status.url })
-      : t("connection.daemonControls.stateRunningInfo", { url: status.url, pid: info.pid, port: info.port });
-  }
-  if (status.state === "starting") return t("connection.daemonControls.stateStarting", { url: status.url });
-  if (status.state === "stopped") return t("connection.daemonControls.stateStopped", { url: status.url });
-  return t("connection.daemonControls.stateFailed", { url: status.url });
+  return t(`connection.daemonControls.stateLabels.${status.state}`);
 }
 
 /**
@@ -362,10 +354,11 @@ function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
 export function LocalDaemonSettings({
   /** Injectable for the same reason `StaleEngineNotice`'s is: a test must not depend on HEAD. */
   appBuild = APP_BUILD,
-}: { appBuild?: BuildStamp | null } = {}): ReactElement | null {
+  connectionControl,
+}: { appBuild?: BuildStamp | null; connectionControl?: ReactNode } = {}): ReactElement | null {
   const tr = useT();
   const daemon = useLocalDaemonControls();
-  if (!daemon.available) return null;
+  if (!daemon.available) return connectionControl ? <div className="flex justify-end">{connectionControl}</div> : null;
 
   const status = daemon.status;
   const info = status?.state === "running" ? status.info : undefined;
@@ -380,21 +373,28 @@ export function LocalDaemonSettings({
   const stoppable = canOfferStop(status);
 
   return (
-    <section aria-label={tr("connection.daemonControls.sectionAria")} className="surface-pop flex flex-col gap-2 rounded-md bg-card p-3">
-      <div className="flex items-center justify-between gap-2">
+    <section aria-label={tr("connection.daemonControls.sectionAria")} className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">{tr("connection.daemonControls.sectionTitle")}</span>
         {daemon.paths?.isDev === true ? (
           <span className="font-mono text-2xs text-muted-foreground">{tr("connection.daemonControls.devEngine")}</span>
         ) : null}
       </div>
 
-      <span aria-label={tr("connection.daemonControls.stateAria")} className="font-mono text-xs text-foreground">{stateLine(status)}</span>
+      <span aria-label={tr("connection.daemonControls.stateAria")} className="text-sm font-medium">{stateLine(status)}</span>
 
       {info !== undefined ? (
         <span aria-label={tr("connection.daemonControls.versionsAria")} className="text-2xs text-muted-foreground">
           {versionsLine(info)}
         </span>
       ) : null}
+      {info ? <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-t border-divider pt-3 text-xs">
+        <dt className="text-muted-foreground">{tr("settings.quickSetup.process")}</dt><dd className="font-mono">{info.pid}</dd>
+        <dt className="text-muted-foreground">{tr("connection.daemonControls.portLabel")}</dt><dd className="font-mono">{info.port}</dd>
+        <dt className="text-muted-foreground">{tr("settings.quickSetup.startedBy")}</dt><dd>{info.startedBy}</dd>
+        <dt className="text-muted-foreground">{tr("settings.quickSetup.stateDirectory")}</dt><dd className="break-all font-mono text-xs">{info.stateDir}</dd>
+        <dt className="text-muted-foreground">{tr("settings.quickSetup.logFile")}</dt><dd className="break-all font-mono text-xs">{info.logFile}</dd>
+      </dl> : null}
 
       {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
@@ -414,23 +414,18 @@ export function LocalDaemonSettings({
         <p role="alert" aria-label={tr("connection.daemonControls.actionErrorAria")} className="w-full text-xs text-destructive">{daemon.actionError}</p>
       ) : null}
 
-      {/* Directly above the button row, because "restart it to apply" is only a useful sentence
-          when the button that does it is the next thing the eye reaches. */}
-      <MirrorSwitch daemon={daemon} />
-
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2" data-testid="daemon-actions">
         {canOfferStart(status) || isStarting(daemon) ? <StartButton daemon={daemon} size="sm" /> : null}
         {stoppable ? <StopButton daemon={daemon} size="sm" /> : null}
-        {/* See `DaemonActions`: gated by the stop rule alone. This is the surface a user opens to
-            manage the daemon, so it is the one where a restart has to be reachable without a
-            version mismatch to unlock it. */}
         {stoppable ? <RestartButton daemon={daemon} size="sm" /> : null}
         {info !== undefined || daemon.paths !== null ? (
           <Button type="button" variant="outline" size="sm" aria-label={tr("connection.daemonControls.openLogFolderAria")} onClick={daemon.revealLog}>
             {tr("connection.daemonControls.openLogFolder")}
           </Button>
         ) : null}
+        {connectionControl ? <span className="ml-auto">{connectionControl}</span> : null}
       </div>
+      <MirrorSwitch daemon={daemon} />
     </section>
   );
 }

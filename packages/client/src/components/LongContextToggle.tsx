@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
-import { DEFAULT_MODEL_ID } from "./modelIdentity.js";
+import { DEFAULT_MODEL_ID, hasNativeLongContext } from "./modelIdentity.js";
 import type { ModelOption } from "./useAvailableModels.js";
 
 /**
@@ -69,6 +69,8 @@ export function LongContextToggle({
   // session, and two elements sharing an id makes `htmlFor` resolve to whichever came first.
   const id = useId();
   const whyId = useId();
+
+  if (option !== undefined && hasNativeLongContext("claude", option.id)) return null;
 
   const locked = option?.longContextOnly === true;
   const available = option?.longContextId !== undefined && !locked;

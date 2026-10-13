@@ -19,7 +19,7 @@ import type { HostGroup } from "./session-list.js";
 import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionWindow } from "../store/machineSessionView.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
 import { EYEBROW } from "./ui/typography.js";
-import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
+import { Menu as DropdownMenuPrimitive } from "@base-ui/react/menu";
 
 /**
  * **The window's scope selector, naming the machine the sidebar is showing.**
@@ -118,7 +118,7 @@ export function MachineSwitcherView({
             <span id={scopeId} className="sr-only">{scopeTooltip}</span>
           </DropdownMenuTrigger>
           </Tooltip>
-          <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height,32rem))] w-72 overflow-y-auto">
+          <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--available-height,32rem))] w-72 overflow-y-auto">
             {/* Radio items: which machine is selected is said (aria-checked), not only drawn by a
                 hidden checkmark. Selecting still closes the menu - this is a choice, not a setting. */}
             <DropdownMenuPrimitive.RadioGroup value={active?.machineId ?? ""} onValueChange={onSelect}>
@@ -129,7 +129,8 @@ export function MachineSwitcherView({
                 aria-label={t("project.machineSwitcher.selectMachineAria", { name: host.name })}
                 // The liveness word is read with the name, which the label would otherwise hide.
                 aria-describedby={`${scopeId}-access-${host.machineId} ${scopeId}-live-${host.machineId}`}
-                className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
+                closeOnClick
+                className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
               >
                 <Check className={cn("h-3.5 w-3.5 shrink-0", host.machineId !== active?.machineId && "opacity-0")} aria-hidden />
                 {/*
@@ -303,11 +304,11 @@ function Segmented({
         <DropdownMenuPrimitive.RadioItem
           key={option.value}
           value={option.value}
-          onSelect={(event) => event.preventDefault()}
+          closeOnClick={false}
           className={cn(
             `flex-1 cursor-default select-none rounded px-2 py-1 text-center text-xs outline-none focus:bg-accent ${FOCUS_RING_INSET}`,
             "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-            "data-[state=checked]:bg-accent data-[state=checked]:font-medium data-[state=checked]:text-accent-foreground",
+            "data-[checked]:bg-accent data-[checked]:font-medium data-[checked]:text-accent-foreground",
           )}
         >
           {option.label}

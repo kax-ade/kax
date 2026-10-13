@@ -71,7 +71,7 @@ test.describe("the tool row's left edge", () => {
         };
         /* A row's ink: its icon's own box — the first thing the eye lines up with the prose. */
         const ink = (el: Element) =>
-          Math.round(((el.querySelector(":scope > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
+          Math.round(((el.querySelector(":scope > svg, :scope > [data-tool-activity-row] > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
         const round = [...document.querySelectorAll("[data-round]")].find(
           (r) => r.querySelector('[data-turn="assistant"] p') !== null && r.querySelector("[data-tool-run]") !== null,
         );
@@ -121,7 +121,7 @@ test.describe("the tool row's left edge", () => {
           return null;
         };
         const ink = (el: Element) =>
-          Math.round(((el.querySelector(":scope > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
+          Math.round(((el.querySelector(":scope > svg, :scope > [data-tool-activity-row] > svg") ?? el).getBoundingClientRect().left - column) * 10) / 10;
         const round = [...document.querySelectorAll("[data-round]")].find(
           (r) => r.querySelector('[data-turn="assistant"] p') !== null && r.querySelector("[data-tool-run]") !== null,
         );

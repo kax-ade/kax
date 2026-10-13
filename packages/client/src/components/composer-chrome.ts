@@ -150,7 +150,7 @@ export const COMPOSER_TOOLBAR = "flex flex-wrap items-center gap-1 px-2 pb-2";
  */
 export const COMPOSER_PILL = cn(
   "h-7 w-auto max-w-[16rem] gap-1 rounded-full px-2.5 text-xs shadow-none",
-  "border-transparent bg-transparent hover:bg-accent data-[state=open]:bg-accent",
+  "border-transparent bg-transparent hover:bg-accent data-[popup-open]:bg-accent",
 );
 
 /** The leading icon inside a {@link COMPOSER_PILL}, sized and dimmed to match the label beside it. */

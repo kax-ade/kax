@@ -1,10 +1,10 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { useAuiState } from "@assistant-ui/react";
+import { useAuiState } from "@cadre/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
-} from "@assistant-ui/react";
+} from "@cadre/assistant-ui-base";
 import type { MentionRef } from "@cadre/protocol";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import type { TFunction } from "i18next";

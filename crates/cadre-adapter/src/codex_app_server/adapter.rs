@@ -965,6 +965,26 @@ impl CodexAppServerSession {
             .thread_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("phase".into(), json!("session_metadata"));
+        for (source, target) in [
+            ("model", "model"),
+            ("modelReasoningEffort", "reasoningEffort"),
+        ] {
+            if let Some(value) = answer
+                .get(source)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            {
+                metadata.insert(target.into(), json!(value));
+            }
+        }
+        if metadata.len() > 1 {
+            self.sink.push(crate::types::NormalizedEvent::new(
+                EventKind::Status,
+                Value::Object(metadata),
+            ));
+        }
         Ok(())
     }
 }
@@ -1926,6 +1946,29 @@ mod tests {
             session.vendor_session_id().as_deref(),
             Some("t-1"),
             "the session still started"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_handshake_reports_the_actual_model_and_reasoning_effort() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await);
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+            assert!(feeding.wrote(3).await);
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 2, "result": {
+                "thread": { "id": "t-1" }, "model": "gpt-5.6-sol", "modelReasoningEffort": "high"
+            } }));
+        });
+        let (_session, mut events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.kind, EventKind::Status);
+        assert_eq!(
+            event.data,
+            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "reasoningEffort": "high" })
         );
     }
 

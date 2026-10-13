@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
-import { Bot } from "lucide-react";
+import { ProviderLabel } from "../ProviderIcon.js";
 import type { BranchSeed, SessionEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { FORK_DRAFT_PREFIX } from "../../store/forkDrafts.js";
-import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
+import { COMPOSER_PILL } from "../composer-chrome.js";
 import { DRAFT_VENDORS } from "../draft/draftSpawn.js";
 import { vendorSelectable } from "../draft/vendorSelectable.js";
 import { useMachineProviders } from "../useEndpointModels.js";
@@ -29,9 +29,10 @@ export function ProviderForkPicker({ sessionId, writable = true }: { sessionId: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const prepared = useRef<{ contextId: string; source: SessionSummary; events: readonly SessionEventMsg[];
-    result: Promise<{ seed: BranchSeed } | { error: string }> }>();
+    result: Promise<{ seed: BranchSeed } | { error: string }> } | undefined>(undefined);
   const available = writable && source !== undefined && source.vendor !== "gemini" && machine?.online !== false
-    && (source.state === "dead" || (live !== undefined && lifecycleKnown(live) && sessionActivity(live).kind === "idle"))
+    && (source.state === "dead" || source.state === "occupied"
+      || (live !== undefined && lifecycleKnown(live) && sessionActivity(live).kind === "idle"))
     && (access === undefined || access === "write");
 
   async function confirm() {
@@ -94,11 +95,10 @@ export function ProviderForkPicker({ sessionId, writable = true }: { sessionId: 
         setError(undefined);
       }}>
       <SelectTrigger data-testid="composer-provider" aria-label={t("session.transcript.providerAria")} className={COMPOSER_PILL}>
-        <Bot className={COMPOSER_PILL_ICON} aria-hidden />
         <span className="truncate"><SelectValue placeholder={t("session.transcript.providerPlaceholder")} /></span>
       </SelectTrigger>
       <SelectContent>{DRAFT_VENDORS.map((vendor) => <SelectItem key={vendor} value={vendor}
-        disabled={vendor !== source?.vendor && !vendorSelectable(machine, providers, vendor).selectable}>{vendor}</SelectItem>)}</SelectContent>
+        disabled={vendor !== source?.vendor && !vendorSelectable(machine, providers, vendor).selectable}><ProviderLabel machineId={source?.machineId ?? ""} vendor={vendor} label={vendor} /></SelectItem>)}</SelectContent>
     </Select>
     <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) setTarget(undefined); }}>
       <DialogContent>

@@ -869,7 +869,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    * A ref rather than state, because changing it must not re-render, and it is deliberately **not**
    * cleared on cleanup: clearing it is what would let StrictMode's second invocation through.
    */
-  const catalogAsked = useRef<string>();
+  const catalogAsked = useRef<string | undefined>(undefined);
 
   /**
    * The catalog read, and the **only** place one is started.

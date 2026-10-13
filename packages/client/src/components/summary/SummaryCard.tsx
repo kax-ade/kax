@@ -252,7 +252,7 @@ export function SummaryCard(props: SummaryCardProps) {
         else dismissedOutside.current = true;
       }}
       tabIndex={-1}
-      className={cn(CARD_SURFACE, "w-72 p-0 max-h-[min(var(--radix-popover-content-available-height),40rem)]")}
+      className={cn(CARD_SURFACE, "w-72 p-0 max-h-[min(var(--available-height),40rem)]")}
     >
       <SummaryBody {...props} onClose={() => state.setOpen(false)} />
     </PopoverContent>
@@ -433,7 +433,7 @@ function SummaryBody({
   const sections = withPluginSections(builtinSections, pluginSections);
 
   return (
-    <div className="relative py-1.5 text-sm">
+    <div className="relative py-1.5 text-xs">
       <button
         type="button"
         data-testid="summary-close"

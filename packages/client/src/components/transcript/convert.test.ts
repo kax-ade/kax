@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 // `unstable_convertExternalMessages` is the non-hook form of the conversion
 // `useExternalStoreRuntime` runs internally; it is exercised here so the folding claims below are
 // checked against the library rather than assumed. Test-only: `convert.ts` imports types alone.
-import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
+import { unstable_convertExternalMessages as convertExternalMessages } from "@cadre/assistant-ui-base";
 import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,

@@ -126,7 +126,7 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
     would wait on text that is never coming back. Filtering on the sentence is also the assertion: a
     write asked about in any other words is never clicked, and the deadline below reports it.
   */
-  const ask = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "wants to act" });
+  const ask = page.locator('[role="dialog"][data-open]').filter({ hasText: "wants to act" });
   const writeAsk = ask.filter({ hasText: "Write files on" });
   let answered = 0;
   const deadline = Date.now() + 60_000;

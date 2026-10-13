@@ -6,6 +6,16 @@ be checked mechanically.
 
 ## Where the tokens live
 
+The desktop uses React 19, Tailwind CSS 4 and Base UI primitives. `components.json` selects
+the REUI `base-nova` registry; the setup stepper is adapted from its Base UI implementation.
+Use the shared components in `src/components/ui/` so installed components keep CADRE's existing
+tokens, compact sizing and focus behaviour. Radix is no longer a desktop dependency.
+
+Transcript primitives live in `packages/assistant-ui-base/`, a narrow integration of pinned
+assistant-ui headless runtimes with Base UI rendering. Its README describes the upstream import
+and update process. Update its source licence and regenerate `THIRD_PARTY_NOTICES` when updating
+the imported source.
+
 | layer | file | what it holds |
 |---|---|---|
 | first-paint values | `packages/client/src/styles.css` (`:root`, `.dark`) | every CSS custom property, written out for the default palette |
@@ -14,6 +24,14 @@ be checked mechanically.
 | shared recipes | `packages/client/src/components/ui/` | `button`, `input`, `select`, `dialog`, `dropdown-menu`, `popover`, `switch`, `label`, plus the class constants `FOCUS_RING*` (`focus.ts`), `HIT_TARGET_*` (`hit-target.ts`), and `EYEBROW` / `SECTION_LABEL` / `PAGE_TITLE` (`typography.ts`) |
 
 Change a value at the token, never at the call site. A theme can only restyle what reads a token.
+
+The default **Alaya Lab** built-in maps the Alaya Lab website's cyan palette to CADRE's existing tokens:
+dark background `#131d20`, surface `#202e31`, foreground `#d4e2e5` and primary `#80eaff`.
+Its light variant uses a pale cool-gray canvas and brighter panels with a darker teal primary
+to preserve contrast. The palette's `bg` and `surface` fields configure these colours separately.
+It recommends self-hosted Geologica for headings and body text, retains the user's monospace
+choice, and uses comfortable density with an 8px radius. Appearance's **Use theme fonts** action
+applies the recommendation explicitly; selecting a theme does not rewrite font preferences.
 
 ## Colour
 
@@ -28,8 +46,8 @@ Use the semantic tokens only:
 - **Lines:** `border` for the edge of a control or card, and `divider` for the seam between chrome
   and content.
 
-Alpha modifiers work on every token (`bg-warn/15`, `hover:bg-accent/60`); see the comment at the
-top of `tailwind.config.js` for why.
+Alpha modifiers work on every token (`bg-warn/15`, `hover:bg-accent/60`): Tailwind 4 mixes the
+CSS variable with transparent using `color-mix`, including plugin-provided colour values.
 
 **Not allowed:** Tailwind's own palette (`bg-emerald-500`, `text-zinc-800`) and hex colours in a
 utility (`bg-[#1769aa]`). Neither changes when the user picks a theme. The only exceptions are the
@@ -120,6 +138,25 @@ behaviour, the `surface-pop` treatment of the Zero theme, disabled styling and `
 Every interactive element needs a visible keyboard focus state, and `FOCUS_RING` (or
 `FOCUS_RING_INSET` inside a menu) is the one to use.
 
+Form fields use `bg-background` with a thin `border-input` edge and a small radius. Single-line
+inputs and default select triggers are 32px tall; embedded executable-path inputs are 28px.
+Use the shared `Input`, `Textarea` and `Select` primitives to keep this treatment consistent.
+Fields indicate focus on their existing border with a 1px outline, avoiding a second outer frame.
+Pop-surface borders are capped at 1px. Native radio inputs use a themed CSS ring and dot that stay
+consistent when the window loses focus, with native rendering restored in forced-colors mode.
+Executable choices use **version · path** for both detected and editable paths. The shared
+`ExecutablePathEditor` keeps the path input visible with a thin border, a background matching
+other form fields, and a file-browser icon on the right. Path hints sit beside the row title.
+Enter applies a typed path. Diagnostics precede choices. Choice lists use shared shadcn `Item`
+and `ItemGroup` components without separators or surrounding borders. Node runtime reserves the
+same space for diagnostics in all resolved states.
+
+File and directory selection uses the shared `PathPicker` with REUI's Base UI tree and
+Headless Tree navigation. Keep its rows 26px tall, with 16px indentation, small Lucide
+chevrons and file/folder icons, a neutral background, and one thin keyboard focus outline.
+A row click selects; the chevron expands. The path bar supports typed paths on local and
+remote machines. File mode keeps directories available for navigation but only returns files.
+
 ## Tool rows
 
 A tool call in the chat is one quiet line: an icon for the kind of tool, a past-tense verb, and the
@@ -199,6 +236,10 @@ It is a list of sections rather than one component per feature. A section draws 
 own kit (`components/summary/SectionKit.tsx`: `Section`, `SectionGroup`, `Row`, `Overflow`) and is
 added to `SummaryBody`, not to a registry: the sections are not pluggable, the **git** ones are
 (below).
+
+The whole panel uses `text-xs` (12px) for primary content and main headings, with `text-2xs`
+(11px) for metadata and quiet subsection labels. The shared `Row` sets the primary size for
+every row, including commit, file, issue, and pull-request titles.
 
 - **Goals** - the plan (`board.ts`'s newest checklist), with the current task highlighted.
 - **Subagents** - every agent the chat started, running first (`useSessionSubagents`).
@@ -302,7 +343,7 @@ happened:
 `packages/web` (sign-in, registration, device approval, account deletion, the legal documents) has
 no Tailwind. `src/styles.ts` declares the same custom properties in plain CSS and draws the desktop's
 shapes: a borderless raised panel, filled fields, `--radius` corners, darken-on-hover buttons and
-the same focus ring. The values come from the **default theme, Quiet Editorial, light**
+the same focus ring. The account pages retain the **Quiet Editorial, light** palette
 (`theme/builtins/quiet-editorial.json`), not from the client's first-paint literals.
 `packages/web/src/tokens.test.ts` reads that theme file and fails if a value drifts. It also fails
 on a hex colour written anywhere outside the `:root` token block. The pages are light-only.

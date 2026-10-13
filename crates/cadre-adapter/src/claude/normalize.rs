@@ -18,7 +18,24 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
         return Vec::new();
     };
     match msg.get("type").and_then(Value::as_str) {
-        Some("assistant") => blocks_of(raw).iter().flat_map(assistant_block).collect(),
+        Some("assistant") => {
+            let mut out: Vec<_> = blocks_of(raw).iter().flat_map(assistant_block).collect();
+            if let Some(model) = raw
+                .get("message")
+                .and_then(|message| message.get("model"))
+                .and_then(Value::as_str)
+                .filter(|model| !model.trim().is_empty())
+            {
+                out.insert(
+                    0,
+                    NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "session_metadata", "model": model }),
+                    ),
+                );
+            }
+            out
+        }
         Some("user") => {
             let mut out: Vec<NormalizedEvent> =
                 blocks_of(raw).iter().flat_map(user_block).collect();
@@ -30,10 +47,19 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
                 .get("subtype")
                 .and_then(Value::as_str)
                 .unwrap_or("system");
-            let mut out = vec![NormalizedEvent::new(
-                EventKind::Status,
-                json!({ "phase": phase }),
-            )];
+            let mut data = json!({ "phase": phase });
+            if phase == "init" {
+                for key in ["model", "reasoningEffort"] {
+                    if let Some(value) = msg
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        data[key] = json!(value);
+                    }
+                }
+            }
+            let mut out = vec![NormalizedEvent::new(EventKind::Status, data)];
             if phase == "init" {
                 out.extend(init_mcp_status(msg));
             }
@@ -391,30 +417,47 @@ pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<Normaliz
     // and it stopped compiling the moment the vocabulary moved and the driver went.
     use crate::claude::wire::{ContentBlock, Message};
     match msg {
-        Message::Assistant(m) => m
-            .message
-            .content
-            .blocks()
-            .iter()
-            .flat_map(|block| match block {
-                ContentBlock::Text { text } => vec![NormalizedEvent::new(
-                    EventKind::AssistantText,
-                    json!({ "text": text }),
-                )],
-                ContentBlock::ToolUse { id, name, input } => {
-                    let mut out = vec![NormalizedEvent::new(
-                        EventKind::ToolCall,
-                        json!({ "toolCallId": id, "name": name, "input": input }),
-                    )];
-                    out.extend(todo_write_plan(name, input));
-                    out
-                }
-                ContentBlock::Thinking { thinking } => thinking_status(thinking),
-                // `redacted_thinking`, and anything the model API adds next. See
-                // [`thinking_status`] for why this arm no longer swallows `thinking` with them.
-                _ => Vec::new(),
-            })
-            .collect(),
+        Message::Assistant(m) => {
+            let mut out: Vec<_> = m
+                .message
+                .content
+                .blocks()
+                .iter()
+                .flat_map(|block| match block {
+                    ContentBlock::Text { text } => vec![NormalizedEvent::new(
+                        EventKind::AssistantText,
+                        json!({ "text": text }),
+                    )],
+                    ContentBlock::ToolUse { id, name, input } => {
+                        let mut out = vec![NormalizedEvent::new(
+                            EventKind::ToolCall,
+                            json!({ "toolCallId": id, "name": name, "input": input }),
+                        )];
+                        out.extend(todo_write_plan(name, input));
+                        out
+                    }
+                    ContentBlock::Thinking { thinking } => thinking_status(thinking),
+                    // `redacted_thinking`, and anything the model API adds next. See
+                    // [`thinking_status`] for why this arm no longer swallows `thinking` with them.
+                    _ => Vec::new(),
+                })
+                .collect();
+            if let Some(model) = m
+                .message
+                .model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty())
+            {
+                out.insert(
+                    0,
+                    NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "session_metadata", "model": model }),
+                    ),
+                );
+            }
+            out
+        }
         Message::User(m) => {
             let mut out: Vec<NormalizedEvent> = m
             .message
@@ -444,10 +487,20 @@ pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<Normaliz
             out
         }
         Message::System(m) => {
-            let mut out = vec![NormalizedEvent::new(
-                EventKind::Status,
-                json!({ "phase": m.subtype }),
-            )];
+            let mut data = json!({ "phase": m.subtype });
+            if m.subtype == "init" {
+                for key in ["model", "reasoningEffort"] {
+                    if let Some(value) = m
+                        .extra
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        data[key] = json!(value);
+                    }
+                }
+            }
+            let mut out = vec![NormalizedEvent::new(EventKind::Status, data)];
             if m.subtype == "init" {
                 out.extend(init_mcp_status(&m.extra));
             }
@@ -545,7 +598,7 @@ mod tests {
         // Without it the two drift, and the drift is invisible: each has its own test suite.
         let raw = json!({
             "type": "assistant",
-            "message": { "role": "assistant", "content": [
+            "message": { "role": "assistant", "model": "claude-opus-4-6", "content": [
                 { "type": "text", "text": "hi" },
                 // Held out of this fence until now, which is how the two drifted for as long as
                 // they did: a fence cannot fail on a block it is never handed.
@@ -561,6 +614,10 @@ mod tests {
             panic!("the SDK wire router did not read this as a message");
         };
         assert_eq!(normalize_claude(&raw), normalize_sdk_message(&typed));
+        assert_eq!(
+            normalize_claude(&raw)[0].data,
+            json!({ "phase": "session_metadata", "model": "claude-opus-4-6" })
+        );
 
         // The `system/init` frame, whose MCP fields both normalizers now read. Held in the same
         // fence for the same reason as `thinking` above.
@@ -618,7 +675,10 @@ mod tests {
             "status first, roster beside it: {events:?}"
         );
         assert_eq!(events[0].kind, EventKind::Status);
-        assert_eq!(events[0].data, json!({ "phase": "init" }));
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "init", "model": "claude-fable-5-1" })
+        );
         assert_eq!(events[1].kind, EventKind::McpStatus);
         assert_eq!(
             events[1].data,

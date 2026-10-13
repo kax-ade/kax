@@ -1,29 +1,33 @@
-/**
- * `PathPicker`, in a real browser, because its tree cannot render anywhere else.
- *
- * These cases were `src/components/PathPicker.test.tsx` until the picker moved onto VS Code's
- * `AsyncDataTree`. That widget is virtualized: it asks layout for a viewport height, and jsdom
- * answers 0, so every row assertion became vacuous -- measured, including with `clientHeight`,
- * `clientWidth` and `getBoundingClientRect` stubbed on the host, because the widget measures children
- * it generates itself. So the picker's *chrome* stays in jsdom (through the stub in
- * `test-support/path-tree-stub.ts`, exercised by `MachineSettingsModal` and `AddProjectDialog`) and
- * everything that needs real rows lives here.
- *
- * The fixture is the `path-picker` scenario: a fake filesystem answering `fs.roots`/`fs.listDir` over
- * the protocol, opened on `/home/u`.
- */
+/** The shared REUI picker over the daemon protocol, including real focus and layout. */
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-const ROW = ".monaco-list-row";
+const ROW = '[role="treeitem"]';
 const LABEL = ".cadre-path-label";
 
-/** The tree loads two VS Code modules dynamically, so "opened" is a state to wait for. */
+/** Directory loading and revealing ancestors finish before the picker is ready. */
 async function openedOnHome(page: import("@playwright/test").Page) {
   await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u", { timeout: 20_000 });
 }
 
 test.describe("path picker", () => {
+  for (const width of [390, 1280]) {
+    for (const mode of ["light", "dark"]) {
+      test(`compact REUI tree fits at ${width}px in ${mode} mode`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await gotoScenario(page, "path-picker-file", { query: { mode } });
+        const tree = page.getByRole("tree");
+        await expect(tree).toHaveAttribute("data-slot", "tree");
+        const row = tree.getByRole("treeitem", { name: "notes.txt" });
+        await row.click();
+        await expect(row).toHaveAttribute("aria-selected", "true");
+        expect((await row.boundingBox())!.height).toBe(26);
+        const dialog = page.getByRole("dialog");
+        expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        await page.screenshot({ path: test.info().outputPath(`file-tree-${mode}-${width}.png`) });
+      });
+    }
+  }
   test("opens on the initial path, revealed through its ancestors and expanded", async ({ page }) => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
@@ -58,8 +62,7 @@ test.describe("path picker", () => {
       choice.
     */
     await expect(page.locator(ROW).filter({ hasText: "notes.txt" })).toHaveCount(0);
-    // And with nothing inert left to render, the whole tree is live rows.
-    await expect(page.locator(".cadre-path-row--inert")).toHaveCount(0);
+    await expect(page.getByRole("treeitem").filter({ has: page.locator('[aria-disabled="true"]') })).toHaveCount(0);
   });
 
   test("a typed path is revealed, expanded and selected", async ({ page }) => {
@@ -153,7 +156,7 @@ test.describe("path picker", () => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
 
-    await page.locator(ROW).filter({ hasText: "code" }).locator(".monaco-tl-twistie").click();
+    await page.locator(ROW).filter({ hasText: "code" }).locator("[data-tree-toggle]").click();
 
     await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
     await expect(page.locator(LABEL).filter({ hasText: "demo" })).toHaveCount(1);
@@ -194,7 +197,7 @@ test.describe("path picker", () => {
     decides a folder is inert, and a stub that reported one anyway made `PreviewEmpty`'s tests pass
     with `Select` live for something the product refuses. Raised by an independent review.
   */
-  test("in file mode a folder is inert and a file is what Select takes", async ({ page }) => {
+  test("in file mode a folder remains navigable and a file is what Select takes", async ({ page }) => {
     await gotoScenario(page, "path-picker-file");
 
     // Nothing is chosen on open: the picker reveals a *directory*, which this mode cannot take.
@@ -213,7 +216,7 @@ test.describe("path picker", () => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
 
-    await page.locator(ROW).filter({ hasText: "code" }).locator(".monaco-tl-twistie").click();
+    await page.locator(ROW).filter({ hasText: "code" }).locator("[data-tree-toggle]").click();
     await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
 
     await page.getByTestId("path-input").fill("/home/u/.dotdir");
@@ -233,6 +236,7 @@ test.describe("path picker", () => {
     // The picker focuses its tree on open precisely so this works. Arrow keys move *focus* in a VS
     // Code list and leave selection alone, which is why the footer follows focus rather than
     // selection -- reading selection made the keyboard silently dead.
+    await expect(page.getByRole("treeitem", { name: "u", exact: true })).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code");
   });

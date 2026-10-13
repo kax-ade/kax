@@ -174,7 +174,7 @@ describe("Tooltip", () => {
         </PopoverContent>
       </Popover>,
     );
-    screen.getByRole("button", { name: "Pin" }).focus();
+    await act(async () => { screen.getByRole("button", { name: "Pin" }).focus(); });
     expect(screen.queryByRole("tooltip")?.textContent).toBe("Pin project");
 
     await user.keyboard("{Escape}");

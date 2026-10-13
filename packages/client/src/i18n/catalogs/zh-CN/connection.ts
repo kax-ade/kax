@@ -38,6 +38,8 @@ export const connection = {
     mirrorStatusAria: "镜像状态",
 
     stateChecking: "检查中...",
+    portLabel: "监听端口",
+    stateLabels: { running: "运行中", starting: "启动中", stopped: "已停止", failed: "失败" },
     stateRunning: "运行中  {{url}}",
     stateRunningInfo: "运行中  {{url}}  pid {{pid}}，端口 {{port}}",
     stateStarting: "启动中  {{url}}",

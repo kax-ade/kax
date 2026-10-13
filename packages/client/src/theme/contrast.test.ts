@@ -496,10 +496,11 @@ describe("resolveRaisedSurface", () => {
   });
 
   /**
-   * The floor is a floor, not the look: every built-in stops on the *first* rung, the same
+   * Most built-ins stop on the *first* rung, the same
    * {@link ACCENT_ALPHA} the hover fill is calibrated to. So a panel is one hover-step off its card
    * rather than an unrelated colour, and this change cannot alter a built-in beyond making the
-   * invisible panel visible.
+   * invisible panel visible. Alaya Lab light has a darker canvas than its panels, so this wash
+   * lands too close to the canvas and needs a stronger rung to remain distinct from both layers.
    */
   it("is the base foreground wash of the card for a palette whose foreground is usable", () => {
     for (const theme of BUILTIN_THEMES) {
@@ -507,7 +508,13 @@ describe("resolveRaisedSurface", () => {
         const palette = theme[mode];
         const alpha = Math.round(ACCENT_ALPHA * 255) / 255;
         const expected = toHex(quantize(composite(parseColor(palette.fg)!, alpha, parseColor(palette.surface)!))!);
-        expect(resolveRaisedSurface(palette), `${theme.id} ${mode}`).toBe(expected);
+        if (theme.id === "alaya-lab" && mode === "light") {
+          const raised = resolveRaisedSurface(palette);
+          expect(fillOn(expected, palette.bg)).toBeLessThan(MIN_RAISED_SURFACE_CONTRAST);
+          expect(raised).toBe("#d6dbdb");
+          expect(fillOn(raised, palette.bg)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+          expect(fillOn(raised, palette.surface)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+        } else expect(resolveRaisedSurface(palette), `${theme.id} ${mode}`).toBe(expected);
       }
     }
   });

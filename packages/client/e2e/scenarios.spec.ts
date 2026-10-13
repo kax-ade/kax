@@ -183,21 +183,20 @@ test("sidebar chat list groups by project, dates rows and keeps paths off them",
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
-  // One line, in order: status dot, title, time - and no badge and no vendor icon. The dot leads the
-  // row now, so liveness sits at the reader's entry point in a fixed column rather than trailing a
-  // timestamp whose width moves; the vendor badge is gone entirely, because the machine heading
-  // above the row already says which vendor its sessions run.
+  // One line: the shared status/provider slot, title and time. The provider's accessible
+  // description adds no visible cell; its icon replaces the status dot only on hover.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(3);
+  const cells = first.locator("> :not(.sr-only)");
+  await expect(cells).toHaveCount(3);
   const box = await first.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const dot = first.locator("> *").nth(0);
+  const dot = first.locator("[data-session-status-dot] > span");
   const dotBox = (await dot.boundingBox())!;
-  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
+  const timeBox = (await first.locator("[data-session-time]").boundingBox())!;
   expect(dotBox.x).toBeLessThan(timeBox.x);
   // The dot leads the *title* too, which is the claim worth pinning: "first child" alone would still
   // hold if the row's flow direction were reversed under it.
-  const titleBox = (await first.locator("> *").nth(1).boundingBox())!;
+  const titleBox = (await cells.nth(1).boundingBox())!;
   expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(titleBox.x);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:
   // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
@@ -1055,7 +1054,7 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const status = viewport.getByRole("button", { name: "Info: compacting", exact: true });
   await expect(status).toBeVisible();
   const statusBox = (await status.locator("[data-log-icon]").boundingBox())!;
-  const runIcon = (await page.locator("[data-tool-run] button > svg").first().boundingBox())!;
+  const runIcon = (await tool.locator("button svg").first().boundingBox())!;
   expect(Math.abs(statusBox.x - runIcon.x)).toBeLessThanOrEqual(1);
 
   const detail = viewport.getByText(/Dropped 12 tool results/);
@@ -1278,12 +1277,12 @@ test("the rail's add button opens the workspace dialog with a way forward", asyn
  * asserting a code path this application no longer has.
  */
 
-test("the Engine page keeps the local fields and drops the relay toggle", async ({ page }) => {
+test("the Daemon page keeps the local fields and drops the relay toggle", async ({ page }) => {
   await gotoScenario(page, "local-relay-ui-absent");
 
   // A caller asking for the retired `connection` still lands here — the alias `normalizeSection`
   // keeps (design 2026-09-06 §3), asserted through the scenario that passes it.
-  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("Engine");
+  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("Daemon");
   await expect(page.getByLabel("daemon url")).toBeVisible();
   // The machine's name is not on Engine any more (design 2026-09-07 §D3): it is the daemon's
   // configuration, edited on the General page every machine has -- listed under This machine here.
@@ -1476,7 +1475,9 @@ test("a daemon this app started offers Stop and names no origin", async ({ page 
   await gotoScenario(page, "daemon-app-started");
 
   const block = page.getByLabel("local daemon");
-  await expect(block.getByLabel("daemon state")).toContainText("pid 61176, port 7878");
+  await expect(block.getByLabel("daemon state")).toHaveText("running");
+  await expect(block.locator("dt", { hasText: "Process ID" }).locator("+ dd")).toHaveText("61176");
+  await expect(block.locator("dt", { hasText: "Port" }).locator("+ dd")).toHaveText("7878");
   // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
   // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
   // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.

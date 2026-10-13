@@ -240,7 +240,7 @@ describe("the add-this-machine callout", () => {
     expect(screen.getByRole("complementary", { name: "Work from this machine" })).toBeDefined();
 
     await user.click(screen.getByLabelText("Switch machine"));
-    expect(screen.getByLabelText("show Studio")).toBeDefined();
+    expect(await screen.findByLabelText("show Studio")).toBeDefined();
     expect(screen.queryByLabelText("show dee-laptop")).toBeNull();
   });
 

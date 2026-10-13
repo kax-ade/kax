@@ -176,7 +176,7 @@ function render() {
     "vendored package shows up here as a diff.",
     "",
     "**Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in",
-    "`plugins/`, and every Rust crate admitted under a non-permissive licence (the last section).",
+    "`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, and every Rust crate admitted under a non-permissive licence (the last section).",
     "Transitive npm dependencies are **not enumerated here, but some of them do ship**: a",
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
@@ -201,7 +201,10 @@ function render() {
     "## Upstream sources kept in this tree",
     "",
     "Third-party code checked in as source rather than as a tarball, identified by the `LICENSE` file",
-    "it carries under `plugins/`.",
+    "it carries under `plugins/` or `packages/assistant-ui-base/`. The latter is compiled into the desktop webview.",
+    "The REUI-derived desktop components carry their MIT notice in `licenses/reui.txt`.",
+    "Provider SVGs in `packages/client/src/assets/providers/` come from Lobe Icons: https://github.com/lobehub/lobe-icons. Its MIT licence is reproduced below.",
+    "",
     "",
     ...inTree.flatMap(({ path, text }) => [`### \`${path}\``, "", "```", text.trim(), "```", ""]),
   ].join("\n");
@@ -309,9 +312,10 @@ function rustExceptionSection() {
  * gitlink, and every in-tree licence silently drops out of the notices.
  */
 function inTreeLicences() {
-  return execFileSync("git", ["ls-files", "--recurse-submodules", "plugins"], { encoding: "utf8" })
+  const pluginLicences = execFileSync("git", ["ls-files", "--recurse-submodules", "plugins"], { encoding: "utf8" })
     .split("\n")
-    .filter((f) => /\/(LICEN[CS]E|COPYING)(\.md|\.txt)?$/i.test(f) && !f.includes("/vendor/"))
+    .filter((f) => /\/(LICEN[CS]E|COPYING)(\.md|\.txt)?$/i.test(f) && !f.includes("/vendor/"));
+  return [...pluginLicences, "packages/assistant-ui-base/LICENSE", "licenses/reui.txt", "licenses/geologica.txt", "licenses/lobe-icons.txt"]
     .sort()
     .map((path) => ({ path, text: lf(readFileSync(path, "utf8")) }));
 }

@@ -4,6 +4,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MachineSectionBody } from "../machine/MachineSectionBody.js";
 import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import { MachineProviderIcon } from "../ProviderIcon.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
 import { EYEBROW } from "../ui/typography.js";
@@ -149,7 +150,7 @@ export function MachineSettingsPage({
                         setVendor(candidate);
                       }}
                     >
-                      {VENDOR_LABELS[candidate]}
+                      <MachineProviderIcon machineId={machineId} vendor={candidate} />{VENDOR_LABELS[candidate]}
                       {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
                       {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                     </button>

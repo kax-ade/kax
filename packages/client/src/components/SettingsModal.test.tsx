@@ -59,29 +59,32 @@ describe("SettingsModal", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("defaults to Engine, lists This machine first, and switches pages via the rail", () => {
+  it("defaults to General, lists it before Engine, and switches pages via the rail", () => {
     renderModal(true);
-    expect(screen.getByLabelText("daemon url")).toBeDefined(); // Engine content
-    expect(shownSection()).toBe("Engine");
+    expect(shownSection()).toBe("General");
+    expect(screen.queryByLabelText("daemon url")).toBeNull();
     /*
       The group leads the rail, for the reason Connection led it before: it is where a fresh install
       has something to do. "This machine" itself is **not** in this list -- it is a heading rather
       than a destination, exactly as the machine page's Providers group is, because the parent has
       nothing of its own to show.
 
-      Its children are the engine, then **this machine's own sections** -- the same General, Providers
+      Its children are General, Engine, then **this machine's own sections** -- the same Providers
       and Node.js the machine page draws, from the same list (design 2026-09-07 §D1/§D4). Permissions
       and View are not among them: one is the relay's, the other this window's, and the dialog says
       "this machine's configuration".
     */
     const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
     // Gemini carries its Experimental chip inside the row (#752), so the row's text includes it.
-    expect(rail).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js", "Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
+    expect(rail).toEqual(["General", "Daemon", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
     expect(screen.getByText("This machine").tagName).not.toBe("BUTTON");
-    expect(screen.getByText("Providers").tagName).not.toBe("BUTTON");
+    expect(screen.getByText("Agents").tagName).not.toBe("BUTTON");
     // And the grouped pages are announced as a group, so the nesting is not only visual.
     const group = document.querySelector("[aria-label='settings sections'] [role='group']");
-    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js"]);
+    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["General", "Daemon", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Daemon" }));
+    expect(screen.getByLabelText("daemon url")).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByLabelText("theme")).toBeDefined();
@@ -103,7 +106,7 @@ describe("SettingsModal", () => {
   it("offers no display-name field anywhere in the dialog", () => {
     renderModal(true);
     expect(screen.queryByLabelText("display name")).toBeNull();
-    for (const name of ["General", "Claude", "Node.js", "Appearance", "Keybindings", "Account", "About"]) {
+    for (const name of ["General", "Claude", "Node runtime", "Appearance", "Keybindings", "Account", "About"]) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(screen.queryByLabelText("display name")).toBeNull();
     }
@@ -135,7 +138,7 @@ describe("SettingsModal", () => {
     rerender(view(true, "appearance"));
     expect(shownSection()).toBe("About");
     rerender(view(true, "connection"));
-    expect(shownSection()).toBe("Engine");
+    expect(shownSection()).toBe("Daemon");
 
     // And a reopen starts where the caller asked *even when it asks for the same section as last
     // time*: it is `open` changing that re-arms this, which is why both halves are remembered.
@@ -143,7 +146,7 @@ describe("SettingsModal", () => {
     rerender(view(false, "connection"));
     expect(shownSection()).toBeNull();
     rerender(view(true, "connection"));
-    expect(shownSection()).toBe("Engine");
+    expect(shownSection()).toBe("Daemon");
   });
 
   it("reaches the Account section, which is where recovery lives", () => {
@@ -164,12 +167,12 @@ describe("SettingsModal", () => {
    */
   it("says why a This machine page is empty rather than showing an empty page", () => {
     renderModal(true);
-    for (const name of ["Node.js", "General", "Claude"]) {
+    for (const name of ["Node runtime", "General", "Claude"]) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(shownSection()).toBe(name);
-      expect(screen.getByText(/no engine on this machine/)).toBeDefined();
+      expect(screen.getByText(/no daemon on this machine/)).toBeDefined();
       // And it points at the page that fixes it, which is the one next to it in the rail.
-      expect(screen.getByText(/Start one under Engine/)).toBeDefined();
+      expect(screen.getByText(/Start one under Daemon/)).toBeDefined();
     }
   });
 
@@ -187,6 +190,8 @@ describe("SettingsModal", () => {
     expect(controller.readMachineName).toHaveBeenCalledWith("local");
     // The crumb names the scope, as the machine page's Providers header does.
     expect(screen.getByText("This machine › General")).toBeDefined();
+    expect(document.querySelector("#machine-folders-heading")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Browse…" })).toBeNull();
 
     fireEvent.change(field, { target: { value: "build box" } });
     fireEvent.click(screen.getByLabelText("save default machine name"));
@@ -197,7 +202,7 @@ describe("SettingsModal", () => {
     const controller = renderWithLocalMachine();
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     expect(shownSection()).toBe("Codex");
-    expect(screen.getByText("This machine › Providers › Codex")).toBeDefined();
+    expect(screen.getByText("This machine › Agents › Codex")).toBeDefined();
     expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Gemini Experimental" }));
     fireEvent.click(screen.getByRole("button", { name: "Claude" }));
@@ -208,7 +213,7 @@ describe("SettingsModal", () => {
 
   it("renders the Node.js section for the local machine", async () => {
     const controller = renderWithLocalMachine({}, "node");
-    expect(shownSection()).toBe("Node.js");
+    expect(shownSection()).toBe("Node runtime");
     expect(await screen.findByTestId("node-runtime-settings")).toBeDefined();
     expect(controller.readMachineNode).toHaveBeenCalledWith("local");
   });
@@ -254,7 +259,7 @@ describe("normalizeSection", () => {
         <SettingsModal open initialSection="connection" onClose={vi.fn()} />
       </AppProvider>,
     );
-    expect(shownSection()).toBe("Engine");
+    expect(shownSection()).toBe("Daemon");
     expect(screen.getByLabelText("daemon url")).toBeDefined();
   });
 });

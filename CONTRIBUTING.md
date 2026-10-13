@@ -208,6 +208,14 @@ To see a change, run `pnpm --filter @cadre/client screenshots` and open the PNGs
 in `packages/client/screenshots/`; to test it, `pnpm --filter @cadre/client
 test:e2e`. Full guide: [docs/gui-dev-framework.md](./docs/gui-dev-framework.md).
 
+**Keep one desktop dev client and one dev daemon running together.** Always maintain
+exactly one development desktop client connected to exactly one development daemon on this
+machine, shared across local worktrees. Check existing process paths and ports before starting
+either; reuse the existing pair, or restart it when a rebuild requires it. Leave both running
+after development and rebuilds so the user can test the current app. This rule applies to the
+interactive development pair; isolated test processes and unrelated production daemons are
+separate.
+
 **Build before you trust a test.** The client loads `@cadre/protocol` from
 `dist`, so a stale build makes the app behave like older code and can make a
 verification pass report green for the wrong reason.
