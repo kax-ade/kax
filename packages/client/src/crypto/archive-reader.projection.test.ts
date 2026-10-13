@@ -127,7 +127,9 @@ function fetchFrom(objects: Record<string, Uint8Array>, asked: string[] = []): t
  * always carries them, and a double without them makes the reader's own `content-length` check throw
  * rather than pass, which is a test artefact rather than a product behaviour.
  */
-function response(status: number, body: ArrayBuffer, headers: Record<string, string> = {}): Response {
+// `ArrayBufferLike`, not `ArrayBuffer`: `Uint8Array.buffer` is typed as the union with
+// `SharedArrayBuffer`, and a fixture that only accepts `ArrayBuffer` cannot be handed one.
+function response(status: number, body: ArrayBufferLike, headers: Record<string, string> = {}): Response {
   return { ok: status < 400, status, headers: new Headers(headers), arrayBuffer: async () => body } as unknown as Response;
 }
 
