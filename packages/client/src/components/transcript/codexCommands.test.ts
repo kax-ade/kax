@@ -38,8 +38,8 @@ describe("native Codex commands", () => {
     expect(links.byCall.has(6)).toBe(false);
   });
   it("uses structured path decoding and preserves CLI text that resembles host bookkeeping", () => {
-    const item = readCodexCommand({ ...command("one"), cwd: "file:///Users/liu/a%20folder", durationMs: 1200, exitCode: 1 });
-    expect(item?.cwd).toBe("/Users/liu/a folder");
+    const item = readCodexCommand({ ...command("one"), cwd: "file:///Users/ada/a%20folder", durationMs: 1200, exitCode: 1 });
+    expect(item?.cwd).toBe("/Users/ada/a folder");
     const output = "Chunk ID: actual-cli-text\nWall time: 2 seconds\nProcess exited with code 0\nOutput:\nactual text";
     expect(toolOutcome("shell", output, false, { cadre: { nativeOutput: true, exitCode: 1, durationMs: 1200 } })).toMatchObject({ output, durationMs: 1200, exitCode: 1, failed: true });
     expect(readCodexCommand({ ...command("one"), command: [null] })).toBeUndefined();

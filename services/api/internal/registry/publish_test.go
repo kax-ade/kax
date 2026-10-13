@@ -1427,7 +1427,7 @@ func TestSemverRangeMatchesWhatTheDaemonParses(t *testing.T) {
 			t.Errorf("%q refused", ok)
 		}
 	}
-	for _, bad := range []string{"", "soon", ">=01.0", "1.0.0.0", ">=1 <2", "latest"} {
+	for _, bad := range []string{"", "soon", ">=01.0", "1.0.0-", ">=1 <2", "latest"} {
 		if semverRange.MatchString(bad) {
 			t.Errorf("%q admitted", bad)
 		}

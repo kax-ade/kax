@@ -169,15 +169,11 @@ mod tests {
     #[test]
     fn a_native_install_is_detected_with_a_desktop_path() {
         for (platform, home, installed) in [
-            (
-                Platform::Posix,
-                "/home/alice",
-                "/home/alice/.local/bin/claude",
-            ),
+            (Platform::Posix, "/home/ada", "/home/ada/.local/bin/claude"),
             (
                 Platform::Windows,
-                r"C:\Users\Alice Smith",
-                r"C:\Users\Alice Smith\.local\bin\claude.exe",
+                r"C:\Users\ada smith",
+                r"C:\Users\ada smith\.local\bin\claude.exe",
             ),
         ] {
             let mut deps = fake(platform, "/usr/bin", &[installed]);
@@ -202,9 +198,9 @@ mod tests {
         let mut deps = fake(
             Platform::Posix,
             "/opt/bin",
-            &["/opt/bin/claude", "/home/alice/.local/bin/claude"],
+            &["/opt/bin/claude", "/home/ada/.local/bin/claude"],
         );
-        deps.env.insert("HOME".into(), "/home/alice".into());
+        deps.env.insert("HOME".into(), "/home/ada".into());
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
             "/opt/bin/claude"
@@ -218,7 +214,7 @@ mod tests {
     #[test]
     fn a_missing_native_install_or_relative_home_is_not_a_match() {
         let mut deps = fake(Platform::Posix, "/usr/bin", &[]);
-        deps.env.insert("HOME".into(), "/home/alice".into());
+        deps.env.insert("HOME".into(), "/home/ada".into());
         assert!(resolve_claude_executable(&deps, SpawnVia::StdProcess).is_err());
         let mut deps = fake(Platform::Posix, "/usr/bin", &["alice/.local/bin/claude"]);
         deps.env.insert("HOME".into(), "alice".into());
