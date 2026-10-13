@@ -78,6 +78,18 @@ pub fn contribution_scope(manifest: &PluginManifest, contribution_id: &str) -> O
             PluginContribution::PluginContributionPanelView(view) if view.id == contribution_id => {
                 Some(view.scope.clone())
             }
+            // An extension runs as its package's service, so it is fenced by that service's
+            // scope: a broker call cannot reach a session-scoped handler with project anchors.
+            PluginContribution::PluginContributionExtension(extension)
+                if extension.id == contribution_id =>
+            {
+                manifest.contributions.iter().find_map(|other| match other {
+                    PluginContribution::PluginContributionService(service) => {
+                        Some(service.scope.clone())
+                    }
+                    _ => None,
+                })
+            }
             _ => None,
         })
 }
@@ -214,5 +226,22 @@ mod tests {
         );
         assert!(contribution_scope(&manifest, "p.theme").is_none());
         assert!(contribution_scope(&manifest, "nope").is_none());
+    }
+
+    /// An extension is fenced by its package's service scope, so a broker call cannot reach a
+    /// session-scoped handler with project anchors alone.
+    #[test]
+    fn an_extension_takes_its_service_scope() {
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "id": "acme.forge", "name": "F", "version": "1.0.0", "engines": { "cadre": "*" },
+            "permissions": [], "contributions": [
+                { "kind": "service", "id": "acme.forge.s", "name": "S", "runtime": "daemon",
+                  "scope": { "min": "session", "max": "session" } },
+                { "kind": "extension", "id": "acme.forge.r", "target": "a.b.c", "version": "^1", "handler": "x" },
+            ],
+        }))
+        .unwrap();
+        let scope = contribution_scope(&manifest, "acme.forge.r").expect("a scope");
+        assert_eq!(scope.min, crate::generated::PluginScopeLevel::Session);
     }
 }

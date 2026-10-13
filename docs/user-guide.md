@@ -328,8 +328,9 @@ the header updates the data. These work the same in Claude and Codex chats.
   behind its upstream it is, and how many files have uncommitted changes.
 - **Pull requests** (or **Merge requests** for a GitLab remote) - added by the **GitHub** and
   **GitLab** plugins, which extend Git. Both ship with CADRE; GitHub is turned on wherever Git
-  already was, and turning a forge plugin off removes its rows without affecting the rest of the
-  Git section. A self-hosted GitHub Enterprise or GitLab host is added under the plugin's
+  already was. Turning a forge plugin off stops it asking the forge -- rows that were only open on
+  the branch disappear -- while pull requests this chat itself opened stay listed from the chat's
+  own record, and the rest of the Git section is unaffected. A self-hosted GitHub Enterprise or GitLab host is added under the plugin's
   **Additional hosts** setting. The forge is asked with this machine owner's `gh`/`glab` sign-in,
   so only the owner sees these rows unless the owner sets **Who can read review data** to
   *Anyone this machine is shared with*. Each row says where it came from: open on this branch

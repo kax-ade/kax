@@ -769,11 +769,23 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             if let Some(cmd) = vcs_remote_command(&command) {
-                if (self.role_for)(caller).is_none() {
-                    caller.reply(DaemonEvent::VcsRemoteResult(
-                        crate::git_view::remote_refusal(cmd),
-                    ));
-                    return;
+                // `vcs.remote` asks GitHub with the owner's `gh` sign-in, so -- like the GitHub
+                // plugin, which can share read-only review data deliberately -- it answers the
+                // owner alone. Any other role would read private forge data on borrowed credentials.
+                match (self.role_for)(caller) {
+                    None => {
+                        caller.reply(DaemonEvent::VcsRemoteResult(
+                            crate::git_view::remote_refusal(cmd),
+                        ));
+                        return;
+                    }
+                    Some(role) if role != cadre_protocol::generated::Role::Owner => {
+                        caller.reply(DaemonEvent::VcsRemoteResult(
+                            crate::git_view::remote_owner_only(cmd),
+                        ));
+                        return;
+                    }
+                    Some(_) => {}
                 }
                 let result = self.history.vcs_remote(cmd).await;
                 caller.reply(DaemonEvent::VcsRemoteResult(result));
@@ -1879,6 +1891,44 @@ mod tests {
             !repo_summary.commits.is_empty(),
             "the observer reads the real log: {repo_summary:?}"
         );
+    }
+
+    /// **But not the forge.** `vcs.remote` asks GitHub with the owner's `gh` sign-in, so a shared
+    /// role is refused it -- what a collaborator sees of a forge is what the owner chose to share
+    /// through the GitHub plugin, never the owner's credentials by another door.
+    #[tokio::test]
+    async fn a_shared_role_is_refused_the_forge_read() {
+        let repo = crate::git_view::tests_support::repo("relay-git-forge-collaborator");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Collaborator);
+        let service = git_service(&manager, repo.path());
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service,
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsRemoteCmd(remote_cmd("s-mirrored")),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let remotes: Vec<VcsRemoteResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsRemoteResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(remotes.len(), 1);
+        assert!(remotes[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("only this machine's owner")));
+        assert!(remotes[0].prs.is_none() && remotes[0].remote_url.is_none());
     }
 
     /// The local socket answers all three rather than dropping them.
