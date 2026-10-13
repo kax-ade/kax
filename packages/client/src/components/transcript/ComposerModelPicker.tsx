@@ -337,7 +337,7 @@ export function ComposerModelPicker({
               // Two lines at most, as the draft's picker shows them: the name with its id, then the
               // machine's own description when there is one ("Default" is only explained by it).
               className="py-1.5 text-xs"
-              aside={vendor === undefined ? undefined : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
+              aside={vendor === undefined ? null : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
               description={
                 option.description === undefined ? undefined : (
                   <span className="line-clamp-1 text-2xs text-muted-foreground" title={option.description}>

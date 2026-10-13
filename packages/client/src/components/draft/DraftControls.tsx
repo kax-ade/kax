@@ -419,7 +419,7 @@ export function DraftControls({
                 it — the machine's own resolution text, alone.
               */
               className="py-1.5 text-xs"
-              aside={draft.vendor === undefined ? undefined : <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />}
+              aside={draft.vendor === undefined ? null : <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />}
               description={
                 model.description === undefined ? undefined : (
                   <span className="line-clamp-1 text-2xs text-muted-foreground" title={model.description}>

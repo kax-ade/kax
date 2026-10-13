@@ -247,6 +247,13 @@ describe("composer model picker", () => {
     const description = within(sonnet).getByText("Fast and capable");
     expect(description.className).toContain("line-clamp-1");
     expect(within(sonnet).getByText("Sonnet 5").parentElement!.parentElement!.childElementCount).toBe(2);
+
+    // The id and the description are the option's accessible description, not just hover text.
+    const describedBy = (option: HTMLElement) =>
+      (option.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent).join(" | ");
+    expect(describedBy(opus)).toBe("claude-opus-5");
+    expect(describedBy(sonnet)).toBe("claude-sonnet-5 | Fast and capable");
   });
 
   it("switches the live session's model in place when one is picked", async () => {
