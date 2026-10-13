@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { longContextIdFor, splitModifier } from "./modelIdentity.js";
+import { longContextIdFor, modelIdentity, splitModifier } from "./modelIdentity.js";
+import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
 export interface ModelOption {
@@ -32,6 +33,11 @@ export interface ModelOption {
    * has claimed exists.
    */
   longContextOnly?: true;
+  /**
+   * Which source listed it, for the Models list's "Show" filter. Absent for an origin this build
+   * cannot name, which the filter never hides. See `modelSources.ts`.
+   */
+  sourceTag?: ModelSourceTag;
 }
 
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
@@ -74,6 +80,7 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
 export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor): ModelOption[] {
   const forVendor = models.filter((model) => model.vendor === vendor);
   const advertised = forVendor.map((model) => model.id);
+  const stamped = stampsOrigins(models, vendor);
   return forVendor
     // Folded, not merged: the row that survives is the *plain* one, so what a spawn sends when the
     // switch is off is the string the vendor advertised for the model rather than a stripped suffix.
@@ -83,6 +90,7 @@ export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor)
     })
     .map((model) => {
       const longContextId = longContextIdFor(vendor, model.id, advertised);
+      const sourceTag = modelSourceTagOf(model, stamped);
       return {
         id: model.id,
         label: model.label,
@@ -95,8 +103,38 @@ export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor)
         ...(model.description === undefined ? {} : { description: model.description }),
         ...(longContextId === undefined ? {} : { longContextId }),
         ...(longContextId === model.id ? { longContextOnly: true as const } : {}),
+        ...(sourceTag === undefined ? {} : { sourceTag }),
       };
     });
+}
+
+/**
+ * The options a model **menu** offers, after the Models list's "Show" filter.
+ *
+ * An option is hidden only when it has a source and that source is switched off — and an id the
+ * endpoint is known to serve also counts as Upstream, as on the Models list, so a model both sides
+ * name stays while either is shown. Never hidden: the `default` row, and `keep` — the model already
+ * chosen, because a menu whose trigger names a model it does not list reads as broken.
+ */
+export function shownModelOptions(
+  options: readonly ModelOption[],
+  hidden: readonly ModelSourceTag[] | undefined,
+  keep: string | undefined,
+  served?: readonly string[],
+  vendor?: Vendor,
+): readonly ModelOption[] {
+  if (hidden === undefined || hidden.length === 0) return options;
+  const off = new Set(hidden);
+  // Compared by identity, as the Models page folds them: the endpoint serving `claude-sonnet-5`
+  // corroborates the CLI's `sonnet`.
+  const identity = (id: string) => (vendor === undefined ? id : modelIdentity(vendor, id).identity);
+  const servedIdentities = new Set((served ?? []).map(identity));
+  const shown = options.filter((option) => {
+    if (option.source === "default" || option.id === keep || option.sourceTag === undefined) return true;
+    if (!off.has(option.sourceTag)) return true;
+    return !off.has("upstream") && servedIdentities.has(identity(option.id));
+  });
+  return shown.length === options.length ? options : shown;
 }
 
 /**

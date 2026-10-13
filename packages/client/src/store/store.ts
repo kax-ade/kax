@@ -22,6 +22,7 @@ import type {
   SessionEventMsg,
   SessionSummary,
   SlashCommand,
+  Vendor,
   Viewer,
   WorktreeInfo,
   WorktreeStatus,
@@ -91,6 +92,7 @@ import { DEFAULT_THEME } from "../theme/builtins/index.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
+import { loadHiddenModelSources, type HiddenModelSources, type ModelSourceTag } from "../components/modelSources.js";
 import { keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
@@ -820,6 +822,12 @@ export interface SessionState {
    */
   notificationMode: NotificationMode;
   /**
+   * The model sources switched off in a machine's Models list ("Show"), per vendor. Persisted, so
+   * a source a person hid stays hidden across restarts, and honoured by the menus a chat's model is
+   * picked from as well as by the list itself. Per device, like the rest of this document.
+   */
+  hiddenModelSources: HiddenModelSources;
+  /**
    * Whether a chat's Summary card starts open, per mode (#1031): `wide` — pinned beside the text
    * column in a panel of its own at or above the breakpoint — and `narrow`, a popover behind the
    * header's toggle. **Global**, not per workspace: it describes how a person likes to read a chat,
@@ -1157,6 +1165,8 @@ export interface SessionState {
   setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
   setNotificationMode(mode: NotificationMode): void;
+  /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
+  setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
   /** See {@link SessionState.summaryCard}. Set by opening or closing a chat's Summary card. */
   setSummaryCardDefault(mode: SummaryCardMode, open: boolean): void;
   /**
@@ -1367,6 +1377,7 @@ interface PersistedSettings {
   turnLockExperiment: boolean;
   showAutomatedSessions: boolean;
   notificationMode: NotificationMode;
+  hiddenModelSources: HiddenModelSources;
   summaryCard: SummaryCardPrefs;
   /** See {@link SessionState.summaryCardSections}. */
   summaryCardSections: SummaryCardSections;
@@ -1488,6 +1499,8 @@ function defaultSettings(): PersistedSettings {
     showAutomatedSessions: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
     notificationMode: DEFAULT_NOTIFICATION_MODE,
+    // Every source shown. See {@link SessionState.hiddenModelSources}.
+    hiddenModelSources: {},
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
     summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
     // Every section expanded, and every session's Subagents section in its default state: the
@@ -1975,6 +1988,8 @@ function parseSettings(raw: string | null | undefined): {
       notificationMode: isNotificationMode(persistedFields.notificationMode)
         ? persistedFields.notificationMode
         : fallback.notificationMode,
+      // Entry by entry: an unknown vendor or tag costs that entry alone.
+      hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
       summaryCard: loadSummaryCardPrefs(persistedFields.summaryCard),
       // Both validated entry by entry, and both drop what they cannot read rather than defaulting
@@ -2463,6 +2478,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     turnLockExperiment: s.turnLockExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
     notificationMode: s.notificationMode,
+    hiddenModelSources: s.hiddenModelSources,
     summaryCard: s.summaryCard,
     summaryCardSections: s.summaryCardSections,
     summarySubagents: s.summarySubagents,
@@ -2873,6 +2889,7 @@ export function createSessionStore(options: {
     turnLockExperiment: initial.turnLockExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
     notificationMode: initial.notificationMode,
+    hiddenModelSources: initial.hiddenModelSources,
     summaryCard: initial.summaryCard,
     summaryCardSections: initial.summaryCardSections,
     summarySubagents: initial.summarySubagents,
@@ -3989,6 +4006,13 @@ export function createSessionStore(options: {
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
+    setHiddenModelSources: (vendor, hidden) => {
+      const next: HiddenModelSources = { ...get().hiddenModelSources };
+      if (hidden.length === 0) delete next[vendor];
+      else next[vendor] = [...hidden];
+      set({ hiddenModelSources: next });
+      saveSettings(currentSettings(get));
+    },
     setSummaryCardDefault: (mode, open) => {
       if (get().summaryCard[mode] === open) return;
       set((s) => ({ summaryCard: { ...s.summaryCard, [mode]: open } }));

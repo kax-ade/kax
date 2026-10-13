@@ -343,6 +343,31 @@ impl ModelCatalog {
         true
     }
 
+    /// [`Self::record_list`], dropping every other list this vendor holds under a key starting with
+    /// `prefix` first.
+    ///
+    /// For a source that is one-per-vendor but keyed by *which* one answered — `cadred` files a
+    /// provider endpoint's list under `endpoint:<url>` — so switching to another endpoint replaces
+    /// the old one's ids rather than leaving them in the menu beside the new ones.
+    pub fn replace_list(
+        &self,
+        vendor: Vendor,
+        prefix: &str,
+        key: &str,
+        models: Vec<MachineModel>,
+    ) -> bool {
+        if models.is_empty() {
+            return false;
+        }
+        let mut memo = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        memo.retain(|(v, k), _| *v != vendor || !k.starts_with(prefix));
+        memo.insert((vendor, key.to_string()), (None, models));
+        true
+    }
+
     /// File what became of a harvest attempt, **without touching the list it could not replace**.
     ///
     /// The separation matters: a timeout is a statement about one attempt, not about the machine's

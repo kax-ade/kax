@@ -1011,7 +1011,7 @@ pub fn write_stored_provider(
 ///
 /// Not a random name: the pid and a counter are enough to be unique among live writers, and a
 /// predictable one leaves an abandoned scratch file identifiable rather than anonymous litter.
-fn scratch_path(path: &Path) -> PathBuf {
+pub(crate) fn scratch_path(path: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
