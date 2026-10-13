@@ -180,6 +180,26 @@ func decodeChunkConfirm(members map[string]json.RawMessage) (nonce string, size 
 	return nonce, size, expectedKeyID, lease, true
 }
 
+// decodeProjectionRegister decodes `ProjectionRegisterRequest`.
+//
+// `revision` is `.int().positive().max(2147483647)` and required: zero is refused, because revision
+// numbering starts at one and an absent `projectionRevision` means "none", not "revision 0".
+func decodeProjectionRegister(members map[string]json.RawMessage) (revision int, expectedKeyID *int, lease presentedLease, ok bool) {
+	parsed, ok := optionalBoundedInt(members, "revision", 1, 2147483647)
+	if !ok || parsed == nil {
+		return 0, nil, presentedLease{}, false
+	}
+	expectedKeyID, ok = optionalNonNegativeInt(members, "expectedKeyId")
+	if !ok {
+		return 0, nil, presentedLease{}, false
+	}
+	lease, ok = writerLeaseFields(members)
+	if !ok {
+		return 0, nil, presentedLease{}, false
+	}
+	return *parsed, expectedKeyID, lease, true
+}
+
 // decodeKeyWrap decodes `ArchiveKeyWrapPostRequest`.
 //
 // `keyId` carries `.default(0)`, so an absent member is epoch 0 rather than a rejection. That

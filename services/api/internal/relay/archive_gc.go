@@ -201,6 +201,9 @@ type ArchiveGCStore interface {
 	ListSessionArchivesByWorkspace(ctx context.Context, workspaceID string) ([]SessionArchive, error)
 	// ListArchiveChunks reads an archive's chunks, epoch then index ascending.
 	ListArchiveChunks(ctx context.Context, archiveID string) ([]ArchiveChunk, error)
+	// ListArchiveProjections reads an archive's portable-transcript revisions, confirmed or not.
+	// Their objects go with the archive exactly as its chunks' do.
+	ListArchiveProjections(ctx context.Context, archiveID string) ([]ArchiveProjection, error)
 	// DeleteExpiredSessionArchive deletes one archive **only if it has not been updated since
 	// `notUpdatedAfter`**, cascading to its chunks and key wraps. False means it was written to
 	// after the cutoff was computed, or was already gone.
@@ -554,8 +557,25 @@ func (g *ArchiveGC) expireArchive(ctx context.Context, archive SessionArchive, c
 		}
 		sweep.Objects++
 	}
+	// Projection objects too, before the row, for the same reason: the cascade below removes the
+	// only rows that name them, and an object no row names is one no sweep can ever reach.
+	projections, err := g.config.Archives.ListArchiveProjections(itemCtx, archive.ID)
+	if err != nil {
+		sweep.Failed++
+		return false, err
+	}
+	for _, projection := range projections {
+		if err := g.config.Storage.DeleteObject(itemCtx, projection.ObjectKey); err != nil {
+			sweep.Failed++
+			g.config.Logger.Warn("relay: could not delete an expired archive's projection object; "+
+				"the archive is kept whole so the next sweep can retry",
+				"archive", archive.ID, "revision", projection.Revision, "error", err)
+			return false, err
+		}
+		sweep.Objects++
+	}
 
-	// The chunk and key-wrap rows go with it: both tables are ON DELETE CASCADE on `archiveId`, so
+	// The chunk, projection and key-wrap rows go with it: both tables are ON DELETE CASCADE on `archiveId`, so
 	// this is one statement rather than gc.ts's row-per-chunk loop, and it is atomic -- there is no
 	// state in which some of an archive's chunk rows are gone and the archive is not.
 	removed, err := g.config.Archives.DeleteExpiredSessionArchive(itemCtx, archive.ID, cutoff)
