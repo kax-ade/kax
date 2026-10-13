@@ -18,6 +18,21 @@ transcript archival, but it is **switched off**, and the official relay stores n
 up `~/.cadre` yourself if you need the history. Read
 [state-directory.md](./state-directory.md) first, because that directory also holds your keys.
 
+When archival is switched on, what an archive can show has these limits:
+
+- **An archive is readable only if it carries a portable CADRE transcript or this version has a
+  reader for the agent that wrote it.** Archives written by this version carry a portable transcript,
+  which is the session's history as CADRE reconstructed it, sealed with the same key as the raw
+  transcript. Older archives hold only the agent's raw file, and only Claude and Codex files can be
+  read. Any other archive without a portable transcript shows **Cannot open this archive**. It is
+  kept and is not damaged. CADRE does not try to read it with another agent's parser.
+- **A portable transcript is written when the session finishes.** A session whose engine stopped
+  before then has only its raw transcript in the archive.
+- **A very long session's portable transcript may be partial.** It holds at most 24 MB, so the
+  oldest events of a longer session are left out, and the archive view says how many.
+- **An event the portable transcript records but this version cannot display** is shown as one
+  row that names the agent and the event type, with a shortened preview of its contents.
+
 Related:
 
 - **Restarting the engine stops every running session** on that machine. This includes the
@@ -92,9 +107,10 @@ These are either absent or switched off in this release:
   Three situations still lose the stamp. **Two of them are one fact** — the stamp lives on CADRE's
   own record of the turn, so anywhere a turn is rebuilt from the vendor's file instead, it is gone —
   and the third is different:
-  - **An archive.** An archive is the vendor's own transcript file copied byte for byte, and the
-    vendor's format has nowhere to record who called CADRE's plugin API, so an archived session
-    shows the turn as an ordinary one.
+  - **An archive.** An archive is the vendor's own transcript file copied byte for byte, plus a
+    portable CADRE transcript rebuilt from that same file when the session finishes. The vendor's
+    format has nowhere to record who called CADRE's plugin API, so neither copy has it, and an
+    archived session shows the turn as an ordinary one.
   - **A turn read back out of the vendor's file.** When CADRE rebuilds a chat after it has forgotten
     it — the engine restarted and the session read back from the transcript — the same thing
     happens: the vendor's file has the words and not who composed them. This is about the daemon

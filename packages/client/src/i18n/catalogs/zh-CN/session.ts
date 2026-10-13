@@ -330,6 +330,11 @@ export const session = {
     failureNoUnwrapSecret: "你没有能够解开此归档密钥的秘密。如果你的组织配置了恢复流程，下面的仪式可以提供它。",
     failureDecryptFailed: "此归档的内容未能解密。某个分块已损坏，或者它由当前版本无法读取的构建写入。",
     failureFetchFailed: "无法从中继下载此归档的加密分块。",
+    failureNoReader:
+      "此归档完好且仍被保留，但此处没有能读取 {{vendor}} 记录的阅读器，归档中也没有可移植的 CADRE "
+      + "记录。CADRE 绝不会改用其他厂商的解析器去猜读它；请为 {{vendor}} 安装阅读器后重新打开。",
+    failureProjectionPartial:
+      "此归档自带的可移植记录由会话的一部分重建而成：最早的 {{omitted}} 条事件不在其中。",
     seamNote: "此行以上的更早记录尚未加载：本页当前只保存了最后的 {{size}}（共 {{total}}）。",
     seamRewindCaveat: "在此之前被编辑并重新发送过的提示，可能会在这里出现多个版本。",
     seamAtCapacity: "本页无法再容纳此归档的更多内容。",
@@ -635,6 +640,7 @@ export const session = {
       apiError: "API 错误",
       init: "会话已初始化",
       thinkingTokens: "思考中",
+      portableUnknownEvent: "此版本的 CADRE 无法显示的事件",
       /** 原因直接写在行上，不藏进折叠：对这一行来说，原因就是消息本身（#93）。 */
       structureLost: "此会话的聊天没有可显示的记录。{{reason}} 终端视图仍会显示代理的全部动作。",
       structureLostBare: "此会话的聊天没有可显示的记录。终端视图仍会显示代理的全部动作。",
