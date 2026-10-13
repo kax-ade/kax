@@ -2071,6 +2071,8 @@ mod tests {
                 "cadre.gear-zero-sync",
                 // **Ten since the git panel plugin** (AlayaGear/gear-cadre-plugins#5).
                 "cadre.git-panel",
+                "cadre.github",
+                "cadre.gitlab",
                 "cadre.godot-play",
                 "cadre.ui-studio",
                 "cadre.zero-theme"

@@ -65,6 +65,8 @@ export const summary = {
     openChange: "打开 {{name}} 的未提交改动",
     binary: "二进制",
     prsTitle: "拉取请求",
+    mrsTitle: "合并请求",
+    reviewsTitle: "拉取与合并请求",
     remoteFailed: "无法读取远程 Git 信息，部分引用可能缺失。",
     rowsOmitted: "此面板省略了另外 {{count}} 条记录。",
     prSourceBoth: "由本对话创建，目前开启",

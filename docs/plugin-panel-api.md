@@ -83,3 +83,31 @@ teardown withdraws its native content and port; stale frames cannot update a new
 session's panel or receive its actions. Folding a native group hides its sections
 while retaining its data controller. Collapsing an iframe section still tears down
 its frame.
+
+## Composing Plugins
+
+A plugin can depend on another and extend it, without either reaching into the other's code.
+
+- **`requires`** in a manifest names other plugins by id with a semver range:
+  `"requires": { "cadre.git-panel": ">=0.2.0" }`. A plugin whose requirement is missing, turned off,
+  out of range or itself blocked is **blocked**: it stays installed and keeps its switch, the Store
+  shows why, and the daemon refuses its service calls. Installing a requirement never enables it.
+- **`extensionPoint`** declares a point the plugin owns, named under its own id
+  (`cadre.git-panel.reviewRequests`), with a contract `version` and a `mode`
+  (`collection`, `decoration` or `strategy`). The owner decides layout and merging.
+- **`extension`** contributes to another plugin's point: `target` names it, `version` is the semver
+  range of the contract it speaks, and `handler` is one **read** method of this package's own
+  `service`. A plugin cannot extend its own point, and a handler is never another package's method.
+
+The owner's frame asks the host for contributions with
+`CadreBridge.extensions(point, params)`. Only the plugin that owns the point may ask. The host calls
+each enabled, unblocked contributor's handler as an ordinary `plugin.call` with the viewer's own
+connection — so the daemon's enable, block, scope and role checks all apply, and no plugin borrows
+another's authority — and settles each contributor alone as `ready`, `error` or `unavailable` with a
+reason. A contribution is limited to 24 KiB and a point to eight contributors. The daemon and the
+plugin registry both refuse a package that declares a point outside its namespace or an extension
+whose handler is not one of its own service methods.
+
+The Git plugin owns `cadre.git-panel.reviewRequests`; the GitHub and GitLab plugins contribute pull
+and merge requests to it. See the design in
+[`superpowers/specs/2026-10-13-plugin-composition-and-agent-providers.md`](./superpowers/specs/2026-10-13-plugin-composition-and-agent-providers.md).

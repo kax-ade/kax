@@ -622,6 +622,25 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(gear_zero_assets),
     );
     plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
+    // The forge plugins (GitHub, GitLab) extend the Git panel through these routers. They read a
+    // session's own record through the history service, which is built further down; the cell is
+    // filled there, and a call that lands before it answers without session provenance.
+    let forge_history: Arc<std::sync::OnceLock<Arc<crate::history::HistoryService>>> =
+        Arc::new(std::sync::OnceLock::new());
+    for forge in [crate::forges::Forge::GitHub, crate::forges::Forge::GitLab] {
+        plugins_shared.set_service(
+            forge.plugin_id(),
+            Arc::new(crate::forges::Router::new(
+                forge,
+                crate::asset_studio::StudioAuthorizer::new(
+                    Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                    crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+                ),
+                Arc::clone(&forge_history),
+                state_dir.clone(),
+            )),
+        );
+    }
     // And a generic router for every `node` service the roster holds (UI Studio, today): the same
     // session -> workspace -> role chain in front of a supervised child whose method list is the
     // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
@@ -772,6 +791,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
+    let _ = forge_history.set(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
     // and by every relay binding, so its in-flight cap and its cancel table see every enhancement

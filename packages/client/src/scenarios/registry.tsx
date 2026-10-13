@@ -2,6 +2,7 @@ import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGro
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
+import { pluginExtensionRegistration } from "../plugins/pluginExtensions.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -36,7 +37,7 @@ import { inferredFoldersFor } from "../components/localFolders.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
-import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
+import { machinePlugins, setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../workbench/pluginFrameLoader.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
@@ -15110,6 +15111,53 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
     },
   })),
+  {
+    id: "plugin-git-panel-forges",
+    title: "Plugin - the git panel extended by GitHub and GitLab plugins",
+    description:
+      "Git owns the panel; the GitHub and GitLab plugins contribute review requests to its "
+      + "`cadre.git-panel.reviewRequests` point through the host's broker. GitHub reports one PR "
+      + "open now and opened by this chat; GitLab does not apply to this origin. The base daemon's "
+      + "GitHub reader is not asked.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript(), { vendor: "claude", model: "claude-sonnet-4" });
+      answerVcs(mock, sessionId, { sessionCommits: 2, gh: "ok" });
+      answerPluginHistory(mock, sessionId, "claude");
+      // Counted so the spec can prove the base daemon's GitHub reader went unasked.
+      const send = mock.send.bind(mock);
+      (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+        if (command.type === "vcs.remote") (window as unknown as { __cadreVcsRemoteReads?: number }).__cadreVcsRemoteReads = ((window as unknown as { __cadreVcsRemoteReads?: number }).__cadreVcsRemoteReads ?? 0) + 1;
+        send(command as never);
+      };
+      enableGitPanel(store);
+      for (const id of ["cadre.github", "cadre.gitlab"]) {
+        const roster = (store.getState().machines.get("machine-studio")?.plugins ?? []).map((entry) => entry.manifest.id === id ? { ...entry, enabled: true } : entry);
+        const missing = BUNDLED_PLUGIN_ROSTER.find((entry) => entry.manifest.id === id)!;
+        const next = roster.some((entry) => entry.manifest.id === id) ? roster : [...roster, { ...missing, enabled: true }];
+        store.getState().setMachinePlugins("machine-studio", next);
+        mirrorMachinePlugins("machine-studio", next);
+      }
+      installPluginGitData(store, controller);
+      const runtime = requirePluginHostRuntime();
+      const url = "https://github.com/AlayaGear/gear-cadre/pull/1061";
+      setPluginHostRuntime({
+        ...runtime,
+        // The host's broker, over the real roster; each contributor's service answers as the daemon's
+        // forge routers would. Recorded so the spec can prove the base daemon's reader went unasked.
+        openRegistration: (request: PluginBridgeCallRequest) => pluginExtensionRegistration(request, {
+          roster: machinePlugins,
+          call: async (identity) => {
+            ((window as unknown as { __cadreForgeCalls?: string[] }).__cadreForgeCalls ??= []).push(identity.pluginId);
+            return identity.pluginId === "cadre.github"
+              ? { ok: true, value: { applies: true, forge: "github", kind: "pullRequest", requests: [{ number: 1061, kind: "pullRequest", title: "Summary card: goals, subagents and git", url, project: "AlayaGear/gear-cadre", instance: "github.com", state: "open", provenance: { observedOnRemote: true, createdBySession: true } }], sessionComplete: true } }
+              : { ok: true, value: { applies: false, forge: "gitlab" } };
+          },
+        }),
+      });
+      return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
+    },
+  },
   {
     id: "buddy-subagent-open",
     title: "Buddy - a subagent open beside its parent",

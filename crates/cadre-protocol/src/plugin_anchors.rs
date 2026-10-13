@@ -172,6 +172,7 @@ mod tests {
             description: None,
             permissions: vec![],
             settings: None,
+            requires: None,
             contributions: vec![
                 PluginContribution::PluginContributionEditor(PluginContributionEditor {
                     kind: "editor".into(),

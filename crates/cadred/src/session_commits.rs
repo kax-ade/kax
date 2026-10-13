@@ -70,6 +70,21 @@ pub struct SessionEvidence {
 /// Blocking: call it from `spawn_blocking`.
 #[must_use]
 pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
+    let (events, complete) = read_events(path, vendor)?;
+    let (shas, exhaustive) = committed_shas(&events);
+    Some(SessionEvidence {
+        shas,
+        complete: complete && exhaustive,
+    })
+}
+
+/// A transcript's normalized events, oldest first, read back from its end in at most
+/// [`MAX_PAGES`] windows, and whether the read reached its start. `None` when it cannot be read.
+/// Shared by every reader of session evidence (commits here, review requests in `forges`).
+///
+/// Blocking: call it from `spawn_blocking`.
+#[must_use]
+pub fn read_events(path: &Path, vendor: Vendor) -> Option<(Vec<SessionHistoryEvent>, bool)> {
     let mut pages: Vec<Vec<SessionHistoryEvent>> = Vec::new();
     let mut before = None;
     let mut complete = false;
@@ -99,12 +114,7 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
     }
     // Pages were read newest first; the pairing below needs a call before its result.
     pages.reverse();
-    let events: Vec<SessionHistoryEvent> = pages.into_iter().flatten().collect();
-    let (shas, exhaustive) = committed_shas(&events);
-    Some(SessionEvidence {
-        shas,
-        complete: complete && exhaustive,
-    })
+    Some((pages.into_iter().flatten().collect(), complete))
 }
 
 /// The object names this session's tool calls printed as new commits, oldest first, distinct —

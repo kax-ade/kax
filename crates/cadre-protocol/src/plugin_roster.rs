@@ -190,6 +190,8 @@ mod tests {
                 "kind": kind, "id": "x", "title": "X", "name": "X", "entry": "frame/x.html",
                 "scope": scope, "panel": "summary", "radius": "4px", "density": "compact",
                 "light": palette, "dark": palette,
+                // The composition arms: a point's mode and contract version, an extension's target.
+                "mode": "collection", "version": "1.0.0", "target": "a.b.c", "handler": "h",
             });
             let decoded: PluginContribution =
                 serde_json::from_value(raw).unwrap_or_else(|err| panic!("{kind}: {err}"));
