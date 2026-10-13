@@ -82,7 +82,11 @@ export type PortableExecutionEvidence = z.infer<typeof PortableExecutionEvidence
  */
 export const PortableTranscriptCoverage = z.object({
   complete: z.boolean(),
-  /** Size of the vendor transcript the projection was built from, in bytes. */
+  /**
+   * Size of the vendor transcript the projection was built from, in bytes. The daemon copies this
+   * into the archive manifest as `ArchiveProjectionEntry.coversBytes`, which is what lets a reader
+   * see that a resume has since appended history this revision does not hold.
+   */
   sourceBytes: z.number().int().nonnegative(),
   /** Oldest events dropped to keep the projection within its size bound. */
   omittedEvents: z.number().int().nonnegative(),

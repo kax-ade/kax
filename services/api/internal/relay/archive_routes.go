@@ -162,7 +162,10 @@ type archiveProjectionEntry struct {
 	KeyID    int    `json:"keyId"`
 	Nonce    string `json:"nonce"`
 	Size     int    `json:"size"`
-	GetURL   string `json:"getUrl"`
+	// CoversBytes is the raw history the projection was built from, omitted when the daemon did not
+	// say -- which a reader must distinguish from "it covers nothing".
+	CoversBytes *int64 `json:"coversBytes,omitempty"`
+	GetURL      string `json:"getUrl"`
 }
 
 // projectionRegisterResponse is `ProjectionRegisterResponse`.
@@ -961,7 +964,7 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 		projection = &archiveProjectionEntry{
 			Revision: latest.Revision, KeyID: latest.KeyID, Nonce: latest.Nonce,
-			Size: latest.Size, GetURL: getURL,
+			Size: latest.Size, CoversBytes: projectionCovers(latest), GetURL: getURL,
 		}
 		keyIDs = withKeyID(keyIDs, latest.KeyID)
 	}
@@ -1061,7 +1064,7 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	revision, expectedKeyID, lease, ok := decodeProjectionRegister(members)
+	revision, coversBytes, expectedKeyID, lease, ok := decodeProjectionRegister(members)
 	if !ok {
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
@@ -1092,8 +1095,16 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
 		KeyID: keyID, Index: revision, FenceEpoch: admitted.FenceEpoch, Projection: true,
 	})
+	// Absent from the request means "unknown", and the row carries 0 for it -- the same value a
+	// daemon that does not send the field has always produced. The *response* is where unknown and
+	// zero are told apart: see `readContents`.
+	var coversBytesInt int64
+	if coversBytes != nil {
+		coversBytesInt = int64(*coversBytes)
+	}
 	projection, err := a.deps.Archives.RegisterArchiveProjection(ctx, RegisterProjectionInput{
-		ArchiveID: row.ID, Revision: revision, KeyID: keyID, ObjectKey: objectKey, ExpectedKeyID: expectedKeyID,
+		ArchiveID: row.ID, Revision: revision, KeyID: keyID, ObjectKey: objectKey,
+		CoversBytes: coversBytesInt, ExpectedKeyID: expectedKeyID,
 	})
 	if errors.Is(err, ErrArchiveKeyEpochChanged) {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
@@ -1173,6 +1184,21 @@ func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request
 		Revision: projection.Revision, KeyID: projection.KeyID, Nonce: projection.Nonce,
 		Size: projection.Size, Confirmed: projection.Confirmed,
 	})
+}
+
+// projectionCovers is what the contents route reports for a confirmed revision's coverage.
+//
+// `nil` -- the member omitted -- for a row carrying 0, because 0 is what the column defaults to and
+// both "the daemon said nothing" and "there was no raw transcript yet" land there. Reporting 0 would
+// tell a browser the projection covers no bytes of a non-empty archive, which would send it to the
+// raw reader for an archive that is perfectly current. `.optional()` on the wire is where unknown
+// lives, and a projection whose coverage is unknown is preferred, not distrusted.
+func projectionCovers(projection ArchiveProjection) *int64 {
+	if projection.CoversBytes <= 0 {
+		return nil
+	}
+	value := projection.CoversBytes
+	return &value
 }
 
 // withKeyID adds one epoch to an ascending set, keeping it ascending and distinct.

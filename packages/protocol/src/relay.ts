@@ -1491,6 +1491,14 @@ export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
  */
 export const ProjectionRegisterRequest = z.object({
   revision: z.number().int().positive().max(2147483647),
+  /**
+   * How much of the vendor transcript the daemon had archived when it built this revision, which the
+   * relay stores and hands back as {@link ArchiveProjectionEntry}'s `coversBytes`.
+   *
+   * Optional and additive, and the relay treats an absent one as unknown rather than as zero: a
+   * daemon that predates this field must not make its own projections look like they cover nothing.
+   */
+  coversBytes: z.number().int().nonnegative().optional(),
   expectedKeyId: z.number().int().nonnegative().optional(),
 }).merge(WriterLeaseFields);
 export type ProjectionRegisterRequest = z.infer<typeof ProjectionRegisterRequest>;
@@ -1561,6 +1569,19 @@ export const ArchiveProjectionEntry = z.object({
   keyId: z.number(),
   nonce: z.string(),
   size: z.number(),
+  /**
+   * How much of the vendor transcript the **daemon had archived** when it built this revision.
+   *
+   * A projection is a rendering of whatever raw history existed at the moment it was built, and a
+   * resumed session appends more afterwards. Comparing this against the contents response's own
+   * chunk sizes is what tells a reader whether the projection still covers the archive, so a
+   * projection that went stale — a resume whose own projection failed to seal — falls back to the
+   * raw transcript rather than hiding the newer turns.
+   *
+   * Optional and additive: a daemon that does not send it, or an archive written before it existed,
+   * reads as "unknown", and the reader then prefers the projection as it always did.
+   */
+  coversBytes: z.number().int().nonnegative().optional(),
   getUrl: z.string().url(),
 });
 export type ArchiveProjectionEntry = z.infer<typeof ArchiveProjectionEntry>;

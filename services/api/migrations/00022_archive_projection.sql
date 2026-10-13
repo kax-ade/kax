@@ -21,6 +21,16 @@
 -- only (the same CASE `claimChunkSlot` uses), so a confirmed revision's ciphertext is never
 -- re-addressed. A newer reconstruction is a newer revision.
 --
+-- # `coversBytes`, and the staleness it exists to expose
+--
+-- A projection renders whatever raw history existed when the daemon built it. A **resumed** session
+-- appends more raw chunks afterwards, and its own projection seal can fail -- so revision 1 can
+-- describe only the first run while the archive holds the second. The browser compares this column
+-- against the manifest's own chunk sizes and falls back to the raw transcript when the projection no
+-- longer covers what is archived, rather than silently dropping the newer turns. Defaulted to 0 so a
+-- row written by a daemon that does not send it reads as "covers nothing known", which the reader
+-- treats as unknown rather than as empty.
+--
 -- # Cascade
 --
 -- `ON DELETE CASCADE` on `archiveId`, like `ArchiveChunk` and `ArchiveKeyWrap`, so the retention
@@ -37,6 +47,7 @@ CREATE TABLE IF NOT EXISTS public."ArchiveProjection" (
     "objectKey" text NOT NULL,
     nonce text DEFAULT ''::text NOT NULL,
     size integer DEFAULT 0 NOT NULL,
+    "coversBytes" bigint DEFAULT 0 NOT NULL,
     confirmed boolean DEFAULT false NOT NULL,
     "createdAt" timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     "confirmedAt" timestamp(3) without time zone,

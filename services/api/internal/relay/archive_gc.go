@@ -197,6 +197,13 @@ type ArchiveGCStore interface {
 	// names `objectKey`**. False means the row changed under the sweep or was already gone, and
 	// is not an error.
 	DeleteUnconfirmedArchiveChunk(ctx context.Context, archiveID string, index int, objectKey string) (bool, error)
+	// ListUnconfirmedProjectionsOlderThan reads abandoned projection slots created before `cutoff`,
+	// oldest first, at most `limit` of them. Projections get the same abandoned-upload sweep chunks
+	// do: a register whose confirm never landed leaves an object nothing else will ever collect.
+	ListUnconfirmedProjectionsOlderThan(ctx context.Context, cutoff time.Time, limit int) ([]ArchiveProjection, error)
+	// DeleteUnconfirmedArchiveProjection deletes one revision **only if it is still unconfirmed and
+	// still names `objectKey`**, with DeleteUnconfirmedArchiveChunk's contract.
+	DeleteUnconfirmedArchiveProjection(ctx context.Context, archiveID string, revision int, objectKey string) (bool, error)
 	// ListSessionArchivesByWorkspace reads a workspace's archives.
 	ListSessionArchivesByWorkspace(ctx context.Context, workspaceID string) ([]SessionArchive, error)
 	// ListArchiveChunks reads an archive's chunks, epoch then index ascending.
@@ -464,6 +471,71 @@ func (g *ArchiveGC) sweepUnconfirmedChunks(ctx context.Context, sweep *ArchiveSw
 			g.config.Logger.Error("relay: an abandoned chunk slot changed while the sweep was "+
 				"deleting its object; the row was left alone but the object is gone",
 				"archive", chunk.ArchiveID, "index", chunk.Index, "object_key", chunk.ObjectKey)
+			continue
+		}
+		deleted++
+	}
+	// Projection slots, on the same cutoff and in the same pass: an abandoned register/confirm
+	// leaves an object no reader will ever be handed (the contents route hands out confirmed
+	// revisions only) and that no other sweep can address. See sweepUnconfirmedProjections.
+	removed, err := g.sweepUnconfirmedProjections(ctx, cutoff, sweep)
+	deleted += removed
+	if err != nil {
+		lastErr = err
+	}
+	return deleted, lastErr
+}
+
+// sweepUnconfirmedProjections is sweepUnconfirmedChunks for the portable-transcript table.
+//
+// Separate function rather than a loop over both row kinds, because the two are addressed
+// differently -- an index for a chunk, a revision for a projection -- and the fused version would
+// carry a sum type for the privilege of one `for`.
+//
+// Three things are deliberately *not* shared with the chunk sweep. The cutoff, which is passed in so
+// both halves of one pass measure from the same instant. The guard semantics, which are the same and
+// are re-stated rather than factored out: a slot that was confirmed or re-stamped under the sweep
+// keeps its row. And the failure isolation, which has to be per item here too -- one unreachable
+// object must not stop the rest of the archive's abandoned revisions from being collected.
+func (g *ArchiveGC) sweepUnconfirmedProjections(ctx context.Context, cutoff time.Time, sweep *ArchiveSweep) (int, error) {
+	stale, err := g.config.Archives.ListUnconfirmedProjectionsOlderThan(ctx, cutoff, archiveGCUnconfirmedScanLimit)
+	if err != nil {
+		sweep.Failed++
+		return 0, err
+	}
+
+	deleted := 0
+	var lastErr error
+	for _, projection := range stale {
+		if ctx.Err() != nil {
+			return deleted, ctx.Err()
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, archiveGCItemBudget)
+		err := g.config.Storage.DeleteObject(itemCtx, projection.ObjectKey)
+		if err != nil {
+			cancel()
+			sweep.Failed++
+			lastErr = err
+			g.config.Logger.Warn("relay: could not delete an abandoned projection's object; its "+
+				"row is kept so the next sweep can retry",
+				"archive", projection.ArchiveID, "revision", projection.Revision, "error", err)
+			continue
+		}
+		sweep.Objects++
+		removed, err := g.config.Archives.DeleteUnconfirmedArchiveProjection(
+			itemCtx, projection.ArchiveID, projection.Revision, projection.ObjectKey)
+		cancel()
+		if err != nil {
+			sweep.Failed++
+			lastErr = err
+			continue
+		}
+		if !removed {
+			sweep.Refused++
+			g.config.Logger.Error("relay: an abandoned projection slot changed while the sweep "+
+				"was deleting its object; the row was left alone but the object is gone",
+				"archive", projection.ArchiveID, "revision", projection.Revision,
+				"object_key", projection.ObjectKey)
 			continue
 		}
 		deleted++

@@ -453,6 +453,10 @@
         "size": {
           "type": "number"
         },
+        "coversBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
         "getUrl": {
           "type": "string",
           "format": "uri"
@@ -8028,6 +8032,10 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 2147483647
+        },
+        "coversBytes": {
+          "type": "integer",
+          "minimum": 0
         },
         "expectedKeyId": {
           "type": "integer",
