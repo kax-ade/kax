@@ -189,7 +189,7 @@ import {
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
 } from "./seed.js";
-import { editsTranscript } from "./editsFixture.js";
+import { codexEditsTranscript, editsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
 declare global {
@@ -3811,6 +3811,8 @@ function workbenchScenario(
     pressWaitingRow?: boolean;
     /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
     edits?: boolean;
+    /** Make the primary session a Codex one whose turn edited files, in the rollout's shapes. */
+    codexEdits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
     openReview?: boolean | { path?: string; openScopeMenu?: boolean };
     /** With `edits`, open one edit call's row (by header title) and optionally its "Open diff". */
@@ -4050,6 +4052,7 @@ function workbenchScenario(
       // `project.list.result` never carried would be a dangling reference, not a fixture.
       ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
+      ...(options.codexEdits ? { vendor: "codex" as const } : {}),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
@@ -4123,6 +4126,7 @@ function workbenchScenario(
           ]
         : []),
       ...(options.edits ? editsTranscript(EDITOR_CWD) : []),
+      ...(options.codexEdits ? codexEditsTranscript(EDITOR_CWD) : []),
     ],
   );
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
@@ -15128,6 +15132,22 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true, openToolDiff: { title: "backoff.rs" } });
     },
   })),
+  {
+    /*
+      The same surfaces for a **Codex** session, in the shapes the rollout normalizer emits for a
+      current Codex: an edit made inside a code-mode `exec` cell, persisted as a `FileChange` item.
+      Before `codex_tail/items.rs` this turn drew "Used exec" and no card at all.
+    */
+    id: "buddy-codex-turn-edits",
+    title: "Buddy - a Codex turn's edits: the read, the inline diff and the edited-files card",
+    description:
+      "A Codex chat whose turn read a file (drawn as a read, from Codex's own parse of `sed -n`) and "
+      + "patched two files inside a code-mode cell: the patch row expanded to its diff, and the round "
+      + "ending in the same \"Edited 2 files\" card a Claude turn gets.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", codexEdits: true, openToolDiff: { title: "Edited" } });
+    },
+  },
   {
     id: "buddy-tool-open-diff",
     title: "Buddy - an edit call's diff opened in the right panel",

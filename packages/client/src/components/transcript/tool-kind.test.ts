@@ -42,6 +42,57 @@ describe("describeTool", () => {
     const patch = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** Add File: src/b.ts\n*** End Patch";
     expect(describeTool("apply_patch", patch)).toMatchObject({ kind: "edit", target: "src/a.ts (+1)", filePath: "src/a.ts" });
   });
+
+  /**
+   * A Codex read is a shell command (`sed -n`, `cat`, `rg`), and Codex parses it itself. A command
+   * that parses as exactly one read, search or listing is drawn the way Claude's `Read`, `Grep` and
+   * `LS` are; the command line stays in the card.
+   */
+  it("draws a Codex command the vendor parsed as one read, search or listing like Claude's", () => {
+    const read = { command: "sed -n '1,200p' src/a.ts", commandActions: [{ type: "read", command: "sed -n '1,200p' src/a.ts", name: "a.ts", path: "src/a.ts" }] };
+    expect(describeTool("commandExecution", read)).toMatchObject({
+      kind: "read", verb: "read", target: "src/a.ts", filePath: "src/a.ts", command: "sed -n '1,200p' src/a.ts",
+    });
+    const search = { command: "rg -n TODO src", commandActions: [{ type: "search", command: "rg -n TODO src", query: "TODO", path: "src" }] };
+    expect(describeTool("commandExecution", search)).toMatchObject({ kind: "search", verb: "searched", target: "TODO" });
+    const list = { command: "ls", commandActions: [{ type: "listFiles", command: "ls", path: null }] };
+    expect(describeTool("commandExecution", list)).toMatchObject({ kind: "search", target: "ls" });
+  });
+
+  it("links a relative read to the file under the command's own cwd", () => {
+    const action = (path: string) => [{ type: "read", command: `cat ${path}`, name: "a.ts", path }];
+    expect(describeTool("commandExecution", { command: "cat src/a.ts", cwd: "/repo/sub", commandActions: action("src/a.ts") })).toMatchObject({
+      target: "src/a.ts", filePath: "/repo/sub/src/a.ts",
+    });
+    expect(describeTool("commandExecution", { command: "cat ./a.ts", cwd: "C:\\work\\cadre", commandActions: action("./a.ts") })).toMatchObject({
+      filePath: "C:\\work\\cadre\\a.ts",
+    });
+    // Absolute already, or nowhere to resolve it from: as written.
+    expect(describeTool("commandExecution", { command: "cat /etc/hosts", cwd: "/repo", commandActions: action("/etc/hosts") })).toMatchObject({ filePath: "/etc/hosts" });
+    expect(describeTool("commandExecution", { command: "cat a.ts", commandActions: action("a.ts") })).toMatchObject({ filePath: "a.ts" });
+  });
+
+  it("names a Codex fileChange by its first file, as an Edit or apply_patch row is named", () => {
+    const changes = [{ path: "/p/a.rs", kind: { type: "update" }, diff: "" }, { path: "/p/b.rs", kind: { type: "add" }, diff: "" }];
+    expect(describeTool("fileChange", { changes })).toMatchObject({
+      kind: "edit", verb: "edited", target: "/p/a.rs (+1)", filePath: "/p/a.rs", files: ["/p/a.rs", "/p/b.rs"],
+    });
+    expect(describeTool("fileChange", { changes: changes.slice(0, 1) })).toMatchObject({ target: "/p/a.rs", filePath: "/p/a.rs" });
+  });
+
+  it("keeps a command that is more than one action, or an unknown one, as a command", () => {
+    // `cat a && rm b` is a read *and* a deletion; calling it a read would hide the deletion.
+    const two = { command: "cat a && rm b", commandActions: [{ type: "read", command: "cat a", name: "a", path: "a" }, { type: "unknown", command: "rm b" }] };
+    expect(describeTool("commandExecution", two)).toMatchObject({ kind: "shell", verb: "ran", command: "cat a && rm b" });
+    const unknown = { command: "false", commandActions: [{ type: "unknown", command: "false" }] };
+    expect(describeTool("commandExecution", unknown)).toMatchObject({ kind: "shell" });
+  });
+
+  it("names a Codex web search by its query, its first query, or the page it opened", () => {
+    expect(describeTool("web_search", { type: "search", query: "rust stable" })).toMatchObject({ kind: "web", target: "rust stable" });
+    expect(describeTool("web_search", { type: "search", queries: ["a", "b"] })).toMatchObject({ target: "a" });
+    expect(describeTool("web_search", { type: "open_page", url: "https://doc.rust-lang.org" })).toMatchObject({ target: "https://doc.rust-lang.org" });
+  });
 });
 
 describe("headerTarget", () => {
@@ -86,6 +137,24 @@ describe("parseShellOutput", () => {
       exitCode: 1,
       durationMs: 200,
     });
+  });
+
+  // A code-mode `exec` cell's own header, off a real rollout: it used to be shown verbatim above
+  // every result, because `Script completed` was not one of the fields this recognised.
+  it("takes a code-mode cell's header off, and says a failed cell failed", () => {
+    expect(parseShellOutput("Script completed\nWall time 0.4 seconds\nOutput:\n\n{\"exit_code\":0}", false)).toEqual({
+      output: "\n{\"exit_code\":0}",
+      durationMs: 400,
+    });
+    expect(parseShellOutput("Script failed\nWall time 0.0 seconds\nOutput:\n\nScript error:\nboom", false)).toEqual({
+      output: "\nScript error:\nboom",
+      durationMs: 0,
+      failed: true,
+    });
+    expect(toolOutcome("other", "Script failed\nWall time 0.1 seconds\nOutput:\nboom", false, undefined).failed).toBe(true);
+    // An exit code off the wire outranks a line the output might have printed itself.
+    const zero = { cadre: { exitCode: 0 } };
+    expect(toolOutcome("shell", "Script failed\nWall time 0.1 seconds\nOutput:\nlog", false, zero).failed).toBe(false);
   });
 });
 
