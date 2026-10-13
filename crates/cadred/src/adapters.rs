@@ -92,6 +92,10 @@ pub struct BridgedAdapter {
     /// `None` in every test-side registry and in every construction that has no state directory,
     /// which is the pre-existing behaviour exactly: no store, no injection.
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    /// Whether this wraps a supervised provider worker, whose failure event ends the stream as an
+    /// error. `false` for every built-in driver, so their error events pass through exactly as
+    /// before whatever their data carries.
+    provider_worker: bool,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -112,7 +116,15 @@ impl BridgedAdapter {
             inner,
             can_set_model,
             providers: None,
+            provider_worker: false,
         }
+    }
+
+    /// Mark this as a supervised provider worker. See [`Self::provider_worker`].
+    #[must_use]
+    pub fn as_provider_worker(mut self) -> Self {
+        self.provider_worker = true;
+        self
     }
 
     /// Give this adapter the machine's provider store, so a `profile`-mode vendor authenticates
@@ -350,6 +362,7 @@ impl dm::AgentAdapter for BridgedAdapter {
             }
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        let provider_worker = self.provider_worker;
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
                 inner: Arc::from(session),
@@ -357,13 +370,16 @@ impl dm::AgentAdapter for BridgedAdapter {
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
-            // `error`-kind event instead. So every item is `Ok` — with one exception: a supervised
-            // provider worker's failure (`cadre_provider_host::worker_failure_message`, which only
-            // the supervisor can produce) becomes the stream's `Err`, so the daemon finishes that
+            // `error`-kind event instead. So every item is `Ok` — with one exception, and only on
+            // an adapter registered as a provider worker: the supervisor's failure event
+            // (`cadre_provider_host::worker_failure_message`, a marker the supervisor strips from
+            // the worker's own events) becomes the stream's `Err`, so the daemon finishes that
             // session as `error`. A worker that died is never a session that completed.
-            events: Box::pin(events.into_stream().map(|event| {
-                if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
-                    return Err(dm::AgentError::new(message));
+            events: Box::pin(events.into_stream().map(move |event| {
+                if provider_worker {
+                    if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
+                        return Err(dm::AgentError::new(message));
+                    }
                 }
                 Ok(dm::NormalizedEvent {
                     kind: event.kind,
@@ -727,7 +743,7 @@ pub fn provider_worker_registration() -> Option<BridgedAdapter> {
                 ad::AgentAdapter::id(&worker),
                 ad::AgentAdapter::vendor(&worker),
             );
-            Some(BridgedAdapter::new(Arc::new(worker), false))
+            Some(BridgedAdapter::new(Arc::new(worker), false).as_provider_worker())
         }
         Err(why) => {
             eprintln!("cadred: the provider worker was not registered: {why}");
@@ -1035,6 +1051,12 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
 /// package also supplies, while the id → implementation map is where this build's compiled drivers
 /// live. A Stage 6 worker-backed provider plugs in at `compiled_mirror`'s fallthrough — an id with no
 /// compiled implementation is where a supervised worker would be looked up instead.
+///
+/// **Not yet for mirrors.** The worker protocol (`cadre-provider-ipc` v1) carries live session
+/// operations only — start, send, interrupt, approvals, stop, resume — and no transcript discovery
+/// or tailing, so there is no worker a mirror id could fall through to today. The *session* half of
+/// that seam is the registry's adapter-id lookup: [`provider_worker_registration`] registers a
+/// worker under its own id, and `session.spawn` reaches it by naming that id.
 #[must_use]
 pub fn tail_adapter(
     vendor: cadre_protocol::generated::Vendor,
@@ -1870,7 +1892,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_provider_worker_failure_ends_the_stream_as_an_error_not_a_completion() {
-        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false);
+        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false).as_provider_worker();
         let started = dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
             .await
             .expect("started");
@@ -1881,6 +1903,19 @@ mod tests {
             panic!("the failure must be the stream's error, not an event");
         };
         assert!(err.to_string().contains("exited with status 101"), "{err}");
+    }
+
+    /// The same event from a built-in driver is an event: only an adapter registered as a provider
+    /// worker has its failure marker turned into a stream error.
+    #[tokio::test]
+    async fn a_built_in_drivers_error_event_is_never_turned_into_a_stream_error() {
+        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false);
+        let started = dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
+        let items: Vec<_> = started.events.collect().await;
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(Result::is_ok));
     }
 
     #[test]

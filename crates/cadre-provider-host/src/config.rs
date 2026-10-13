@@ -64,7 +64,7 @@ pub fn classify(
         .filter(|id| !id.is_empty())
         .unwrap_or(DEFAULT_WORKER_ID)
         .to_owned();
-    if crate::adapter::RESERVED_IDS.contains(&id.as_str()) {
+    if crate::adapter::is_reserved_id(&id) {
         return Err(format!(
             "{WORKER_ID_ENV}={id:?} is a built-in adapter's id; a worker cannot replace one"
         ));
@@ -134,11 +134,17 @@ mod tests {
         assert!(classify(Some(OsStr::new("/w")), None, None).is_err());
         assert!(classify(Some(OsStr::new("/w")), Some("acme"), None).is_err());
         assert!(classify(Some(OsStr::new("/w")), Some("claude"), Some("claude")).is_err());
-        assert!(classify(
-            Some(OsStr::new("/w")),
-            Some("claude"),
-            Some("codex-app-server")
-        )
-        .is_err());
+        for builtin in [
+            "codex-app-server",
+            "gemini-acp",
+            "claude-pty",
+            "claude-tail",
+            "codex-tail",
+        ] {
+            assert!(
+                classify(Some(OsStr::new("/w")), Some("claude"), Some(builtin)).is_err(),
+                "{builtin}"
+            );
+        }
     }
 }
