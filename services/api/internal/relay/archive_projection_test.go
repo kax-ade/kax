@@ -163,6 +163,91 @@ func TestAProjectionIsWithheldFromACallerMissingAnEarlierEpoch(t *testing.T) {
 // cannot get: the raw chunks are still listed, with the org wraps that open them.
 //
 // Mutation check: count org unwraps in `unwrapsCoverEpochs` and this goes red.
+// Grants the caller selects by `grantMachineId`/`grantSessionId` cannot vouch for the projection.
+// Their epoch numbers can match the archive's while their boxed keys belong to some other session, so
+// a reader holding this archive's epoch-1 key could otherwise point the query at a session where they
+// hold grants for epochs 0 and 1, pass the gate, and read epoch 0 through the projection.
+//
+// Mutation check: drop `callerChoseGrants` from the gate and this goes red.
+func TestGrantsTheCallerSelectsCannotVouchForTheProjection(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{0: {
+		ArchiveID: archiveID, Index: 0, KeyID: 1, ObjectKey: "ws/ws-1/sess/s-1/1-0.bin",
+		Nonce: "n", Size: 9, Confirmed: true,
+	}}
+	row := harness.archives.archives[testSession]
+	row.CurrentKeyID = 1
+	harness.archives.archives[testSession] = row
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+	// Grants on an unrelated machine and session, for both epochs.
+	other := "s-other"
+	var grants []KeyGrant
+	for _, e := range []int{0, 1} {
+		epoch := e
+		grants = append(grants, KeyGrant{
+			Scope: "session", MachineID: "m-other", SessionID: &other, GranteeUserID: testAdmin,
+			BoxedKey: fmt.Sprintf("other-boxed-%d", e), Nonce: "n", SenderPubKey: "p", KeyID: &epoch,
+		})
+	}
+	harness.archives.grants["m-other\x00"+testAdmin] = grants
+
+	status, contents := harness.call(t, http.MethodGet,
+		"/archives/"+testSession+"/contents?grantMachineId=m-other&grantSessionId="+other, testAdmin, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET contents = %d %v", status, contents)
+	}
+	// The premise: the caller-selected grants really did supply both epoch numbers.
+	held := map[string]bool{}
+	for _, raw := range contents["unwraps"].([]any) {
+		entry, _ := raw.(map[string]any)
+		held[fmt.Sprintf("%v@%v", entry["kind"], entry["keyId"])] = true
+	}
+	if !held["grant@0"] || !held["grant@1"] {
+		t.Fatalf("the case needs grant@0 and grant@1 from the selected grants, got %v", held)
+	}
+	if _, present := contents["projection"]; present {
+		t.Fatalf("a projection was vouched for by grants from another session: %v", contents["projection"])
+	}
+}
+
+// A chunk confirmed under a later epoch does not raise what a reader of an *earlier* projection
+// must hold: the projection was sealed with the history it had, which is epochs 0 to its own.
+//
+// Mutation check: add the confirmed chunks' epochs back into `projectionEpochs` and this goes red.
+func TestALaterChunkDoesNotWithholdAnEarlierProjection(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testOwner,
+		map[string]any{"keyId": 0, "recipient": "owner", "boxed": "boxed-0", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+		t.Fatalf("depositing a wrap = %d %v", status, body)
+	}
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 0}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 0}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+	// After the projection, the archive rotated and an epoch-1 chunk confirmed.
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{
+		0: {ArchiveID: archiveID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0-0.bin", Nonce: "n", Size: 9, Confirmed: true},
+		1: {ArchiveID: archiveID, Index: 1, KeyID: 1, ObjectKey: "ws/ws-1/sess/s-1/1-1.bin", Nonce: "n", Size: 9, Confirmed: true},
+	}
+	_, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+	if _, present := contents["projection"]; !present {
+		t.Fatalf("an epoch-0 projection was withheld from its epoch-0 reader by a later chunk: %v", contents)
+	}
+}
+
 func TestOrgWrapsDoNotLetAManagerSkipBreakGlassThroughTheProjection(t *testing.T) {
 	harness := newArchiveHarness(t, true)
 	created := harness.createArchive(t, pointer(testMachine))
@@ -225,7 +310,7 @@ func TestOrgWrapsDoNotLetAManagerSkipBreakGlassThroughTheProjection(t *testing.T
 // An epoch whose chunks never confirmed still contributed to the projection, so a caller keyed only
 // from a later epoch is refused it even though every *confirmed* chunk is one it can open.
 //
-// Mutation check: return `distinctKeyIDs(chunks)` from `projectionEpochs` and this goes red.
+// Mutation check: start `projectionEpochs` at its own epoch rather than 0 and this goes red.
 func TestAProjectionIsWithheldWhenAnUnconfirmedEarlierEpochFedIt(t *testing.T) {
 	harness := newArchiveHarness(t, true)
 	created := harness.createArchive(t, pointer(testMachine))
@@ -269,7 +354,6 @@ func TestAProjectionIsWithheldWhenAnUnconfirmedEarlierEpochFedIt(t *testing.T) {
 }
 
 func TestTheProjectionGateScoresPersonalAndOrgMaterialSeparately(t *testing.T) {
-	chunks := []ArchiveChunk{{KeyID: 0}, {KeyID: 1}}
 	wrap := func(kind string, keyID int) archiveUnwrap { return archiveUnwrap{Kind: kind, KeyID: keyID} }
 	for _, tc := range []struct {
 		name    string
@@ -285,13 +369,13 @@ func TestTheProjectionGateScoresPersonalAndOrgMaterialSeparately(t *testing.T) {
 		{"org wraps that miss an epoch", []archiveUnwrap{wrap("org", 1)}, false},
 		{"nothing at all", nil, false},
 	} {
-		if got := unwrapsCoverEpochs(tc.unwraps, projectionEpochs(chunks, 1)); got != tc.want {
+		if got := unwrapsCoverEpochs(tc.unwraps, projectionEpochs(1)); got != tc.want {
 			t.Errorf("%s: unwrapsCoverEpochs = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	// No confirmed chunks still leaves epochs 0..projection for the projection to hold history
 	// from, so holding nothing is no longer a pass.
-	if unwrapsCoverEpochs(nil, projectionEpochs(nil, 0)) {
+	if unwrapsCoverEpochs(nil, projectionEpochs(0)) {
 		t.Error("a projection was granted to a caller holding no key for its own epoch")
 	}
 }
