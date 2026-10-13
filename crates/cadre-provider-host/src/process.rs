@@ -528,7 +528,9 @@ impl WorkerProcess {
                 "the provider worker declared an invalid resume format {bad:?}"
             )));
         }
-        let after = WorkerPin::compute_async(&spec.executable).await;
+        // The **resolved** path, as the pre-spawn hash was: re-hashing the bare name here would
+        // read a different file than the one that was launched whenever the name is relative.
+        let after = WorkerPin::compute_async(&executable).await;
         if after.as_ref().map(|a| a.sha256 == pin.sha256).ok() != Some(true) {
             refuse(&shared);
             return match after {
@@ -538,7 +540,7 @@ impl WorkerProcess {
                 }),
                 Err(err) => Err(SpawnError::Launch(format!(
                     "the provider worker {} disappeared during its handshake: {err}",
-                    spec.executable.display()
+                    executable.display()
                 ))),
             };
         }

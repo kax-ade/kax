@@ -443,6 +443,33 @@ fn private_copy(dir: &Path) -> PathBuf {
     path
 }
 
+/// A **relative** executable is resolved against the session's `cwd` before it is hashed, so the
+/// pinned file and the launched file are necessarily one program.
+///
+/// Before that, the bare name was hashed against the *daemon's* own directory while the child was
+/// launched against the session's `cwd`: two different programs could satisfy one pin, and here the
+/// bare name exists only under the session `cwd`, so an unresolved hash cannot even find it. A
+/// successful start is therefore the property -- the old code refused this worker as unreadable.
+#[tokio::test]
+async fn a_relative_executable_resolves_against_the_session_cwd() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let worker = private_copy(dir.path());
+    let name = worker.file_name().expect("a name").to_owned();
+    let adapter = adapter_for(Path::new(&name), Limits::default());
+    let mut options = opts(&[]);
+    options.cwd = dir.path().display().to_string();
+    let (session, mut events) = adapter.start(options).await.expect("started from the cwd");
+    let init = until(&mut events, |e| phase(e) == Some("init")).await;
+    // The pin names the resolved bytes, not the bare name.
+    assert_eq!(
+        init.last().expect("init").data["providerWorker"]["sha256"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
+    session.stop().await.expect("stopped");
+}
+
 #[tokio::test]
 async fn an_executable_replaced_in_place_is_refused_for_the_live_session_and_its_recovery() {
     let dir = tempfile::tempdir().expect("tempdir");
