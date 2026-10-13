@@ -378,7 +378,10 @@ impl dm::AgentAdapter for BridgedAdapter {
             events: Box::pin(events.into_stream().map(move |event| {
                 if provider_worker {
                     if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
-                        return Err(dm::AgentError::new(message));
+                        // The whole failure record, not just its sentence: `workerFailure` (the
+                        // turn in flight, acknowledged or not, the resume handle, `replayed`) is
+                        // what a client needs to offer recovery.
+                        return Err(dm::AgentError::with_data(message, event.data));
                     }
                 }
                 Ok(dm::NormalizedEvent {
@@ -1086,6 +1089,46 @@ mod tests {
     /// their wire contract was recorded against. `cadre-protocol` cannot depend on the drivers, so
     /// this is where the two are held together — a renamed adapter id or a re-recorded contract that
     /// is not also a descriptor edit fails here.
+    /// A provider worker's failure reaches the daemon's stream as an `Err` that still carries the
+    /// supervisor's structured record. Flattened to its sentence, a client could no longer tell
+    /// which turn was in flight, whether the worker had accepted it, or how to resume it.
+    #[tokio::test]
+    async fn a_provider_worker_failure_keeps_its_structured_record_across_the_bridge() {
+        use dm::AgentAdapter as _;
+        use futures::StreamExt as _;
+        let failure = serde_json::json!({
+            "message": "The provider worker failed: it exited.",
+            cadre_provider_host::WORKER_FAILURE_KEY: {
+                "cause": "exited",
+                "turnInFlight": { "turnId": "s/turn-1", "acknowledged": true },
+                "recovery": "resume",
+                "resumeHandle": "echo-v1:s",
+                "replayed": false,
+            },
+        });
+        let fake = ad::testing::fake::FakeAdapter::new(ad::testing::fake::FakeAdapterConfig {
+            scripted: vec![ad::testing::fake::ScriptedEvent {
+                kind: cadre_protocol::generated::EventKind::Error,
+                data: failure.clone(),
+            }],
+            ..Default::default()
+        });
+        let bridged = BridgedAdapter::new(Arc::new(fake), false).as_provider_worker();
+        let started = bridged
+            .start(dm::SpawnOptions::default())
+            .await
+            .expect("start");
+        let mut events = started.events;
+        let err = loop {
+            match events.next().await.expect("the failure before the end") {
+                Ok(_) => continue,
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err.to_string(), "The provider worker failed: it exited.");
+        assert_eq!(err.event_data(), failure);
+    }
+
     #[test]
     fn the_provider_descriptors_name_the_compiled_drivers() {
         use cadre_protocol::providers::descriptor;

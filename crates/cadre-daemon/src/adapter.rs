@@ -95,12 +95,37 @@ impl NormalizedEvent {
 /// One variant, carrying a message, on purpose: every consumer in the manager turns it straight
 /// into a sentence for a human (`permission r-1 was not applied (app-server closed)`), and a
 /// taxonomy nobody matches on would be a taxonomy that drifts from the adapters that produce it.
+///
+/// `data` is the one exception to message-only: an adapter that already *has* a structured failure
+/// (a provider worker's `workerFailure` record -- the turn in flight, whether it was acknowledged,
+/// the resume handle) hands it over whole, so the `error` event the manager emits carries it to
+/// clients instead of a sentence that summarises it. `None` for every other error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentError(pub String);
+pub struct AgentError(pub String, pub Option<Value>);
 
 impl AgentError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self(message.into(), None)
+    }
+
+    /// An error whose `error` event should carry `data` verbatim. `data` is expected to hold a
+    /// `message` itself; the manager adds one from `message` when it does not.
+    pub fn with_data(message: impl Into<String>, data: Value) -> Self {
+        Self(message.into(), Some(data))
+    }
+
+    /// The `data` of the `error` event this error becomes.
+    #[must_use]
+    pub fn event_data(&self) -> Value {
+        match &self.1 {
+            Some(Value::Object(map)) => {
+                let mut map = map.clone();
+                map.entry("message")
+                    .or_insert_with(|| Value::String(self.0.clone()));
+                Value::Object(map)
+            }
+            _ => serde_json::json!({ "message": self.0 }),
+        }
     }
 }
 
@@ -193,8 +218,8 @@ pub trait AgentSession: Send + Sync {
         answer: &QuestionAnswer<'_>,
     ) -> Result<(), AgentError> {
         let _ = (request_id, answer);
-        Err(AgentError(
-            "this agent has no way to be asked a question, so an answer has nowhere to go".into(),
+        Err(AgentError::new(
+            "this agent has no way to be asked a question, so an answer has nowhere to go",
         ))
     }
 
@@ -212,10 +237,9 @@ pub trait AgentSession: Send + Sync {
     /// The answer leaves by the session's event stream rather than through this return value, so a
     /// roster somebody asked for looks exactly like one a server coming up produced.
     async fn refresh_mcp(&self) -> Result<(), AgentError> {
-        Err(AgentError(
+        Err(AgentError::new(
             "this agent reports its MCP servers once and cannot be asked again; restart it to \
-             reconnect them"
-                .into(),
+             reconnect them",
         ))
     }
 
