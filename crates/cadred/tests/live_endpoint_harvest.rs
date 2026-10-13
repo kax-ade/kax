@@ -128,6 +128,7 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
             label: "Sonnet 5".to_string(),
             description: None,
             source: cadre_protocol::generated::ModelSource::Vendor,
+            origin: None,
         }],
     );
 

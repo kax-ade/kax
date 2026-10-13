@@ -43,7 +43,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use cadre_protocol::generated::{
-    MachineModel, MachineModelHarvest, ModelHarvestOutcome, ModelSource, Vendor,
+    MachineModel, MachineModelHarvest, ModelHarvestOutcome, ModelOrigin, ModelSource, Vendor,
 };
 use serde_json::Value;
 
@@ -129,6 +129,8 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
                 .filter(|s| !s.is_empty() && is_wire_safe(s))
                 .map(str::to_string),
             source: ModelSource::Vendor,
+            // The vendor's own command line answered, in its handshake.
+            origin: Some(ModelOrigin::Cli),
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
@@ -179,6 +181,8 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
                 .filter(|s| !s.is_empty() && is_wire_safe(s))
                 .map(str::to_string),
             source: ModelSource::Vendor,
+            // The vendor's own command line answered, in its handshake.
+            origin: Some(ModelOrigin::Cli),
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
@@ -473,8 +477,20 @@ impl ModelCatalog {
         let mut out: Vec<MachineModel> = Vec::new();
         for path in paths {
             for model in self.get(vendor, &path) {
-                if !out.iter().any(|seen| seen.id == model.id) {
-                    out.push(model);
+                match out.iter_mut().find(|seen| seen.id == model.id) {
+                    None => out.push(model),
+                    // **The command line's entry wins an id both sides listed**, whichever key
+                    // sorted first. It carries the vendor's display name, and `origin: cli` is what
+                    // tells a client the CLI offers it. Not left to the sort: `endpoint:` sorts
+                    // before `~/bin/claude` and after `f:\claude.exe`, so key order alone would
+                    // tag the same overlap differently on two machines.
+                    Some(seen)
+                        if seen.origin == Some(ModelOrigin::Endpoint)
+                            && model.origin == Some(ModelOrigin::Cli) =>
+                    {
+                        *seen = model;
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -542,6 +558,9 @@ mod tests {
         assert_eq!(models[0].id, "default");
         assert_eq!(models[0].label, "Default (recommended)");
         assert_eq!(models[0].source, ModelSource::Vendor);
+        // The handshake is the command line's own list, which a client tags apart from the ids
+        // the provider endpoint lists in the same refresh.
+        assert!(models.iter().all(|m| m.origin == Some(ModelOrigin::Cli)));
         assert_eq!(models[0].vendor, Vendor::Claude);
         assert_eq!(models[1].description.as_deref(), Some("Sonnet 5"));
     }
@@ -605,6 +624,7 @@ mod tests {
             label: id.to_string(),
             description: None,
             source: ModelSource::Vendor,
+            origin: Some(ModelOrigin::Cli),
         }
     }
 
@@ -935,5 +955,50 @@ mod tests {
                 "attempt {attempt} resolved the duplicate from map order rather than a stable rule"
             );
         }
+    }
+
+    /// A refresh files the CLI's list and the endpoint's under separate keys; an id both listed is
+    /// one entry, and it is the command line's — its label, and `origin: cli` — **whichever key
+    /// sorts first**. Checked with an executable on each side of `endpoint:` in key order.
+    #[test]
+    fn an_id_both_sides_listed_keeps_the_command_lines_entry() {
+        for executable in [
+            "/usr/local/bin/claude",
+            "~/bin/claude",
+            r"f:\tools\claude.exe",
+        ] {
+            an_id_both_sides_listed_keeps_the_command_lines_entry_at(executable);
+        }
+    }
+
+    fn an_id_both_sides_listed_keeps_the_command_lines_entry_at(executable: &str) {
+        let catalog = ModelCatalog::with_stamp(|_| None);
+        let mut cli = model("claude-opus-5-5");
+        cli.label = "Opus 5.5".to_string();
+        let mut endpoint = model("claude-opus-5-5");
+        endpoint.origin = Some(ModelOrigin::Endpoint);
+        let mut only_endpoint = model("claude-fable-5-1");
+        only_endpoint.origin = Some(ModelOrigin::Endpoint);
+        // Filed first, as `harvest_with_endpoint` does: the endpoint is asked before the CLI.
+        catalog.record_list(
+            Vendor::Claude,
+            "endpoint:https://gw.example",
+            None,
+            vec![endpoint, only_endpoint],
+        );
+        catalog.record_list(Vendor::Claude, executable, None, vec![cli]);
+        let listed = catalog.for_vendor(Vendor::Claude);
+        assert_eq!(listed.len(), 2);
+        let both = listed
+            .iter()
+            .find(|m| m.id == "claude-opus-5-5")
+            .expect("listed");
+        assert_eq!(both.origin, Some(ModelOrigin::Cli));
+        assert_eq!(both.label, "Opus 5.5");
+        let probed = listed
+            .iter()
+            .find(|m| m.id == "claude-fable-5-1")
+            .expect("listed");
+        assert_eq!(probed.origin, Some(ModelOrigin::Endpoint));
     }
 }
