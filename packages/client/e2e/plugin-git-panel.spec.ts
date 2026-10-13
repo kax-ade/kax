@@ -1,135 +1,141 @@
-/**
- * `cadre.git-panel` rendered by a scenario, with real data (#1116, #1103).
- *
- * The plugin is the first consumer of the panel and data API, and it shipped without anyone ever
- * seeing it draw: no scenario rendered a section that reads `plugin.data.*`, so nothing caught it
- * reading an `{ok, value}` envelope the host does not send, and it drew its failure copy for reads
- * that had succeeded. These cases are the harness that would have caught it.
- *
- * The frame under test is the **real bundled package** -- the manifest the daemon loads and the
- * document `build-plugin-packages.mjs` builds -- reached through the real bridge and the real
- * `pluginDataRegistration`. Only the data behind it is the scenario's.
- */
-import { mkdirSync } from "node:fs";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-test.beforeAll(() => {
-  mkdirSync("screenshots", { recursive: true });
-});
-
 const SECTION = "[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary']";
 
-/** The one frame the section holds, at the width the Summary card needs to show itself. */
 async function openPanel(page: import("@playwright/test").Page, id = "plugin-git-panel") {
   await page.setViewportSize({ width: 1500, height: 1000 });
   await gotoScenario(page, id);
   const section = page.locator(SECTION);
-  await expect(section).toBeVisible();
-  const frame = section.locator("iframe");
-  await expect(frame).toHaveCount(1);
-  // The document is `allow-scripts` with no `allow-same-origin`, so `contentFrame()` goes through
-  // CDP rather than the DOM -- the same access the panel fixture's spec uses.
-  const panel = frame.contentFrame().locator("[data-testid='git-panel']");
-  await panel.waitFor();
-  return { section, frame, panel: frame.contentFrame() };
+  const panel = section.locator("[data-cadre-native-panel]");
+  await expect(panel.getByRole("button", { name: "Git", exact: true })).toBeVisible();
+  return { section, panel };
 }
 
-test.describe("the git panel plugin's section", () => {
-  test("draws the host's answers rather than its failure copy", async ({ page }) => {
-    const { panel } = await openPanel(page);
-    // **The assertion the whole harness exists for.** Before the fix the frame read an envelope no
-    // host path produces, so this line is what the owner saw instead of their repository.
-    await expect(panel.getByText("Could not read this session's git information.")).toHaveCount(0);
-    // And the content it should have drawn instead, from the fixture the built-in also reads.
-    await expect(panel.getByText("summary-git-width")).toBeVisible();
-    await expect(panel.getByText(/2 ahead, 1 behind/)).toBeVisible();
-  });
+test("Git uses native sections and rows; its sandbox only supplies data", async ({ page }) => {
+  const { section, panel } = await openPanel(page);
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+  await expect(panel.getByText(/to origin\/main/)).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Branch", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("heading", { name: "Uncommitted changes", exact: true })).toBeVisible();
+  await expect(panel.locator("[data-panel-flat-section]")).toHaveCount(4);
+  const prs = panel.locator("[data-panel-flat-section][data-summary-section$='.prs']");
+  await expect(prs.getByRole("heading", { name: "Pull requests", exact: true })).toBeVisible();
+  await expect(prs.getByRole("button", { name: "Pull requests", exact: true })).toHaveCount(0);
+  expect(await prs.evaluate((node) => getComputedStyle(node).borderTopWidth)).toBe("0px");
+  await expect(panel.locator("[data-panel-row^='change:']")).toHaveCount(5);
+  const controller = section.locator("iframe");
+  await expect(controller).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(controller).toBeHidden();
+  await panel.getByRole("button", { name: "Git", exact: true }).evaluate((node) => node.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: "screenshots/plugin-git-native-panel.png" });
+});
 
-  test("shows this chat's commits under their own heading, the branch's folded", async ({ page }) => {
-    const { panel } = await openPanel(page);
-    await expect(panel.getByText("Commits by this chat")).toBeVisible();
-    /*
-      **The identities, not just the count.** `toHaveCount(2)` is satisfied by the first two of the
-      branch's six, which is precisely the defect the section exists to avoid -- and by two rows
-      drawn from the wrong list. The fixture's session commits are the 1st and 3rd of the branch,
-      with a colleague's between them, so the sha and the subject have to be the session's own.
-    */
-    const mine = panel.locator(".git-panel-session-commit");
-    await expect(mine).toHaveCount(2);
-    await expect(mine.locator(".git-panel-commit-sha")).toHaveText(["4f2a1c9", "2d0a9f7"]);
-    await expect(mine.locator(".git-panel-commit-subject")).toHaveText([
-      "keep the session name draft while it is being edited (#1059)",
-      "feat(desktop): the Summary card, pinned beside the chat (#1063)",
-    ]);
-    /*
-      **And the branch's history starts folded.** Rendering the first two branch commits instead of
-      the session's would satisfy a count; so would a history drawn open by default, which is the
-      thing the `<details>` is there to prevent. The `open` attribute is how a reader's own press
-      differs from the frame's default.
-    */
-    const history = panel.locator(".git-panel-branch-history");
-    await expect(history).toHaveCount(1);
-    await expect(history.locator("summary")).toHaveText("Branch history (6 commits)");
-    await expect(history).not.toHaveAttribute("open", /.*/);
-    // The branch's own rows are in the DOM -- inside a closed `<details>` -- but none of them is
-    // *shown*, which is the difference a count cannot make. The session's two are visible.
-    await expect(panel.locator(".git-panel-commit:visible")).toHaveCount(0);
-    await expect(panel.locator(".git-panel-session-commit:visible")).toHaveCount(2);
-  });
+test("session commits lead, with overflow and folded branch history", async ({ page }) => {
+  const { panel } = await openPanel(page);
+  await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
+  const mine = panel.locator("[data-panel-row^='session:']");
+  await expect(mine).toHaveCount(2);
+  await expect(mine.nth(0)).toContainText("4f2a1c9");
+  await expect(mine.nth(1)).toContainText("2d0a9f7");
+  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
+  await expect(history).toHaveAttribute("aria-expanded", "false");
+  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(0);
+  await history.click();
+  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
+  await panel.locator("[data-summary-section$='.commits']").getByTestId("summary-more").click();
+  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(6);
+});
 
-  test("a PR this session opened is folded with gh's, and says so", async ({ page }) => {
-    /*
-      **The session-authored half of a row.** `gh` reports #1061 and the transcript recorded the
-      same PR, which is the ordinary case for a session that opened its own: one row carrying
-      **both** sources. A fixture that answered only `gh` would draw a plausible row with
-      `data-sources="gh"` and pass every other case here, so this is the one that pins it — and the
-      history reply it depends on is `answerPluginHistory`, whose absence is otherwise silent (the
-      controller times out and the panel hedges instead).
-    */
-    const { panel } = await openPanel(page);
-    const row = panel.locator(".git-panel-pr");
-    await expect(row).toHaveCount(1);
-    await expect(row).toHaveAttribute("data-sources", "gh+session");
-    await expect(row.locator(".git-panel-pr-source")).toHaveText("Opened by this session, open now");
-    // And the failure wording the missing history reply would have produced is absent.
-    await expect(panel.getByText(/could not be read/)).toHaveCount(0);
-  });
+test("the Git group folds with one host control and its subsections stay flat", async ({ page }) => {
+  const { panel } = await openPanel(page);
+  const group = panel.getByRole("button", { name: "Git", exact: true });
+  await group.click();
+  await expect(panel.getByText("summary-git-width", { exact: true })).toHaveCount(0);
+  await expect(panel.locator("[data-panel-row^='pr:']")).toHaveCount(0);
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await group.click();
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+  await expect(panel.locator("[data-panel-row^='pr:']")).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Branch", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
+  const offsets = await panel.locator("[data-panel-flat-section]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left));
+  expect(new Set(offsets).size).toBe(1);
+});
 
-  test("a chat that made no commits says so in words, and never claims the search was complete", async ({ page }) => {
-    const { panel } = await openPanel(page, "plugin-git-panel-no-commits");
-    await expect(panel.getByText("Commits by this chat")).toBeVisible();
-    // The earned claim: this fixture's daemon answers `sessionCommitsComplete: true`.
-    await expect(panel.getByText("This chat has not committed on this branch.")).toBeVisible();
-    await expect(panel.locator(".git-panel-session-commit")).toHaveCount(0);
-  });
+test("refresh keeps content and branch-history expansion in place", async ({ page }) => {
+  const { panel } = await openPanel(page);
+  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
+  await history.click();
+  await panel.getByRole("button", { name: "Refresh git status" }).click();
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+  await expect(history).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
+});
 
-  test("draws the pull request with the title, the link and the branch it came from", async ({ page }) => {
-    const { panel } = await openPanel(page);
-    const row = panel.locator(".git-panel-pr");
-    await expect(row.locator(".git-panel-pr-label")).toHaveText("AlayaGear/gear-cadre#1061");
-    await expect(row.locator(".git-panel-pr-title")).toHaveText("Summary card: goals, subagents and git");
-    // The URL is shown in full rather than as an anchor: the sandbox has no `allow-popups`, so a
-    // link could not open. Asserted as the absence of an anchor *and* the presence of the text.
-    await expect(row.locator("a")).toHaveCount(0);
-    await expect(row.locator(".git-panel-pr-url")).toHaveText("https://github.com/AlayaGear/gear-cadre/pull/1061");
-  });
+test("pull requests preserve their sources and open through a host link gesture", async ({ page }) => {
+  const { panel } = await openPanel(page);
+  const row = panel.locator("[data-panel-row^='pr:']");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Opened by this session, open now");
+  await expect(row).toContainText("Summary card: goals, subagents and git");
+  await row.click();
+  await expect.poll(() => page.evaluate(() => window.__cadreOpenExternal)).toContain("https://github.com/AlayaGear/gear-cadre/pull/1061");
+});
 
-  test("the section is a sandboxed frame, and the theme reaches it", async ({ page }) => {
-    const { section, panel } = await openPanel(page);
-    const frame = section.locator("iframe");
-    // The sandbox the panel API is built on is unchanged by any of this.
-    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
-    await expect(frame).toHaveAttribute("title", "Git");
-    /*
-      **A themed value, read inside the frame.** The sandbox and title would both hold with theme
-      propagation deleted outright, so on their own they assert nothing about the theme. The
-      tokens arrive as custom properties on the frame's own root, which is what a frame does with
-      them -- so the document's computed background has to be a real colour rather than the
-      `transparent` fallback its stylesheet declares for a host that predates the contract.
-    */
-    const background = await panel.locator("body").evaluate((node) => getComputedStyle(node).backgroundColor);
-    expect(background).not.toBe("rgba(0, 0, 0, 0)");
-    expect(background).not.toBe("transparent");
+test("a chat with no commits states the earned absence", async ({ page }) => {
+  const { panel } = await openPanel(page, "plugin-git-panel-no-commits");
+  await expect(panel.getByText("This chat has not committed on this branch", { exact: true })).toBeVisible();
+  await expect(panel.locator("[data-panel-row^='session:']")).toHaveCount(0);
+});
+
+for (const vendor of ["claude", "codex"] as const) test(`${vendor} supports Git data, refresh, history, overflow and PR links`, async ({ page }) => {
+  const { panel } = await openPanel(page, vendor === "codex" ? "plugin-git-panel-codex" : "plugin-git-panel");
+  await expect(panel.locator("[data-panel-row^='session:']")).toHaveCount(2);
+  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
+  await history.click();
+  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
+  await panel.getByRole("button", { name: "Refresh git status" }).click();
+  await expect(history).toHaveAttribute("aria-expanded", "true");
+  await panel.locator("[data-summary-section$='.changes']").getByTestId("summary-more").click();
+  await expect(panel.locator("[data-panel-row^='change:']")).toHaveCount(7);
+  const pr = panel.locator("[data-panel-row^='pr:']").first();
+  for (const row of [pr, panel.locator("[data-panel-row^='session:']").first(), panel.locator("[data-panel-row^='change:']").first()]) {
+    expect(await row.locator("span.block").first().evaluate((node) => getComputedStyle(node).fontSize)).toBe("12px");
+  }
+  expect(await pr.locator("span.block").nth(1).evaluate((node) => getComputedStyle(node).fontSize)).toBe("11px");
+  expect(await panel.getByText("summary-git-width", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize)).toBe("12px");
+  // Codex has no Claude `pr-link` record: this label must come from its successful native command.
+  await expect(pr).toContainText("Opened by this session, open now");
+  await pr.click();
+  await expect.poll(() => page.evaluate(() => window.__cadreOpenExternal)).toContain("https://github.com/AlayaGear/gear-cadre/pull/1061");
+});
+
+for (const width of [390, 1500]) for (const mode of ["light", "dark"]) {
+  test(`native Git fits at ${width}px in ${mode} mode`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await gotoScenario(page, "plugin-git-panel", { query: { mode } });
+    if (width === 390) await page.getByRole("button", { name: "Show the chat summary", exact: true }).click();
+    const panel = page.locator("[data-cadre-native-panel]");
+    await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+    await expect(page.locator(SECTION).locator("iframe")).toBeHidden();
+    await expect.poll(() => page.locator(SECTION).evaluate((node) => node.scrollWidth <= node.clientWidth || getComputedStyle(node).display === "contents")).toBe(true);
+    await panel.getByRole("button", { name: "Git", exact: true }).evaluate((node) => node.scrollIntoView({ block: "start" }));
+    await page.screenshot({ path: `screenshots/plugin-git-native-${mode}-${width}.png` });
+  });
+}
+
+test.describe.serial("Git rows open the existing Review tab", () => {
+  for (const vendor of ["claude", "codex"] as const) for (const kind of ["commit", "change"] as const) test(`${vendor} ${kind} rows open their own diff`, async ({ page }) => {
+    await page.setViewportSize({ width: 1500, height: 1000 });
+    await gotoScenario(page, vendor === "codex" ? "plugin-git-panel-workbench-codex" : "plugin-git-panel-workbench");
+    const summary = page.getByRole("button", { name: "Show the chat summary", exact: true });
+    if (await summary.isVisible()) await summary.click();
+    const panel = page.locator("[data-cadre-native-panel]");
+    await panel.locator(kind === "commit" ? "[data-panel-row^='session:']" : "[data-panel-row^='change:']").first().click();
+    const review = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    await expect(review.locator("[data-review-source='git']")).toHaveCount(1);
+    await expect(review.locator("[data-review-git-scope]")).toHaveText(kind === "commit" ? /Commit/ : /Uncommitted changes/);
+    await expect(review).toContainText(kind === "commit" ? "4f2a1c9" : "GitSections.tsx");
   });
 });

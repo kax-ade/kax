@@ -159,7 +159,7 @@ fn event_msg(
               had to. The event's text is the human's turns exactly: compared across 60 rollouts, the
               items matched the persisted `response_item` turns (preamble aside) in all 60.
 
-              **Only `UserMessage`.** `Reasoning` and `AgentMessage` items have exact `response_item`
+              **`UserMessage` and `CommandExecution`.** `Reasoning` and `AgentMessage` items have exact `response_item`
               twins that are already rendered — 1,082 against 1,082 and 131 against 137 — so claiming
               those here would double every paragraph the agent wrote. Anything else keeps the status
               this arm used to fall through to.
@@ -171,6 +171,20 @@ fn event_msg(
                 // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
                 // is stripped by the same rules rather than by a second copy of them.
                 human_turn(&text, extract_codex_human_input)
+            } else if item_kind == Some("CommandExecution") {
+                // A completed command with its own output and exit verdict. Current Codex runs
+                // commands inside `functions.exec`, so this item -- not the JavaScript wrapper
+                // call -- is the evidence session commit and PR attribution reads.
+                match item.and_then(command_item) {
+                    Some(detail) => vec![NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "codex_command_completed", "detail": detail }),
+                    )],
+                    None => vec![NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "item_completed" }),
+                    )],
+                }
             } else {
                 vec![NormalizedEvent::new(
                     EventKind::Status,
@@ -199,6 +213,30 @@ fn event_msg(
         // failed to read.
         None => unclassified_record(SCOPE, line, "event_msg/<no-type>", opts, Some(parsed)),
     }
+}
+
+/// A `CommandExecution` item as execution evidence: its own id, argv, output and verdict. `None`
+/// for an item missing any of the fields attribution depends on, which then stays a bare status.
+fn command_item(item: &Value) -> Option<Value> {
+    let id = item.get("id")?.as_str()?;
+    let command = item.get("command")?.as_array()?;
+    if !command.iter().all(Value::is_string) {
+        return None;
+    }
+    let output = item.get("aggregated_output")?.as_str()?;
+    let exit_code = item.get("exit_code").and_then(Value::as_i64);
+    let mut detail = json!({
+        "id": id, "command": command, "output": output,
+        "isError": item.get("status").and_then(Value::as_str) == Some("failed")
+            || exit_code.is_some_and(|code| code != 0),
+    });
+    if let Some(cwd) = item.get("cwd").and_then(Value::as_str) {
+        detail["cwd"] = json!(cwd);
+    }
+    if let Some(code) = exit_code {
+        detail["exitCode"] = json!(code);
+    }
+    Some(detail)
 }
 
 /// The end of an image generation, as the result of the `image_generation_call` it finishes.
@@ -601,7 +639,30 @@ mod tests {
         );
     }
 
-    /// **Only `UserMessage`.** `AgentMessage` and `Reasoning` items have exact `response_item` twins
+    #[test]
+    fn completed_commands_keep_their_identity_output_and_exit_code() {
+        let events = normalize(json!({ "type": "event_msg", "payload": {
+            "type": "item_completed", "item": {
+                "type": "CommandExecution", "id": "exec-1",
+                "command": ["/bin/zsh", "-lc", "git status --short"], "cwd": "/project",
+                "aggregated_output": " M file.ts\n", "exit_code": 1, "status": "completed",
+            }
+        }}));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "codex_command_completed", "detail": {
+                "id": "exec-1", "command": ["/bin/zsh", "-lc", "git status --short"], "cwd": "/project",
+                "output": " M file.ts\n", "exitCode": 1, "isError": true,
+            }})
+        );
+        let invalid = normalize(json!({ "type": "event_msg", "payload": {
+            "type": "item_completed", "item": { "type": "CommandExecution", "id": "bad", "command": [null], "aggregated_output": "unsafe" }
+        }}));
+        assert_eq!(invalid[0].data, json!({ "phase": "item_completed" }));
+    }
+
+    /// **Not `AgentMessage` or `Reasoning`.** Those items have exact `response_item` twins
     /// that are already rendered (131 against 137, and 1,082 against 1,082), so treating them here
     /// would print every agent paragraph twice.
     #[test]

@@ -645,6 +645,9 @@ importers:
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       jsdom:
         specifier: ^24.0.0
         version: 24.1.3

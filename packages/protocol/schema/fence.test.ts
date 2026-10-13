@@ -14,6 +14,9 @@ import refinements from "./refinements.json" with { type: "json" };
 const UNPORTABLE = [
   "events.ts:z.preprocess:SessionSummary", // legacy `class` -> `state`
   "relay.ts:z.preprocess:RegistrySession", // same migration
+  // A browser-only subpath, not emitted for Go/Rust. Sibling-ID uniqueness has no JSON Schema
+  // keyword; its acceptance/rejection cases live in src/plugin-panel.test.ts.
+  "plugin-panel.ts:.superRefine:PluginPanelDocument",
 ];
 
 describe("constraint fence", () => {

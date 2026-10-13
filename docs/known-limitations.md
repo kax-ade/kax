@@ -223,18 +223,10 @@ reading in full rather than skimming:
   section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
   reading the same data through the public API, and it is not on by default. Turning the plugin on
   adds its section; it does not remove the built-in one, and turning it off does not either.
-- **A panel section is always a plain iframe, and a panel view cannot say what it is showing.** Two
+- **HTML panel sections have a fixed height, and a panel view cannot say what it is showing.** Two
   gaps in the panel API itself, both recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
-  - **A section has no `native` mode.** The `panelSection` arm used to declare a `frame` field —
-    `{"kind":"panelSection","frame":"native"}` — which validated and was then read by nothing: the
-    section rendered as an ordinary sandboxed iframe, with no signal that the request had been
-    ignored. **A field a host silently drops is worse than one that does not exist**, because the
-    author gets a successful parse and no behaviour. The field is gone, so a manifest that still
-    declares it parses with `frame` **stripped**, exactly as any unknown key is: an installed package
-    keeps loading, and the section is an iframe. A `panelView` and an editor do still honour
-    `native`.
-  - **A section's frame is a fixed 150 px tall, so a section taller than that is clipped.** A
+  - **HTML sections are fixed at 150 px, so taller content is clipped.** A
     section's body is `<div class="min-h-16" style="height:100%">` holding an `<iframe
     style="height:100%">`, and nothing above either has a definite height — so the percentage
     resolves to `auto` and the frame falls back to the browser's **default replaced-element height
@@ -244,16 +236,17 @@ reading in full rather than skimming:
     rows are invisible — and any section with more than a handful of rows will be. There is no
     bridge message by which a frame reports its own height, so this needs a host-side answer (a
     definite height from the section's `sizeHint`, or a frame→host size report) rather than a
-    plugin-side one. Found while building the second real `panelSection` consumer; the git panel did
-    not surface it because it draws nothing at all in the scenarios.
+    plugin-side one. Sections using the [native panel API](./plugin-panel-api.md), including Git,
+    use the host's normal layout and overflow controls and do not have this iframe-height limit.
   - **A panel view cannot carry an input, and a frame cannot ask the host to open another one.** The
     arm's documentation used to promise that a view "carries an opaque, plugin-defined input string
     the frame may change by asking the host to open another instance of it". Neither is implemented:
     there is no `input` on the arm and no open message a frame can send. So a view opens on the
     contribution's own identity and cannot say *which* commit, PR or asset it is about — the
     "click a commit, open that commit" path the two panel kinds were designed to enable does not
-    work yet. The design for it is recorded as **unbuilt** rather than withdrawn. A frame also still
-    cannot open an external URL, so a link is copyable text rather than a link.
+    work yet. The design for it is recorded as **unbuilt** rather than withdrawn. HTML frames still
+    cannot directly open external URLs. Native panel rows can declare validated HTTP(S) URLs,
+    which the host opens on the reader's click.
 
 ## Limits a relay sets
 

@@ -1,10 +1,10 @@
 /**
- * A plugin's Summary-card section: a sandboxed frame in host-drawn chrome.
+ * A plugin's Summary-card section: a sandboxed controller and optional host-rendered content.
  *
  * The host owns everything a plugin cannot be trusted to draw -- the seam, the title row and its
  * icon, the collapse control, the placeholder for a state that is not live, the frame's lifecycle --
- * and the frame owns only its own contents. That split is the whole reason a section is a frame and
- * not a React component: a contribution never runs code in the host page (`DESIGN.md:398`).
+ * and the frame supplies either its own HTML or a validated native panel document. Native documents
+ * reuse the card's presentational kit. A contribution never runs code in the host page.
  *
  * # The frame is the editor frame
  *
@@ -37,6 +37,8 @@ import { PluginTabPlaceholder, type PluginTabPlaceholderProps } from "../PluginT
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { PluginSectionIcon } from "./summarySectionIcon.js";
+import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import { PluginPanelContent } from "./PluginPanelContent.js";
 
 /** The two things a placeholder needs, held together so one `useState` covers both. */
 type PlaceholderShown = Pick<PluginTabPlaceholderProps, "state" | "target">;
@@ -117,11 +119,14 @@ export function PluginSectionFrame({
 
   const host = useRef<HTMLDivElement>(null);
   const [placeholder, setPlaceholder] = useState<PlaceholderShown | undefined>();
-  const controller = useRef<PluginFrameController>();
+  const [panelState, setPanelState] = useState<{ document: PluginPanelDocumentMsg; onAction: (id: string) => void } | undefined>();
+  const panelDocument = panelState?.document;
+  const controller = useRef<PluginFrameController | undefined>(undefined);
 
   useEffect(() => {
     if (collapsed || !host.current) return;
     const frames = new PluginFrameController(() => {}, {
+      panel: { render: (document, onAction) => setPanelState(document === undefined ? undefined : { document, onAction: onAction ?? (() => {}) }) },
       // The section is never closed by the host, so its own close request is a no-op: there is no
       // tab to close. The placeholder still reports why a section is not showing, which is the one
       // thing a reader needs when it is blank.
@@ -166,18 +171,19 @@ export function PluginSectionFrame({
   }, [collapsed, pluginId, contributionId, sessionId, sessionMachineId, workspacePath, scopeMax, contextId, rosterMachineId, title]);
 
   return (
-    <section
+    <div
       data-summary-section={`plugin:${pluginId}:${contributionId}`}
       data-cadre-plugin-section={`${pluginId}:${contributionId}`}
+      role="group"
       aria-label={title}
-      className="mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t"
+      className={panelDocument?.blocks.length === 0 ? "hidden" : panelDocument === undefined || collapsible ? "mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t" : "contents"}
     >
       {/*
         The title row is the host's, and it is the same row a built-in section gets: `text-xs
         font-medium text-muted-foreground`, the icon at `h-3 w-3` beside it. A plugin cannot restyle
         it, which is what keeps two sections from two authors looking like two products.
       */}
-      <h3 className="flex items-baseline gap-2 py-1 pr-7 text-xs font-medium text-muted-foreground">
+      {panelDocument === undefined || collapsible ? <h3 className="flex items-baseline gap-2 py-1 pr-7 text-xs font-medium text-muted-foreground">
         <PluginSectionIcon icon={icon} />
         <span>{title}</span>
         {collapsible ? (
@@ -193,7 +199,8 @@ export function PluginSectionFrame({
             <ChevronDown aria-hidden className={cn("h-3 w-3 transition-transform", collapsed && "-rotate-90")} />
           </button>
         ) : null}
-      </h3>
+      </h3> : null}
+      {panelState === undefined || collapsed ? null : <PluginPanelContent document={panelState.document} namespace={`${pluginId}:${contributionId}`} onAction={panelState.onAction} />}
       {collapsed ? null : (
         <div className="relative" data-cadre-plugin-section-body="">
           {placeholder === undefined ? null : (
@@ -206,9 +213,9 @@ export function PluginSectionFrame({
               onClose={() => setPlaceholder(undefined)}
             />
           )}
-          <div ref={host} className="min-h-16" style={{ height: "100%" }} />
+          <div ref={host} aria-hidden={panelDocument === undefined ? undefined : true} className={panelDocument === undefined ? "min-h-16" : "hidden"} style={{ height: "100%" }} />
         </div>
       )}
-    </section>
+    </div>
   );
 }

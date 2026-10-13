@@ -1664,6 +1664,71 @@ mod tests {
             10,
             "the branch history is still there for the disclosure"
         );
+
+        // The same checkout and service with a current Codex rollout. Native command items run
+        // inside an exec wrapper; each one's own command/output is the evidence, not the wrapper.
+        let codex_path = transcript_dir.join("codex.jsonl");
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":"codex-test"}});
+        let native = |id: &str, command: &str, sha: &str, code: i64| {
+            serde_json::json!({
+                "timestamp":"2026-10-02T00:00:00Z", "type":"event_msg", "payload": {
+                    "type":"item_completed", "item": { "type":"CommandExecution", "id":id,
+                        "command":["/bin/zsh","-lc",command], "aggregated_output":format!("[main {sha}] result"),
+                        "exit_code":code, "status":if code == 0 { "completed" } else { "failed" }
+                    }
+                }
+            })
+        };
+        let codex_body = [
+            meta.clone(),
+            native("four", "git commit -m 'commit 4'", &four, 0),
+            native("log", "git log -1", &nine, 0),
+            native("failed", "git commit -m failed", &nine, 1),
+            native("seven", "git commit -am 'commit 7'", &seven, 0),
+        ]
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+        std::fs::write(&codex_path, codex_body).unwrap();
+        let tracked = codex_path.clone();
+        service.index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1_755_000_000_000,
+                path: tracked.clone(),
+                session_id: "s-mirrored".to_owned(),
+                vendor: Vendor::Codex,
+            }]
+        }));
+        let summary = service
+            .vcs_summary(&summary_cmd("s-mirrored"))
+            .await
+            .repo
+            .unwrap();
+        assert_eq!(
+            summary
+                .session_commits
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|commit| commit.subject.as_str())
+                .collect::<Vec<_>>(),
+            vec!["commit 7", "commit 4"]
+        );
+        // A failed chained command printed commit evidence; don't claim this search is exhaustive.
+        assert_eq!(summary.session_commits_complete, Some(false));
+        std::fs::write(
+            &codex_path,
+            format!("{meta}\n{}\n", native("log", "git log -1", &nine, 0)),
+        )
+        .unwrap();
+        let none = service
+            .vcs_summary(&summary_cmd("s-mirrored"))
+            .await
+            .repo
+            .unwrap();
+        assert_eq!(none.session_commits, Some(Vec::new()));
+        assert_eq!(none.commits.len(), 10);
     }
 
     /// **A relay caller with no machine role is refused for all three** — and the refusal is a
