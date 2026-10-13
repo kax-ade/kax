@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { providerLabel, type SessionEventMsg } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
@@ -16,7 +16,6 @@ import { FOCUS_RING_ROW } from "./ui/focus.js";
 const NO_EVENTS: SessionEventMsg[] = [];
 
 /** Product names, untranslated - the same table `SessionPanel` keeps. */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -195,7 +194,7 @@ export function PreviewEmpty({
                   onClick={() => void openSubagent(child.sessionId)}
                   className={`flex min-h-6 w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left hover:bg-accent ${FOCUS_RING_ROW}`}
                 >
-                  <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
+                  <span className="shrink-0 text-muted-foreground">{providerLabel(child.vendor) ?? child.vendor}</span>
                   <span className="truncate">{sessionTitle(child, transcripts)}</span>
                   <span className="ml-auto shrink-0 text-muted-foreground">
                     {running ? t("session.subagents.statusRunning") : t("session.subagents.statusEnded")}

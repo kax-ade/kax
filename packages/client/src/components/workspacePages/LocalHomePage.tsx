@@ -42,7 +42,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Circle, Loader2, X } from "lucide-react";
-import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@cadre/protocol";
+import { PROVIDERS, type MachineProvider, type NodeRuntimeResolutionMsg } from "@cadre/protocol";
 import type { MachineNodeSnapshot } from "../../store/controller.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { canOfferStart } from "../../daemon/status.js";
@@ -65,41 +65,25 @@ import {
 } from "../home/setupSteps.js";
 import { openMachineSettings, openNewProject, type MachineSettingsSection } from "./route.js";
 import { CreateProjectAction, ImportLocalSessions, ImportStatus, useLocalImport } from "./StartActions.js";
-import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
+import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "../machine/sections.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
-/** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */
-const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
-/**
- * Where each vendor tells you to install it.
+/*
+ * Where each vendor tells you to install it, and the command that signs it in, are the provider
+ * descriptor's `installUrl` and `loginCommand` (`@cadre/protocol`'s `PROVIDERS`).
  *
- * The vendor's own page, opened in the system browser — CADRE installs nothing, and a button that
- * ran a package manager would be doing something to the machine that the reader did not ask for and
- * could not undo from here. Claude's is the URL this repo already cites.
+ * The install page opens in the system browser — CADRE installs nothing, and a button that ran a
+ * package manager would be doing something to the machine that the reader did not ask for and could
+ * not undo from here. The login commands were **measured against the real CLIs** rather than
+ * recalled: `claude auth login` and `codex login` were both read off `--help` on 2026-09-06; Gemini
+ * has no login subcommand — it prompts on first run — so the command is the binary. They are handed
+ * over rather than run. The vendor owns its own login: it opens a browser, it may ask which account,
+ * and it writes a file CADRE is forbidden to touch (`cadre-providers-auth-design`). What this page
+ * can do is name the command exactly, put it on the clipboard, and notice when it has worked —
+ * which is what the poll below is for.
  */
-const INSTALL_URLS: Record<Vendor, string> = {
-  claude: "https://docs.claude.com/en/docs/claude-code/setup",
-  codex: "https://github.com/openai/codex",
-  gemini: "https://github.com/google-gemini/gemini-cli",
-};
-
-/**
- * The command that signs each vendor in, **measured against the real CLIs** rather than recalled:
- * `claude auth login` and `codex login` were both read off `--help` on 2026-09-06. Gemini has no
- * login subcommand — it prompts on first run — so the command is the binary.
- *
- * These are handed over rather than run. The vendor owns its own login: it opens a browser, it may
- * ask which account, and it writes a file CADRE is forbidden to touch
- * (`cadre-providers-auth-design`). What this page can do is name the command exactly, put it on the
- * clipboard, and notice when it has worked — which is what the poll below is for.
- */
-const LOGIN_COMMANDS: Record<Vendor, string> = {
-  claude: "claude auth login",
-  codex: "codex login",
-  gemini: "gemini",
-};
 
 /** How often the provider read is repeated while an agent is outstanding. See {@link useProviders}. */
 const PROVIDER_POLL_MS = 5_000;
@@ -610,14 +594,14 @@ function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) 
           className="self-start"
           aria-label={t("workspace.home.installAria", { vendor: label })}
           onClick={() => {
-            void Promise.resolve(platform.openExternal(INSTALL_URLS[agent.vendor])).catch(() => undefined);
+            void Promise.resolve(platform.openExternal(PROVIDERS[agent.vendor].installUrl)).catch(() => undefined);
           }}
         >
           {t("workspace.home.install", { vendor: label })}
         </Button>
       ) : (
         <CommandRow
-          command={LOGIN_COMMANDS[agent.vendor]}
+          command={PROVIDERS[agent.vendor].loginCommand}
           label={t("workspace.home.copyCommandAria", { vendor: label })}
         />
       )}

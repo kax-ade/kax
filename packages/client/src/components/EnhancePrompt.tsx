@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { Loader2, Sparkles, Undo2 } from "lucide-react";
-import type { PromptEnhanceResultMsg, Vendor } from "@cadre/protocol";
+import { providerLabel, type PromptEnhanceResultMsg } from "@cadre/protocol";
 import { useController } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -31,7 +31,6 @@ import { COMPOSER_FOCUS_ATTR } from "./transcript/Transcript.js";
 const DRAFT_MAX_CHARS = 20000;
 
 /** Product names, spelled the same in every language, for the provider-specific errors. */
-const PROVIDER_NAMES: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -111,7 +110,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   /** What the reader should read about a failed enhancement. The draft is untouched in every case. */
   const explain = useCallback(
     (result: PromptEnhanceResultMsg): string => {
-      const provider = result.vendor === undefined ? "" : PROVIDER_NAMES[result.vendor];
+      const provider = result.vendor === undefined ? "" : providerLabel(result.vendor) ?? "";
       const message = result.error?.message ?? "";
       switch (result.error?.code) {
         case "refused": return t("session.enhance.refused");

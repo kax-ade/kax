@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useShallow } from "zustand/react/shallow";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import type { ArchiveContentsResponse, SessionEventMsg } from "@cadre/protocol";
+import { providerCan, type ArchiveContentsResponse, type SessionEventMsg } from "@cadre/protocol";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./transcript/scroll-anchor.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
@@ -499,7 +499,7 @@ function ArchiveSeam({
           total: formatBytes(held.declaredTotalBytes),
         })}
       </span>
-      {held.vendor === "claude" ? <span>{tr("session.archivedSessionView.seamRewindCaveat")}</span> : null}
+      {providerCan(held.vendor, "rewindCaveat") ? <span>{tr("session.archivedSessionView.seamRewindCaveat")}</span> : null}
       {held.loadMore !== undefined ? (
         <Button type="button" variant="outline" size="sm" disabled={extending} onClick={onLoadEarlier}>
           {tr(extending ? "session.archivedSessionView.loadingEarlier" : "session.archivedSessionView.loadEarlier")}

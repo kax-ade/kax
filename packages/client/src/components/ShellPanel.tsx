@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "lucide-react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { providerLabel, type SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
 import { useController, useSessionState } from "../react/context.js";
 import { relativeTime, sessionTitle } from "./session-list.js";
@@ -9,7 +9,6 @@ import { shellStatusLabel } from "./transcript/shellStatus.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 
 /** Product names, untranslated - see `SessionPanel`'s copy of the same table. */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NO_EVENTS: readonly SessionEventMsg[] = [];
 
 /** How often a pane asks for more while its row is running. One small frame per second per pane. */
@@ -128,7 +127,7 @@ export function ShellPanel({
     followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 8;
   };
 
-  const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "Claude";
+  const vendorName = providerLabel(session?.vendor) ?? session?.vendor ?? "Claude";
   const status = row === undefined ? undefined : shellStatusLabel(t, row);
 
   return (

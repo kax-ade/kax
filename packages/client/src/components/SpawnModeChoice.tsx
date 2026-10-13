@@ -1,5 +1,6 @@
 import {
   advertisesMode,
+  providerDescriptor,
   TERMINAL_CAPABLE_VENDORS,
   type MachineCapability,
   type Vendor,
@@ -337,25 +338,20 @@ export function spawnModeArgs(
 }
 
 /**
- * Proper nouns, and therefore **not** catalog entries: "Claude" and "Codex" are the products'
- * names in every language. (`SessionPanel` holds an identical copy; deduplicating the two is a
- * separate change, and this one deliberately leaves both alone.)
+ * The vendor's product name and the CLI it launches, read off the provider descriptor
+ * (`@cadre/protocol`'s `PROVIDERS`) — the label is a proper noun, never a catalog entry, and the
+ * executable and its `CADRE_*_PATH` variable are the facts the daemon's resolvers own. The
+ * `cli-missing` sentence uses these only as the fallback for machines that send no `unavailable` of
+ * their own; the daemon's own message is better in every way when it exists.
  */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+function vendorNameOf(vendor: Vendor): string {
+  return providerDescriptor(vendor)?.label ?? vendor;
+}
 
-/**
- * What a vendor's CLI is called and how to point CADRE at it - the `cli-missing` sentence's fallback,
- * for the machines that send no `unavailable` of their own.
- *
- * The daemon's own message is better than this in every way when it exists (it knows the platform's
- * executable name and the exact search it did), so this is only ever the relay case's answer. Kept
- * to facts the resolvers own: `packages/adapter/src/claude/executable.ts` and
- * `codex-app-server/executable.ts` look for these executables and read these variables.
- */
-const VENDOR_CLI: Record<string, { exe: string; env: string }> = {
-  claude: { exe: "claude", env: "CADRE_CLAUDE_PATH" },
-  codex: { exe: "codex", env: "CADRE_CODEX_PATH" },
-};
+function vendorCliOf(vendor: Vendor): { exe: string; env: string } | undefined {
+  const executable = providerDescriptor(vendor)?.executable;
+  return executable === undefined ? undefined : { exe: executable.command, env: executable.envVar };
+}
 
 /**
  * Which sentence a refusal gets, said once for the screen reader and once for the eye.
@@ -504,8 +500,8 @@ export function SpawnModeChoice({
   const supported = availability.supported;
   const selected = value === "terminal" && supported;
   const t = useT();
-  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
-  const cli = VENDOR_CLI[vendor];
+  const vendorName = vendorNameOf(vendor);
+  const cli = vendorCliOf(vendor);
   return (
     <div className="flex flex-col gap-1">
       <RadioRow
@@ -737,8 +733,8 @@ export function VendorUnavailableNote({
    */
   reasonShownAbove?: boolean;
 }) {
-  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
-  const cli = VENDOR_CLI[vendor];
+  const vendorName = vendorNameOf(vendor);
+  const cli = vendorCliOf(vendor);
   return (
     <p
       id={SPAWN_UNAVAILABLE_NOTE_ID}
