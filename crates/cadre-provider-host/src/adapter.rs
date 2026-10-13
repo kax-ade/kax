@@ -1,0 +1,712 @@
+//! [`WorkerAdapter`]: a supervised provider worker, wearing `cadre_adapter::AgentAdapter`.
+//!
+//! # Turns, and why a crash never replays one
+//!
+//! A session tracks at most one turn in flight. It becomes in flight **before** `session/send` is
+//! written — from that instant the worker may have it — is marked acknowledged when the worker's
+//! ack arrives, and settles when the worker emits `status { phase: "result" | "turn/completed" }`
+//! (or answers an interrupt with `alreadyIdle`). A refusal of the send clears it: the worker said
+//! it did not take the turn.
+//!
+//! When the worker fails, the session emits one `error` event whose `data.workerFailure` names the
+//! cause, the turn in flight (acknowledged or not), and how to recover. Then the stream ends. The
+//! session never resubmits the turn, and neither does a recovery: [`WorkerAdapter::start`] with
+//! `args.resume = "<format>:<token>"` (the session's [`AgentSession::vendor_session_id`]) runs the
+//! `session/resume` handshake, passing the in-flight turn **id** so the worker can report its fate
+//! from the vendor's own record; the fate is published as `status { phase: "recovered" }`.
+//!
+//! # Pinning
+//!
+//! Each session records the [`WorkerPin`] (path + sha256) it started with. Before every turn the
+//! session checks the executable on disk — cheaply by metadata, rehashing only when that moved —
+//! and **refuses** the turn if the file was replaced in place, failing the session: its package
+//! generation is no longer the one installed, and the daemon must decide explicitly what happens to
+//! it. A recovery of a session this adapter saw fail is refused on the same grounds.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use cadre_adapter::availability::AdapterAvailability;
+use cadre_adapter::contract::QuestionAnswer;
+use cadre_adapter::queue::{channel, EventSink, Events};
+use cadre_adapter::types::{
+    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
+    NormalizedEvent, SpawnOptions,
+};
+use cadre_protocol::generated::{EventKind, SessionMode, Vendor};
+use cadre_protocol::lifecycle::InterruptOutcome;
+use cadre_provider_ipc::protocol::{
+    self as p, method, ResumeHandle, ResumeParams, ResumeResult, SendAck, SessionParams,
+    StartParams, StartResult,
+};
+use serde_json::{json, Value};
+
+use crate::pin::WorkerPin;
+use crate::process::{
+    CallError, FailureCause, SpawnError, WorkerFailure, WorkerProcess, WorkerSpec,
+    WORKER_FAILURE_KEY,
+};
+
+/// Ids the built-in drivers register under; a worker may not take one of them.
+pub const RESERVED_IDS: &[&str] = &["claude", "claude-pty", "codex-app-server", "gemini-acp"];
+
+/// A failed session this adapter remembers, keyed by its encoded resume handle.
+#[derive(Clone, Debug)]
+struct Wreck {
+    pin: WorkerPin,
+    turn_in_flight: Option<String>,
+}
+
+/// A configured provider worker.
+#[derive(Debug)]
+pub struct WorkerAdapter {
+    id: &'static str,
+    vendor: Vendor,
+    spec: WorkerSpec,
+    /// Sessions that failed here, so a recovery can be pinned and told the in-flight turn.
+    wrecks: Arc<StdMutex<HashMap<String, Wreck>>>,
+    next_session: AtomicU64,
+}
+
+impl WorkerAdapter {
+    /// `id` must not be one of [`RESERVED_IDS`]; `vendor` is the wire vendor this worker's sessions
+    /// are recorded under (the wire `Vendor` enum is closed — see the crate README).
+    ///
+    /// # Errors
+    ///
+    /// A reserved or empty id.
+    pub fn new(id: &'static str, vendor: Vendor, spec: WorkerSpec) -> Result<Self, String> {
+        if id.is_empty() || RESERVED_IDS.contains(&id) {
+            return Err(format!(
+                "{id:?} cannot name a provider worker: it is empty or a built-in adapter's id"
+            ));
+        }
+        Ok(Self {
+            id,
+            vendor,
+            spec,
+            wrecks: Arc::new(StdMutex::new(HashMap::new())),
+            next_session: AtomicU64::new(1),
+        })
+    }
+
+    #[must_use]
+    pub fn spec(&self) -> &WorkerSpec {
+        &self.spec
+    }
+
+    fn adapter_error(err: SpawnError) -> AdapterError {
+        match err {
+            SpawnError::Launch(why) => AdapterError::Unavailable(why),
+            other => AdapterError::Other(other.to_string()),
+        }
+    }
+
+    fn start_params(&self, opts: &SpawnOptions, session_id: &str) -> StartParams {
+        let mut args = opts.args.clone();
+        args.remove("resume");
+        StartParams {
+            session_id: session_id.to_owned(),
+            cwd: opts.cwd.clone(),
+            model: opts.model.clone(),
+            permission_mode: opts.permission_mode.clone(),
+            args,
+            mcp_servers: opts
+                .mcp_servers
+                .iter()
+                .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k.clone(), v)))
+                .collect(),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for WorkerAdapter {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn vendor(&self) -> Vendor {
+        self.vendor
+    }
+
+    fn capabilities(&self) -> AdapterCapabilities {
+        // Approvals are interactive only if the worker says so, which is known per session; the
+        // adapter-level answer is the conservative one.
+        AdapterCapabilities {
+            interactive_approvals: false,
+            mode: Some(SessionMode::Sdk),
+        }
+    }
+
+    fn probe(&self) -> Option<AdapterAvailability> {
+        Some(match std::fs::metadata(&self.spec.executable) {
+            Ok(meta) if meta.is_file() => AdapterAvailability::Available,
+            Ok(_) => AdapterAvailability::Unavailable {
+                reason: format!(
+                    "the provider worker {} is not a file",
+                    self.spec.executable.display()
+                ),
+            },
+            Err(err) => AdapterAvailability::Unavailable {
+                reason: format!(
+                    "the provider worker {} cannot be found: {err}",
+                    self.spec.executable.display()
+                ),
+            },
+        })
+    }
+
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(Ok(self.spec.executable.display().to_string()))
+    }
+
+    async fn start(
+        &self,
+        opts: SpawnOptions,
+    ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
+        let resume = match opts.arg_str("resume") {
+            None => None,
+            Some(raw) => Some(ResumeHandle::decode(raw).ok_or_else(|| {
+                AdapterError::BadRequest(format!(
+                    "{raw:?} is not a provider worker resume handle (expected <format>:<token>)"
+                ))
+            })?),
+        };
+        let wreck = resume.as_ref().and_then(|handle| {
+            self.wrecks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&handle.encode())
+                .cloned()
+        });
+        let session_id = format!(
+            "{}-{}-{}",
+            self.id,
+            std::process::id(),
+            self.next_session.fetch_add(1, Ordering::SeqCst)
+        );
+        let (sink, events) = channel();
+        let process = WorkerProcess::spawn(
+            &self.spec,
+            wreck.as_ref().map(|w| &w.pin),
+            &opts.env,
+            Some(opts.cwd.as_str()),
+            &session_id,
+            sink.clone(),
+        )
+        .await
+        .map_err(Self::adapter_error)?;
+
+        let session = Arc::new(WorkerSession {
+            process: process.clone(),
+            session_id: session_id.clone(),
+            turn: Arc::new(StdMutex::new(None)),
+            next_turn: AtomicU64::new(1),
+            resume_handle: StdMutex::new(None),
+            disk: StdMutex::new(fingerprint(&self.spec.executable)),
+        });
+        session.install_hooks(Arc::clone(&self.wrecks));
+
+        let params = self.start_params(&opts, &session_id);
+        let handle = match resume {
+            None => {
+                let started: StartResult = process
+                    .request(method::START, &params)
+                    .await
+                    .map_err(|err| call_error("start", err))?;
+                started.resume_handle
+            }
+            Some(handle) => {
+                if !process.handshake().resume_formats.contains(&handle.format) {
+                    let _ = process.stop().await;
+                    return Err(AdapterError::Other(format!(
+                        "this provider worker ({} {}) cannot resume a session in format {:?}; it \
+                         reads {:?}. Install a worker that supports that format",
+                        process.handshake().worker.name,
+                        process.handshake().worker.version,
+                        handle.format,
+                        process.handshake().resume_formats
+                    )));
+                }
+                let in_flight = wreck.as_ref().and_then(|w| w.turn_in_flight.clone());
+                let resumed: ResumeResult = process
+                    .request(
+                        method::RESUME,
+                        &ResumeParams {
+                            start: params,
+                            resume: handle.clone(),
+                            in_flight_turn: in_flight.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(|err| call_error("resume", err))?;
+                self.wrecks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&handle.encode());
+                sink.emit(
+                    EventKind::Status,
+                    json!({
+                        "phase": "recovered",
+                        "resumeFormat": handle.format,
+                        "inFlightTurn": resumed.in_flight_turn.as_ref().map(|r| json!({
+                            "turnId": r.turn_id,
+                            "fate": r.fate,
+                        })).or_else(|| in_flight.map(|turn| json!({
+                            "turnId": turn,
+                            "fate": p::TurnFate::Unknown,
+                        }))),
+                        "replayed": false,
+                    }),
+                );
+                resumed.resume_handle.or(Some(handle))
+            }
+        };
+        *session
+            .resume_handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = handle;
+        let handshake = process.handshake();
+        sink.emit(
+            EventKind::Status,
+            json!({
+                "phase": "init",
+                "providerWorker": {
+                    "name": handshake.worker.name,
+                    "version": handshake.worker.version,
+                    "protocolVersion": p::PROTOCOL_VERSION,
+                    "sha256": process.pin().sha256,
+                },
+            }),
+        );
+        Ok((Box::new(SessionHandle(session)), events))
+    }
+}
+
+fn call_error(what: &str, err: CallError) -> AdapterError {
+    match err {
+        CallError::Rpc(rpc) => AdapterError::Other(format!(
+            "the provider worker refused {what}: {}",
+            rpc.message
+        )),
+        other => AdapterError::Other(format!("the provider worker could not {what}: {other}")),
+    }
+}
+
+/// `(len, mtime)` of a file: the cheap check before a rehash.
+fn fingerprint(path: &std::path::Path) -> Option<(u64, Option<SystemTime>)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TurnInFlight {
+    turn_id: String,
+    acknowledged: bool,
+}
+
+#[derive(Debug)]
+struct WorkerSession {
+    process: WorkerProcess,
+    session_id: String,
+    turn: Arc<StdMutex<Option<TurnInFlight>>>,
+    next_turn: AtomicU64,
+    resume_handle: StdMutex<Option<ResumeHandle>>,
+    disk: StdMutex<Option<(u64, Option<SystemTime>)>>,
+}
+
+impl WorkerSession {
+    fn install_hooks(self: &Arc<Self>, wrecks: Arc<StdMutex<HashMap<String, Wreck>>>) {
+        let turn = Arc::clone(&self.turn);
+        self.process
+            .observe(Box::new(move |event: &NormalizedEvent| {
+                if event.kind == EventKind::Status
+                    && event
+                        .data
+                        .get("phase")
+                        .and_then(Value::as_str)
+                        .is_some_and(|phase| p::SETTLED_PHASES.contains(&phase))
+                {
+                    *turn
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                }
+            }));
+        let weak = Arc::downgrade(self);
+        let pin = self.process.pin().clone();
+        self.process.on_failure(Box::new(
+            move |failure: &WorkerFailure, sink: &EventSink| {
+                let Some(session) = weak.upgrade() else {
+                    sink.emit(EventKind::Error, failure_data(failure, None, None, &[]));
+                    return;
+                };
+                let in_flight = session
+                    .turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let handle = session
+                    .resume_handle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(handle) = &handle {
+                    wrecks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            handle.encode(),
+                            Wreck {
+                                pin: pin.clone(),
+                                turn_in_flight: in_flight.as_ref().map(|t| t.turn_id.clone()),
+                            },
+                        );
+                }
+                sink.emit(
+                    EventKind::Error,
+                    failure_data(
+                        failure,
+                        in_flight.as_ref(),
+                        handle.as_ref(),
+                        &session.process.handshake().resume_formats,
+                    ),
+                );
+            },
+        ));
+    }
+
+    /// The executable on disk is still this session's generation. Refuses — and fails the session
+    /// — when it was replaced in place.
+    async fn check_pin(&self) -> Result<(), AdapterError> {
+        let path = &self.process.pin().path;
+        let now = fingerprint(path);
+        let unchanged = {
+            let mut disk = self
+                .disk
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let same = *disk == now && now.is_some();
+            *disk = now;
+            same
+        };
+        if unchanged {
+            return Ok(());
+        }
+        match WorkerPin::compute_async(path).await {
+            Ok(found) if found.sha256 == self.process.pin().sha256 => Ok(()),
+            found => {
+                let now = found
+                    .map(|f| f.short().to_owned())
+                    .unwrap_or_else(|err| format!("unreadable ({err})"));
+                let why = format!(
+                    "the provider worker at {} was replaced in place while this session ran \
+                     (pinned sha256 {}, now {now}); a live binding keeps the generation it started \
+                     with, so this session refuses further turns. Stop it and start a new session \
+                     to use the new worker",
+                    path.display(),
+                    self.process.pin().short()
+                );
+                self.process.fail(FailureCause::Protocol(why.clone()));
+                Err(AdapterError::Other(why))
+            }
+        }
+    }
+
+    fn ensure_live(&self) -> Result<(), AdapterError> {
+        match self.process.failure() {
+            Some(failure) => Err(AdapterError::Other(format!(
+                "this provider worker session has failed ({}); recover it explicitly with its \
+                 resume handle — it is never replayed",
+                failure.cause.describe()
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn refuse_unsupported(&self, cap: &p::Capability, name: &str) -> Result<(), AdapterError> {
+        match cap.refusal() {
+            None => Ok(()),
+            Some(reason) => Err(AdapterError::Other(format!(
+                "{name} is not supported by this provider worker: {reason}"
+            ))),
+        }
+    }
+
+    fn caps(&self) -> &p::WorkerCapabilities {
+        &self.process.handshake().capabilities
+    }
+
+    fn session_params(&self) -> SessionParams {
+        SessionParams {
+            session_id: self.session_id.clone(),
+        }
+    }
+
+    async fn unit(&self, name: &str, params: &impl serde::Serialize) -> Result<(), AdapterError> {
+        self.ensure_live()?;
+        self.process
+            .request::<_, Value>(name, params)
+            .await
+            .map(|_| ())
+            .map_err(|err| call_error(name, err))
+    }
+}
+
+/// The `data` of the `error` event a worker failure produces.
+fn failure_data(
+    failure: &WorkerFailure,
+    in_flight: Option<&TurnInFlight>,
+    handle: Option<&ResumeHandle>,
+    resume_formats: &[String],
+) -> Value {
+    let turn_sentence = match in_flight {
+        Some(TurnInFlight {
+            acknowledged: true, ..
+        }) => " A turn the worker had accepted did not finish; it will not be resent.",
+        Some(TurnInFlight {
+            acknowledged: false,
+            ..
+        }) => {
+            " A turn was being sent and may or may not have reached the agent; it will not be resent."
+        }
+        None => "",
+    };
+    let recovery = match handle {
+        Some(handle) if resume_formats.contains(&handle.format) => "resume",
+        _ => "unavailable",
+    };
+    let recovery_sentence = if recovery == "resume" {
+        " Recover it by resuming with its resume handle."
+    } else {
+        " This worker cannot resume it."
+    };
+    let mut message = format!(
+        "The provider worker failed: {}.{turn_sentence}{recovery_sentence}",
+        failure.cause.describe()
+    );
+    if let Some(last) = failure.stderr_tail.last() {
+        message.push_str(&format!(" Last worker log line: {last}"));
+    }
+    json!({
+        "message": message,
+        WORKER_FAILURE_KEY: {
+            "cause": failure.cause.tag(),
+            "exitCode": match failure.cause { FailureCause::Exited { code } => json!(code), _ => Value::Null },
+            "turnInFlight": in_flight.map(|t| json!({ "turnId": t.turn_id, "acknowledged": t.acknowledged })),
+            "recovery": recovery,
+            "resumeHandle": handle.map(ResumeHandle::encode),
+            "replayed": false,
+        },
+    })
+}
+
+/// The boxed session handed to the daemon.
+#[derive(Debug)]
+struct SessionHandle(Arc<WorkerSession>);
+
+#[async_trait]
+impl AgentSession for SessionHandle {
+    async fn send(&self, text: &str) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.ensure_live()?;
+        s.check_pin().await?;
+        let turn_id = format!("turn-{}", s.next_turn.fetch_add(1, Ordering::SeqCst));
+        {
+            let turn = s
+                .turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(current) = turn.as_ref() {
+                return Err(AdapterError::Other(format!(
+                    "a turn ({}) is still in flight on this provider worker session",
+                    current.turn_id
+                )));
+            }
+        }
+        let params = p::SendParams {
+            session_id: s.session_id.clone(),
+            turn_id: turn_id.clone(),
+            text: text.to_owned(),
+        };
+        let turn = Arc::clone(&s.turn);
+        let marked = turn_id.clone();
+        let answered: Result<SendAck, CallError> = s
+            .process
+            .request_noting(method::SEND, &params, move || {
+                *turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(TurnInFlight {
+                    turn_id: marked,
+                    acknowledged: false,
+                });
+            })
+            .await;
+        let mut turn = s
+            .turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match answered {
+            Ok(ack) if ack.turn_id == turn_id => {
+                // A turn that already settled (its result arrived before the ack) stays settled.
+                if let Some(current) = turn.as_mut().filter(|t| t.turn_id == turn_id) {
+                    current.acknowledged = true;
+                }
+                Ok(())
+            }
+            Ok(ack) => {
+                drop(turn);
+                let why = format!(
+                    "the worker acknowledged turn {} for a send of turn {turn_id}",
+                    ack.turn_id
+                );
+                s.process.fail(FailureCause::Protocol(why.clone()));
+                Err(AdapterError::Other(why))
+            }
+            Err(CallError::Rpc(err)) => {
+                // Refused: the worker did not take the turn.
+                *turn = None;
+                Err(AdapterError::Other(format!(
+                    "the provider worker refused the turn: {}",
+                    err.message
+                )))
+            }
+            // A failure keeps the turn in flight: the failure event already names it.
+            Err(other) => Err(AdapterError::Other(format!(
+                "the provider worker could not take the turn: {other}"
+            ))),
+        }
+    }
+
+    async fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        scope: ApprovalScope,
+        by: Option<&ApprovalDecider>,
+    ) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().respond_permission, "respondPermission")?;
+        s.unit(
+            method::RESPOND_PERMISSION,
+            &p::RespondPermissionParams {
+                session_id: s.session_id.clone(),
+                request_id: request_id.to_owned(),
+                allow,
+                scope: match scope {
+                    ApprovalScope::Once => p::ApprovalScope::Once,
+                    ApprovalScope::Session => p::ApprovalScope::Session,
+                },
+                by: by.map(|d| p::Decider {
+                    user_id: d.user_id.clone(),
+                    name: d.name.clone(),
+                }),
+            },
+        )
+        .await
+    }
+
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &QuestionAnswer<'_>,
+    ) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().answer_question, "answerQuestion")?;
+        s.unit(
+            method::ANSWER_QUESTION,
+            &p::AnswerQuestionParams {
+                session_id: s.session_id.clone(),
+                request_id: request_id.to_owned(),
+                answered: answer.answered,
+                answers: answer
+                    .answers
+                    .iter()
+                    .map(|item| p::AnswerItem {
+                        question_id: item.question_id.to_owned(),
+                        option_ids: item.option_ids.iter().map(|o| (*o).to_owned()).collect(),
+                        other: item.other.map(str::to_owned),
+                    })
+                    .collect(),
+                notes: answer.notes.map(str::to_owned),
+            },
+        )
+        .await
+    }
+
+    async fn stop(&self) -> Result<(), AdapterError> {
+        let s = &self.0;
+        if s.process.failure().is_some() {
+            // Already over; the failure event said how.
+            return Ok(());
+        }
+        s.process
+            .stop()
+            .await
+            .map_err(|err| call_error("stop", err))
+    }
+
+    fn session_scoped_approvals(&self) -> bool {
+        self.0.caps().session_scoped_approvals
+    }
+
+    async fn set_model(&self, model: &str) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().set_model, "setModel")?;
+        s.unit(
+            method::SET_MODEL,
+            &p::SetModelParams {
+                session_id: s.session_id.clone(),
+                model: model.to_owned(),
+            },
+        )
+        .await
+    }
+
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().set_permission_mode, "setPermissionMode")?;
+        s.unit(
+            method::SET_PERMISSION_MODE,
+            &p::SetPermissionModeParams {
+                session_id: s.session_id.clone(),
+                mode: mode.to_owned(),
+            },
+        )
+        .await
+    }
+
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().interrupt, "interrupt")?;
+        s.ensure_live()?;
+        let result: p::InterruptResult = s
+            .process
+            .request(method::INTERRUPT, &s.session_params())
+            .await
+            .map_err(|err| call_error("interrupt", err))?;
+        Ok(match result.outcome {
+            p::InterruptOutcome::Confirmed => InterruptOutcome::Confirmed,
+            p::InterruptOutcome::AlreadyIdle => {
+                *s.turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                InterruptOutcome::AlreadyIdle
+            }
+        })
+    }
+
+    /// The resume handle, encoded `format:token` — what a recovery passes back as `args.resume`.
+    fn vendor_session_id(&self) -> Option<String> {
+        self.0
+            .resume_handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(ResumeHandle::encode)
+    }
+}
