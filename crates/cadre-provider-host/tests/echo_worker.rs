@@ -215,10 +215,12 @@ async fn a_crash_mid_turn_is_an_error_that_names_the_turn_and_recovery_never_rep
     let failure = &error.data[WORKER_FAILURE_KEY];
     assert_eq!(failure["cause"], "exited");
     assert_eq!(failure["exitCode"], 101);
-    assert_eq!(
-        failure["turnInFlight"],
-        json!({ "turnId": "turn-1", "acknowledged": true })
-    );
+    let turn_id = failure["turnInFlight"]["turnId"]
+        .as_str()
+        .expect("a turn id")
+        .to_owned();
+    assert!(turn_id.ends_with("/turn-1"), "{turn_id}");
+    assert_eq!(failure["turnInFlight"]["acknowledged"], true);
     assert_eq!(failure["recovery"], "resume");
     assert_eq!(failure["resumeHandle"], handle.as_str());
     assert_eq!(failure["replayed"], false);
@@ -243,7 +245,7 @@ async fn a_crash_mid_turn_is_an_error_that_names_the_turn_and_recovery_never_rep
     assert_eq!(recovered["resumeFormat"], "echo-v1");
     assert_eq!(
         recovered["inFlightTurn"],
-        json!({ "turnId": "turn-1", "fate": "incomplete" })
+        json!({ "turnId": turn_id, "fate": "incomplete" })
     );
     assert_eq!(recovered["replayed"], false);
 
@@ -251,8 +253,8 @@ async fn a_crash_mid_turn_is_an_error_that_names_the_turn_and_recovery_never_rep
     assert_eq!(
         lines,
         vec![
-            "send turn-1 crash-mid-turn".to_owned(),
-            "resume turn-1".to_owned()
+            format!("send {turn_id} crash-mid-turn"),
+            format!("resume {turn_id}")
         ],
         "the crashed turn was sent exactly once and recovery resent nothing"
     );
@@ -261,6 +263,11 @@ async fn a_crash_mid_turn_is_an_error_that_names_the_turn_and_recovery_never_rep
         .send("fresh")
         .await
         .expect("a new turn after recovery");
+    let fresh = log_lines(&log).pop().expect("the fresh send was logged");
+    assert!(
+        !fresh.contains(&turn_id),
+        "a recovered session never reuses the crashed turn's id: {fresh}"
+    );
     let turn = until(&mut events, |e| phase(e) == Some("result")).await;
     assert_eq!(texts(&turn), vec!["echo: ", "fresh"]);
     resumed.stop().await.expect("stopped");
@@ -275,10 +282,10 @@ async fn a_crash_before_the_ack_reports_a_turn_that_may_or_may_not_have_landed()
     let seen = until(&mut events, is_error).await;
     let failure = &seen.last().expect("error").data[WORKER_FAILURE_KEY];
     assert_eq!(failure["cause"], "exited");
-    assert_eq!(
-        failure["turnInFlight"],
-        json!({ "turnId": "turn-1", "acknowledged": false })
-    );
+    assert_eq!(failure["turnInFlight"]["acknowledged"], false);
+    assert!(failure["turnInFlight"]["turnId"]
+        .as_str()
+        .is_some_and(|t| t.ends_with("/turn-1")));
     assert!(seen.last().expect("error").data["message"]
         .as_str()
         .is_some_and(|m| m.contains("may or may not have reached")));
@@ -396,4 +403,53 @@ fn a_missing_worker_probes_unavailable_with_its_path() {
         adapter().probe(),
         Some(cadre_adapter::availability::AdapterAvailability::Available)
     ));
+}
+
+#[tokio::test]
+async fn a_same_size_replacement_with_its_mtime_restored_is_still_caught() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let worker = private_copy(dir.path());
+    let adapter = adapter_for(&worker, Limits::default());
+    let (session, mut events) = adapter.start(opts(&[])).await.expect("start");
+    let mtime = std::fs::metadata(&worker)
+        .and_then(|m| m.modified())
+        .expect("mtime");
+    // Same length, one byte different, and the old mtime put back: size+mtime cannot tell.
+    let mut bytes = std::fs::read(&worker).expect("read");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&worker, &bytes).expect("rewrite");
+    std::fs::File::options()
+        .write(true)
+        .open(&worker)
+        .and_then(|f| f.set_modified(mtime))
+        .expect("restore mtime");
+    let err = session.send("after").await.expect_err("refused");
+    assert!(err.to_string().contains("replaced in place"), "{err}");
+    until(&mut events, is_error).await;
+}
+
+#[tokio::test]
+async fn two_concurrent_sends_cannot_both_become_the_turn_in_flight() {
+    let adapter = adapter_for(
+        Path::new(ECHO),
+        Limits {
+            request_timeout: Duration::from_millis(800),
+            ..Limits::default()
+        },
+    );
+    let (session, _events) = adapter.start(opts(&[])).await.expect("start");
+    let (first, second) = tokio::join!(session.send("hang"), session.send("second"));
+    let refused = [&first, &second]
+        .iter()
+        .filter(|r| {
+            r.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("still in flight"))
+        })
+        .count();
+    assert_eq!(
+        refused, 1,
+        "exactly one send is refused: {first:?} / {second:?}"
+    );
 }

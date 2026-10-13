@@ -18,15 +18,18 @@
 //! # Pinning
 //!
 //! Each session records the [`WorkerPin`] (path + sha256) it started with. Before every turn the
-//! session checks the executable on disk — cheaply by metadata, rehashing only when that moved —
-//! and **refuses** the turn if the file was replaced in place, failing the session: its package
-//! generation is no longer the one installed, and the daemon must decide explicitly what happens to
-//! it. A recovery of a session this adapter saw fail is refused on the same grounds.
+//! session rehashes the executable on disk and **refuses** the turn if the file was replaced in
+//! place, failing the session: its package generation is no longer the one installed, and the
+//! daemon must decide explicitly what happens to it. A recovery of a session this adapter saw fail
+//! is refused on the same grounds.
+//!
+//! What a path-based pin cannot see: an executable swapped and swapped *back* between the first
+//! hash and the exec. Closing that needs immutable package generations (the worker launched from a
+//! directory nothing rewrites), which is provider packaging's job, not this crate's.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::SystemTime;
 
 use async_trait::async_trait;
 use cadre_adapter::availability::AdapterAvailability;
@@ -206,18 +209,25 @@ impl AgentAdapter for WorkerAdapter {
             session_id: session_id.clone(),
             turn: Arc::new(StdMutex::new(None)),
             next_turn: AtomicU64::new(1),
-            resume_handle: StdMutex::new(None),
-            disk: StdMutex::new(fingerprint(&self.spec.executable)),
+            // Set before the resume request when recovering, so a worker that dies right after
+            // answering still leaves a pinned record of this handle behind.
+            resume_handle: StdMutex::new(resume.clone()),
         });
         session.install_hooks(Arc::clone(&self.wrecks));
 
         let params = self.start_params(&opts, &session_id);
+        // A start that fails after the handshake must not leave the worker running: its pipe
+        // readers hold the process, so dropping our handles alone would not end it.
+        let refuse = |err: AdapterError| {
+            session.process.kill();
+            err
+        };
         let handle = match resume {
             None => {
                 let started: StartResult = process
                     .request(method::START, &params)
                     .await
-                    .map_err(|err| call_error("start", err))?;
+                    .map_err(|err| refuse(call_error("start", err)))?;
                 started.resume_handle
             }
             Some(handle) => {
@@ -243,11 +253,15 @@ impl AgentAdapter for WorkerAdapter {
                         },
                     )
                     .await
-                    .map_err(|err| call_error("resume", err))?;
-                self.wrecks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&handle.encode());
+                    .map_err(|err| refuse(call_error("resume", err)))?;
+                // Forget the old record only once the recovery is known to be alive; a worker that
+                // already died again has just written a fresh one under the same handle.
+                if process.failure().is_none() {
+                    self.wrecks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&handle.encode());
+                }
                 sink.emit(
                     EventKind::Status,
                     json!({
@@ -297,13 +311,6 @@ fn call_error(what: &str, err: CallError) -> AdapterError {
     }
 }
 
-/// `(len, mtime)` of a file: the cheap check before a rehash.
-fn fingerprint(path: &std::path::Path) -> Option<(u64, Option<SystemTime>)> {
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| (meta.len(), meta.modified().ok()))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TurnInFlight {
     turn_id: String,
@@ -317,7 +324,16 @@ struct WorkerSession {
     turn: Arc<StdMutex<Option<TurnInFlight>>>,
     next_turn: AtomicU64,
     resume_handle: StdMutex<Option<ResumeHandle>>,
-    disk: StdMutex<Option<(u64, Option<SystemTime>)>>,
+}
+
+/// A session nobody can reach any more takes its worker with it. Without this the pipe readers,
+/// which hold the process, would keep an abandoned worker alive indefinitely.
+impl Drop for WorkerSession {
+    fn drop(&mut self) {
+        if self.process.failure().is_none() {
+            self.process.kill();
+        }
+    }
 }
 
 impl WorkerSession {
@@ -383,20 +399,10 @@ impl WorkerSession {
     /// The executable on disk is still this session's generation. Refuses — and fails the session
     /// — when it was replaced in place.
     async fn check_pin(&self) -> Result<(), AdapterError> {
+        // Rehashed every time rather than trusting size and mtime: a same-size replacement with a
+        // preserved (or coarse) mtime would pass that shortcut. Turns arrive at human rate, and
+        // hashing a worker binary costs milliseconds.
         let path = &self.process.pin().path;
-        let now = fingerprint(path);
-        let unchanged = {
-            let mut disk = self
-                .disk
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let same = *disk == now && now.is_some();
-            *disk = now;
-            same
-        };
-        if unchanged {
-            return Ok(());
-        }
         match WorkerPin::compute_async(path).await {
             Ok(found) if found.sha256 == self.process.pin().sha256 => Ok(()),
             found => {
@@ -515,9 +521,21 @@ impl AgentSession for SessionHandle {
         let s = &self.0;
         s.ensure_live()?;
         s.check_pin().await?;
-        let turn_id = format!("turn-{}", s.next_turn.fetch_add(1, Ordering::SeqCst));
+        // Scoped to the session id, so a recovered conversation never reuses the id of the turn it
+        // was recovered around.
+        let turn_id = format!(
+            "{}/turn-{}",
+            s.session_id,
+            s.next_turn.fetch_add(1, Ordering::SeqCst)
+        );
         {
-            let turn = s
+            /*
+              **Claimed here, under the lock that checks it**, rather than when the request is
+              written: two concurrent sends could otherwise both see the slot empty and both go
+              out. Claiming before the write is the conservative side — a failure before the write
+              reports a turn that "may or may not have reached the agent", never the reverse.
+            */
+            let mut turn = s
                 .turn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -527,25 +545,17 @@ impl AgentSession for SessionHandle {
                     current.turn_id
                 )));
             }
+            *turn = Some(TurnInFlight {
+                turn_id: turn_id.clone(),
+                acknowledged: false,
+            });
         }
         let params = p::SendParams {
             session_id: s.session_id.clone(),
             turn_id: turn_id.clone(),
             text: text.to_owned(),
         };
-        let turn = Arc::clone(&s.turn);
-        let marked = turn_id.clone();
-        let answered: Result<SendAck, CallError> = s
-            .process
-            .request_noting(method::SEND, &params, move || {
-                *turn
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(TurnInFlight {
-                    turn_id: marked,
-                    acknowledged: false,
-                });
-            })
-            .await;
+        let answered: Result<SendAck, CallError> = s.process.request(method::SEND, &params).await;
         let mut turn = s
             .turn
             .lock()
@@ -568,8 +578,10 @@ impl AgentSession for SessionHandle {
                 Err(AdapterError::Other(why))
             }
             Err(CallError::Rpc(err)) => {
-                // Refused: the worker did not take the turn.
-                *turn = None;
+                // Refused: the worker did not take the turn. Only ours is cleared.
+                if turn.as_ref().is_some_and(|t| t.turn_id == turn_id) {
+                    *turn = None;
+                }
                 Err(AdapterError::Other(format!(
                     "the provider worker refused the turn: {}",
                     err.message
