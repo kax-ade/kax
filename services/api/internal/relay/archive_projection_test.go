@@ -117,7 +117,7 @@ func TestAProjectionIsRegisteredConfirmedAndHandedBackBesideTheChunks(t *testing
 // under the newest epoch and holds the whole history, so handing it over would let a reader keyed
 // from a later epoch read the earlier ones. The chunks it can open are still returned.
 //
-// Mutation check: drop the `unwrapsCoverChunks` gate in readContents and this goes red.
+// Mutation check: drop the `unwrapsCoverEpochs` gate in readContents and this goes red.
 func TestAProjectionIsWithheldFromACallerMissingAnEarlierEpoch(t *testing.T) {
 	harness := newArchiveHarness(t, true)
 	created := harness.createArchive(t, pointer(testMachine))
@@ -162,7 +162,7 @@ func TestAProjectionIsWithheldFromACallerMissingAnEarlierEpoch(t *testing.T) {
 // break-glass recovery exists to require. Withholding it costs a real break-glass reader nothing they
 // cannot get: the raw chunks are still listed, with the org wraps that open them.
 //
-// Mutation check: count org unwraps in `unwrapsCoverChunks` and this goes red.
+// Mutation check: count org unwraps in `unwrapsCoverEpochs` and this goes red.
 func TestOrgWrapsDoNotLetAManagerSkipBreakGlassThroughTheProjection(t *testing.T) {
 	harness := newArchiveHarness(t, true)
 	created := harness.createArchive(t, pointer(testMachine))
@@ -222,6 +222,52 @@ func TestOrgWrapsDoNotLetAManagerSkipBreakGlassThroughTheProjection(t *testing.T
 // The coverage rule, case by case. Pure break-glass keeps the projection -- with no personal material,
 // the only key for its epoch is an org wrap, so reading it already needs the ceremony -- and so does
 // complete personal material. Mixed material does not.
+// An epoch whose chunks never confirmed still contributed to the projection, so a caller keyed only
+// from a later epoch is refused it even though every *confirmed* chunk is one it can open.
+//
+// Mutation check: return `distinctKeyIDs(chunks)` from `projectionEpochs` and this goes red.
+func TestAProjectionIsWithheldWhenAnUnconfirmedEarlierEpochFedIt(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	// Epoch 0's run never confirmed a chunk; only epoch 1's did.
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{0: {
+		ArchiveID: archiveID, Index: 0, KeyID: 1, ObjectKey: "ws/ws-1/sess/s-1/1-0.bin",
+		Nonce: "n", Size: 9, Confirmed: true,
+	}}
+	row := harness.archives.archives[testSession]
+	row.CurrentKeyID = 1
+	harness.archives.archives[testSession] = row
+	if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testOwner,
+		map[string]any{"keyId": 1, "recipient": "owner", "boxed": "boxed-1", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+		t.Fatalf("depositing a wrap = %d %v", status, body)
+	}
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+	_, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+	if _, present := contents["projection"]; present {
+		t.Fatalf("a projection fed by an unconfirmed epoch-0 run went to a caller without epoch 0: %v", contents["projection"])
+	}
+	if chunks, _ := contents["chunks"].([]any); len(chunks) != 1 {
+		t.Fatalf("the confirmed chunk must still be listed: %v", contents["chunks"])
+	}
+
+	// With the epoch-0 wrap deposited too, the same caller gets it back.
+	if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testOwner,
+		map[string]any{"keyId": 0, "recipient": "owner", "boxed": "boxed-0", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+		t.Fatalf("depositing a wrap = %d %v", status, body)
+	}
+	_, contents = harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+	if _, present := contents["projection"]; !present {
+		t.Fatalf("a caller holding every epoch's key was refused the projection: %v", contents)
+	}
+}
+
 func TestTheProjectionGateScoresPersonalAndOrgMaterialSeparately(t *testing.T) {
 	chunks := []ArchiveChunk{{KeyID: 0}, {KeyID: 1}}
 	wrap := func(kind string, keyID int) archiveUnwrap { return archiveUnwrap{Kind: kind, KeyID: keyID} }
@@ -239,12 +285,14 @@ func TestTheProjectionGateScoresPersonalAndOrgMaterialSeparately(t *testing.T) {
 		{"org wraps that miss an epoch", []archiveUnwrap{wrap("org", 1)}, false},
 		{"nothing at all", nil, false},
 	} {
-		if got := unwrapsCoverChunks(tc.unwraps, chunks); got != tc.want {
-			t.Errorf("%s: unwrapsCoverChunks = %v, want %v", tc.name, got, tc.want)
+		if got := unwrapsCoverEpochs(tc.unwraps, projectionEpochs(chunks, 1)); got != tc.want {
+			t.Errorf("%s: unwrapsCoverEpochs = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if !unwrapsCoverChunks(nil, nil) {
-		t.Error("an archive with no confirmed chunks has nothing a projection could leak")
+	// No confirmed chunks still leaves epochs 0..projection for the projection to hold history
+	// from, so holding nothing is no longer a pass.
+	if unwrapsCoverEpochs(nil, projectionEpochs(nil, 0)) {
+		t.Error("a projection was granted to a caller holding no key for its own epoch")
 	}
 }
 
@@ -383,6 +431,11 @@ func TestProjectionCoverageIsReportedOrOmittedButNeverZero(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := newArchiveHarness(t, true)
 			harness.createArchive(t, pointer(testMachine))
+			// The caller holds the projection's epoch: the gate withholds it from one who does not.
+			if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testOwner,
+				map[string]any{"keyId": 0, "recipient": "owner", "boxed": "boxed-0", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+				t.Fatalf("depositing a wrap = %d %v", status, body)
+			}
 			if status, body := registerProjection(t, harness, tc.register); status != http.StatusOK {
 				t.Fatalf("register = %d %v", status, body)
 			}

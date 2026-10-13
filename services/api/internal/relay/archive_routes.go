@@ -966,7 +966,12 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 			Revision: latest.Revision, KeyID: latest.KeyID, Nonce: latest.Nonce,
 			Size: latest.Size, CoversBytes: projectionCovers(latest), GetURL: getURL,
 		}
-		keyIDs = withKeyID(keyIDs, latest.KeyID)
+		// Every epoch from 0 to the projection's own joins the set: the gate below requires a key
+		// for each of them, so the unwraps for each have to be gathered or a caller who holds them
+		// all would be refused.
+		for epoch := 0; epoch <= latest.KeyID; epoch++ {
+			keyIDs = withKeyID(keyIDs, epoch)
+		}
 	}
 
 	unwraps := []archiveUnwrap{}
@@ -1038,12 +1043,14 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 	}
 
-	// **The projection goes only to a caller who could read every chunk it was built from.** The
+	// **The projection goes only to a caller who holds a key for every epoch it can contain.** The
 	// daemon seals the whole reconstructed history under the epoch it was writing at, so a grantee
 	// keyed from a later epoch -- holding no wrap for an earlier one -- would otherwise read the
-	// earlier epochs' messages through it. The chunks carry their own epochs; such a caller gets those
-	// and nothing more, which is exactly what its grants cover.
-	if projection != nil && !unwrapsCoverChunks(unwraps, chunks) {
+	// earlier epochs' messages through it. The required epochs are every confirmed chunk's **and
+	// every epoch from 0 to the projection's own**: a run whose chunks never confirmed still put its
+	// history into the projection, and the confirmed chunks alone would not name that epoch. A caller
+	// refused here gets the chunks, each behind its own epoch, which is exactly what its keys cover.
+	if projection != nil && !unwrapsCoverEpochs(unwraps, projectionEpochs(chunks, projection.KeyID)) {
 		projection = nil
 	}
 
@@ -1449,7 +1456,7 @@ func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (m
 	return members, true
 }
 
-// unwrapsCoverChunks reports whether the material handed back opens every confirmed chunk's epoch
+// unwrapsCoverEpochs reports whether the material handed back opens every one of `epochs`
 // **with one kind of secret** -- which is the question, because the projection is sealed under a
 // single epoch's key and anyone who opens that key reads every epoch the projection holds.
 //
@@ -1458,12 +1465,12 @@ func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (m
 // let a manager who is also a later-epoch grantee pass the check on org wraps for the earlier epochs
 // -- then open the projection with their *grant* key and read those epochs without the ceremony.
 //
-// So the projection goes to a caller whose personal material alone covers every chunk, or to a
-// caller who holds **no** personal material and whose org material covers every chunk: there the
+// So the projection goes to a caller whose personal material alone covers every epoch, or to a
+// caller who holds **no** personal material and whose org material covers every epoch: there the
 // only key that opens the projection's epoch is an org wrap, so reading it already needs the
 // ceremony the earlier epochs need. A caller with partial personal material and org wraps for the
 // rest is refused the projection and keeps the raw chunks, each behind the secret its own wrap needs.
-func unwrapsCoverChunks(unwraps []archiveUnwrap, chunks []ArchiveChunk) bool {
+func unwrapsCoverEpochs(unwraps []archiveUnwrap, epochs []int) bool {
 	personal := map[int]bool{}
 	org := map[int]bool{}
 	for _, unwrap := range unwraps {
@@ -1474,8 +1481,8 @@ func unwrapsCoverChunks(unwraps []archiveUnwrap, chunks []ArchiveChunk) bool {
 		}
 	}
 	covers := func(held map[int]bool) bool {
-		for _, chunk := range chunks {
-			if !held[chunk.KeyID] {
+		for _, epoch := range epochs {
+			if !held[epoch] {
 				return false
 			}
 		}
@@ -1485,4 +1492,14 @@ func unwrapsCoverChunks(unwraps []archiveUnwrap, chunks []ArchiveChunk) bool {
 		return true
 	}
 	return len(personal) == 0 && covers(org)
+}
+
+// projectionEpochs is every epoch a projection sealed at `projectionKeyID` can hold history from:
+// each confirmed chunk's, and every epoch from 0 up to its own.
+func projectionEpochs(chunks []ArchiveChunk, projectionKeyID int) []int {
+	epochs := distinctKeyIDs(chunks)
+	for epoch := 0; epoch <= projectionKeyID; epoch++ {
+		epochs = withKeyID(epochs, epoch)
+	}
+	return epochs
 }
