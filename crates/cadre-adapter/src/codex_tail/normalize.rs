@@ -166,6 +166,11 @@ fn event_msg(
             */
             let item = payload.get("item").filter(|i| i.is_object());
             let item_kind = item.and_then(|i| i.get("type")).and_then(Value::as_str);
+            // A tool that ran — an edit, a command, an image viewed — as the call a live session
+            // draws for it. See `items.rs` for why this is where a current Codex's edits live.
+            if let Some(events) = item.and_then(super::items::tool_item) {
+                return events;
+            }
             if item_kind == Some("UserMessage") {
                 let text = text_of_content(item.and_then(|i| i.get("content")));
                 // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
@@ -370,15 +375,19 @@ fn response_item(
                 }),
             )]
         }
-        // No `call_id` in any observed record, so there is no result to pair with; the converter
-        // synthesizes an id for an id-less call.
-        Some("web_search_call") => vec![NormalizedEvent::new(
-            EventKind::ToolCall,
-            json!({
+        // No `call_id`, but an `id` — the same id the `WebSearch` item that follows it carries, which
+        // `items.rs` turns into this call's result. Without it the row could never be answered and
+        // read as running for ever. An id-less one (an older build) still renders, unpaired.
+        Some("web_search_call") => {
+            let mut data = json!({
                 "name": "web_search",
                 "input": payload.get("action").cloned().unwrap_or(Value::Null),
-            }),
-        )],
+            });
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                data["toolCallId"] = json!(id);
+            }
+            vec![NormalizedEvent::new(EventKind::ToolCall, data)]
+        }
         Some(kind @ ("function_call_output" | "custom_tool_call_output")) => {
             let Some(call_id) = call_id else {
                 return unclassified_here(kind);
@@ -612,6 +621,145 @@ mod tests {
         );
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::Status);
+    }
+
+    fn item_completed(item: Value) -> Vec<NormalizedEvent> {
+        normalize(
+            json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": item } }),
+        )
+    }
+
+    /// **The edit a current Codex makes, which used to render as "Used exec".** The shape is a real
+    /// rollout's (CLI 0.162.1): the changes are keyed by path, and the diff is `unified_diff` for an
+    /// update and `content` for an add or delete. It becomes the `fileChange` pair the live driver
+    /// emits, in the live spelling, so the client draws the diff and the round's "Edited" card.
+    #[test]
+    fn a_file_change_item_becomes_the_file_change_pair_a_live_session_emits() {
+        let events = item_completed(json!({
+            "type": "FileChange",
+            "id": "exec-b9496",
+            "status": "completed",
+            "changes": {
+                "/p/a.rs": { "type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b\n", "move_path": null },
+                "/p/new.rs": { "type": "add", "content": "fn main() {}\n" },
+                "/p/old.rs": { "type": "delete", "content": "gone\n" },
+            },
+            "stdout": "Success.",
+            "stderr": "",
+        }));
+        let changes = json!([
+            { "path": "/p/a.rs", "kind": { "type": "update", "move_path": null }, "diff": "@@ -1 +1 @@\n-a\n+b\n" },
+            { "path": "/p/new.rs", "kind": { "type": "add" }, "diff": "fn main() {}\n" },
+            { "path": "/p/old.rs", "kind": { "type": "delete" }, "diff": "gone\n" },
+        ]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, EventKind::ToolCall);
+        assert_eq!(
+            events[0].data,
+            json!({ "toolCallId": "exec-b9496", "name": "fileChange", "input": { "changes": changes } })
+        );
+        assert_eq!(events[1].kind, EventKind::ToolResult);
+        assert_eq!(
+            events[1].data,
+            json!({ "toolCallId": "exec-b9496", "output": "completed", "isError": false, "changes": changes })
+        );
+    }
+
+    /// A September `exec_command` that ran `apply_patch <<'PATCH'` writes its item under the shell
+    /// call's own id. The `fileChange` pair takes a suffixed id, so it neither steals that call's
+    /// result nor is mistaken for it.
+    #[test]
+    fn a_file_change_under_a_shell_calls_id_is_given_an_id_of_its_own() {
+        let events = item_completed(json!({
+            "type": "FileChange", "id": "call_abc", "status": "completed",
+            "changes": { "/p/a.rs": { "type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b\n", "move_path": null } },
+        }));
+        assert_eq!(events[0].data["toolCallId"], json!("call_abc:fileChange"));
+        assert_eq!(events[1].data["toolCallId"], json!("call_abc:fileChange"));
+    }
+
+    /// A command a code-mode cell ran, as the `commandExecution` the live driver emits — with the
+    /// vendor's parse renamed to the live `commandActions`, the exit code that decides `isError`, and
+    /// Rust's `{secs, nanos}` as `durationMs`.
+    #[test]
+    fn a_nested_command_becomes_a_command_execution_with_its_parse_and_exit_code() {
+        let events = item_completed(json!({
+            "type": "CommandExecution",
+            "id": "exec-548f",
+            "command": ["/bin/zsh", "-lc", "sed -n '1,185p' src/a.tsx"],
+            "cwd": "file:///repo",
+            "parsed_cmd": [{ "type": "read", "cmd": "sed -n '1,185p' src/a.tsx", "name": "a.tsx", "path": "src/a.tsx" }],
+            "status": "failed",
+            "aggregated_output": "sed: src/a.tsx: No such file",
+            "exit_code": 1,
+            "duration": { "secs": 2, "nanos": 500_000_000 },
+        }));
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].data,
+            json!({
+                "toolCallId": "exec-548f",
+                "name": "commandExecution",
+                "input": {
+                    "command": "sed -n '1,185p' src/a.tsx",
+                    "cwd": "/repo",
+                    "commandActions": [{ "type": "read", "command": "sed -n '1,185p' src/a.tsx", "name": "a.tsx", "path": "src/a.tsx" }],
+                },
+            })
+        );
+        assert_eq!(
+            events[1].data,
+            json!({
+                "toolCallId": "exec-548f",
+                "output": "sed: src/a.tsx: No such file",
+                "isError": true,
+                "exitCode": 1,
+                "durationMs": 2500,
+            })
+        );
+    }
+
+    /// A command whose item carries a `call_…` id is the `exec_command` row the rollout already drew;
+    /// a second row would print every command twice.
+    #[test]
+    fn a_direct_commands_item_is_not_drawn_a_second_time() {
+        let events = item_completed(json!({
+            "type": "CommandExecution", "id": "call_xyz", "command": ["ls"], "exit_code": 0,
+        }));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_viewed_image_becomes_a_view_image_call_on_its_path() {
+        let events = item_completed(json!({
+            "type": "ImageView", "id": "exec-52171", "path": "file:///repo/shot.png",
+        }));
+        assert_eq!(
+            events[0].data,
+            json!({ "toolCallId": "exec-52171", "name": "view_image", "input": { "path": "/repo/shot.png" } })
+        );
+        assert_eq!(events[1].kind, EventKind::ToolResult);
+    }
+
+    /// A web search used to be a call with no id, so nothing could answer it and the row read as
+    /// running for ever. The call now carries its `id`, and the `WebSearch` item after it ends it.
+    #[test]
+    fn a_web_search_call_is_answered_by_its_item() {
+        let call = normalize(json!({
+            "type": "response_item",
+            "payload": {
+                "type": "web_search_call", "id": "ws_092", "status": "completed",
+                "action": { "type": "search", "query": "rust stable" },
+            },
+        }));
+        assert_eq!(call[0].data["toolCallId"], json!("ws_092"));
+        let result = item_completed(json!({
+            "type": "WebSearch", "id": "ws_092", "query": "rust stable",
+            "action": { "type": "search", "query": "rust stable" },
+        }));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].kind, EventKind::ToolResult);
+        assert_eq!(result[0].data["toolCallId"], json!("ws_092"));
     }
 
     #[test]

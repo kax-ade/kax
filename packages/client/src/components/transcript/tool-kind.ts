@@ -128,8 +128,12 @@ function quoteArg(arg: string): string {
   return `'${arg.replace(/'/gu, `'\\''`)}'`;
 }
 
-/** The input keys that *are* the command, left out of the card's parameters block. */
-const COMMAND_KEYS = new Set(["command", "cmd"]);
+/**
+ * The input keys that *are* the command, left out of the card's parameters block. `commandActions`
+ * is Codex's parse of that same command — already said by the header's verb — and `cwd` is where it
+ * ran, kept for resolving paths; neither is a parameter a reader set.
+ */
+const COMMAND_KEYS = new Set(["command", "cmd", "commandActions", "cwd"]);
 
 /**
  * A shell call's other parameters — `workdir`, `timeout`, `env`, `description` — or `undefined`
@@ -162,12 +166,15 @@ function patchTarget(input: unknown): { target?: string; filePath?: string; file
  * (see `codex_app_server/normalize.rs`). Only `files`, so a group's header counts them (#1094); the row
  * itself draws what it always has.
  */
-function changedFiles(toolName: string, input: unknown): { files?: readonly string[] } {
+function changedFiles(toolName: string, input: unknown): { target?: string; filePath?: string; files?: readonly string[] } {
   if (toolName !== "fileChange") return {};
   const changes = record(input)?.["changes"];
   if (!Array.isArray(changes)) return {};
   const files = changes.map((change) => text(record(change)?.["path"])).filter((path): path is string => path !== undefined);
-  return files.length > 0 ? { files } : {};
+  if (files.length === 0) return {};
+  // Named like an `apply_patch` row, and like a Claude `Edit`: the first file, then how many more.
+  const first = files[0]!;
+  return { target: files.length > 1 ? `${first} (+${files.length - 1})` : first, filePath: first, ...(files.length > 1 ? { files } : {}) };
 }
 
 /** `mcp__server__tool` → `server.tool`. The double underscore is the separator both vendors use. */
@@ -178,11 +185,69 @@ function mcpTarget(name: string): string | undefined {
   return `${rest.slice(0, cut)}.${rest.slice(cut + 2)}`;
 }
 
+/**
+ * A Codex command the vendor itself classified as **one** read, search or listing — drawn the way
+ * Claude's `Read`, `Grep` and `LS` are, rather than as `Ran sed -n '1,200p' …`.
+ *
+ * `commandActions` is Codex's own parse of the command (`codex_app_server/normalize.rs` forwards it,
+ * and the rollout's `parsed_cmd` is renamed to it), so this classifies nothing by guessing at a
+ * command line. Only a command that is *exactly one* action qualifies: `cat a && rm b` parses as a
+ * read and an unknown, and calling that a read would hide the deletion. The `$ command` line is kept
+ * in the card either way, so the reader still sees what actually ran.
+ */
+function commandAction(input: unknown, command: string | undefined): ToolDescription | undefined {
+  const actions = record(input)?.["commandActions"];
+  if (!Array.isArray(actions) || actions.length !== 1) return undefined;
+  const action = record(actions[0]);
+  const shell = command === undefined ? {} : { command };
+  switch (action?.["type"]) {
+    case "read": {
+      const path = text(action["path"]);
+      if (path === undefined) return undefined;
+      // The header says the path as Codex wrote it; the link goes to the file the command read,
+      // which for a relative path is under the command's own `cwd` — not necessarily the session's.
+      const filePath = underCwd(path, text(record(input)?.["cwd"]));
+      return { kind: "read", verb: "read", keep: "tail", target: path, filePath, ...shell };
+    }
+    case "search": {
+      // The query, as a `Grep` row names its pattern; the path searched is in the `$ command` line.
+      const target = text(action["query"]) ?? command;
+      return { kind: "search", verb: "searched", keep: "head", ...(target ? { target } : {}), ...shell };
+    }
+    case "listFiles": {
+      const target = text(action["path"]) ?? command;
+      return { kind: "search", verb: "searched", keep: "tail", ...(target ? { target } : {}), ...shell };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * `path` resolved against `cwd` when it is relative and a `cwd` is known; otherwise as it is. Absolute
+ * means a POSIX root, a Windows drive or UNC root, or `~` — the spellings a link can already follow.
+ */
+function underCwd(path: string, cwd: string | undefined): string {
+  if (cwd === undefined || /^(?:[/\\~]|[A-Za-z]:[/\\])/u.test(path)) return path;
+  const base = cwd.replace(/[/\\]+$/u, "");
+  const rest = path.replace(/^\.[/\\]/u, "");
+  return `${base}${base.includes("\\") && !base.includes("/") ? "\\" : "/"}${rest}`;
+}
+
+/** What a web search was for: Claude's `query`, or a Codex action's `query`, `queries` or `url`. */
+function webTarget(fields: Record<string, unknown> | undefined): string | undefined {
+  const queries = fields?.["queries"];
+  const first = Array.isArray(queries) ? text(queries[0]) : undefined;
+  return text(fields?.["query"]) ?? first ?? text(fields?.["url"]);
+}
+
 /** Classify one call. `input` is the parsed `argsText` — an object, a string, or `undefined`. */
 export function describeTool(toolName: string, input: unknown): ToolDescription {
   const fields = record(input);
   if (SHELL.has(toolName)) {
     const command = commandOf(input);
+    const classified = commandAction(input, command);
+    if (classified) return classified;
     return { kind: "shell", verb: "ran", keep: "head", ...(command ? { target: command, command } : {}) };
   }
   if (toolName === "view_image") {
@@ -203,7 +268,7 @@ export function describeTool(toolName: string, input: unknown): ToolDescription 
   if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base, ...changedFiles(toolName, input) };
   if (SEARCH.has(toolName)) return { kind: "search", verb: "searched", keep: "head", ...base };
   if (WEB_SEARCH.has(toolName)) {
-    const query = target ?? text(fields?.["query"]);
+    const query = target ?? webTarget(fields);
     return { kind: "web", verb: "searchedWeb", keep: "head", ...(query ? { target: query } : {}) };
   }
   if (WEB_FETCH.has(toolName)) return { kind: "web", verb: "fetched", keep: "tail", ...base };
@@ -247,7 +312,7 @@ export interface ToolOutcome {
 export function parseShellOutput(
   output: string,
   isError: boolean,
-): { output: string; exitCode?: number; durationMs?: number } {
+): { output: string; exitCode?: number; durationMs?: number; failed?: boolean } {
   // Only on a result the vendor marked as failed: a successful command may print these words itself.
   const claude = isError ? /^Exit code (-?\d+)(?:\r?\n|$)/u.exec(output) : null;
   if (claude) return { output: output.slice(claude[0].length), exitCode: Number(claude[1]) };
@@ -260,10 +325,13 @@ export function parseShellOutput(
     // build tool must survive intact.
     if (lines.length > 0 && lines.every((line) => CODEX_HEADER.some((pattern) => pattern.test(line)))) {
       const exit = /^(?:Process exited with code|Exit code:) (-?\d+)$/mu.exec(head);
+      // A cell that failed reports no exit code, only that it failed — so it is said as that, not
+      // as an invented number.
+      const scriptFailed = /^Script failed$/mu.test(head);
       const wall = /^Wall time:? ([\d.]+) seconds$/mu.exec(head);
       return {
         output: output.slice(marker.index + marker[0].length),
-        ...(exit ? { exitCode: Number(exit[1]) } : {}),
+        ...(exit ? { exitCode: Number(exit[1]) } : scriptFailed ? { failed: true } : {}),
         ...(wall ? { durationMs: Math.round(Number(wall[1]) * 1000) } : {}),
       };
     }
@@ -284,6 +352,10 @@ const CODEX_HEADER: readonly RegExp[] = [
   /^Original token count: \d+$/u,
   /^Total output lines: \d+$/u,
   /^Exit code: -?\d+$/u,
+  // Code mode's own cell (`exec`): every result opens with one of these, then `Wall time`. Measured
+  // over 5,642 cell results on 2026-10-13: completed 5,550, failed 77, still running 15.
+  /^Script (?:completed|failed)$/u,
+  /^Script running with cell ID \S+$/u,
 ];
 
 /** The CADRE-owned metadata the converter hangs on a call part. See `convert.ts`. */
@@ -330,7 +402,9 @@ export function toolOutcome(
   const durationMs = meta.durationMs ?? parsed.durationMs ?? meta.elapsedMs;
   return {
     running,
-    failed: !running && (isError === true || (exitCode !== undefined && exitCode !== 0)),
+    // A parsed "Script failed" only when nothing better is known: an exit code off the wire or out of
+    // the header outranks a line that output could have printed itself.
+    failed: !running && (isError === true || (exitCode === undefined ? parsed.failed === true : exitCode !== 0)),
     output: parsed.output,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
