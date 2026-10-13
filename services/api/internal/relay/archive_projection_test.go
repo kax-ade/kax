@@ -112,6 +112,47 @@ func TestAProjectionIsRegisteredConfirmedAndHandedBackBesideTheChunks(t *testing
 	}
 }
 
+// A caller whose unwraps do not open every chunk's epoch is not handed the projection: it is sealed
+// under the newest epoch and holds the whole history, so handing it over would let a reader keyed
+// from a later epoch read the earlier ones. The chunks it can open are still returned.
+//
+// Mutation check: drop the `unwrapsCoverChunks` gate in readContents and this goes red.
+func TestAProjectionIsWithheldFromACallerMissingAnEarlierEpoch(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{0: {
+		ArchiveID: archiveID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0-0.bin",
+		Nonce: "n", Size: 9, Confirmed: true,
+	}}
+	row := harness.archives.archives[testSession]
+	row.CurrentKeyID = 1
+	harness.archives.archives[testSession] = row
+	// Only the epoch-1 wrap exists: this caller cannot open the epoch-0 chunk.
+	if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testOwner,
+		map[string]any{"keyId": 1, "recipient": "owner", "boxed": "boxed-1", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+		t.Fatalf("depositing a wrap = %d %v", status, body)
+	}
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+
+	status, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET contents = %d %v", status, contents)
+	}
+	if _, present := contents["projection"]; present {
+		t.Fatalf("a projection was handed to a caller without the epoch-0 key: %v", contents["projection"])
+	}
+	if chunks, _ := contents["chunks"].([]any); len(chunks) != 1 {
+		t.Fatalf("the chunks must still be listed: %v", contents["chunks"])
+	}
+}
+
 func TestTheProjectionRoutesRefuseWhatTheChunkRoutesRefuse(t *testing.T) {
 	t.Run("a confirmed revision is immutable", func(t *testing.T) {
 		harness := newArchiveHarness(t, true)
