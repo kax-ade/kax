@@ -214,6 +214,7 @@ pub mod portable_history;
 mod process_versions;
 pub mod projects;
 pub mod prompt_enhance;
+pub mod provider_cli;
 pub mod provider_probe;
 pub mod provider_settings;
 pub mod providers;

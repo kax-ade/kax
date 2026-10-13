@@ -178,6 +178,12 @@ export const ProviderDescriptor = z.object({
   capabilities: ProviderCapabilities,
   models: ProviderModelCatalog.optional(),
   cliVersion: ProviderCliVersion.optional(),
+  /**
+   * The arguments that make the vendor's own CLI update itself in place (`claude update`,
+   * `codex update`), read off each CLI's `--help`. Absent for a vendor with no such command, which
+   * then offers only its install page.
+   */
+  cliUpdate: z.array(z.string().min(1)).optional(),
 });
 export type ProviderDescriptor = z.infer<typeof ProviderDescriptor>;
 
@@ -241,6 +247,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       longContext: ["claude-opus-4-8", "claude-sonnet-5"],
     },
     cliVersion: { minimum: "2.1.218" },
+    cliUpdate: ["update"],
   },
   codex: {
     providerId: "codex",
@@ -269,6 +276,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     },
     models: { aliases: {}, longContext: [] },
     cliVersion: { minimum: "0.162.1" },
+    cliUpdate: ["update"],
   },
   gemini: {
     providerId: "gemini",

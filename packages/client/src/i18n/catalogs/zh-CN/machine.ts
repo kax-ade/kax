@@ -143,6 +143,24 @@ export const machine: Catalog["machine"] = {
   },
 
   providers: {
+    cliUpdate: {
+      checking: "正在检查运行中的进程…",
+      title: "更新 {{vendor}}",
+      lead: "CADRE 将关闭 {{machine}} 上所有 {{vendor}} 进程，然后运行：",
+      sessions_one: "将停止 {{count}} 个使用 {{vendor}} 的 CADRE 对话。",
+      sessions_other: "将停止 {{count}} 个使用 {{vendor}} 的 CADRE 对话。",
+      processes: "以下 {{vendor}} 进程将被关闭，包括不是 CADRE 启动的进程，例如终端或编辑器中的会话：",
+      none: "没有正在运行的 {{vendor}} 进程。",
+      process: "PID {{pid}} · {{executable}}",
+      warning: "这些会话中未保存的工作将会丢失。更新后可以恢复每个会话。",
+      cancel: "取消",
+      confirm: "关闭并更新",
+      updating: "正在更新 {{vendor}}…",
+      updated: "{{vendor}} 已更新。已关闭 {{ended}} 个进程。",
+      survivors: "仍在运行、无法关闭：{{list}}",
+      unconfirmed: "在确认之后才启动，因此仍在旧版本上运行：{{list}}。重启它们以使用新的 {{vendor}}。",
+      failed: "更新失败：{{message}}",
+    },
     codexDaemon: {
       restart: "重启 Codex app-server 守护进程",
       restarting: "正在重启 Codex 守护进程…",

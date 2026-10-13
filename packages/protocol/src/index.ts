@@ -31,6 +31,7 @@ export {
 export * from "./plugins.js";
 export * from "./node-runtime.js";
 export * from "./codex-daemon.js";
+export * from "./provider-cli.js";
 export * from "./prompt-enhance.js";
 export * from "./commands.js";
 export * from "./events.js";
