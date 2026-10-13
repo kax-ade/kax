@@ -21,5 +21,12 @@ test("a hovered model row has no focus ring, and a keyboard-highlighted one does
   await page.keyboard.press("ArrowUp");
   const keyed = page.getByRole("option", { name: /Fable 5/ });
   await expect(keyed).toHaveAttribute("data-highlighted", "");
+  await expect(keyed).toBeFocused();
   expect(await keyed.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+  expect(await keyed.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth))).toBeGreaterThan(0);
+
+  // Back onto the row the pointer still rests on: the keyboard put it there, so it wears the ring.
+  await page.keyboard.press("ArrowDown");
+  await expect(hovered).toBeFocused();
+  expect(await hovered.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
 });
