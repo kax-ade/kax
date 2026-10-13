@@ -16,6 +16,16 @@
 //! beside its own binary. What it cannot see is a CLI launched through an interpreter (an npm
 //! install runs as `node`); that process names `node`, and is left alone.
 //!
+//! # What the confirmation binds
+//!
+//! The plan is what the person saw, and the update acts on **that** and nothing else. The update
+//! command carries the plan's command and process list back: a command that has changed since (the
+//! executable setting was edited) is refused, a listed process is signalled only while its pid,
+//! executable and start time all still match -- a pid the OS has handed to another program is left
+//! alone -- and a process that started after the confirmation is reported rather than closed. Only
+//! one update per vendor runs at a time on the machine, so a second window cannot end the first
+//! one's update command, which is itself a process of the CLI it is updating.
+//!
 //! # Order
 //!
 //! CADRE's own sessions are stopped first, through the manager, so each ends recorded rather than
@@ -24,9 +34,10 @@
 //! busy. Processes that survive (another user's, which this user cannot signal) are reported, and
 //! the update still runs: they are named in the reply rather than silently left on the old build.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cadre_daemon::SessionManager;
@@ -80,7 +91,10 @@ impl ProviderCliUpdater {
     /// `machine.providerCli.plan`: what an update would stop and run. Changes nothing.
     pub fn plan(&self, cmd: &MachineProviderCliPlanCmd, may_write: bool) -> DaemonEvent {
         let request_id = Some(cmd.request_id.clone());
-        let target = match self.target(cmd.vendor, may_write) {
+        let target = match self
+            .target(cmd.vendor, may_write)
+            .and_then(|target| refuse_while_updating(cmd.vendor).map(|()| target))
+        {
             Ok(target) => target,
             Err(why) => return crate::models::refusal(&why, request_id, &*self.now),
         };
@@ -90,21 +104,39 @@ impl ProviderCliUpdater {
             request_id: cmd.request_id.clone(),
             vendor: cmd.vendor,
             command: target.argv(),
-            processes: self.cli_processes(cmd.vendor),
+            processes: self.cli_processes(cmd.vendor, &target.executable),
             sessions: self.manager.executing_for(cmd.vendor).len() as i64,
         })
     }
 
-    /// `machine.providerCli.update`: stop, end, update. See the module header for the order.
+    /// `machine.providerCli.update`: stop, end, update -- bound to the confirmed plan. See the
+    /// module header for the order and for what the confirmation binds.
     pub async fn update(&self, cmd: &MachineProviderCliUpdateCmd, may_write: bool) -> DaemonEvent {
         let request_id = Some(cmd.request_id.clone());
+        let refuse = |why: String| crate::models::refusal(&why, request_id.clone(), &*self.now);
         let target = match self.target(cmd.vendor, may_write) {
             Ok(target) => target,
-            Err(why) => return crate::models::refusal(&why, request_id, &*self.now),
+            Err(why) => return refuse(why),
+        };
+        let label = cadre_protocol::providers::descriptor(cmd.vendor).label;
+        if target.argv() != cmd.command {
+            return refuse(format!(
+                "the {label} update command changed after it was confirmed; check again before updating"
+            ));
+        }
+        let Some(_running) = UpdateGuard::take(cmd.vendor) else {
+            return refuse(format!(
+                "an update of {label} is already running on this machine"
+            ));
         };
         let sessions = self.manager.stop_vendor(cmd.vendor).await;
-        let running = self.cli_processes(cmd.vendor);
-        let (ended, survivors) = end_processes(&running).await;
+        // Read again *after* CADRE's own sessions have stopped: what is still running now is what
+        // has to be closed. Each confirmed process is matched on pid, executable and start time.
+        let now_running = self.cli_processes(cmd.vendor, &target.executable);
+        let (confirmed, unconfirmed): (Vec<_>, Vec<_>) = now_running
+            .into_iter()
+            .partition(|now| cmd.processes.iter().any(|seen| same_process(seen, now)));
+        let (ended, survivors) = end_processes(&confirmed).await;
         match run_update(&target.executable, &target.args, UPDATE_TIMEOUT).await {
             Ok(output) => DaemonEvent::MachineProviderCliUpdated(MachineProviderCliUpdated {
                 r#type: MachineProviderCliUpdated::TYPE.to_string(),
@@ -114,16 +146,10 @@ impl ProviderCliUpdater {
                 sessions: sessions as i64,
                 ended: ended as i64,
                 survivors,
+                unconfirmed,
                 output,
             }),
-            Err(why) => crate::models::refusal(
-                &format!(
-                    "{} could not be updated: {why}",
-                    cadre_protocol::providers::descriptor(cmd.vendor).label
-                ),
-                request_id,
-                &*self.now,
-            ),
+            Err(why) => refuse(format!("{label} could not be updated: {why}")),
         }
     }
 
@@ -157,18 +183,100 @@ impl ProviderCliUpdater {
         })
     }
 
-    /// Every running process of `vendor`'s CLI, this daemon excluded.
-    fn cli_processes(&self, vendor: Vendor) -> Vec<ProviderCliProcess> {
+    /// Every running process of `vendor`'s CLI, this daemon excluded: by name (see
+    /// [`is_cli_process`]), or because it is the very executable the update will replace, whatever
+    /// that file is called.
+    fn cli_processes(&self, vendor: Vendor, resolved: &str) -> Vec<ProviderCliProcess> {
         let command = cli_command(vendor);
         let own = i64::from(std::process::id());
+        let resolved = std::fs::canonicalize(resolved).ok();
         let mut found: Vec<ProviderCliProcess> = (self.processes)()
             .into_iter()
-            .filter(|(pid, path)| *pid != own && is_cli_process(command, path))
-            .map(|(pid, executable)| ProviderCliProcess { pid, executable })
+            .filter(|(pid, path)| {
+                *pid != own
+                    && (is_cli_process(command, ships_helpers(vendor), path)
+                        || resolved.as_deref().is_some_and(|resolved| {
+                            std::fs::canonicalize(path).ok().as_deref() == Some(resolved)
+                        }))
+            })
+            .map(|(pid, executable)| ProviderCliProcess {
+                pid,
+                executable,
+                start_token: cadre_daemon_support::liveness::start_token(pid),
+            })
             .collect();
         found.sort_by_key(|process| process.pid);
         found
     }
+}
+
+/// The vendors with an update running on this machine, across every surface: the local socket and
+/// each relay binding hold their own [`ProviderCliUpdater`], so the guard cannot live on one.
+static UPDATING: Mutex<Option<HashSet<Vendor>>> = Mutex::new(None);
+
+/// Held for the length of one update; releases its vendor on drop, panics and early returns
+/// included.
+struct UpdateGuard(Vendor);
+
+impl UpdateGuard {
+    fn take(vendor: Vendor) -> Option<Self> {
+        let mut updating = UPDATING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `then`, not `then_some`: an eagerly built guard for a vendor already held would be dropped
+        // here, under this lock -- deadlocking on it, and otherwise *releasing the holder's claim*.
+        updating
+            .get_or_insert_with(HashSet::new)
+            .insert(vendor)
+            .then(|| Self(vendor))
+    }
+}
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        let mut updating = UPDATING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(set) = updating.as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+/// A plan asked for while an update runs would list that update's own command as a process to close.
+fn refuse_while_updating(vendor: Vendor) -> Result<(), String> {
+    let updating = UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if updating.as_ref().is_some_and(|set| set.contains(&vendor)) {
+        return Err(format!(
+            "an update of {} is already running on this machine",
+            cadre_protocol::providers::descriptor(vendor).label
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `now` is the process `seen` described: same pid and executable, and the same start time
+/// wherever both readings have one. A pid alone can have been handed to another program.
+fn same_process(seen: &ProviderCliProcess, now: &ProviderCliProcess) -> bool {
+    seen.pid == now.pid
+        && seen.executable == now.executable
+        && match (&seen.start_token, &now.start_token) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
+/// Whether `process` is still that process: running, under the same executable and start time.
+/// Asked before every signal, so the pid of one that exited in between is never signalled.
+fn still_the_same(process: &ProviderCliProcess) -> bool {
+    use cadre_daemon_support::liveness::{is_running, start_token};
+    is_running(process.pid)
+        && match &process.start_token {
+            Some(token) => start_token(process.pid).as_deref() == Some(token.as_str()),
+            None => true,
+        }
 }
 
 struct Target {
@@ -182,6 +290,13 @@ impl Target {
             .chain(self.args.iter().cloned())
             .collect()
     }
+}
+
+/// Whether a vendor's CLI starts helper executables beside itself. Codex does
+/// (`codex-code-mode-host`, `codex-windows-sandbox-setup`); Claude ships none, so for it a
+/// `claude-…` file is never taken for part of the CLI.
+fn ships_helpers(vendor: Vendor) -> bool {
+    vendor == Vendor::Codex
 }
 
 /// The file name a vendor's CLI is installed under: the descriptor's executable name.
@@ -201,14 +316,16 @@ fn cli_command(vendor: Vendor) -> &'static str {
 /// - **Claude's native layout**: a file inside `…/claude/versions/`, which the installer names for
 ///   the release (`2.1.280`) and links `~/.local/bin/claude` to. Measured on this machine: the OS
 ///   reports that versioned path for a running `claude`, never the link.
-/// - **A helper beside the CLI**: a file named `command-…` in a directory that also holds the CLI
-///   itself, as Codex's `codex-code-mode-host` does. The sibling check is what keeps an unrelated
-///   tool that only shares a prefix (a `claude-something` on `PATH`) out.
+/// - **A helper beside the CLI**, for a vendor that ships them (`helpers`): a file named
+///   `command-…` in a directory whose `command` is a **regular file**, as in Codex's release
+///   directory, where `codex-code-mode-host` sits beside `codex`. Not a link: a shared `bin`
+///   directory holds the CLI as a link to its install, and an unrelated tool beside that link (a
+///   `codex-something` installed into the same `bin`) is not part of it.
 ///
 /// Never an application bundle (`Claude.app` is the desktop app, not the CLI), nor the Windows
 /// desktop app's `AnthropicClaude` install.
 #[must_use]
-pub fn is_cli_process(command: &str, path: &str) -> bool {
+pub fn is_cli_process(command: &str, helpers: bool, path: &str) -> bool {
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);
     if path.contains(".app/Contents/") || path.to_ascii_lowercase().contains("anthropicclaude") {
         return false;
@@ -243,25 +360,31 @@ pub fn is_cli_process(command: &str, path: &str) -> bool {
     } else {
         stem.starts_with(&prefix)
     };
-    has_prefix
+    let regular_file = |candidate: std::path::PathBuf| {
+        std::fs::symlink_metadata(candidate).is_ok_and(|meta| meta.file_type().is_file())
+    };
+    helpers
+        && has_prefix
         && Path::new(path).parent().is_some_and(|dir| {
-            dir.join(command).is_file() || dir.join(format!("{command}.exe")).is_file()
+            regular_file(dir.join(command)) || regular_file(dir.join(format!("{command}.exe")))
         })
 }
 
 /// Ask every process to exit, then kill whatever is still running after [`EXIT_GRACE`]. Returns how
 /// many are gone and the ones that are not.
 async fn end_processes(processes: &[ProviderCliProcess]) -> (usize, Vec<ProviderCliProcess>) {
-    use cadre_daemon_support::liveness::{is_running, terminate};
-    for process in processes {
+    use cadre_daemon_support::liveness::terminate;
+    for process in processes.iter().filter(|p| still_the_same(p)) {
         let _ = terminate(process.pid, false);
     }
     let still = |set: &[ProviderCliProcess]| -> Vec<ProviderCliProcess> {
-        set.iter().filter(|p| is_running(p.pid)).cloned().collect()
+        set.iter().filter(|p| still_the_same(p)).cloned().collect()
     };
     let mut remaining = wait_for_exit(processes, EXIT_GRACE, still).await;
     if !remaining.is_empty() {
-        for process in &remaining {
+        // Re-checked per process at the moment of the kill, not only at the end of the wait: a
+        // process can exit and its pid be reused in between.
+        for process in remaining.iter().filter(|p| still_the_same(p)) {
             let _ = terminate(process.pid, true);
         }
         remaining = wait_for_exit(&remaining, KILL_GRACE, still).await;
@@ -354,128 +477,400 @@ fn bounded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadre_protocol::generated::ProviderExecutable;
+
+    /// Claude, with its helper rule read from `ships_helpers` as `cli_processes` reads it.
+    fn cli(path: &str) -> bool {
+        is_cli_process("claude", ships_helpers(Vendor::Claude), path)
+    }
 
     #[test]
     fn the_cli_is_recognised_by_its_executable_and_nothing_else_is() {
-        assert!(is_cli_process("claude", "/usr/local/bin/claude"));
+        assert!(cli("/usr/local/bin/claude"));
         assert!(is_cli_process(
             "codex",
+            true,
             "/Users/u/.codex/packages/standalone/releases/0.162.1/bin/codex"
         ));
         // Claude's native installer runs a file named for the release.
-        assert!(is_cli_process(
-            "claude",
-            "/Users/u/.local/share/claude/versions/2.1.280"
-        ));
+        assert!(cli("/Users/u/.local/share/claude/versions/2.1.280"));
         assert!(!is_cli_process(
             "codex",
+            true,
             "/Users/u/.local/share/claude/versions/2.1.280"
         ));
         // The desktop apps are not the CLI.
-        assert!(!is_cli_process(
-            "claude",
-            "/Applications/Claude.app/Contents/MacOS/Claude"
-        ));
-        assert!(!is_cli_process(
-            "claude",
+        assert!(!cli("/Applications/Claude.app/Contents/MacOS/Claude"));
+        assert!(!cli(
             r"C:\Users\u\AppData\Local\AnthropicClaude\app-1.0\claude.exe"
         ));
         // A command line that mentions the CLI is not the CLI.
-        assert!(!is_cli_process("claude", "/usr/bin/node"));
-        assert!(!is_cli_process("claude", "/opt/tools/claudeish"));
-        assert!(!is_cli_process("claude", ""));
+        assert!(!cli("/usr/bin/node"));
+        assert!(!cli("/opt/tools/claudeish"));
+        assert!(!cli(""));
         // On Unix the comparison is exact: `Claude` is a different file.
         if !cfg!(windows) {
-            assert!(!is_cli_process("claude", "/opt/Claude"));
+            assert!(!cli("/opt/Claude"));
         }
     }
 
+    /// A helper is part of the CLI only for a vendor that ships helpers, and only beside the CLI's
+    /// own file -- never beside a link to it in a shared `bin`, where an unrelated tool sharing the
+    /// prefix may also have been installed.
+    #[cfg(unix)]
     #[test]
-    fn a_helper_counts_only_beside_the_cli_it_belongs_to() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let helper = dir.path().join("codex-code-mode-host");
+    fn a_helper_counts_only_beside_the_cli_file_of_a_vendor_that_ships_them() {
+        let release = tempfile::tempdir().expect("tempdir");
+        let helper = release.path().join("codex-code-mode-host");
         std::fs::write(&helper, b"").expect("write");
         let helper = helper.display().to_string();
         assert!(
-            !is_cli_process("codex", &helper),
-            "no codex beside it: an unrelated tool"
+            !is_cli_process("codex", true, &helper),
+            "no codex beside it"
         );
-        std::fs::write(dir.path().join("codex"), b"").expect("write");
-        assert!(is_cli_process("codex", &helper));
+        std::fs::write(release.path().join("codex"), b"").expect("write");
+        assert!(is_cli_process("codex", true, &helper));
+        assert!(
+            !is_cli_process("codex", false, &helper),
+            "a vendor that ships no helpers"
+        );
+
+        // A shared `bin`: the CLI is a link, and the tool beside it is somebody else's.
+        let bin = tempfile::tempdir().expect("tempdir");
+        std::os::unix::fs::symlink(release.path().join("codex"), bin.path().join("codex"))
+            .expect("link");
+        let monitor = bin.path().join("codex-monitor");
+        std::fs::write(&monitor, b"").expect("write");
+        assert!(!is_cli_process(
+            "codex",
+            true,
+            &monitor.display().to_string()
+        ));
+        // And Claude never has helpers: `claude-monitor` beside `claude` is left alone.
+        std::fs::write(bin.path().join("claude"), b"").expect("write");
+        let claude_tool = bin.path().join("claude-monitor");
+        std::fs::write(&claude_tool, b"").expect("write");
+        assert!(!cli(&claude_tool.display().to_string()));
     }
 
-    /// A real process of the CLI is listed, ended, and the update command runs after it.
-    ///
-    /// The process list is limited to this test's temp dir, so the machine's own `claude` and
-    /// `codex` -- including the session running these tests -- are never touched.
+    const SLEEPER: &str = "CADRE_PROVIDER_CLI_TEST_SLEEPER";
+
+    /// Taken by every test that plans or updates: the one-update-per-vendor guard is process-wide
+    /// (it has to be -- see `UPDATING`), and a plan is refused while it is held, so two of these
+    /// tests in parallel would refuse each other.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Not a test: the body each fake CLI process runs. Ignored, and inert without its variable.
+    #[test]
+    #[ignore = "run only as the fake CLI process"]
+    fn sleeper() {
+        if std::env::var_os(SLEEPER).is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    /// A temp dir holding a fake CLI binary and an update script, and an updater that sees only the
+    /// processes started from that dir -- so the machine's own `claude` and `codex`, including the
+    /// session running these tests, are never listed or touched.
+    #[cfg(unix)]
+    struct Fixture {
+        dir: tempfile::TempDir,
+        cli: std::path::PathBuf,
+        script: String,
+        updater: ProviderCliUpdater,
+    }
+
+    #[cfg(unix)]
+    impl Fixture {
+        /// The fake CLI is **this test binary**, copied under the CLI's name and run as `sleeper`.
+        /// Not a copy of `/bin/sleep`: macOS kills a platform binary copied out of its system
+        /// location at launch (exit 137), so such a "CLI" was dead from the start and an ordering
+        /// assertion once passed with the update run first.
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cli = dir.path().join("claude");
+            std::fs::copy(std::env::current_exe().expect("test binary"), &cli).expect("copy");
+            let script = dir.path().join("updater.sh");
+            let marker = dir.path().join("ran-after");
+            let pids = dir.path().join("pids");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\n\
+                     # Records whether any listed CLI was still running when the update ran.\n\
+                     state=free\n\
+                     for pid in $(cat '{pids}' 2>/dev/null); do kill -0 $pid 2>/dev/null && state=busy; done\n\
+                     echo $state > '{marker}'\n\
+                     echo \"updated via $1\"\n",
+                    pids = pids.display(),
+                    marker = marker.display(),
+                ),
+            )
+            .expect("write script");
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .expect("chmod");
+            let script = script.display().to_string();
+            let reported = script.clone();
+            let executables: crate::models::ProviderExecutables = Arc::new(move || {
+                vec![(
+                    Vendor::Claude,
+                    serde_json::from_value::<ProviderExecutable>(
+                        serde_json::json!({ "path": reported }),
+                    )
+                    .expect("an executable report"),
+                )]
+            });
+            // Canonical, because the OS names the running file by its real path: macOS's temp dir
+            // is `/var/…`, a link to `/private/var/…`.
+            let root = std::fs::canonicalize(dir.path())
+                .expect("canonical")
+                .display()
+                .to_string();
+            let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+                crate::adapters::create_adapter_registry(),
+            )));
+            let updater =
+                ProviderCliUpdater::new(manager, executables, Arc::new(|| "t".to_owned()))
+                    .with_processes(Arc::new(move || {
+                        cadre_daemon_support::liveness::running_executables()
+                            .into_iter()
+                            .filter(|(_, path)| path.starts_with(&root))
+                            .collect()
+                    }));
+            Self {
+                dir,
+                cli,
+                script,
+                updater,
+            }
+        }
+
+        /// Start one fake CLI process, wait until the OS lists it, and reap it the moment it exits
+        /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
+        async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
+            let mut child = std::process::Command::new(&self.cli)
+                .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
+                .env(SLEEPER, "1")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn");
+            let pid = i64::from(child.id());
+            let started = std::time::Instant::now();
+            while !cadre_daemon_support::liveness::running_executables()
+                .iter()
+                .any(|(listed, _)| *listed == pid)
+            {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "the fake CLI never started"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut pids =
+                std::fs::read_to_string(self.dir.path().join("pids")).unwrap_or_default();
+            pids.push_str(&format!("{pid}\n"));
+            std::fs::write(self.dir.path().join("pids"), pids).expect("pids");
+            (pid, std::thread::spawn(move || child.wait().expect("wait")))
+        }
+
+        fn plan(&self, may_write: bool) -> DaemonEvent {
+            self.updater.plan(
+                &MachineProviderCliPlanCmd {
+                    r#type: MachineProviderCliPlanCmd::TYPE.to_string(),
+                    machine_id: "m".into(),
+                    request_id: "r1".into(),
+                    vendor: Vendor::Claude,
+                },
+                may_write,
+            )
+        }
+
+        fn confirmed(&self) -> MachineProviderCliPlan {
+            match self.plan(true) {
+                DaemonEvent::MachineProviderCliPlan(plan) => plan,
+                other => panic!("a plan, not {other:?}"),
+            }
+        }
+
+        async fn update(&self, plan: &MachineProviderCliPlan, may_write: bool) -> DaemonEvent {
+            self.updater
+                .update(
+                    &MachineProviderCliUpdateCmd {
+                        r#type: MachineProviderCliUpdateCmd::TYPE.to_string(),
+                        machine_id: "m".into(),
+                        request_id: "r2".into(),
+                        vendor: Vendor::Claude,
+                        command: plan.command.clone(),
+                        processes: plan.processes.clone(),
+                    },
+                    may_write,
+                )
+                .await
+        }
+
+        fn ran_after(&self) -> Option<String> {
+            std::fs::read_to_string(self.dir.path().join("ran-after"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+        }
+    }
+
+    fn refusal_text(event: &DaemonEvent) -> String {
+        match event {
+            DaemonEvent::SessionEvent(refused) => refused
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d["message"].as_str())
+                .unwrap_or("")
+                .to_owned(),
+            other => panic!("a refusal, not {other:?}"),
+        }
+    }
+
+    /// The confirmed CLI processes are ended, and only then does the update command run.
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_update_ends_the_listed_processes_and_then_runs_the_update_command() {
-        use cadre_protocol::generated::ProviderExecutable;
-        let dir = tempfile::tempdir().expect("tempdir");
-        // The fake CLI is **this test binary**, copied under the CLI's name and run as the ignored
-        // `sleeper` below. Not a copy of `/bin/sleep`: macOS kills a platform binary copied out of
-        // its system location at launch (exit 137), so that "CLI" was dead from the start and the
-        // ordering assertion passed with the update run first.
-        let cli = dir.path().join("claude");
-        std::fs::copy(std::env::current_exe().expect("test binary"), &cli).expect("copy");
-        let mut running = std::process::Command::new(&cli)
-            .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
-            .env(SLEEPER, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn");
-        let pid = i64::from(running.id());
-        let started = std::time::Instant::now();
-        while !cadre_daemon_support::liveness::running_executables()
-            .iter()
-            .any(|(listed, _)| *listed == pid)
-        {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the fake CLI never started"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(
-            running.try_wait().expect("try_wait").is_none(),
-            "the fake CLI is running before anything is asked of it"
+    async fn an_update_ends_the_confirmed_processes_and_then_runs_the_update_command() {
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let (pid, exited) = fixture.spawn().await;
+        let plan = fixture.confirmed();
+        assert_eq!(
+            plan.command,
+            vec![fixture.script.clone(), "update".to_owned()]
         );
-        // Reaped the moment it exits, as a real parent does: an unreaped child stays a zombie, and
-        // `kill -0` in the script below would see it as still running.
-        let exited = std::thread::spawn(move || running.wait().expect("wait"));
+        assert_eq!(
+            plan.processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![pid]
+        );
+        assert!(
+            plan.processes[0].start_token.is_some(),
+            "a start token to match it by"
+        );
+        assert!(!exited.is_finished(), "a plan ends nothing");
 
-        let updater_script = dir.path().join("updater.sh");
-        let marker = dir.path().join("ran-after");
-        std::fs::write(
-            &updater_script,
-            format!(
-                "#!/bin/sh\n\
-                 # Records whether the CLI was still running when the update ran.\n\
-                 if kill -0 {pid} 2>/dev/null; then echo busy > '{marker}'; else echo free > '{marker}'; fi\n\
-                 echo \"updated via $1\"\n",
-                marker = marker.display(),
-            ),
-        )
-        .expect("write script");
-        std::fs::set_permissions(
-            &updater_script,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .expect("chmod");
+        let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
+            panic!("an update");
+        };
+        assert_eq!(
+            (done.ended, done.survivors.len(), done.unconfirmed.len()),
+            (1, 0, 0)
+        );
+        assert_eq!(done.output, "updated via update");
+        assert!(exited.is_finished(), "the CLI was ended");
+        assert_eq!(
+            fixture.ran_after().as_deref(),
+            Some("free"),
+            "the update ran only after the CLI had exited"
+        );
+    }
 
-        let script = updater_script.display().to_string();
+    /// A process that started after the confirmation was never shown, so it is reported and left
+    /// running -- the confirmation is what may be closed, not whatever is found later.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_started_after_the_confirmation_is_reported_not_closed() {
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let plan = fixture.confirmed();
+        assert!(plan.processes.is_empty());
+        let (pid, exited) = fixture.spawn().await;
+        let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
+            panic!("an update");
+        };
+        assert_eq!(done.ended, 0);
+        assert_eq!(
+            done.unconfirmed.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![pid]
+        );
+        assert!(!exited.is_finished(), "an unseen process is not closed");
+        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+    }
+
+    /// A listed pid whose start time no longer matches is not the process that was confirmed -- the
+    /// pid may have been handed to another program -- so it is not signalled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_confirmed_pid_with_another_start_time_is_not_signalled() {
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let (pid, exited) = fixture.spawn().await;
+        let mut plan = fixture.confirmed();
+        plan.processes[0].start_token = Some("0.000000".to_owned());
+        let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
+            panic!("an update");
+        };
+        assert_eq!(done.ended, 0);
+        assert_eq!(
+            done.unconfirmed.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![pid]
+        );
+        assert!(
+            !exited.is_finished(),
+            "a mismatched start time is a different process"
+        );
+        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+    }
+
+    /// The update the person confirmed is the one that runs: a changed command is refused, a
+    /// non-owner is refused, and a second update while one runs is refused -- in each case before
+    /// anything is closed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_is_refused_before_it_closes_anything() {
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let (pid, exited) = fixture.spawn().await;
+        let plan = fixture.confirmed();
+
+        assert!(refusal_text(&fixture.plan(false)).contains("only the machine's owner"));
+        assert!(
+            refusal_text(&fixture.update(&plan, false).await).contains("only the machine's owner")
+        );
+
+        let mut changed = plan.clone();
+        changed.command = vec!["/somewhere/else/claude".to_owned(), "update".to_owned()];
+        assert!(refusal_text(&fixture.update(&changed, true).await)
+            .contains("changed after it was confirmed"));
+
+        let held = UpdateGuard::take(Vendor::Claude).expect("no update running yet");
+        assert!(refusal_text(&fixture.update(&plan, true).await).contains("already running"));
+        assert!(refusal_text(&fixture.plan(true)).contains("already running"));
+        drop(held);
+
+        assert!(
+            !exited.is_finished(),
+            "nothing was closed by a refused update"
+        );
+        assert_eq!(fixture.ran_after(), None, "and no update ran");
+        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+    }
+
+    /// The executable the update replaces is that CLI's process whatever its file is called -- a
+    /// configured `/opt/tools/claude-2.1` is still the binary being updated.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_resolved_executable_counts_whatever_it_is_called() {
+        // A plan is refused while another test holds the update guard, so this one waits its turn.
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let renamed = fixture.dir.path().join("agent-2.1");
+        std::fs::rename(&fixture.cli, &renamed).expect("rename");
+        std::fs::rename(&fixture.script, fixture.dir.path().join("updater-real.sh")).expect("move");
+        // The resolved executable is now `agent-2.1` itself, and its update is a shell builtin.
+        let reported = renamed.display().to_string();
         let executables: crate::models::ProviderExecutables = Arc::new(move || {
             vec![(
                 Vendor::Claude,
-                serde_json::from_value::<ProviderExecutable>(serde_json::json!({ "path": script }))
-                    .expect("an executable report"),
+                serde_json::from_value::<ProviderExecutable>(
+                    serde_json::json!({ "path": reported }),
+                )
+                .expect("an executable report"),
             )]
         });
-        // Canonical, because the OS names the running file by its real path: macOS's temp dir is
-        // `/var/…`, a link to `/private/var/…`.
-        let root = std::fs::canonicalize(dir.path())
+        let root = std::fs::canonicalize(fixture.dir.path())
             .expect("canonical")
             .display()
             .to_string();
@@ -489,64 +884,38 @@ mod tests {
                     .filter(|(_, path)| path.starts_with(&root))
                     .collect()
             }));
-        let plan_cmd = MachineProviderCliPlanCmd {
-            r#type: MachineProviderCliPlanCmd::TYPE.to_string(),
-            machine_id: "m".into(),
-            request_id: "r1".into(),
-            vendor: Vendor::Claude,
+        let mut child = std::process::Command::new(&renamed)
+            .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
+            .env(SLEEPER, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let pid = i64::from(child.id());
+        let started = std::time::Instant::now();
+        let plan = loop {
+            let DaemonEvent::MachineProviderCliPlan(plan) = updater.plan(
+                &MachineProviderCliPlanCmd {
+                    r#type: MachineProviderCliPlanCmd::TYPE.to_string(),
+                    machine_id: "m".into(),
+                    request_id: "r".into(),
+                    vendor: Vendor::Claude,
+                },
+                true,
+            ) else {
+                panic!("a plan");
+            };
+            if !plan.processes.is_empty() || started.elapsed() > Duration::from_secs(10) {
+                break plan;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         };
-
-        // Not the owner: refused, and nothing is touched.
-        assert!(matches!(
-            updater.plan(&plan_cmd, false),
-            DaemonEvent::SessionEvent(_)
-        ));
-
-        let DaemonEvent::MachineProviderCliPlan(plan) = updater.plan(&plan_cmd, true) else {
-            panic!("a plan");
-        };
-        assert_eq!(
-            plan.command,
-            vec![updater_script.display().to_string(), "update".to_owned()]
-        );
         assert_eq!(
             plan.processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
-            vec![pid],
-            "the running CLI is listed: {:?}",
-            plan.processes
+            vec![pid]
         );
-        assert!(!exited.is_finished(), "a plan ends nothing");
-
-        let update_cmd = MachineProviderCliUpdateCmd {
-            r#type: MachineProviderCliUpdateCmd::TYPE.to_string(),
-            machine_id: "m".into(),
-            request_id: "r2".into(),
-            vendor: Vendor::Claude,
-        };
-        let DaemonEvent::MachineProviderCliUpdated(done) = updater.update(&update_cmd, true).await
-        else {
-            panic!("an update");
-        };
-        assert_eq!(done.ended, 1);
-        assert!(done.survivors.is_empty());
-        assert_eq!(done.output, "updated via update");
-        assert!(exited.is_finished(), "the CLI was ended");
-        assert_eq!(
-            std::fs::read_to_string(&marker).expect("marker").trim(),
-            "free",
-            "the update ran only after the CLI had exited"
-        );
-    }
-
-    const SLEEPER: &str = "CADRE_PROVIDER_CLI_TEST_SLEEPER";
-
-    /// Not a test: the body the fake CLI above runs. Ignored, and inert without its variable.
-    #[test]
-    #[ignore = "run only as the fake CLI process"]
-    fn sleeper() {
-        if std::env::var_os(SLEEPER).is_some() {
-            std::thread::sleep(Duration::from_secs(60));
-        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]
@@ -563,16 +932,7 @@ mod tests {
             request_id: "r".into(),
             vendor: Vendor::Gemini,
         };
-        let DaemonEvent::SessionEvent(refused) = updater.plan(&cmd, true) else {
-            panic!("a refusal");
-        };
-        let message = refused
-            .event
-            .data
-            .as_ref()
-            .and_then(|d| d["message"].as_str())
-            .unwrap_or("");
-        assert!(message.contains("no update command"), "{message}");
+        assert!(refusal_text(&updater.plan(&cmd, true)).contains("no update command"));
     }
 
     #[test]

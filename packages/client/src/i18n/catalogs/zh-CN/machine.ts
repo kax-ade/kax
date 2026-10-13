@@ -158,6 +158,7 @@ export const machine: Catalog["machine"] = {
       updating: "正在更新 {{vendor}}…",
       updated: "{{vendor}} 已更新。已关闭 {{ended}} 个进程。",
       survivors: "仍在运行、无法关闭：{{list}}",
+      unconfirmed: "在确认之后才启动，因此仍在旧版本上运行：{{list}}。重启它们以使用新的 {{vendor}}。",
       failed: "更新失败：{{message}}",
     },
     codexDaemon: {

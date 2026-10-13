@@ -28,6 +28,12 @@ export const ProviderCliProcess = z.object({
   pid: z.number().int().positive(),
   /** The executable's full path, as the OS reports it. */
   executable: z.string(),
+  /**
+   * When the OS says the process started, as an opaque token. A pid alone can be reused between the
+   * plan and the update; the daemon signals a process only while its pid, executable and this token
+   * all still match. Absent where the OS will not say, and such a process is matched on the other two.
+   */
+  startToken: z.string().optional(),
 });
 export type ProviderCliProcess = z.infer<typeof ProviderCliProcess>;
 
@@ -45,11 +51,19 @@ export const MachineProviderCliPlan = z.object({
 });
 export type MachineProviderCliPlanMsg = z.infer<typeof MachineProviderCliPlan>;
 
+/**
+ * Run the update the person confirmed. It carries that plan's `command` and `processes` back, and
+ * the daemon acts **only on those**: it refuses when the command has changed since, and it closes a
+ * listed process only while its pid, executable and start token still match. A process that started
+ * after the confirmation is not closed -- it was never shown -- and is reported in `unconfirmed`.
+ */
 export const MachineProviderCliUpdateCmd = z.object({
   type: z.literal("machine.providerCli.update"),
   machineId: MachineId,
   requestId: RequestId,
   vendor: Vendor,
+  command: z.array(z.string()),
+  processes: z.array(ProviderCliProcess),
 });
 export type MachineProviderCliUpdateCmdMsg = z.infer<typeof MachineProviderCliUpdateCmd>;
 
@@ -63,8 +77,10 @@ export const MachineProviderCliUpdated = z.object({
   sessions: z.number().int().nonnegative(),
   /** Processes ended before the update, CADRE's own included. */
   ended: z.number().int().nonnegative(),
-  /** Processes still running when the update started -- another user's, or one that ignored it. */
+  /** Confirmed processes still running when the update started -- another user's, or one that ignored it. */
   survivors: z.array(ProviderCliProcess),
+  /** Processes of the CLI that started after the confirmation, left running because nobody saw them. */
+  unconfirmed: z.array(ProviderCliProcess),
   /** The update command's own output, bounded. */
   output: z.string(),
 });

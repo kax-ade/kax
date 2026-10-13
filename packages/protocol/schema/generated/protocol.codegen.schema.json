@@ -4987,13 +4987,27 @@
         },
         "vendor": {
           "$ref": "#/$defs/Vendor"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
         }
       },
       "required": [
         "type",
         "machineId",
         "requestId",
-        "vendor"
+        "vendor",
+        "command",
+        "processes"
       ],
       "additionalProperties": false
     },
@@ -5027,6 +5041,12 @@
             "$ref": "#/$defs/ProviderCliProcess"
           }
         },
+        "unconfirmed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
+        },
         "output": {
           "type": "string"
         }
@@ -5039,6 +5059,7 @@
         "sessions",
         "ended",
         "survivors",
+        "unconfirmed",
         "output"
       ],
       "additionalProperties": false
@@ -8445,6 +8466,9 @@
           "exclusiveMinimum": 0
         },
         "executable": {
+          "type": "string"
+        },
+        "startToken": {
           "type": "string"
         }
       },

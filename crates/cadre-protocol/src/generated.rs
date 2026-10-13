@@ -4481,8 +4481,10 @@ impl MachineProviderCliPlanCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineProviderCliUpdateCmd {
+    pub command: Vec<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    pub processes: Vec<ProviderCliProcess>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub r#type: String,
@@ -4508,6 +4510,7 @@ pub struct MachineProviderCliUpdated {
     pub sessions: i64,
     pub survivors: Vec<ProviderCliProcess>,
     pub r#type: String,
+    pub unconfirmed: Vec<ProviderCliProcess>,
     pub vendor: Vendor,
 }
 
@@ -7758,6 +7761,8 @@ pub struct ProviderCapabilities {
 pub struct ProviderCliProcess {
     pub executable: String,
     pub pid: i64,
+    #[serde(rename = "startToken", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub start_token: Option<String>,
 }
 
 /// `#/$defs/ProviderCliVersion`

@@ -379,6 +379,10 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.write":
       case "machine.node.install":
       case "machine.codexDaemon.restart":
+      // A CLI update closes every process of that CLI on the machine and replaces its binary: a
+      // broadcast would do that to every machine in the pool for one button on one machine's page.
+      case "machine.providerCli.plan":
+      case "machine.providerCli.update":
       // Prompt enhancement (#1001). The settings are one machine's; and `prompt.enhance` **starts a
       // vendor turn on that machine's credits**, so a broadcast would bill every machine in the
       // pool for one draft. The cancel must reach the machine running the turn and no other.
