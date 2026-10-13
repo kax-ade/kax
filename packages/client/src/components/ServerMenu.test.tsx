@@ -60,10 +60,11 @@ describe("ServerMenu", () => {
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
 
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
     expect(screen.getByText("a.example")).toBeDefined();
     expect(screen.getByText("b.example")).toBeDefined();
 
-    await user.click(screen.getByRole("menuitem", { name: "sign out of b.example" }));
+    await user.click(await screen.findByRole("menuitem", { name: "sign out of b.example" }));
 
     // Keyed by the membership both times: `disconnectContext` takes a context id, and a context is
     // a membership - passing the relay url would tear down whichever context got there first.
@@ -114,6 +115,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
 
     expect(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha)" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("menuitemradio", { name: "switch to b.example (as Beta)" }).getAttribute("aria-checked")).toBe("false");
@@ -133,6 +135,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
     await user.click(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha)" }));
 
     await waitFor(() => expect(switchContext).toHaveBeenCalledWith({ contextId: ALPHA.serverId }));
@@ -155,6 +158,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
 
     // The host repeats, so the identity is what distinguishes the rows - and the accessible name of
     // each carries both, because either half alone can be ambiguous.
@@ -188,6 +192,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
 
     expect(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha · u-1)" }).getAttribute("aria-checked"))
       .toBe("true");
@@ -210,6 +215,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
     await user.click(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha)" }));
 
     expect(switchContext).not.toHaveBeenCalled();
@@ -225,6 +231,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
     await user.click(screen.getByRole("menuitemradio", { name: "switch to b.example (as Beta)" }));
 
     await waitFor(() => expect(switchContext).toHaveBeenCalledWith({ contextId: BETA.serverId }));
@@ -242,6 +249,7 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
+  await screen.findByRole("menu");
 
     expect(screen.getByText("No servers yet")).toBeDefined();
     expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
@@ -259,7 +267,8 @@ describe("ServerMenu", () => {
 
     render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
     await user.click(screen.getByRole("button", { name: "servers" }));
-    await user.click(screen.getByRole("menuitem", { name: "join a server" }));
+  await screen.findByRole("menu");
+    await user.click(await screen.findByRole("menuitem", { name: "join a server" }));
 
     // Named by its title, which is what Radix wires to `aria-labelledby` - the `aria-label` on the
     // content is only the fallback for a dialog with no title.

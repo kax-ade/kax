@@ -1,7 +1,7 @@
 /**
  * The Zero theme plugin, end to end: a `theme` contribution from an enabled plugin becomes the
  * window's theme, paints its tokens onto `<html>`, and the pop surface style reaches a real button
- * as a 2px border and a hard offset shadow. Uninstalling the plugin drops the window back to a
+ * as a slim 1px border and a hard offset shadow. Uninstalling the plugin drops the window back to a
  * built-in without touching the saved choice, and installing it again restores the look. A theme is
  * an `app`-level contribution (spec §3): the app-wide *installed* set alone offers it, so neither a
  * machine's roster switch nor the machine going offline may take it away.
@@ -24,9 +24,11 @@ async function rootSurface(page: Page): Promise<string | undefined> {
   return page.evaluate(() => document.documentElement.dataset.surface);
 }
 
-/** The header's Plugins menu trigger: a primary-styled control every buddy scenario renders. */
-function anyPopButton(page: Page) {
-  return page.locator("button.surface-pop").first();
+/** Inspect a real shared Button without invoking its reset command. */
+async function settingsPopButton(page: Page) {
+  await page.getByRole("button", { name: "open settings", exact: true }).click();
+  await page.getByRole("button", { name: "Keybindings", exact: true }).click();
+  return page.getByRole("button", { name: "Reset to defaults", exact: true });
 }
 
 test.describe("plugin theme", () => {
@@ -39,13 +41,13 @@ test.describe("plugin theme", () => {
     expect(await rootVar(page, "--surface-border-width")).toBe("2px");
     expect(await rootSurface(page)).toBe("pop");
 
-    const button = anyPopButton(page);
+    const button = await settingsPopButton(page);
     await expect(button).toHaveCount(1);
     const paint = await button.evaluate((el) => {
       const s = getComputedStyle(el);
       return { border: s.borderTopWidth, shadow: s.boxShadow };
     });
-    expect(paint.border).toBe("2px");
+    expect(paint.border).toBe("1px");
     // `rgb(26, 26, 26) 4px 4px 0px 0px` -- the ink border colour, offset, no blur, no spread.
     expect(paint.shadow).toMatch(/rgb\(26, 26, 26\) 4px 4px 0(px)? 0(px)?/);
 
@@ -74,7 +76,7 @@ test.describe("plugin theme", () => {
     expect(await rootVar(page, "--shadow-pop")).toBe("0 0 #0000");
     expect(await rootVar(page, "--surface-border-width")).toBe("0px");
     expect(await rootSurface(page)).toBe("flat");
-    const shadow = await anyPopButton(page).evaluate((el) => getComputedStyle(el).boxShadow);
+    const shadow = await (await settingsPopButton(page)).evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toMatch(/4px 4px 0/);
 
     await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", true));
@@ -141,7 +143,7 @@ test.describe("plugin theme", () => {
       const s = getComputedStyle(el);
       return { border: s.borderTopWidth, shadow: s.boxShadow, font: s.fontFamily };
     });
-    expect(paint.border).toBe("2px");
+    expect(paint.border).toBe("1px");
     expect(paint.shadow).toMatch(/rgb\(26, 26, 26\) 4px 4px 0(px)? 0(px)?/);
     expect(paint.font).toContain("Space Grotesk");
   });

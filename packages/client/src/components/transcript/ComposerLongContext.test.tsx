@@ -64,6 +64,12 @@ const toggle = () => screen.getByLabelText("1M context") as HTMLButtonElement;
 const picker = () => screen.getByLabelText(/Model for the next message/);
 
 describe("the 1M-context switch on a live session", () => {
+  it.each(["claude-opus-5-5", "claude-sonnet-5", "claude-fable-5", "claude-opus-5[1m]"])("hides the obsolete context switch for %s", (model) => {
+    setup({ model });
+    expect(screen.queryByLabelText("1M context")).toBeNull();
+    expect(picker()).toBeDefined();
+  });
+
   /**
    * The picker holds the model, the switch holds the context window - so a session running
    * `sonnet[1m]` reads as *Sonnet, 1M on* rather than as a model whose name has punctuation in it.

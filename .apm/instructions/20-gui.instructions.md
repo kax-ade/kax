@@ -10,6 +10,14 @@ The desktop GUI (`@cadre/client`) renders in a Tauri webview you can't see direc
 guide: [docs/gui-dev-framework.md](./docs/gui-dev-framework.md). Use this whenever you change
 the GUI — see a change render before claiming it works.
 
+**Keep one desktop dev client and one dev daemon running together.** Always maintain
+exactly one development desktop client connected to exactly one development daemon on this
+machine, shared across local worktrees. Check existing process paths and ports before starting
+either; reuse the existing pair, or restart it when a rebuild requires it. Leave both running
+after development and rebuilds so the user can test the current app. This rule applies to the
+interactive development pair; isolated test processes and unrelated production daemons are
+separate.
+
 The e2e suite runs `fullyParallel`. A spec that shares mutable state across its cases — a stored
 layout, a persisted setting, a restored session — must declare `test.describe.serial`, or it will
 pass alone and fail beside its neighbours. Keep new spec files small for the same reason: CI

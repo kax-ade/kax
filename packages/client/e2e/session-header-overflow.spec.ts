@@ -56,8 +56,9 @@ test("follows a live resize across the fold, both ways, without flickering", asy
   const merge = row.getByRole("button", { name: "Merge", exact: true });
   await expect(merge).toBeVisible();
 
-  // Window widths chosen by what they make the *row*: a few pixels either side of 760.
-  for (const [width, inline] of [[1180, false], [1190, true], [1180, false], [1400, true]] as const) {
+  // Derive the window widths from the measured sidebar and gutters so the row crosses 760px.
+  const outsideRow = 1400 - (await row.boundingBox())!.width;
+  for (const [width, inline] of [[outsideRow + 755, false], [outsideRow + 765, true], [outsideRow + 755, false], [1400, true]] as const) {
     await page.setViewportSize({ width, height: 800 });
     await expect(merge).toHaveCount(inline ? 1 : 0);
     const rowWidth = (await row.boundingBox())!.width;

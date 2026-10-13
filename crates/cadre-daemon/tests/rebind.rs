@@ -1908,7 +1908,25 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
 /// the process that eventually starts carries the model.
 #[tokio::test]
 async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_starts_next() {
-    let adapter = FakeAdapter::new(adapter_options());
+    resting_model_is_used_on_send(Vendor::Claude, true).await;
+}
+
+#[tokio::test]
+async fn an_exited_codex_session_resumes_with_the_selected_model_without_in_place_support() {
+    resting_model_is_used_on_send(Vendor::Codex, false).await;
+}
+
+async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
+    let model = if vendor == Vendor::Codex {
+        "gpt-5-mini"
+    } else {
+        "opus"
+    };
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        vendor: Some(vendor),
+        can_set_model,
+        ..adapter_options()
+    });
     let mut registry = AdapterRegistry::new();
     registry.register(adapter.clone());
     let mut deps = Deps::new(Arc::new(registry));
@@ -1921,7 +1939,7 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
     manager.adopt(
         "found-2",
         "m",
-        Vendor::Claude,
+        vendor,
         "/x",
         cadre_daemon::StartedAgent {
             session: Arc::new(common::ReadOnlyAgent::new(queue.clone())),
@@ -1938,7 +1956,7 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
             ClientCommand::SessionSetModel(SessionSetModel {
                 r#type: SessionSetModel::TYPE.to_string(),
                 session_id: "found-2".to_string(),
-                model: "opus".to_string(),
+                model: model.to_string(),
             }),
             &caller,
         )
@@ -1956,7 +1974,7 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
     );
     assert_eq!(
         manager.list_session_summaries()[0].model.as_deref(),
-        Some("opus"),
+        Some(model),
         "the picker draws whatever the daemon last reported, so a choice it never reports is a \
          choice the reader watches snap back"
     );
@@ -1982,12 +2000,12 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
     assert_eq!(adapter.starts().len(), 1);
     assert_eq!(
         adapter.starts()[0].model.as_deref(),
-        Some("opus"),
+        Some(model),
         "the agent was started with the model the caller asked for"
     );
     assert_eq!(
         manager.binding_of("found-2").and_then(|b| b.model),
-        Some("opus".to_string()),
+        Some(model.to_string()),
         "and the recorded binding says so, so the roster does not report a model nobody chose"
     );
     manager.stop_all().await;

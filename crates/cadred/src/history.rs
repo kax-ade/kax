@@ -1707,10 +1707,10 @@ mod tests {
         };
         let codex_body = [
             meta.clone(),
-            native("four", "git commit -m 'commit 4'", &four, 0),
-            native("log", "git log -1", &nine, 0),
-            native("failed", "git commit -m failed", &nine, 1),
-            native("seven", "git commit -am 'commit 7'", &seven, 0),
+            native("exec-four", "git commit -m 'commit 4'", &four, 0),
+            native("exec-log", "git log -1", &nine, 0),
+            native("exec-failed", "git commit -m failed", &nine, 1),
+            native("exec-seven", "git commit -am 'commit 7'", &seven, 0),
         ]
         .iter()
         .map(|record| format!("{record}\n"))

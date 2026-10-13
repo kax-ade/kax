@@ -27,18 +27,25 @@ const style = (page: Page, selector: string) =>
 
 test("a failed row's command is the colour of a successful one; only its exit code is red", async ({ page }) => {
   await gotoScenario(page, "tool-rows");
+  for (const name of ["PowerShell", "exec_command"]) {
+    await page.locator(`[data-tool-call="${name}"] button[aria-expanded="true"]`).click();
+  }
   await page.mouse.move(0, 0);
   const destructive = (await probe(page, "text-destructive")).color;
   const failedTarget = await style(page, '[data-tool-call="PowerShell"] [data-tool-target]');
   const okTarget = await style(page, '[data-tool-call="exec_command"] [data-tool-target]');
-  const failedVerb = await style(page, '[data-tool-call="PowerShell"] button[aria-expanded] > span:not(.sr-only)');
-  const okVerb = await style(page, '[data-tool-call="exec_command"] button[aria-expanded] > span:not(.sr-only)');
-  const failedIcon = await style(page, '[data-tool-call="PowerShell"] button[aria-expanded] > svg');
-  const okIcon = await style(page, '[data-tool-call="exec_command"] button[aria-expanded] > svg');
+  const failedVerb = await style(page, '[data-tool-call="PowerShell"] [data-tool-activity]');
+  const okVerb = await style(page, '[data-tool-call="exec_command"] [data-tool-activity]');
+  const failedIcon = await style(page, '[data-tool-call="PowerShell"] [data-tool-activity-row] > svg');
+  const okIcon = await style(page, '[data-tool-call="exec_command"] [data-tool-activity-row] > svg');
   expect(failedTarget.color).toBe(okTarget.color);
   expect(failedVerb.color).toBe(okVerb.color);
   expect(failedIcon.color).toBe(okIcon.color);
   expect(failedTarget.color).not.toBe(destructive);
+  for (const name of ["PowerShell", "exec_command"]) {
+    await page.locator(`[data-tool-call="${name}"] button[aria-expanded="false"]`).click();
+  }
+  await page.mouse.move(0, 0);
   // The exit code is red, on the line and in the footer.
   expect((await style(page, '[data-tool-call="PowerShell"] [data-tool-failed]')).color).toBe(destructive);
   expect((await style(page, '[data-tool-call="PowerShell"] [data-tool-exit]')).color).toBe(destructive);

@@ -1,6 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { TFunction } from "i18next";
+import { SessionProviderIcon } from "../ProviderIcon.js";
+import { VENDOR_LABELS } from "../machine/sections.js";
+import type { ResponseIdentity } from "./responseIdentity.js";
 
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
@@ -21,6 +24,7 @@ import { RoundHistoryContext } from "./roundHistory.js";
  * whole record would let it start deriving things the round has already decided.
  */
 export interface RoundState {
+  details?: ReactNode;
   /** Whether the round's intermediate work is on screen. */
   expanded: boolean;
   /** The round is still going, so its work is what the reader is here for. */
@@ -87,6 +91,7 @@ export function RoundBlock({
   settled,
   prompt,
   reply,
+  identity,
 }: {
   round: Round;
   /** Which conversation, so the reader's fold choice is remembered per round *and* per session. */
@@ -114,6 +119,7 @@ export function RoundBlock({
    * describe a round the reader has not read the question for yet.
    */
   reply: ReactNode;
+  identity?: ResponseIdentity | undefined;
 }) {
   const history = useContext(RoundHistoryContext);
   const summary = history?.summaries.get(renderedRound.key);
@@ -126,6 +132,12 @@ export function RoundBlock({
   running = running && summary?.complete !== true;
   settled = settled || summary?.complete === true;
   const tr = useT();
+  const locale = useLocale();
+  const completion = running ? undefined : outcomeWord(tr, locale, round, running, settled);
+  const details = <>
+    <span>{tr("session.round.toolCalls", { count: round.toolCalls })}</span>
+    {completion === undefined ? null : <><span aria-hidden>·</span><span data-round-outcome className={brokenOutcome(round, running, settled)}>{completion}</span></>}
+  </>;
   const slot = roundSlot(sessionId, round.key);
   // The default the reader's choice overrides: watch the work while it happens, fold it once it is
   // over. This is requirement 5(a)/5(b), expressed as one boolean.
@@ -156,11 +168,13 @@ export function RoundBlock({
       {prompt}
       {round.collapsible ? (
         <RoundHeader
+          sessionId={sessionId}
           round={round}
           running={running}
           settled={settled}
           expanded={expanded}
           onToggle={toggle}
+          identity={identity}
         />
       ) : null}
       <RoundContext.Provider
@@ -170,6 +184,7 @@ export function RoundBlock({
           running,
           tailMessageId: round.tailMessageId,
           closingMessageId: round.closingMessageId,
+          details,
         }}
       >
         {expanded && history?.hasMore.has(round.key) ? (
@@ -230,7 +245,7 @@ function useAutoCollapseOnEnd(running: boolean, reset: () => void) {
  * That two-row silhouette matters more than making this look like an app section heading: the label
  * names the work above, while the full-width rule opens the final answer below.
  */
-const HEADER_ROW = "block w-full px-1 pt-1 text-sm font-normal text-muted-foreground";
+const HEADER_ROW = "block w-full px-1 pt-1 text-xs font-normal text-muted-foreground";
 
 /**
  * The catalog key for each of the three words, bare and with a clock time beside it.
@@ -319,6 +334,10 @@ function roundBroke(round: Round, running: boolean, settled: boolean): boolean {
   return effectiveOutcome(round, running, settled) === "failed";
 }
 
+function brokenOutcome(round: Round, running: boolean, settled: boolean): string | undefined {
+  return roundBroke(round, running, settled) ? "text-destructive" : undefined;
+}
+
 /**
  * The round's outcome, including the one this build can infer when the wire said nothing.
  *
@@ -350,20 +369,23 @@ function effectiveOutcome(round: Round, running: boolean, settled: boolean): Rou
 }
 
 function RoundHeader({
+  sessionId,
   round,
   running,
   settled,
   expanded,
   onToggle,
+  identity,
 }: {
+  sessionId: string;
   round: Round;
   running: boolean;
   settled: boolean;
   expanded: boolean;
   onToggle: () => void;
+  identity?: ResponseIdentity | undefined;
 }) {
   const tr = useT();
-  const locale = useLocale();
   const duration = useRoundDuration(round, running);
   const broken = roundBroke(round, running, settled);
   /*
@@ -381,30 +403,10 @@ function RoundHeader({
       : running
         ? tr("session.round.runningFor", { duration })
         : tr("session.round.ranFor", { duration }),
-    round.toolCalls > 0 ? tr("session.round.toolCalls", { count: round.toolCalls }) : undefined,
-    /*
-      **How the round *ended*, which is not what this used to say.**
-
-      It said "something failed" whenever any tool call in the round came back an error, and that is
-      a claim about a step rather than about the round. An agent that greps a path that is not there,
-      notices, and finishes the job ended `done` — so the common case for the loudest word on the row
-      was a round that went fine, and a label that cries wolf is a label readers learn to skip.
-
-      The round's real outcome is on the wire and always was (`state_update { state: "idle",
-      stopReason }`); `CadreRoundSpan.outcome` carries it here. Three words, because those are the
-      three a reader does something different about: it finished, somebody stopped it, or it broke.
-
-      Nothing at all while the round is running — "running for 12s · done" would be a contradiction —
-      and nothing for a transcript whose events carry no lifecycle edge, which is honest: this build
-      cannot tell, and inventing `done` for it would be the same lie in the other direction.
-
-      Visible rather than `sr-only`, which is where this departs from `TranscriptToolCall`'s status:
-      colour-blind readers are not served by a span they cannot see, and the dot beside it is the
-      only other thing saying so.
-    */
   ].filter((piece): piece is string => piece !== undefined);
-  // Apart from the rest, so a narrow pane truncates the duration and count and never the outcome.
-  const outcome = running ? undefined : outcomeWord(tr, locale, round, running, settled);
+  // Failures and interruptions remain visible even while footer details are hidden.
+  const verdict = effectiveOutcome(round, running, settled);
+  const outcome = !running && (verdict === "failed" || verdict === "cancelled") ? tr(OUTCOME_KEY[verdict]) : undefined;
 
   const body = (
     <>
@@ -412,7 +414,7 @@ function RoundHeader({
           tool block's dot is `aria-hidden` and followed by text: colour and motion are exactly the
           cues a reader who cannot see them does not get. "running for 12s" says the live case; the
           summary above says the failed one. */}
-      {broken ? (
+      {identity?.vendor ? <SessionProviderIcon sessionId={sessionId} vendor={identity.vendor} working={running} className={broken ? "text-destructive" : undefined} /> : broken ? (
         <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
       ) : running ? (
         <span
@@ -420,16 +422,12 @@ function RoundHeader({
           className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none"
         />
       ) : null}
-      {/* Commas, not the `·` the tool rows use. The row is one sentence about one round — "cooked
-          for 5m 34s, 16 tool uses, done 14:32" — and a middot separates *items*, which is what the
-          run header below it really is a list of. */}
-      <span className={cn("min-w-0 truncate", broken ? "text-destructive" : undefined)}>
-        {summary.join(", ")}
-        {outcome !== undefined && summary.length > 0 ? "," : ""}
+      <span className={cn("min-w-0 flex flex-wrap items-center gap-x-1.5", broken ? "text-destructive" : undefined)}>
+        {[identity?.vendor ? VENDOR_LABELS[identity.vendor] : undefined, identity?.model, identity?.reasoningEffort, ...summary].filter((piece): piece is string => !!piece).map((piece, index) => <span key={`${index}:${piece}`} className="inline-flex min-w-0 items-center gap-1.5">{index > 0 ? <span aria-hidden>·</span> : null}<span className="[overflow-wrap:anywhere]">{piece}</span></span>)}
       </span>
       {outcome !== undefined ? (
-        <span data-round-outcome className={cn("-ml-0.5 shrink-0", broken ? "text-destructive" : undefined)}>
-          {outcome}
+        <span data-round-status className={cn("shrink-0", broken ? "text-destructive" : undefined)}>
+          {identity?.vendor || identity?.model || identity?.reasoningEffort || summary.length > 0 ? <span aria-hidden className="mr-1.5">·</span> : null}{outcome}
         </span>
       ) : null}
       {round.hasIntermediate ? (

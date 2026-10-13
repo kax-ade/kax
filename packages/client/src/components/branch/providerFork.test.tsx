@@ -34,6 +34,37 @@ function harness() {
 
 describe("provider fork", () => {
   beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
+  it("forks an occupied session mid-response without changing or taking over its process", async () => {
+    const { store, controller } = harness();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
+      summary: { ...source, state: "occupied", status: "running" } });
+    store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 1, ts: source.startedAt,
+      event: { kind: "user_message", data: { text: "Frozen request" } } });
+    store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 2, ts: source.startedAt,
+      event: { kind: "tool_call", data: { toolCallId: "running", name: "Bash", input: { command: "pnpm test" } } } });
+    render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", false);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("composer-provider"));
+    await user.click(await screen.findByRole("option", { name: "codex" }));
+    await user.click(screen.getByRole("button", { name: "Switch provider" }));
+    await waitFor(() => expect(Object.keys(store.getState().forkDrafts)).toHaveLength(1));
+    expect(controller.exportBranch).toHaveBeenCalledWith(expect.objectContaining({ at: { space: "live", seq: 1, side: "assistant" } }));
+    expect(controller.takeover).not.toHaveBeenCalled();
+    expect(controller.setModel).not.toHaveBeenCalled();
+    expect(controller.branchSession).not.toHaveBeenCalled();
+    expect(store.getState().sessions.get(source.sessionId)?.state).toBe("occupied");
+  });
+
+  it("keeps an occupied session's provider unavailable without write access", () => {
+    const { store, controller } = harness();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
+      summary: { ...source, state: "occupied", status: "running" } });
+    store.getState().setMachineAccess([{ machineId: source.machineId, permission: "read", manage: false }]);
+    render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
+  });
+
   it("exports at selection, warns, and confirms a durable virtual draft without creating a session", async () => {
     const { store, controller } = harness();
     store.getState().setDraft(source.machineId, { path: "/other", text: "Ordinary draft" });

@@ -68,6 +68,7 @@ test('the session card names the machine and the folder', async ({ page }) => {
   await expect(card).toContainText('Fix the transport race');
   await expect(card).toContainText('Studio Workstation');
   await expect(card).toContainText('cadre');
+  await expect(card).toContainText('Claude');
 });
 
 /**

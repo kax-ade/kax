@@ -55,6 +55,7 @@ export const SWITCH_PENDING_MS = 5_000;
 export function ComposerModelPicker({
   sessionId,
   writable,
+  forkable = writable,
   busy,
   vendorName,
   openRequest = 0,
@@ -63,6 +64,8 @@ export function ComposerModelPicker({
   sessionId: string;
   /** False when this reader cannot write here at all - an observer, or a session that has ended. */
   writable: boolean;
+  /** Allows a separate provider fork even when this conversation's settings are read-only. */
+  forkable?: boolean;
   /** True while a turn is in flight, which is the state the daemon refuses a rebind in. */
   busy: boolean;
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
@@ -90,6 +93,7 @@ export function ComposerModelPicker({
   // `TranscriptComposer` says the same about its own note and problem ids.
   const whyId = useId();
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
+  const resting = useSessionState((s) => s.sessions.get(sessionId)?.state === "dead");
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
   const bindingModel = useSessionState((s) => s.sessions.get(sessionId)?.model);
   const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? []), [mirrorEvents]);
@@ -236,11 +240,13 @@ export function ComposerModelPicker({
     reader had just left. A control that is simply absent for a reason nobody states is also how a
     reader never learns the feature exists at all.
   */
-  const why = !vendorCanSetModel(vendor)
+  // An exited agent needs no in-place model change: the daemon saves this choice for resume.
+  const canChooseModel = vendor !== undefined && (resting || vendorCanSetModel(vendor));
+  const why = !canChooseModel
     ? t("session.transcript.modelVendorWhy", { vendor: vendorName })
     : !writable
       ? t("session.transcript.modelUnavailableWhy")
-      : busy
+      : busy && !resting
         ? t("session.transcript.modelBusyWhy")
         : undefined;
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
@@ -279,7 +285,7 @@ export function ComposerModelPicker({
 
   return (
     <>
-      <ProviderForkPicker sessionId={sessionId} writable={writable} />
+      <ProviderForkPicker sessionId={sessionId} writable={forkable} />
       <Select
         dropUp
         // The *option's* id rather than the running one, which differ by the modifier when the

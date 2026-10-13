@@ -168,6 +168,7 @@ export function useKeybindings(
   }, [bindings.closeSession, chatEditorActive]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.target instanceof Element && e.target.closest(".quick-setup-shell")) return;
       // A Monaco action that already claimed this keystroke wins. Deliberately
       // narrow: skipping every event inside .monaco-editor would remove history
       // navigation from the one place it matters most.

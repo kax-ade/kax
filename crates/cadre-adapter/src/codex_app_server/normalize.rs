@@ -306,15 +306,54 @@ fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
             }),
         )];
     }
+    if item.get("type") == Some(&json!("webSearch")) {
+        // The query is what the row names. `action` carries it (and the page an `openPage` opened),
+        // so it is the input, exactly as the rollout's `web_search_call` spells it.
+        let input = item
+            .get("action")
+            .filter(|action| action.is_object())
+            .cloned()
+            .unwrap_or_else(
+                || json!({ "query": item.get("query").cloned().unwrap_or(Value::Null) }),
+            );
+        return vec![NormalizedEvent::new(
+            EventKind::ToolCall,
+            json!({
+                "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+                "name": "web_search",
+                "input": input,
+            }),
+        )];
+    }
+    if item.get("type") == Some(&json!("imageView")) {
+        return vec![NormalizedEvent::new(
+            EventKind::ToolCall,
+            json!({
+                "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+                "name": "view_image",
+                "input": { "path": item.get("path").cloned().unwrap_or(Value::Null) },
+            }),
+        )];
+    }
     if item.get("type") != Some(&json!("commandExecution")) {
         return Vec::new();
+    }
+    // `commandActions` is the vendor's own reading of the command — `read` of a path, `search` for
+    // a query, `listFiles` — which is what lets the row say "Read a.txt" rather than "Ran cat a.txt",
+    // the way a Claude `Read` reads. `cwd` is kept so a relative path in either can be resolved.
+    let mut input = json!({ "command": item.get("command").cloned().unwrap_or(Value::Null) });
+    if let Some(actions) = item.get("commandActions").filter(|a| a.is_array()) {
+        input["commandActions"] = actions.clone();
+    }
+    if let Some(cwd) = item.get("cwd").and_then(Value::as_str) {
+        input["cwd"] = json!(cwd);
     }
     vec![NormalizedEvent::new(
         EventKind::ToolCall,
         json!({
             "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
             "name": "commandExecution",
-            "input": { "command": item.get("command").cloned().unwrap_or(Value::Null) },
+            "input": input,
         }),
     )]
 }
@@ -404,6 +443,16 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
                 .unwrap_or_default();
             crate::claude::normalize::thinking_status(&text)
         }
+        // A search or an image view ends the call `item/started` drew. Neither carries an output
+        // worth a block, so the result is empty; what matters is that the row stops spinning.
+        Some("webSearch" | "imageView") => vec![NormalizedEvent::new(
+            EventKind::ToolResult,
+            json!({
+                "toolCallId": item.get("id").cloned().unwrap_or(Value::Null),
+                "output": "",
+                "isError": false,
+            }),
+        )],
         _ => Vec::new(),
     }
 }
@@ -597,6 +646,58 @@ mod tests {
         // Absent rather than `null`: the client reads a missing field as unknown.
         assert!(bare[0].data.get("exitCode").is_none());
         assert!(bare[0].data.get("durationMs").is_none());
+    }
+
+    #[test]
+    fn a_command_keeps_the_vendors_own_reading_of_it_and_where_it_ran() {
+        // Recorded off `codex app-server` 0.162.1 on 2026-10-13: `cat a.txt` is a read of a path.
+        // That parse is what lets the row say "Read a.txt" as a Claude `Read` does.
+        let actions = json!([{ "type": "read", "command": "cat a.txt", "name": "a.txt", "path": "/tmp/p/a.txt" }]);
+        let started = normalize_app_server_notification(
+            "item/started",
+            &json!({ "item": {
+                "type": "commandExecution", "id": "exec-1", "command": "/bin/zsh -lc 'cat a.txt'",
+                "cwd": "/tmp/p", "commandActions": actions, "status": "inProgress",
+            } }),
+        );
+        assert_eq!(
+            started[0].data["input"],
+            json!({ "command": "/bin/zsh -lc 'cat a.txt'", "commandActions": actions, "cwd": "/tmp/p" })
+        );
+    }
+
+    #[test]
+    fn a_web_search_and_an_image_view_are_drawn_rather_than_dropped() {
+        let action =
+            json!({ "type": "search", "query": "rust stable", "queries": ["rust stable"] });
+        let started = normalize_app_server_notification(
+            "item/started",
+            &json!({ "item": { "type": "webSearch", "id": "ws_1", "query": "rust stable", "action": action } }),
+        );
+        assert_eq!(
+            started[0].data,
+            json!({ "toolCallId": "ws_1", "name": "web_search", "input": action })
+        );
+        let done = normalize_app_server_notification(
+            "item/completed",
+            &json!({ "item": { "type": "webSearch", "id": "ws_1", "query": "rust stable", "action": action } }),
+        );
+        assert_eq!(done[0].kind, EventKind::ToolResult);
+        assert_eq!(done[0].data["toolCallId"], json!("ws_1"));
+
+        let viewed = normalize_app_server_notification(
+            "item/started",
+            &json!({ "item": { "type": "imageView", "id": "iv_1", "path": "/tmp/shot.png" } }),
+        );
+        assert_eq!(
+            viewed[0].data,
+            json!({ "toolCallId": "iv_1", "name": "view_image", "input": { "path": "/tmp/shot.png" } })
+        );
+        let ended = normalize_app_server_notification(
+            "item/completed",
+            &json!({ "item": { "type": "imageView", "id": "iv_1", "path": "/tmp/shot.png" } }),
+        );
+        assert_eq!(ended[0].data["toolCallId"], json!("iv_1"));
     }
 
     #[test]

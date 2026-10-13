@@ -5,6 +5,33 @@ declare global {
   interface Window { __cadreRoundReads?: { roundId?: string; cursor?: string }[] }
 }
 
+for (const width of [390, 1100, 1600]) {
+  test(`history loading preserves the chat and composer width at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "session-rounds-lazy", { query: { deferHistory: "1" } });
+    await expect(page.locator("[data-round-dot]")).toHaveCount(0);
+    const geometry = () => page.evaluate(() => {
+      const box = (selector: string) => {
+        const rect = document.querySelector(selector)!.getBoundingClientRect();
+        return { x: rect.x, width: rect.width };
+      };
+      return {
+        viewport: box("[data-transcript-viewport]"),
+        composer: box(".cadre-composer-card"),
+      };
+    });
+    const loading = await geometry();
+    await page.evaluate(() => window.__cadreLoadRoundIndex!());
+    await expect(page.locator("[data-round-dot]")).toHaveCount(40);
+    const loaded = await geometry();
+    for (const part of ["viewport", "composer"] as const) {
+      expect(loaded[part].x).toBeCloseTo(loading[part].x, 1);
+      expect(loaded[part].width).toBeCloseTo(loading[part].width, 1);
+    }
+    if (width === 1100) await page.screenshot({ path: "screenshots/history-rail-stable-width.png" });
+  });
+}
+
 test("all dots load from the index, with no detail requests and folded conversations", async ({ page }) => {
   await gotoScenario(page, "session-rounds-lazy");
   await expect(page.locator("[data-round-dot]")).toHaveCount(40);

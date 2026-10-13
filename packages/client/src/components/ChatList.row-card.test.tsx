@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
@@ -27,12 +27,12 @@ const session: SessionSummary = {
   state: "alive" as const,
 };
 
-function mount() {
+function mount(summary: SessionSummary = session) {
   const store = createSessionStore();
   render(
     <AppProvider value={{ store, controller: { setSessionDone: vi.fn() } as unknown as Controller }}>
       <ul>
-        <SessionRow session={session} title="Fix the transport race" when="2m ago" active={false} mentions={0} onOpenSession={vi.fn()} />
+        <SessionRow session={summary} title="Fix the transport race" when="2m ago" active={false} mentions={0} onOpenSession={vi.fn()} />
       </ul>
     </AppProvider>,
   );
@@ -46,6 +46,30 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("the session row's card", () => {
+  it.each(["claude", "codex", "gemini"] as const)("places the %s provider in the status slot, separate from the timestamp", (vendor) => {
+    mount({ ...session, vendor });
+    const provider = row().querySelector("[data-session-provider]")!;
+    expect(provider.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon")).toBe(vendor);
+    expect(provider.querySelector("[data-session-status-dot]")).not.toBeNull();
+    expect(provider.textContent).not.toContain("2m ago");
+    expect(row().querySelector("[data-session-time]")?.textContent).toBe("2m ago");
+  });
+  it.each([ ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"] ] as const)("names the %s provider and recorded model", (vendor, label) => {
+    mount({ ...session, vendor, model: "custom-model" });
+    fireEvent.pointerOver(row());
+    advance(750);
+    expect(within(card()!).getByText(label)).toBeDefined();
+    expect(within(card()!).getByText("custom-model")).toBeDefined();
+  });
+
+  it("shows the recorded endpoint without URL credentials", () => {
+    mount({ ...session, endpoint: "https://alice:secret@gateway.example/v1?api_key=secret#secret" });
+    fireEvent.pointerOver(row());
+    advance(750);
+    expect(card()!.textContent).toContain("https://gateway.example/v1");
+    expect(card()!.textContent).not.toContain("secret");
+  });
+
   it("opens after the pointer rests on the row", () => {
     mount();
     fireEvent.pointerOver(row());

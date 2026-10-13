@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 // `unstable_convertExternalMessages` is the non-hook form of the conversion
 // `useExternalStoreRuntime` runs internally; it is exercised here so the folding claims below are
 // checked against the library rather than assumed. Test-only: `convert.ts` imports types alone.
-import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
+import { unstable_convertExternalMessages as convertExternalMessages } from "@cadre/assistant-ui-base";
 import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
@@ -1545,6 +1545,107 @@ describe("eventsToMessages - tool call/result pairing", () => {
     expect(firstPart(messages[0])).toMatchObject({ type: "text", text: "planning" });
     expect(firstPart(messages[1])).toMatchObject({ type: DATA_PART.plan });
     expect(JSON.stringify(messages)).not.toContain("TodoWrite");
+  });
+
+  /**
+   * A Codex code-mode cell (`exec`) whose tools are drawn as rows of their own — here a patch,
+   * normalized from the rollout's `FileChange` item — is not drawn a second time as "Used exec". A
+   * live session never shows the cell (the app-server sends no event for it), so this is also what
+   * makes a mirrored session read like a live one.
+   */
+  it("hides a Codex exec cell whose tools have rows of their own, and keeps one whose tools do not", () => {
+    const completed = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+    const cell = (seq: number, id: string, script: string) => evt(seq, "tool_call", { toolCallId: id, name: "exec", input: { input: script } });
+    const messages = eventsToMessages(
+      [
+        // Hidden: only a patch, and it completed. Its item is the row.
+        cell(0, "call_1", "text(await tools.apply_patch(…))"),
+        evt(1, "tool_call", { toolCallId: "exec-a", name: "fileChange", input: { changes: [] } }),
+        evt(2, "tool_result", { toolCallId: "exec-a", output: "completed" }),
+        evt(3, "tool_result", { toolCallId: "call_1", output: completed }),
+        // Hidden even though its command's item lands *after* the cell's output, which is the
+        // ordinary order for a command (measured): the decision never depends on where items fall.
+        cell(4, "call_2", "text((await tools.exec_command({cmd: 'pnpm test'})).output)"),
+        evt(5, "tool_result", { toolCallId: "call_2", output: `${completed}{"chunk_id":"a3d830","wall_time_seconds":0.1,"exit_code":0,"output":"ok"}` }),
+        evt(6, "tool_call", { toolCallId: "exec-b", name: "commandExecution", input: { command: "pnpm test" } }),
+        evt(7, "tool_result", { toolCallId: "exec-b", output: "ok" }),
+        // Kept: a patch that failed verification left no item, so the cell is the only trace.
+        cell(8, "call_3", "text(await tools.apply_patch(…))"),
+        evt(9, "tool_result", { toolCallId: "call_3", output: "Script failed\nWall time 0.0 seconds\nOutput:\n\nScript error: invalid patch" }),
+        // Kept: `write_stdin` leaves no item of its own.
+        cell(10, "call_4", "text(await tools.write_stdin({session_id: 4714, chars: ''}))"),
+        evt(11, "tool_result", { toolCallId: "call_4", output: completed }),
+        // Kept: the cell returned while its command was still running — the command's row comes
+        // only when it ends, so until then this is the only place it is drawn.
+        cell(12, "call_5", "text(await tools.exec_command({cmd: 'cargo build'}))"),
+        evt(13, "tool_result", { toolCallId: "call_5", output: `${completed}{"session_id":11766,"output":"Compiling…"}` }),
+        // Kept: it printed only `.output`, so nothing shows the command exited.
+        cell(14, "call_6", "text((await tools.exec_command({cmd: 'cargo build'})).output)"),
+        evt(15, "tool_result", { toolCallId: "call_6", output: `${completed}Compiling…` }),
+        // Kept: `tools` aliased, so the script could call anything through `t`.
+        cell(16, "call_7", "const t = tools; await tools.apply_patch(p); text(await t.write_stdin({}))"),
+        evt(17, "tool_result", { toolCallId: "call_7", output: completed }),
+        // Kept: the name in a string is not a call, parentheses or not.
+        cell(18, "call_8", "text('tools.apply_patch()')"),
+        evt(19, "tool_result", { toolCallId: "call_8", output: completed }),
+        // Kept: a comment after `tools.` does not hide the poll beside the patch.
+        cell(20, "call_9", "await tools.apply_patch(p); text((await tools./* poll */write_stdin({})).output)"),
+        evt(21, "tool_result", { toolCallId: "call_9", output: completed }),
+        // Kept: an `exit_code` the script printed itself is not a command's exit.
+        cell(22, "call_10", "text({exit_code: 0}); text((await tools.exec_command({cmd: 'sleep 60'})).output)"),
+        evt(23, "tool_result", { toolCallId: "call_10", output: `${completed}{"exit_code":0}\nstarted` }),
+        // Kept: a loop can start more commands than it has call sites.
+        cell(24, "call_11", "for (const cmd of a) text(await tools.exec_command({cmd}))"),
+        evt(25, "tool_result", { toolCallId: "call_11", output: `${completed}{"chunk_id":"x","exit_code":0}` }),
+      ],
+      SESSION,
+    );
+    const calls = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
+    expect(calls.map((part) => [part.toolCallId, part.toolName])).toEqual([
+      ["exec-a", "fileChange"],
+      ["exec-b", "commandExecution"],
+      ["call_3", "exec"],
+      ["call_4", "exec"],
+      ["call_5", "exec"],
+      ["call_6", "exec"],
+      ["call_7", "exec"],
+      ["call_8", "exec"],
+      ["call_9", "exec"],
+      ["call_10", "exec"],
+      ["call_11", "exec"],
+    ]);
+  });
+
+  it("pairs a reused cell id earliest-first, so a later failure is not what gets hidden", () => {
+    const script = "text(await tools.apply_patch(…))";
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "call_x", name: "exec", input: { input: script } }),
+        evt(1, "tool_call", { toolCallId: "call_x", name: "exec", input: { input: script } }),
+        evt(2, "tool_result", { toolCallId: "call_x", output: "Script completed\nWall time 0.1 seconds\nOutput:\n" }),
+        evt(3, "tool_result", { toolCallId: "call_x", output: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error: boom" }),
+      ],
+      SESSION,
+    );
+    // The first completed and is hidden; the second failed and stays, carrying its own result.
+    const [thread] = toThreadMessages(messages);
+    const calls = (thread.content as readonly { type: string; result?: unknown }[]).filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(1);
+    expect(String((calls[0] as { result?: unknown }).result)).toContain("Script error: boom");
+  });
+
+  it("answers a Codex web search whose result is written one line before its call", () => {
+    // The rollout's own order (measured): the `WebSearch` item, then the `web_search_call`.
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_result", { toolCallId: "ws_1", output: "", isError: false }),
+        evt(1, "tool_call", { toolCallId: "ws_1", name: "web_search", input: { type: "search", query: "rust stable" } }),
+      ],
+      SESSION,
+    );
+    const calls = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ toolCallId: "ws_1", toolName: "web_search", result: "" });
   });
 
   it("keeps an unpromoted TodoWrite visible even after a later one was promoted", () => {

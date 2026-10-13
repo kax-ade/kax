@@ -45,10 +45,10 @@ would. CADRE drives the agent as you, and never signs in for you.
 Then:
 
 1. **Install and open CADRE** ([install guide](./docs/install.md)).
-2. **Set up this machine.** The home screen shows a four-step checklist, **Engine → Node.js →
-   Agent → Folder**. Press **Start the engine**. If no Node.js 22+ is on your PATH, press
-   **Download Node.js** (CADRE keeps it to itself). Check that your agent shows as configured.
-   Press **Choose a folder** and pick a project directory.
+2. **Set up this machine.** The full-app tutorial handles one task per page: **Appearance → Engine → Runtime →
+   Agent → Import sessions**. It recognizes existing configuration. Check engine and runtime
+   versions, choose your language and theme, connect your agent, and optionally import selected local session folders. **Set up later** keeps applied changes;
+   reopen the tutorial with the setup button in **Settings → This machine → General**.
    Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask me** approval mode, every tool call

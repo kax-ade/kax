@@ -324,6 +324,7 @@ describe("Add project, local context", () => {
     await openAddProject(user);
     await user.click(await screen.findByLabelText(/project machine/i));
     await user.click(await screen.findByRole("option", { name: "laptop" }));
+    expect(screen.getByRole("combobox", { name: /project machine/i }).textContent).toBe("laptop");
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
 
     act(() => {

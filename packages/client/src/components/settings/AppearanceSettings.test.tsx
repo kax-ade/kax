@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppearanceSettings } from "./AppearanceSettings.js";
 import { AppProvider } from "../../react/context.js";
@@ -10,7 +10,45 @@ const noop = () => ({}) as unknown as Controller;
 
 describe("AppearanceSettings", () => {
   beforeEach(() => localStorage.clear());
-  afterEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("shows the exact host language even when no matching catalog exists, and follows host changes", () => {
+    const languages = vi.spyOn(navigator, "languages", "get").mockReturnValue(["fr-CA", "en-US"]);
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AppearanceSettings />
+      </AppProvider>,
+    );
+    expect(screen.getByLabelText("language").textContent).toBe("System (français)");
+    languages.mockReturnValue(["en-GB"]);
+    act(() => window.dispatchEvent(new Event("languagechange")));
+    expect(screen.getByLabelText("language").textContent).toBe("System (English)");
+    languages.mockReturnValue(["en-US"]);
+    act(() => window.dispatchEvent(new Event("languagechange")));
+    expect(screen.getByLabelText("language").textContent).toBe("System (English)");
+    expect(store.getState().locale).toBe("system");
+  });
+
+  it("offers Alaya Lab and applies its fonts only on explicit request", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setFonts({ display: "Instrument Serif", body: "Figtree", mono: "Space Mono" });
+    store.getState().setThemeId("quiet-editorial");
+    render(<AppProvider value={{ store, controller: noop() }}><AppearanceSettings /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Use theme fonts" })).toBeNull();
+    await user.click(screen.getByLabelText("theme"));
+    await user.click(await screen.findByRole("option", { name: "Alaya Lab" }));
+    expect(store.getState().themeId).toBe("alaya-lab");
+    expect(store.getState().fonts).toEqual({ display: "Instrument Serif", body: "Figtree", mono: "Space Mono" });
+    await user.click(screen.getByRole("button", { name: "Use theme fonts" }));
+    expect(store.getState().fonts).toEqual({ display: "Geologica", body: "Geologica", mono: "Space Mono" });
+    act(() => store.getState().setFonts({ ...store.getState().fonts, body: "Figtree" }));
+    expect(store.getState().fonts.body).toBe("Figtree");
+  });
 
   it("switches theme, mode, and font through the store", async () => {
     const user = userEvent.setup();
@@ -22,7 +60,7 @@ describe("AppearanceSettings", () => {
     );
 
     await user.click(screen.getByLabelText("theme"));
-    await user.click(await screen.findByText("Warm Refined"));
+    await user.click(await screen.findByRole("option", { name: "Warm Refined" }));
     expect(store.getState().themeId).toBe("warm-refined");
 
     await user.click(screen.getByRole("button", { name: "dark" }));
@@ -30,10 +68,10 @@ describe("AppearanceSettings", () => {
     // The chosen mode is announced, not only painted.
     expect(screen.getByRole("button", { name: "dark" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "light" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("group", { name: "Mode" })).toBeDefined();
+    expect(within(screen.getByRole("group", { name: "Mode" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["System", "light", "dark"]);
 
     await user.click(screen.getByLabelText("display font"));
-    await user.click(await screen.findByText("Instrument Serif"));
+    await user.click(await screen.findByRole("option", { name: "Instrument Serif" }));
     expect(store.getState().fonts.display).toBe("Instrument Serif");
 
     expect(screen.getByRole("button", { name: /export theme/i })).toBeDefined();
@@ -58,7 +96,7 @@ describe("AppearanceSettings", () => {
 
     expect(store.getState().logLevel).toBe("info");
     await user.click(screen.getByLabelText("transcript detail level"));
-    await user.click(await screen.findByText("debug — and vendor machinery"));
+    await user.click(await screen.findByRole("option", { name: "debug — and vendor machinery" }));
     expect(store.getState().logLevel).toBe("debug");
   });
 

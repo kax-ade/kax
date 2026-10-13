@@ -1023,6 +1023,13 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
         })
     }
 
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(ad::claude::executable::resolve_claude_executable(
+            &ad::path_search::PathSearchDeps::host(),
+            ad::path_search::SpawnVia::StdProcess,
+        ))
+    }
+
     async fn start(
         &self,
         _opts: ad::SpawnOptions,
@@ -1084,11 +1091,6 @@ mod tests {
     use super::*;
     use cadre_protocol::generated::{SessionMode, Vendor};
 
-    /// The provider descriptor (`cadre_protocol::providers`) is a hand-written table of facts the
-    /// compiled drivers own: their adapter ids, their `CADRE_*_PATH` variables, and the CLI build
-    /// their wire contract was recorded against. `cadre-protocol` cannot depend on the drivers, so
-    /// this is where the two are held together — a renamed adapter id or a re-recorded contract that
-    /// is not also a descriptor edit fails here.
     /// A provider worker's failure reaches the daemon's stream as an `Err` that still carries the
     /// supervisor's structured record. Flattened to its sentence, a client could no longer tell
     /// which turn was in flight, whether the worker had accepted it, or how to resume it.
@@ -1129,6 +1131,11 @@ mod tests {
         assert_eq!(err.event_data(), failure);
     }
 
+    /// The provider descriptor (`cadre_protocol::providers`) is a hand-written table of facts the
+    /// compiled drivers own: their adapter ids, their `CADRE_*_PATH` variables, and the CLI build
+    /// their wire contract was recorded against. `cadre-protocol` cannot depend on the drivers, so
+    /// this is where the two are held together — a renamed adapter id or a re-recorded contract that
+    /// is not also a descriptor edit fails here.
     #[test]
     fn the_provider_descriptors_name_the_compiled_drivers() {
         use cadre_protocol::providers::descriptor;
@@ -1151,6 +1158,23 @@ mod tests {
         assert_eq!(
             descriptor(Vendor::Codex).cli_minimum.map(str::to_owned),
             recorded(ad::codex_app_server::contract::RECORDED_AGAINST)
+        );
+    }
+
+    #[test]
+    fn missing_claude_host_still_reports_the_installed_executable() {
+        use ad::AgentAdapter;
+        let adapter = MissingClaudeHostAdapter;
+        assert_eq!(
+            adapter.executable(),
+            Some(ad::claude::executable::resolve_claude_executable(
+                &ad::path_search::PathSearchDeps::host(),
+                ad::path_search::SpawnVia::StdProcess,
+            ))
+        );
+        assert!(
+            matches!(adapter.probe(), Some(ad::AdapterAvailability::Unavailable { reason })
+            if reason.contains("Claude host script was not found"))
         );
     }
 

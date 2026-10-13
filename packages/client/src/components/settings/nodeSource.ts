@@ -22,6 +22,12 @@ import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
 export const NODE_SOURCES = ["system", "custom", "bundled"] as const;
 export type NodeSource = (typeof NODE_SOURCES)[number];
 
+/** A working fallback must not validate a configured executable that failed its own probe. */
+export function nodeRuntimeReady(resolution: NodeRuntimeResolutionMsg | undefined): boolean {
+  return resolution?.node != null && (resolution.configured == null
+    || (resolution.configured.error === null && resolution.configured.version !== null));
+}
+
 /**
  * Are these the same file, by **the machine's** path rules rather than the reader's?
  *

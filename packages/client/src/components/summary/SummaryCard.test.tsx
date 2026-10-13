@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { useRef, useState } from "react";
 import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 
@@ -207,7 +207,7 @@ describe("the Summary card's modes", () => {
     */
   });
 
-  it("is hidden by default below the breakpoint, and the toggle opens it as a popover", () => {
+  it("is hidden by default below the breakpoint, and the toggle opens it as a popover", async () => {
     width = 900;
     mount();
     expect(card()).toBeNull();
@@ -219,7 +219,7 @@ describe("the Summary card's modes", () => {
     expect(card()?.getAttribute("data-mode")).toBe("narrow");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     // Opened by the reader, so focus moves into it.
-    expect(card()!.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(card()!.contains(document.activeElement)).toBe(true));
 
     fireEvent.click(toggle());
     expect(card()).toBeNull();

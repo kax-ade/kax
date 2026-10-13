@@ -23,7 +23,7 @@ signs in for you and never stores your vendor credentials. Install at least one:
 
 | Agent | Install | CADRE looks for |
 | --- | --- | --- |
-| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH` (or an absolute path in `CADRE_CLAUDE_PATH`) |
+| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH` |
 | **Codex CLI** | <https://developers.openai.com/codex/cli/> | `codex` on your `PATH` (or an absolute path in `CADRE_CODEX_PATH`) |
 
 Each has a minimum supported build, and newer builds are fine. The minimums, and what CADRE does
@@ -35,14 +35,22 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. CADRE does not
-bundle Node. It uses the one on your `PATH`, or the setup checklist's **Download Node.js** fetches
+bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
 one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
-which Node it uses at any time under **Settings → This machine → Node.js**.
+which Node it uses at any time under **Settings → This machine → Node runtime**.
 Its executable selector follows the same format as the agent providers: choose automatic
 discovery, CADRE's downloaded runtime, or a custom executable path.
 
-For a Codex CLI with managed-daemon support, **Settings → This machine → Providers → Codex**
+For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
+
+On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
+and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
+agent on the left and configure its connection on the right. Import only the local
+session folders you select, or finish without importing. Existing resources are recognized.
+Close it to set up later; the setup button in **Settings → This machine → General**
+reopens the full tutorial. Local Home offers a setup entry between chats. Upgrading an
+existing installation does not automatically open the tutorial over your work.
 
 ## Supported platforms
 
@@ -361,7 +369,7 @@ pnpm --filter @cadre/client dev          # the GUI in a browser, at http://local
 pnpm --filter @cadre/client tauri dev    # the native window (needs the Tauri prerequisites)
 ```
 
-Point a browser build at your engine under **Settings → This machine → Engine → Daemon URL**
+Point a browser build at your engine under **Settings → This machine → Daemon → Daemon URL**
 (default `ws://127.0.0.1:7878`). The engine's start/stop/restart controls exist only in the
 native app. In the browser build you manage the engine from a terminal.
 

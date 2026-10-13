@@ -20,7 +20,7 @@
  * composer - an observer's is disabled, and a disabled composer cannot attach either.
  */
 
-import type { AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
+import type { AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@cadre/assistant-ui-base";
 import { normalizePath, usesWindowsPaths, type PathStyle } from "@cadre/protocol";
 
 /** Relative to the session's `cwd`. Forward slashes: the wire speaks them, the daemon normalizes. */

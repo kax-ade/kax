@@ -93,6 +93,7 @@ test("choosing a local directory opens its own Godot tab and cancel preserves th
   await original.contentFrame().getByRole("button", { name: "选择目录…", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByTestId("path-input")).toBeVisible();
+  await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true })).toBeEnabled();

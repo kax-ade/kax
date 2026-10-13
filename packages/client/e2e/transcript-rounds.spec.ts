@@ -233,7 +233,7 @@ test.describe("transcript rounds", () => {
     await gotoScenario(page, "session-rounds");
     const recovered = rounds(page).nth(1);
     await expect(recovered).not.toHaveAttribute("data-round-failed", "");
-    await expect(headerOf(recovered)).toContainText("done");
+    await expect(recovered.locator("[data-response-details]")).toContainText("done");
     await expect(headerOf(recovered)).not.toContainText("something failed");
 
     // ...and the run inside it still says so, once the round is open.
@@ -245,7 +245,7 @@ test.describe("transcript rounds", () => {
     await gotoScenario(page, "session-round-outcomes");
     // Three rounds, one per verdict, each containing an identical failed call — so the only thing
     // that can make them differ is the lifecycle edge the header reads.
-    await expect(headerOf(rounds(page).nth(0))).toContainText("done");
+    await expect(rounds(page).nth(0).locator("[data-response-details]")).toContainText("done");
     await expect(headerOf(rounds(page).nth(1))).toContainText("cancelled");
     await expect(headerOf(rounds(page).nth(2))).toContainText("failed");
     await expect(rounds(page).nth(0)).not.toHaveAttribute("data-round-failed", "");

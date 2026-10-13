@@ -14,10 +14,10 @@ import {
 const MODES = ["light", "dark"] as const;
 
 describe("BUILTIN_THEMES", () => {
-  it("contains the three directions with unique ids", () => {
+  it("contains the four directions with unique ids", () => {
     const ids = BUILTIN_THEMES.map((t) => t.id);
-    expect(ids).toEqual(["quiet-editorial", "technical-precision", "warm-refined"]);
-    expect(new Set(ids).size).toBe(3);
+    expect(ids).toEqual(["alaya-lab", "quiet-editorial", "technical-precision", "warm-refined"]);
+    expect(new Set(ids).size).toBe(4);
   });
 
   it("all validate against ThemeSchema", () => {

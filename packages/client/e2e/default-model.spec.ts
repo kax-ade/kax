@@ -108,6 +108,6 @@ test("a machine that has chosen a default says so on that row instead", async ({
   expect(await isOnTop(page, sentence), "the machine's own resolution is painted behind something").toBe(true);
   await expect(page.getByText("Whatever the CLI is configured for")).toHaveCount(0);
   // And the row is still the sentinel, so the spawn still drops the key and never suffixes it.
-  await expect(page.getByRole("option", { name: /^Default/ })).toHaveAttribute("data-state", "checked");
+  await expect(page.getByRole("option", { name: /^Default/ })).toHaveAttribute("aria-selected", "true");
   await page.screenshot({ path: "screenshots/default-model-menu-machine.png" });
 });

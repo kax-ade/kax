@@ -1,4 +1,5 @@
 import { ArrowDownWideNarrow, CalendarRange, Settings } from "lucide-react";
+import { useRef } from "react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
@@ -10,7 +11,6 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import type { MachineSessionSort, MachineSessionWindow } from "../store/machineSessionView.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -102,6 +102,7 @@ export function MachineRowMenu({
   returnFocus?: () => void;
 }) {
   const t = useT();
+  const anchor = useRef<HTMLSpanElement | null>(null);
 
   return (
     <>
@@ -112,17 +113,12 @@ export function MachineRowMenu({
         }}
       >
         {/*
-          `asChild` with a `<span>`, so the anchor is not a control at all.
-
-          Radix renders a `<button>` by default, and `tabIndex={-1}` only takes it out of *sequential*
-          navigation -- a native button stays programmatically focusable, so an `aria-hidden` one is a
-          thing assistive technology is told to ignore that can still receive focus. That pairing is
-          exactly what makes a stray `focus()` invisible to a screen reader instead of merely wrong.
-          A `<span>` has nothing to take, which is the honest shape for something whose entire job is
-          to be measured.
+          A nonfocusable positioning anchor lets the caller restore focus to the control that
+          opened this context menu. Pass its ref to the Base UI positioner directly.
         */}
-        <DropdownMenuTrigger asChild>
           <span
+            ref={anchor}
+            data-machine-menu-anchor=""
             aria-hidden
             /*
               Zero-size and unclickable: this is an anchor, not a control. `fixed` because the
@@ -133,7 +129,6 @@ export function MachineRowMenu({
             className="pointer-events-none fixed h-0 w-0 p-0 opacity-0"
             style={{ left: at?.x ?? 0, top: at?.y ?? 0 }}
           />
-        </DropdownMenuTrigger>
         {/* The machine's name is on the menu itself. It is the only thing here that says *which*
             machine these answers are about: the two groups name it, but `Machine settings` cannot
             without repeating it in the one item where it reads worst.
@@ -144,6 +139,7 @@ export function MachineRowMenu({
             is a 0x0 `aria-hidden` anchor with no text in it, so the menu would compute an *empty*
             name and the label below would never be read. */}
         <DropdownMenuContent
+          anchor={anchor}
           align="start"
           className="w-52"
           aria-label={t("session.chatList.machineMenuAria", { machine: name })}
