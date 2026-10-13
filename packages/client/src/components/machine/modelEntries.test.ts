@@ -38,6 +38,25 @@ describe("modelEntries", () => {
     expect(find(list, "claude-opus-5-5")?.tags).toEqual(["cli", "upstream", "custom"]);
   });
 
+  /**
+   * A refresh asks the CLI and the provider endpoint, and the daemon says which answered
+   * (`origin`). The CLI's own list is CLI; what the endpoint listed is Upstream, not CLI.
+   */
+  it("tags a model by which side of the vendor listed it in a refresh", () => {
+    const refreshed: MachineModel[] = [
+      model({ vendor: "claude", id: "sonnet", label: "Sonnet", origin: "cli" }),
+      model({ vendor: "claude", id: "claude-fable-5-1", origin: "endpoint" }),
+      model({ vendor: "claude", id: "claude-sonnet-5", origin: "endpoint" }),
+      // An older daemon sent no origin; its list was only ever the CLI's.
+      model({ vendor: "claude", id: "opus", label: "Opus" }),
+    ];
+    const list = modelEntries("claude", modelRows(refreshed, "claude", OK), {});
+    expect(find(list, "claude-fable-5-1")?.tags).toEqual(["upstream"]);
+    // `sonnet` resolves to `claude-sonnet-5`, so the CLI's alias and the endpoint's id are one row.
+    expect(find(list, "claude-sonnet-5")?.tags).toEqual(["cli", "upstream"]);
+    expect(find(list, "claude-opus-4-8")?.tags).toEqual(["cli"]);
+  });
+
   it("adds a row for a model only the endpoint lists", () => {
     const list = entries(["claude-fable-5-1"]);
     expect(find(list, "claude-fable-5-1")?.tags).toEqual(["upstream"]);

@@ -2077,6 +2077,7 @@ mod tests {
                 label: "Sonnet 5 (from the running claude)".to_string(),
                 description: None,
                 source: ModelSource::Vendor,
+                origin: None,
             }]));
         let adapter = FakeAdapter::new(FakeAdapterOptions {
             id: "claude".to_string(),

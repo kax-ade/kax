@@ -1703,6 +1703,7 @@ mod tests {
                 label: "Default (recommended)".to_string(),
                 description: None,
                 source: cadre_protocol::generated::ModelSource::Vendor,
+                origin: None,
             }],
         );
         let forwarded = dm::AgentAdapter::models(&bridged);

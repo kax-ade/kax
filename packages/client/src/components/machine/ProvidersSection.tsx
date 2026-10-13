@@ -121,9 +121,14 @@ export interface ModelRow {
   advertisedIds: string[];
   /** In `BUILTIN_MODELS`, and the vendor has not superseded the floor. Derived, never a wire flag. */
   builtin: boolean;
-  /** The vendor named it. */
+  /** The vendor's own command line named it — or a daemon too old to say which side did. */
   harvested: boolean;
-  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the two above. */
+  /**
+   * The provider endpoint listed it when the machine refreshed (`origin: "endpoint"`). Drawn as
+   * Upstream, beside the ids the profile's "Ask the endpoint" listed: it is the same endpoint.
+   */
+  probed: boolean;
+  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the three above. */
   custom: boolean;
   /** The vendor offered a `[1m]` sibling of this model, so a 1M-context variant exists. */
   longContext: boolean;
@@ -186,6 +191,7 @@ export function modelRows(
         advertisedIds: [model.id],
         builtin: false,
         harvested: false,
+        probed: false,
         custom: true,
         longContext: false,
       });
@@ -195,6 +201,10 @@ export function modelRows(
     // Built-in-ness is a property of the *advertised* string, because that is what the floor table
     // holds: `claude-sonnet-5` is in it and `sonnet` is not, and folding them must not lose that.
     const builtin = !spoke && floorIds.has(model.id);
+    // Which side of the vendor listed it. An absent origin is an older daemon, which only ever
+    // advertised the command line's list under this source, so it keeps reading as the CLI's.
+    const probed = !builtin && model.origin === "endpoint";
+    const named = !builtin && !probed;
     const existing = byIdentity.get(identity);
     if (existing === undefined) {
       const row: ModelRow = {
@@ -203,7 +213,8 @@ export function modelRows(
         ...(model.description === undefined ? {} : { description: model.description }),
         advertisedIds: [model.id],
         builtin,
-        harvested: !builtin,
+        harvested: named,
+        probed,
         custom: false,
         longContext,
       };
@@ -215,7 +226,8 @@ export function modelRows(
     if (!longContext && labelledByVariant.delete(identity)) existing.label = model.label;
     existing.advertisedIds.push(model.id);
     existing.builtin ||= builtin;
-    existing.harvested ||= !builtin;
+    existing.harvested ||= named;
+    existing.probed ||= probed;
     // Any advertised sibling carrying the modifier makes the model a 1M one. Read off the vendor's
     // own answer rather than guessed: the CLI offered `[1m]` for opus and sonnet and **not** for
     // haiku, and `claude-haiku-4-5[1m]` would be an id nobody has ever served.
@@ -368,6 +380,7 @@ export function modelEntries(
       customIds: [],
     };
     if (row.harvested) tag(entry, "cli");
+    if (row.probed) tag(entry, "upstream");
     if (row.builtin) tag(entry, "builtin");
     entries.push(entry);
     byKey.set(row.id, { entry, names: [{ label: row.label }, ...row.advertisedIds.flatMap(tableName)] });

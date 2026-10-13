@@ -399,3 +399,42 @@ func (c *countingNames) FindUserDisplayName(_ context.Context, userID string) (s
 	}
 	return "", fmt.Errorf("%w: user %q", ErrNotFound, userID)
 }
+
+// `origin` (`ModelOrigin`, an open enum) says which side of the vendor listed a model. The relay
+// carries it verbatim -- including a value this build has never heard of -- drops one that is not
+// a string rather than refusing the hello, and leaves it absent when the daemon did not send it.
+func TestAModelOriginIsCarriedVerbatim(t *testing.T) {
+	t.Parallel()
+	hello := `{"type":"uplink.hello","sessions":[],"capabilities":["claude"],"models":[
+		{"vendor":"claude","id":"sonnet","label":"Sonnet","source":"vendor","origin":"cli"},
+		{"vendor":"claude","id":"claude-fable-5-1","label":"Fable","source":"vendor","origin":"endpoint"},
+		{"vendor":"claude","id":"future","label":"future","source":"vendor","origin":"gateway"},
+		{"vendor":"claude","id":"odd","label":"odd","source":"vendor","origin":7},
+		{"vendor":"claude","id":"old","label":"old","source":"vendor"}
+	]}`
+	message, err := DecodeUplinkMessage(json.RawMessage(hello))
+	if err != nil {
+		t.Fatalf("a hello carrying model origins was refused: %v", err)
+	}
+	want := []string{"cli", "endpoint", "gateway", "", ""}
+	for i, model := range message.Models {
+		got := ""
+		if model.Origin != nil {
+			got = *model.Origin
+		}
+		if got != want[i] {
+			t.Fatalf("models[%d].origin = %q, want %q", i, got, want[i])
+		}
+	}
+	encoded, err := json.Marshal(message.Models[4])
+	if err != nil {
+		t.Fatalf("cannot encode a model: %v", err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatalf("cannot read the encoded model: %v", err)
+	}
+	if _, present := members["origin"]; present {
+		t.Fatalf("an absent origin reached the wire: %s", encoded)
+	}
+}
