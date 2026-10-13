@@ -4388,6 +4388,38 @@ impl SessionManager {
         });
     }
 
+    /// The sessions this daemon is **executing** for `vendor` right now: running, and a binding of
+    /// ours rather than a discovered conversation whose process belongs to a terminal. The set
+    /// [`Self::stop_vendor`] stops, counted for the confirmation that precedes it.
+    #[must_use]
+    pub fn executing_for(&self, vendor: Vendor) -> Vec<String> {
+        self.inner.with_state(|state| {
+            state
+                .summaries
+                .values()
+                .filter(|s| {
+                    s.vendor == vendor
+                        && s.status == SessionStatus::Running
+                        && state.executes(&s.session_id)
+                })
+                .map(|s| s.session_id.clone())
+                .collect()
+        })
+    }
+
+    /// Stop those of `ids` this daemon is still executing for `vendor`, through the same teardown a
+    /// person's Stop takes, so each ends recorded rather than as a crashed agent. A session started
+    /// since `ids` was read is not among them and keeps running. Returns how many were stopped.
+    pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> usize {
+        let current = self.executing_for(vendor);
+        let mut stopped = 0;
+        for id in current.iter().filter(|id| ids.contains(id)) {
+            self.stop(id).await;
+            stopped += 1;
+        }
+        stopped
+    }
+
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued
     /// behind this sees it and declines to start an agent that would outlive the daemon.
     pub async fn stop_all(&self) {

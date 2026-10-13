@@ -12657,6 +12657,62 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  /*
+    Update Claude, with the plan the daemon would answer: the command, two CADRE chats, and three
+    processes -- one of them a terminal session CADRE never started, which is the line the dialog
+    exists to show before anything is closed. `e2e/provider-cli-update.spec.ts` opens it.
+  */
+  {
+    id: "machine-settings-providers-cli-update",
+    title: "Machine Settings — updating Claude in place",
+    description:
+      "Claude's page with an update planned: pressing Update Claude lists every Claude process on the "
+      + "machine, CADRE's and the rest, and the command it will run, before anything is closed.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+          planProviderCliUpdate: async (machineId, vendor) => ({
+            type: "machine.providerCli.planned" as const,
+            machineId,
+            requestId: "scenario",
+            vendor,
+            command: ["/home/ada/.local/bin/claude", "update"],
+            processes: [
+              { pid: 2008, executable: "/home/ada/.local/share/claude/versions/2.1.280" },
+              { pid: 4117, executable: "/home/ada/.local/share/claude/versions/2.1.280" },
+              { pid: 5230, executable: "/home/ada/.local/share/claude/versions/2.1.251" },
+            ],
+            sessions: 2,
+            sessionIds: ["s-1", "s-2"],
+          }),
+          updateProviderCli: async (machineId, { vendor }) => ({
+            type: "machine.providerCli.updated" as const,
+            machineId,
+            requestId: "scenario",
+            vendor,
+            sessions: 2,
+            ended: 3,
+            survivors: [],
+            unconfirmed: [],
+            output: "Successfully updated from 2.1.280 to version 2.1.290",
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
+      );
+    },
+  },
   {
     id: "machine-settings-providers",
     title: "Machine Settings — providers",

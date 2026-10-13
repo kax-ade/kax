@@ -388,6 +388,29 @@ export const machine = {
    * because a model list is now a *part* of a provider rather than a page of its own.
    */
   providers: {
+    /**
+     * The in-place update of a vendor's CLI (`claude update`, `codex update`). The confirmation
+     * lists every process it will end, CADRE's own and the rest, because ending a terminal's
+     * session is not something to discover afterwards.
+     */
+    cliUpdate: {
+      checking: "Checking what is running…",
+      title: "Update {{vendor}}",
+      lead: "CADRE will close every {{vendor}} process on {{machine}}, then run:",
+      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped.",
+      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped.",
+      processes: "These {{vendor}} processes will be closed, including ones CADRE did not start, such as a terminal or an editor:",
+      none: "No {{vendor}} process is running.",
+      process: "PID {{pid}} · {{executable}}",
+      warning: "Unsaved work in those sessions will be lost. Each one can be resumed after the update.",
+      cancel: "Cancel",
+      confirm: "Close and update",
+      updating: "Updating {{vendor}}…",
+      updated: "{{vendor}} updated. Closed {{ended}} process(es).",
+      survivors: "Still running, could not be closed: {{list}}",
+      unconfirmed: "Started after you confirmed, so left running on the old version: {{list}}. Restart them to use the new {{vendor}}.",
+      failed: "Update failed: {{message}}",
+    },
     codexDaemon: {
       restart: "Restart Codex app-server daemon",
       restarting: "Restarting Codex daemon…",

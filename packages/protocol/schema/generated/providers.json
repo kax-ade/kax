@@ -56,7 +56,10 @@
       },
       "cliVersion": {
         "minimum": "2.1.218"
-      }
+      },
+      "cliUpdate": [
+        "update"
+      ]
     },
     {
       "providerId": "codex",
@@ -101,7 +104,10 @@
       },
       "cliVersion": {
         "minimum": "0.162.1"
-      }
+      },
+      "cliUpdate": [
+        "update"
+      ]
     },
     {
       "providerId": "gemini",

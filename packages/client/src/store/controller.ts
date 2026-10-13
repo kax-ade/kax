@@ -1,5 +1,7 @@
 import type { StoreApi } from "zustand/vanilla";
 import type {
+  MachineProviderCliPlanMsg,
+  MachineProviderCliUpdatedMsg,
   CheckoutCreateRequest,
   ClientCommandMsg,
   CustomModelInput,
@@ -829,6 +831,20 @@ export interface Controller {
   installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
   /** Restart Codex's shared app-server daemon using this machine's configured Codex CLI. */
   restartMachineCodexDaemon(machineId: string): Promise<void>;
+  /**
+   * What updating `vendor`'s CLI on this machine would do: the command, every running process of
+   * it that will be closed (CADRE's own and the rest), and how many CADRE chats will be stopped.
+   * Changes nothing. Rejects with the daemon's sentence when it refuses (not the owner, no update
+   * command, no CLI found).
+   */
+  planProviderCliUpdate(machineId: string, vendor: Vendor): Promise<MachineProviderCliPlanMsg>;
+  /**
+   * Run the update `plan` describes -- the one the person confirmed. The daemon stops CADRE's chats
+   * for the vendor, closes **only the processes in that plan** (each while its pid, executable and
+   * start time still match), and runs the plan's command; it refuses if the command has changed
+   * since. Resolves once the update has finished; rejects with why it failed.
+   */
+  updateProviderCli(machineId: string, plan: MachineProviderCliPlanMsg): Promise<MachineProviderCliUpdatedMsg>;
   /**
    * Read one machine's prompt-enhancement settings (#1001) and whether it can run one now. Also
    * records the answer on the machine row, which is what the composer's Enhance action reads.
@@ -3548,6 +3564,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
   const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
   const pendingCodexDaemon = new Map<string, Pending<void>>();
+  const pendingCliPlan = new Map<string, Pending<MachineProviderCliPlanMsg>>();
+  const pendingCliUpdate = new Map<string, Pending<MachineProviderCliUpdatedMsg>>();
+  function failCli(requestId: string, reason: string): boolean {
+    for (const pending of [pendingCliPlan, pendingCliUpdate] as Map<string, Pending<unknown>>[]) {
+      const entry = pending.get(requestId);
+      if (!entry) continue;
+      pending.delete(requestId);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+      return true;
+    }
+    return false;
+  }
 
   function failCodexDaemon(requestId: string, reason: string): boolean {
     const entry = pendingCodexDaemon.get(requestId);
@@ -4245,6 +4274,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingName,
         pendingNode,
         pendingCodexDaemon,
+        pendingCliPlan,
+        pendingCliUpdate,
         pendingPromptSettings,
         pendingEnhance,
         pendingProviders,
@@ -4525,6 +4556,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "prompt.enhance.result") {
       settleEnhance(event);
     }
+    if (event.type === "machine.providerCli.planned" || event.type === "machine.providerCli.updated") {
+      const pending: Map<string, Pending<never>> = event.type === "machine.providerCli.planned" ? pendingCliPlan : pendingCliUpdate;
+      const entry = pending.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pending.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(event as never);
+      }
+    }
     if (event.type === "machine.codexDaemon.result") {
       const entry = pendingCodexDaemon.get(event.requestId);
       if (entry?.machineId === event.machineId) {
@@ -4642,6 +4682,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // registration down with it.
           || failName(event.requestId, reason)
           || failCodexDaemon(event.requestId, reason)
+          // The CLI update pair refuses through `models::refusal` too (`crates/cadred/src/provider_cli.rs`).
+          || failCli(event.requestId, reason)
           // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
@@ -6349,6 +6391,35 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingCodexDaemon.set(requestId, { resolve, reject, timer, machineId });
         if (!engine.send({ type: "machine.codexDaemon.restart", machineId, requestId })) {
           failCodexDaemon(requestId, "the restart was not sent: no connection to this machine");
+        }
+      });
+    },
+    planProviderCliUpdate(machineId, vendor) {
+      return new Promise<MachineProviderCliPlanMsg>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingCliPlan.delete(requestId);
+          reject(new Error(`machine.providerCli.plan ${machineId} timeout`));
+        }, 15_000);
+        pendingCliPlan.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "machine.providerCli.plan", machineId, requestId, vendor })) {
+          failCli(requestId, "the request was not sent: no connection to this machine");
+        }
+      });
+    },
+    updateProviderCli(machineId, plan) {
+      return new Promise<MachineProviderCliUpdatedMsg>((resolve, reject) => {
+        const requestId = nextRequestId();
+        // The daemon gives the vendor's updater ten minutes (it downloads a release), plus the
+        // seconds it spends closing processes; leave room for transport on either side.
+        const timer = setTimeout(() => {
+          pendingCliUpdate.delete(requestId);
+          reject(new Error(`machine.providerCli.update ${machineId} timeout`));
+        }, 630_000);
+        pendingCliUpdate.set(requestId, { resolve, reject, timer, machineId });
+        const { vendor, command, processes, sessionIds } = plan;
+        if (!engine.send({ type: "machine.providerCli.update", machineId, requestId, vendor, command, processes, sessionIds })) {
+          failCli(requestId, "the update was not sent: no connection to this machine");
         }
       });
     },

@@ -1516,6 +1516,12 @@
           "$ref": "#/$defs/MachineCodexDaemonRestartCmd"
         },
         {
+          "$ref": "#/$defs/MachineProviderCliPlanCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderCliUpdateCmd"
+        },
+        {
           "$ref": "#/$defs/MachinePromptEnhancementReadCmd"
         },
         {
@@ -1875,6 +1881,12 @@
         },
         {
           "$ref": "#/$defs/MachineCodexDaemonResult"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderCliPlan"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderCliUpdated"
         },
         {
           "$ref": "#/$defs/MachinePromptEnhancementResult"
@@ -4888,6 +4900,181 @@
       "required": [
         "vendor",
         "mode"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderCliPlan": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerCli.planned"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "command",
+        "processes",
+        "sessions",
+        "sessionIds"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderCliPlanCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerCli.plan"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderCliUpdateCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerCli.update"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "command",
+        "processes",
+        "sessionIds"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderCliUpdated": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerCli.updated"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ended": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "survivors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
+        },
+        "unconfirmed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderCliProcess"
+          }
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "sessions",
+        "ended",
+        "survivors",
+        "unconfirmed",
+        "output"
       ],
       "additionalProperties": true
     },
@@ -8285,6 +8472,26 @@
       },
       "additionalProperties": true
     },
+    "ProviderCliProcess": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "executable": {
+          "type": "string"
+        },
+        "startToken": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "executable"
+      ],
+      "additionalProperties": true
+    },
     "ProviderCliVersion": {
       "type": "object",
       "properties": {
@@ -8345,6 +8552,13 @@
         },
         "cliVersion": {
           "$ref": "#/$defs/ProviderCliVersion"
+        },
+        "cliUpdate": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "required": [

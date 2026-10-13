@@ -97,6 +97,8 @@ pub struct BuiltinProvider {
     pub long_context: &'static [&'static str],
     /// The oldest CLI build supported, where one is recorded.
     pub cli_minimum: Option<&'static str>,
+    /// The arguments that make the CLI update itself in place; empty for a vendor with none.
+    pub cli_update: &'static [&'static str],
 }
 
 const CLAUDE: BuiltinProvider = BuiltinProvider {
@@ -150,6 +152,7 @@ const CLAUDE: BuiltinProvider = BuiltinProvider {
     ],
     long_context: &["claude-opus-4-8", "claude-sonnet-5"],
     cli_minimum: Some("2.1.218"),
+    cli_update: &["update"],
 };
 
 const CODEX: BuiltinProvider = BuiltinProvider {
@@ -191,6 +194,7 @@ const CODEX: BuiltinProvider = BuiltinProvider {
     model_aliases: &[],
     long_context: &[],
     cli_minimum: Some("0.162.1"),
+    cli_update: &["update"],
 };
 
 const GEMINI: BuiltinProvider = BuiltinProvider {
@@ -224,6 +228,7 @@ const GEMINI: BuiltinProvider = BuiltinProvider {
     model_aliases: &[],
     long_context: &[],
     cli_minimum: None,
+    cli_update: &[],
 };
 
 /// The built-in descriptor for `vendor`. Exhaustive, so a new `Vendor` variant does not compile
@@ -337,6 +342,8 @@ impl BuiltinProvider {
             cli_version: self.cli_minimum.map(|minimum| ProviderCliVersion {
                 minimum: Some(minimum.to_owned()),
             }),
+            cli_update: (!self.cli_update.is_empty())
+                .then(|| self.cli_update.iter().map(|s| (*s).to_owned()).collect()),
         }
     }
 }

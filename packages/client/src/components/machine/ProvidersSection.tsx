@@ -46,6 +46,7 @@ import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
+import { ProviderCliUpdate } from "./ProviderCliUpdate.js";
 import { ConfigurationChoice } from "../settings/ConfigurationChoice.js";
 import { ItemGroup } from "../ui/item.js";
 import { ExecutablePathEditor } from "../settings/ExecutablePathEditor.js";
@@ -966,7 +967,7 @@ export function ProvidersSection({
     <ExecutableSection key={`${machineId}:${vendor}`} vendor={vendor} machineId={machineId} machineName={machineName}
       executable={executable}
       supportsChoices={snapshot?.providers.some((entry) => entry.executable?.method !== undefined) ?? false}
-      busy={busy} readOnly={!writable} onWrite={writeExecutable} />
+      busy={busy} readOnly={!writable} onWrite={writeExecutable} onUpdated={() => read()} />
     {providerCan(vendor, "appServerRestart") ? <CodexDaemonRestart key={machineId} machineId={machineId}
       disabled={busy || !writable || executableBlocksPage(executable) || stillChecking} /> : null}
   </>;
@@ -1205,6 +1206,7 @@ function ExecutableSection({
   busy,
   readOnly,
   onWrite,
+  onUpdated,
 }: {
   vendor: Vendor;
   machineId: string;
@@ -1213,6 +1215,8 @@ function ExecutableSection({
   supportsChoices: boolean;
   busy: boolean;
   readOnly: boolean;
+  /** After an in-place CLI update, so the page re-reads the version it reports. */
+  onUpdated?: () => void;
   onWrite: (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => Promise<void>;
 }) {
   const t = useT();
@@ -1252,10 +1256,19 @@ function ExecutableSection({
       {recommendsCliUpdate(vendor, executable?.version) ? <p role="status" className="text-xs text-warn">{t("machine.providers.executable.updateRecommended", { vendor: label, current: executable?.version ?? "", version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p> : null}
       <div className="flex items-center justify-between gap-3">
         <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
-          setInstallError(undefined);
-          void platform.openExternal(PROVIDER_INSTALL_URLS[vendor]).catch((cause: unknown) => setInstallError(String(cause)));
-        }}><ExternalLink aria-hidden />{t(executable?.path ? "machine.providers.executable.update" : "workspace.home.install", { vendor: label })}</Button>
+        {/*
+          With a CLI found and an update command to run, the vendor updates itself in place, after a
+          confirmation listing everything it will close. Otherwise -- nothing installed, no update
+          command (Gemini), or no permission to change this machine -- the install page, as before.
+        */}
+        {executable?.path && PROVIDERS[vendor].cliUpdate !== undefined && !readOnly ? (
+          <ProviderCliUpdate machineId={machineId} machineName={machineName} vendor={vendor} disabled={busy} onUpdated={onUpdated} />
+        ) : (
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+            setInstallError(undefined);
+            void platform.openExternal(PROVIDER_INSTALL_URLS[vendor]).catch((cause: unknown) => setInstallError(String(cause)));
+          }}><ExternalLink aria-hidden />{t(executable?.path ? "machine.providers.executable.update" : "workspace.home.install", { vendor: label })}</Button>
+        )}
       </div>
 
       {!supportsChoices ? null : (

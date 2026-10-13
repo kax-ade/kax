@@ -182,6 +182,9 @@ pub struct DaemonHost {
     ///
     /// A closure for the reason `provider_executables` is one: the registry lives in `daemon.rs`.
     provider_probe: Option<crate::provider_probe::ProbeProviders>,
+    /// Answers `machine.providerCli.plan` and `machine.providerCli.update`. Optional like
+    /// `provider_probe`, and absent means both are unanswered. The same instance on every surface.
+    provider_cli: Option<Arc<crate::provider_cli::ProviderCliUpdater>>,
     /// Answers `machine.promptEnhancement.*`, `prompt.enhance` and `prompt.enhance.cancel` (#1001).
     /// The **same instance** every relay binding holds, so the in-flight cap counts every
     /// enhancement on the machine. Absent means those commands are unanswered.
@@ -271,6 +274,7 @@ impl DaemonHost {
             refresh_models: None,
             provider_executables: None,
             provider_probe: None,
+            provider_cli: None,
             prompt_enhancer: None,
         }
     }
@@ -378,6 +382,16 @@ impl DaemonHost {
     #[must_use]
     pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
         self.provider_probe = Some(probe);
+        self
+    }
+
+    /// Answer the provider CLI update pair from this updater -- see [`crate::provider_cli`].
+    #[must_use]
+    pub fn with_provider_cli(
+        mut self,
+        updater: Arc<crate::provider_cli::ProviderCliUpdater>,
+    ) -> Self {
+        self.provider_cli = Some(updater);
         self
     }
 
@@ -785,6 +799,26 @@ impl SessionHost for DaemonHost {
                 }
                 // No store attached: fall through rather than reply, exactly as the models pair
                 // does. A silent success would be worse than the caller's own timeout.
+            }
+            // The local socket is the person at the keyboard, so the write permit is unconditional
+            // here; the relay path applies the owner rule. An update ends processes and downloads a
+            // release, so it is spawned off this connection's read loop.
+            ClientCommand::MachineProviderCliPlanCmd(cmd) => {
+                if let Some(updater) = &self.provider_cli {
+                    ctx.reply(&updater.plan(cmd, true));
+                    return;
+                }
+            }
+            ClientCommand::MachineProviderCliUpdateCmd(cmd) => {
+                if let Some(updater) = &self.provider_cli {
+                    let updater = Arc::clone(updater);
+                    let cmd = cmd.clone();
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        ctx.reply(&updater.update(&cmd, true).await);
+                    });
+                    return;
+                }
             }
             // Codex's supervisor can take seconds; keep this connection's read loop responsive.
             ClientCommand::MachineCodexDaemonRestartCmd(cmd) => {
