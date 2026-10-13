@@ -326,12 +326,18 @@ the header updates the data. These work the same in Claude and Codex chats.
 
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.
-- **Pull requests** - each one says where it came from: open on this branch (from the GitHub CLI,
-  `gh`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
+- **Pull requests** (or **Merge requests** for a GitLab remote) - added by the **GitHub** and
+  **GitLab** plugins, which extend Git. Both ship with CADRE; GitHub is turned on wherever Git
+  already was, and turning a forge plugin off removes its rows without affecting the rest of the
+  Git section. A self-hosted GitHub Enterprise or GitLab host is added under the plugin's
+  **Additional hosts** setting. The forge is asked with this machine owner's `gh`/`glab` sign-in,
+  so only the owner sees these rows unless the owner sets **Who can read review data** to
+  *Anyone this machine is shared with*. Each row says where it came from: open on this branch
+  (from `gh` or `glab`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
   section says the open ones could not be checked rather than claiming there are none. Clicking a
-  pull request opens its page in your browser. A PR counts as opened by this chat when the chat's
-  record has Claude's PR link, or a successful `gh pr create` whose output names it (Codex chats
-  included). A URL merely mentioned in a message is not counted.
+  pull request opens its page in your browser. A request counts as opened by this chat when the
+  chat's record has Claude's PR link, or a successful `gh pr create` / `glab mr create` whose output
+  names it (Codex chats included). A URL merely mentioned in a message is not counted.
 - **Commits by this chat** - the commits this chat made, newest first. "Made by this chat" is read
   off the chat's own record: a command the agent ran that wrote a commit (`git commit`,
   `cherry-pick`, `revert`) and printed it. A commit made by hand in another terminal, by your editor,

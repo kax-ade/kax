@@ -403,6 +403,12 @@ fn migrate_state_dir(state_dir: &Path) {
     if let Err(error) = crate::paths::migrate_plugin_ids(state_dir) {
         eprintln!("[cadre] the plugin id migration failed; original settings retained: {error}");
     }
+    // After the id migration, so a flat-id `git-panel` has already become `cadre.git-panel`.
+    if let Err(error) = crate::paths::migrate_forge_split(state_dir) {
+        eprintln!(
+            "[cadre] the GitHub plugin migration failed; original settings retained: {error}"
+        );
+    }
 }
 
 /// The wire's `source` enum from the record's string.
@@ -2582,7 +2588,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 11, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets and cadre.git-panel");
+        assert_eq!(store.list().plugins.len(), 13, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github and cadre.gitlab");
         let zero = store
             .list()
             .plugins
@@ -2804,7 +2810,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 11);
+        assert_eq!(result.plugins.len(), 13);
     }
 
     #[test]

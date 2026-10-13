@@ -134,3 +134,19 @@ fn native_admission_checks_package_contribution_and_assistance_binding() {
     state.server_job = Some("legacy".into());
     assert!(sync.authorize_action(&state, "resume").is_ok());
 }
+
+#[test]
+fn github_is_enabled_once_wherever_git_was_and_a_later_disable_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::paths::set_plugin_enabled(dir.path(), "cadre.git-panel", true).unwrap();
+    crate::paths::migrate_forge_split(dir.path()).unwrap();
+    assert!(crate::paths::read_enabled_plugins(dir.path()).contains("cadre.github"));
+    crate::paths::set_plugin_enabled(dir.path(), "cadre.github", false).unwrap();
+    crate::paths::migrate_forge_split(dir.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.github"));
+    let fresh = tempfile::tempdir().unwrap();
+    crate::paths::migrate_forge_split(fresh.path()).unwrap();
+    crate::paths::set_plugin_enabled(fresh.path(), "cadre.git-panel", true).unwrap();
+    crate::paths::migrate_forge_split(fresh.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(fresh.path()).contains("cadre.github"));
+}

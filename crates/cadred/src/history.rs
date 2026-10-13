@@ -249,6 +249,20 @@ impl HistoryService {
         self.git.summary_for_session(cmd, cwd, evidence).await
     }
 
+    /// A session's normalized events from its own transcript, oldest first, and whether the read
+    /// reached the start. `None` when the session has no readable transcript. For readers of
+    /// session evidence outside this service (the forge plugins).
+    pub async fn session_events(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<cadre_protocol::generated::SessionHistoryEvent>, bool)> {
+        let (path, vendor) = self.target(session_id).await?;
+        tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
     pub async fn vcs_diff(&self, cmd: &VcsDiffCmd) -> VcsDiffResult {
         let cwd = self.cwd_of(&cmd.session_id);

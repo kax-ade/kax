@@ -115,6 +115,10 @@ export const summary = {
     /** A binary file has no line counts. */
     binary: "binary",
     prsTitle: "Pull requests",
+    /** A GitLab remote's review requests (contributed by the GitLab plugin). */
+    mrsTitle: "Merge requests",
+    /** Remotes on both GitHub and GitLab. */
+    reviewsTitle: "Pull and merge requests",
     remoteFailed: "Remote git information could not be read, so some references may be missing.",
     rowsOmitted: "{{count}} more entries were omitted from this panel.",
     prSourceBoth: "Opened by this session, open now",
