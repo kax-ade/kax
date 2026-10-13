@@ -69,6 +69,7 @@ function mount(vendor: "claude" | "gemini", over: Partial<Controller> = {}) {
       sessions: 2,
       ended: 2,
       survivors: [],
+      unconfirmed: [],
       output: "Successfully updated from 2.1.251 to version 2.1.290",
     })),
     ...over,
@@ -101,7 +102,8 @@ describe("updating a provider's CLI", () => {
     expect(listed).toContain("PID 4101 · /usr/local/bin/claude");
 
     await user.click(within(dialog).getByRole("button", { name: "Close and update" }));
-    await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", "claude"));
+    // The confirmed plan travels back: the daemon closes only what was shown.
+    await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", PLAN));
     expect(await screen.findByText(/Claude updated\. Closed 2 process/)).toBeTruthy();
     expect(screen.getByText(/Successfully updated from 2\.1\.251/)).toBeTruthy();
     // The page re-reads, so the version it shows is the new one.

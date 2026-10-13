@@ -408,6 +408,7 @@ export const machine = {
       updating: "Updating {{vendor}}…",
       updated: "{{vendor}} updated. Closed {{ended}} process(es).",
       survivors: "Still running, could not be closed: {{list}}",
+      unconfirmed: "Started after you confirmed, so left running on the old version: {{list}}. Restart them to use the new {{vendor}}.",
       failed: "Update failed: {{message}}",
     },
     codexDaemon: {

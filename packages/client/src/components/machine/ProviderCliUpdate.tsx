@@ -51,18 +51,26 @@ export function ProviderCliUpdate({
   }
 
   async function update() {
+    if (plan === undefined) return;
+    const confirmed = plan;
     setPlan(undefined);
     setPhase("updating");
     try {
-      const done = await controller.updateProviderCli(machineId, vendor);
+      const done = await controller.updateProviderCli(machineId, confirmed);
       const lines = [t("machine.providers.cliUpdate.updated", { vendor: label, ended: done.ended })];
       if (done.survivors.length > 0) {
         lines.push(t("machine.providers.cliUpdate.survivors", {
           list: done.survivors.map((p) => `${p.pid}`).join(", "),
         }));
       }
+      if (done.unconfirmed.length > 0) {
+        lines.push(t("machine.providers.cliUpdate.unconfirmed", {
+          vendor: label,
+          list: done.unconfirmed.map((p) => `${p.pid}`).join(", "),
+        }));
+      }
       if (done.output) lines.push(done.output);
-      setResult({ ok: done.survivors.length === 0, message: lines.join("\n") });
+      setResult({ ok: done.survivors.length === 0 && done.unconfirmed.length === 0, message: lines.join("\n") });
       onUpdated?.();
     } catch (err) {
       setResult({ ok: false, message: t("machine.providers.cliUpdate.failed", { message: errorText(err) }) });

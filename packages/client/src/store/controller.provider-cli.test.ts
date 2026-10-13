@@ -20,6 +20,12 @@ function harness() {
   return { controller, send, emit: (event: DaemonEventMsg) => { for (const fn of handlers) fn(event); } };
 }
 
+const PLAN: MachineProviderCliPlanMsg = {
+  type: "machine.providerCli.planned", machineId: "m-2", requestId: "r-plan", vendor: "claude",
+  command: ["/usr/local/bin/claude", "update"],
+  processes: [{ pid: 9, executable: "/usr/local/bin/claude", startToken: "1.000001" }], sessions: 0,
+};
+
 describe("controller provider CLI update", () => {
   it("resolves the plan only from the addressed machine's correlated answer", async () => {
     const { controller, send, emit } = harness();
@@ -35,26 +41,27 @@ describe("controller provider CLI update", () => {
     emit({ ...plan, machineId: "m-other" });
     // An update's answer with the plan's request id is not the plan's answer.
     emit({ type: "machine.providerCli.updated", machineId: "m-2", requestId: command.requestId, vendor: "codex",
-      sessions: 0, ended: 0, survivors: [], output: "" });
+      sessions: 0, ended: 0, survivors: [], unconfirmed: [], output: "" });
     await Promise.resolve();
     expect(done).not.toHaveBeenCalled();
     emit({ ...plan, machineId: "m-2" });
     await expect(result).resolves.toMatchObject({ processes: [{ pid: 7 }], sessions: 1 });
   });
 
-  it("resolves the update with what it closed", async () => {
+  it("sends the confirmed plan back and resolves the update with what it closed", async () => {
     const { controller, send, emit } = harness();
-    const result = controller.updateProviderCli("m-2", "claude");
+    const result = controller.updateProviderCli("m-2", PLAN);
     const command = send.mock.calls[0]![0];
     if (command.type !== "machine.providerCli.update") throw new Error(`sent ${command.type}`);
+    expect(command).toMatchObject({ machineId: "m-2", vendor: "claude", command: PLAN.command, processes: PLAN.processes });
     emit({ type: "machine.providerCli.updated", machineId: "m-2", requestId: command.requestId, vendor: "claude",
-      sessions: 1, ended: 3, survivors: [], output: "updated" });
+      sessions: 1, ended: 3, survivors: [], unconfirmed: [], output: "updated" });
     await expect(result).resolves.toMatchObject({ ended: 3, output: "updated" });
   });
 
   it("rejects with the daemon's refusal", async () => {
     const { controller, send, emit } = harness();
-    const result = controller.updateProviderCli("m-2", "claude");
+    const result = controller.updateProviderCli("m-2", PLAN);
     const command = send.mock.calls[0]![0];
     if (command.type !== "machine.providerCli.update") throw new Error(`sent ${command.type}`);
     emit({ type: "session.event", sessionId: "vcs", seq: -1, ts: "2026-10-13T00:00:00Z",

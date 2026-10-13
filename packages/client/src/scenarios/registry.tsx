@@ -12696,7 +12696,7 @@ export const SCENARIOS: Scenario[] = [
             ],
             sessions: 2,
           }),
-          updateProviderCli: async (machineId, vendor) => ({
+          updateProviderCli: async (machineId, { vendor }) => ({
             type: "machine.providerCli.updated" as const,
             machineId,
             requestId: "scenario",
@@ -12704,6 +12704,7 @@ export const SCENARIOS: Scenario[] = [
             sessions: 2,
             ended: 3,
             survivors: [],
+            unconfirmed: [],
             output: "Successfully updated from 2.1.280 to version 2.1.290",
           }),
         },

@@ -839,10 +839,12 @@ export interface Controller {
    */
   planProviderCliUpdate(machineId: string, vendor: Vendor): Promise<MachineProviderCliPlanMsg>;
   /**
-   * Stop CADRE's chats for `vendor`, close every running process of its CLI on the machine, and run
-   * its own update command. Resolves once the update has finished; rejects with why it failed.
+   * Run the update `plan` describes -- the one the person confirmed. The daemon stops CADRE's chats
+   * for the vendor, closes **only the processes in that plan** (each while its pid, executable and
+   * start time still match), and runs the plan's command; it refuses if the command has changed
+   * since. Resolves once the update has finished; rejects with why it failed.
    */
-  updateProviderCli(machineId: string, vendor: Vendor): Promise<MachineProviderCliUpdatedMsg>;
+  updateProviderCli(machineId: string, plan: MachineProviderCliPlanMsg): Promise<MachineProviderCliUpdatedMsg>;
   /**
    * Read one machine's prompt-enhancement settings (#1001) and whether it can run one now. Also
    * records the answer on the machine row, which is what the composer's Enhance action reads.
@@ -6405,7 +6407,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    updateProviderCli(machineId, vendor) {
+    updateProviderCli(machineId, plan) {
       return new Promise<MachineProviderCliUpdatedMsg>((resolve, reject) => {
         const requestId = nextRequestId();
         // The daemon gives the vendor's updater ten minutes (it downloads a release), plus the
@@ -6415,7 +6417,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           reject(new Error(`machine.providerCli.update ${machineId} timeout`));
         }, 630_000);
         pendingCliUpdate.set(requestId, { resolve, reject, timer, machineId });
-        if (!engine.send({ type: "machine.providerCli.update", machineId, requestId, vendor })) {
+        const { vendor, command, processes } = plan;
+        if (!engine.send({ type: "machine.providerCli.update", machineId, requestId, vendor, command, processes })) {
           failCli(requestId, "the update was not sent: no connection to this machine");
         }
       });

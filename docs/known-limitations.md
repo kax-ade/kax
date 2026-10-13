@@ -383,10 +383,12 @@ it does not rename your relay account or make the local identity verified.
 
 **Update Claude** and **Update Codex** close every running process of that CLI on the machine,
 including sessions in a terminal or an editor, and their unsaved work is lost. The window lists them
-before you confirm. Two kinds of process are not in that list and keep running the old version
-until they are restarted: a CLI started through an interpreter (an npm install of Claude runs as
-`node`), and a process belonging to another user on the machine, which CADRE cannot close. The
-second kind is named after the update.
+before you confirm, and only the processes in that list are closed. A process that starts after
+you confirm is left running and named after the update. Two kinds of process are never in the list
+and keep running the old version until they are restarted: a CLI started through an interpreter (an
+npm install of Claude runs as `node`), and a process belonging to another user on the machine,
+which CADRE cannot close. If the executable setting changes after you confirm, the update is
+refused and you are asked to check again.
 
 **Restart Codex app-server daemon** in Codex's machine settings restarts the daemon managed by
 the Codex CLI. It can interrupt work in Codex Desktop or another client using that daemon.

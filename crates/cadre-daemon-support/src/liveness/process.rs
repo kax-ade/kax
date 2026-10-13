@@ -305,6 +305,18 @@ pub fn is_running(pid: i64) -> bool {
     pid > 0 && platform::is_alive(pid) && !platform::is_zombie(pid)
 }
 
+/// When `pid` started, as an opaque token that differs between two processes given the same pid.
+/// Read straight from the kernel (no `ps` or PowerShell child per pid, unlike the liveness probe's
+/// [`ProcessProbe::start_token_of`]), because a caller may ask for every process of a CLI at once.
+/// `None` where the OS will not say -- another user's process, or one that has gone.
+#[must_use]
+pub fn start_token(pid: i64) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    platform::start_token(pid)
+}
+
 /// End `pid`. `force` is `SIGKILL` rather than `SIGTERM` on Unix; Windows has no polite request a
 /// console-less process answers, so it is always `TerminateProcess` there. Returns whether the
 /// request was delivered, not whether the process has exited yet -- see [`is_running`].
@@ -402,10 +414,53 @@ mod platform {
         }
     }
 
-    /// Windows has no zombie state: an exited process's handle can be held open, but `is_alive`
-    /// already answers from `OpenProcess`, which fails once nothing references it.
-    pub(super) fn is_zombie(_pid: i64) -> bool {
-        false
+    /// An exited process whose object is still referenced -- by a parent or an editor holding its
+    /// handle -- still opens, so `is_alive` cannot tell it has stopped. Its exit code can: anything
+    /// but `STILL_ACTIVE` (259) means it has exited.
+    pub(super) fn is_zombie(pid: i64) -> bool {
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        let Ok(pid) = u32::try_from(pid) else {
+            return false;
+        };
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: a handle or null; closed on every path that opened one.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code != STILL_ACTIVE
+        }
+    }
+
+    /// The creation `FILETIME` from `GetProcessTimes`, as one number.
+    pub(super) fn start_token(pid: i64) -> Option<String> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        let pid = u32::try_from(pid).ok()?;
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a handle or null; closed on every path that opened one. The four out-pointers are
+        // valid `FILETIME`s.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let ok =
+                GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+            CloseHandle(handle);
+            ok.then(|| {
+                ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+                    .to_string()
+            })
+        }
     }
 
     pub(super) fn terminate(pid: i64, _force: bool) -> bool {
@@ -587,6 +642,36 @@ mod platform {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn is_zombie(_pid: i64) -> bool {
         false
+    }
+
+    /// Field 22 of `/proc/<pid>/stat`, `starttime`, in clock ticks since boot -- counted from the
+    /// last `)` for the reason `is_zombie` gives.
+    #[cfg(target_os = "linux")]
+    pub(super) fn start_token(pid: i64) -> Option<String> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        // `rest` starts at field 3 (state), so `starttime`, field 22, is the 20th of it.
+        rest.split_whitespace().nth(19).map(str::to_owned)
+    }
+
+    /// `pbi_start_tvsec`.`pbi_start_tvusec` from `proc_pidinfo`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn start_token(pid: i64) -> Option<String> {
+        let pid = libc::pid_t::try_from(pid).ok()?;
+        // SAFETY: as in `is_zombie`.
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let written =
+                libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+            (written == size)
+                .then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn start_token(_pid: i64) -> Option<String> {
+        None
     }
 
     pub(super) fn terminate(pid: i64, force: bool) -> bool {
@@ -796,6 +881,29 @@ mod tests {
         }
         // Still unreaped at this point: the zombie is what was just judged.
         assert!(child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn a_start_token_is_stable_for_a_process_and_differs_between_two() {
+        let own = i64::from(std::process::id());
+        let first = super::start_token(own).expect("this process's start");
+        assert_eq!(super::start_token(own).as_deref(), Some(first.as_str()));
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+            .args(if cfg!(windows) {
+                vec!["/C", "ping -n 5 127.0.0.1 >NUL"]
+            } else {
+                vec!["5"]
+            })
+            .spawn()
+            .expect("spawn");
+        let theirs = super::start_token(i64::from(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            theirs.is_some_and(|t| t != first),
+            "a different process, a different token"
+        );
     }
 
     #[test]
