@@ -139,6 +139,20 @@ active Node.js version is below the machine's minimum.
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
+### Updating Claude or Codex
+
+Open **Settings > This machine > Agents**, choose Claude or Codex, and press **Update Claude** or
+**Update Codex** beside **Executable / CLI**. Before anything changes, a window shows the command
+CADRE will run (`claude update` or `codex update`, using the executable the page shows) and lists
+every Claude or Codex process running on the machine, with its process ID and path. That includes
+ones CADRE did not start, such as a session in a terminal or an editor. Press **Close and update**
+to go ahead, or **Cancel** to leave everything running.
+
+CADRE then stops its own chats with that agent, closes every listed process, runs the update, and
+shows the update's own output. Unsaved work in those sessions is lost; each chat can be resumed
+afterwards. Only the machine's owner can update its agents; for a remote machine, use its
+**Providers** settings. Gemini has no update command, so its button opens the install page.
+
 ### Restarting Codex's app-server daemon
 
 Open **Settings > This machine > Agents > Codex** and choose **Restart Codex app-server

@@ -40,7 +40,7 @@ use cadre_protocol::generated::{SessionOccupant, Vendor};
 
 pub use claude::{ClaudeLiveness, ClaudeLivenessOptions};
 pub use codex::{CodexLiveness, CodexLivenessOptions, VendorLiveness};
-pub use process::{DefaultProcessProbe, ProcessProbe};
+pub use process::{is_running, running_executables, terminate, DefaultProcessProbe, ProcessProbe};
 
 /// What is executing a vendor conversation, and how to make it stop.
 ///

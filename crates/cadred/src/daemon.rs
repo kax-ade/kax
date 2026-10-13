@@ -1000,6 +1000,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Which binary each vendor would be launched with, and which build of it — the Providers
         // page's own question, from the same registry the relay chain asks.
         .with_provider_executables(provider_executables(&registry))
+        .with_provider_cli(provider_cli(&manager, &registry))
         // And whether each of those binaries can actually complete a turn, which is the one question
         // the executable report above cannot answer: it names the program, and a named program with
         // a revoked token is exactly the state that reads as ready everywhere and fails at the first
@@ -1489,6 +1490,19 @@ pub(crate) fn provider_executables(
     })
 }
 
+/// The provider CLI updater over this manager and registry. Built per surface, but each instance
+/// holds the same manager and resolves through the same registry, so the two answer identically.
+pub(crate) fn provider_cli(
+    manager: &SessionManager,
+    registry: &Arc<cadre_daemon::AdapterRegistry>,
+) -> Arc<crate::provider_cli::ProviderCliUpdater> {
+    Arc::new(crate::provider_cli::ProviderCliUpdater::new(
+        manager.clone(),
+        provider_executables(registry),
+        cadre_daemon_support::projects::iso_clock(),
+    ))
+}
+
 /// Answer `machine.providers.probe` from this registry and this state directory.
 ///
 /// **One builder for both surfaces**, for the reason [`provider_executables`] is one: the local
@@ -1616,6 +1630,7 @@ pub(crate) fn binding_host(
     .with_machine_name(machine_name)
     // The same question the local socket answers, from the same registry.
     .with_provider_executables(provider_executables(&registry))
+    .with_provider_cli(provider_cli(manager, &registry))
     // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
     // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
     // by the host, not here; see `RelayModelsHost::with_provider_probe`.

@@ -381,6 +381,13 @@ name the relay stamped has been checked. DESIGN.md §10 has the exact boundary.
 The display name in **Settings → Account → Local workspace** changes this local identity;
 it does not rename your relay account or make the local identity verified.
 
+**Update Claude** and **Update Codex** close every running process of that CLI on the machine,
+including sessions in a terminal or an editor, and their unsaved work is lost. The window lists them
+before you confirm. Two kinds of process are not in that list and keep running the old version
+until they are restarted: a CLI started through an interpreter (an npm install of Claude runs as
+`node`), and a process belonging to another user on the machine, which CADRE cannot close. The
+second kind is named after the update.
+
 **Restart Codex app-server daemon** in Codex's machine settings restarts the daemon managed by
 the Codex CLI. It can interrupt work in Codex Desktop or another client using that daemon.
 CADRE's own writable Codex sessions use separate app-server processes. Older Codex CLIs

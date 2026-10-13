@@ -1,0 +1,71 @@
+import { z } from "zod";
+import { MachineId, RequestId, Vendor } from "./primitives.js";
+
+/**
+ * **Updating a vendor's CLI in place**, from its own update command (`claude update`,
+ * `codex update`). Two round trips, so the person confirms exactly what will happen first:
+ *
+ * 1. `machine.providerCli.plan` lists every process on the machine running that vendor's CLI --
+ *    CADRE's own sessions *and* everything else (a terminal, an IDE agent) -- and the command the
+ *    update will run. Nothing is changed.
+ * 2. `machine.providerCli.update` stops CADRE's own sessions for the vendor, ends every running
+ *    process of that CLI on the machine, and then runs its update command.
+ *
+ * Every process is ended, not only CADRE's: a CLI that updates its binary in place leaves any
+ * process still running on the old build, and the reader asked for the update to take effect.
+ * Owner only, over every transport. A vendor whose descriptor names no `cliUpdate` is refused.
+ */
+export const MachineProviderCliPlanCmd = z.object({
+  type: z.literal("machine.providerCli.plan"),
+  machineId: MachineId,
+  requestId: RequestId,
+  vendor: Vendor,
+});
+export type MachineProviderCliPlanCmdMsg = z.infer<typeof MachineProviderCliPlanCmd>;
+
+/** One running process of the vendor's CLI, as the OS names it. */
+export const ProviderCliProcess = z.object({
+  pid: z.number().int().positive(),
+  /** The executable's full path, as the OS reports it. */
+  executable: z.string(),
+});
+export type ProviderCliProcess = z.infer<typeof ProviderCliProcess>;
+
+export const MachineProviderCliPlan = z.object({
+  type: z.literal("machine.providerCli.planned"),
+  machineId: MachineId,
+  requestId: RequestId,
+  vendor: Vendor,
+  /** The update command, argv-split: the resolved executable then its arguments. */
+  command: z.array(z.string()),
+  /** Every running process of this vendor's CLI the daemon can see, CADRE's own included. */
+  processes: z.array(ProviderCliProcess),
+  /** How many of CADRE's own sessions on this machine will be stopped first. */
+  sessions: z.number().int().nonnegative(),
+});
+export type MachineProviderCliPlanMsg = z.infer<typeof MachineProviderCliPlan>;
+
+export const MachineProviderCliUpdateCmd = z.object({
+  type: z.literal("machine.providerCli.update"),
+  machineId: MachineId,
+  requestId: RequestId,
+  vendor: Vendor,
+});
+export type MachineProviderCliUpdateCmdMsg = z.infer<typeof MachineProviderCliUpdateCmd>;
+
+/** The update command finished successfully. A failure is the request's ordinary refusal. */
+export const MachineProviderCliUpdated = z.object({
+  type: z.literal("machine.providerCli.updated"),
+  machineId: MachineId,
+  requestId: RequestId,
+  vendor: Vendor,
+  /** CADRE sessions stopped before the update. */
+  sessions: z.number().int().nonnegative(),
+  /** Processes ended before the update, CADRE's own included. */
+  ended: z.number().int().nonnegative(),
+  /** Processes still running when the update started -- another user's, or one that ignored it. */
+  survivors: z.array(ProviderCliProcess),
+  /** The update command's own output, bounded. */
+  output: z.string(),
+});
+export type MachineProviderCliUpdatedMsg = z.infer<typeof MachineProviderCliUpdated>;

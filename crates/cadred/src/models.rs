@@ -794,6 +794,9 @@ pub struct RelayModelsHost {
     /// absent-means-unanswered, exactly as on `DaemonHost` — a probe answered without having probed
     /// would report a verdict nothing reached.
     provider_probe: Option<crate::provider_probe::ProbeProviders>,
+    /// Answers `machine.providerCli.plan` and `machine.providerCli.update`. Optional like
+    /// `provider_probe`, and absent means both are unanswered. The same instance on every surface.
+    provider_cli: Option<Arc<crate::provider_cli::ProviderCliUpdater>>,
     /// Prompt enhancement (#1001), the same instance the local socket holds.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
     role_for: crate::projects::ProjectRoleResolver,
@@ -827,6 +830,7 @@ impl RelayModelsHost {
             machine_name: None,
             provider_executables: None,
             provider_probe: None,
+            provider_cli: None,
             prompt_enhancer: None,
             role_for,
             now,
@@ -869,6 +873,16 @@ impl RelayModelsHost {
         self
     }
 
+    /// Answer the provider CLI update pair from this updater -- see [`crate::provider_cli`].
+    #[must_use]
+    pub fn with_provider_cli(
+        mut self,
+        updater: Arc<crate::provider_cli::ProviderCliUpdater>,
+    ) -> Self {
+        self.provider_cli = Some(updater);
+        self
+    }
+
     /// Answer prompt enhancement over this binding too, under this host's role rule: the settings
     /// are any role's to read and the owner's to write, and an enhancement -- which spends the
     /// owner's vendor credits -- needs the spawn-level role, owner or collaborator (#867).
@@ -906,6 +920,26 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
             // other viewer of this machine is offered.
             let role = (self.role_for)(caller);
             let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+            // Owner only, decided here in the daemon whatever the client shows: an update ends
+            // processes on this machine, including ones CADRE did not start.
+            if let Some(updater) = &self.provider_cli {
+                match &command {
+                    ClientCommand::MachineProviderCliPlanCmd(cmd) => {
+                        caller.reply(updater.plan(cmd, may_write));
+                        return;
+                    }
+                    ClientCommand::MachineProviderCliUpdateCmd(cmd) => {
+                        let updater = Arc::clone(updater);
+                        let cmd = cmd.clone();
+                        let caller = caller.clone();
+                        tokio::spawn(async move {
+                            caller.reply(updater.update(&cmd, may_write).await);
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if let ClientCommand::MachineCodexDaemonRestartCmd(cmd) = &command {
                 let cmd = cmd.clone();
                 let caller = caller.clone();
