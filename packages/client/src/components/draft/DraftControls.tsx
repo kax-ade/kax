@@ -407,30 +407,25 @@ export function DraftControls({
 
                 Untranslated, like the label above it: this is reported by the machine, not chrome.
 
-                `line-clamp-2` with a `title`: a vendor sentence is not length-bounded, and a menu
-                item that grows to five lines pushes the rest of the list off the screen.
+                `line-clamp-1` with a `title`: a row is at most two lines — the name with its id on
+                the right, then this — so a long vendor sentence is cut and the rest is a hover away.
               */
               /*
-                **The id first, then the vendor's sentence about the model.**
-
-                In that order because the id is the fact and the sentence is prose: on a proxied
-                endpoint the vendor's own description was measured *wrong* (it called `opus[1m]`
-                "Opus 4.8 with 1M context" against an endpoint serving no 4.8), so the line a reader
-                should meet first is the one that cannot be. `default` is the exception and
+                **The id beside the name, lighter.** The id is the fact and the sentence is prose: on
+                a proxied endpoint the vendor's own description was measured *wrong* (it called
+                `opus[1m]` "Opus 4.8 with 1M context" against an endpoint serving no 4.8), so the id
+                sits on the first line where a reader meets it first. `default` is the exception and
                 `ModelIdLine` renders nothing for it, which leaves that row exactly as #449 left
                 it — the machine's own resolution text, alone.
               */
+              className="py-1.5 text-xs"
+              aside={draft.vendor === undefined ? undefined : <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />}
               description={
-                <>
-                  {draft.vendor === undefined ? null : (
-                    <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />
-                  )}
-                  {model.description === undefined ? null : (
-                    <span className="line-clamp-2 text-xs text-muted-foreground" title={model.description}>
-                      {model.description}
-                    </span>
-                  )}
-                </>
+                model.description === undefined ? undefined : (
+                  <span className="line-clamp-1 text-2xs text-muted-foreground" title={model.description}>
+                    {model.description}
+                  </span>
+                )
               }
             >
               {model.label}

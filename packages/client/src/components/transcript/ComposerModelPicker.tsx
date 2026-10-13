@@ -329,23 +329,20 @@ export function ComposerModelPicker({
               key={option.id}
               value={option.id}
               /*
-                **The id, under the vendor's name for it.** `Opus` alone does not say which Opus, and
+                **The id, beside the vendor's name for it.** `Opus` alone does not say which Opus, and
                 the table that used to answer that is wrong on a proxied endpoint — see
-                `ModelIdLine`. The trigger is unaffected: a `description` sits outside `ItemText`, so
-                the closed pill stays one short line.
+                `ModelIdLine`. The trigger is unaffected: the `aside` and `description` sit outside
+                `ItemText`, so the closed pill stays one short line.
               */
-              // The id and the machine's own description, as the draft's picker shows them: "Default"
-              // is only explained by its description.
+              // Two lines at most, as the draft's picker shows them: the name with its id, then the
+              // machine's own description when there is one ("Default" is only explained by it).
+              className="py-1.5 text-xs"
+              aside={vendor === undefined ? undefined : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
               description={
-                vendor === undefined && option.description === undefined ? undefined : (
-                  <>
-                    {vendor === undefined ? null : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
-                    {option.description === undefined ? null : (
-                      <span className="line-clamp-2 text-xs text-muted-foreground" title={option.description}>
-                        {option.description}
-                      </span>
-                    )}
-                  </>
+                option.description === undefined ? undefined : (
+                  <span className="line-clamp-1 text-2xs text-muted-foreground" title={option.description}>
+                    {option.description}
+                  </span>
                 )
               }
             >

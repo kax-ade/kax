@@ -73,11 +73,18 @@ const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(({ cl
 });
 SelectContent.displayName = "SelectContent";
 const SelectLabel = React.forwardRef<HTMLDivElement, SelectPrimitive.GroupLabel.Props>(({ className, ...props }, ref) => <SelectPrimitive.GroupLabel ref={ref} className={cn(`px-2 py-1.5 ${EYEBROW}`, className)} {...props} />);
-const SelectItem = React.forwardRef<HTMLDivElement, SelectPrimitive.Item.Props & { description?: React.ReactNode; textValue?: string }>(({ className, children, description, textValue, ...props }, ref) => {
+// `aside` sits on the label's own line, right-aligned (a model's id beside its name); with one, the label truncates
+// rather than wraps so a row stays one line plus its `description`.
+const SelectItem = React.forwardRef<HTMLDivElement, SelectPrimitive.Item.Props & { description?: React.ReactNode; aside?: React.ReactNode; textValue?: string }>(({ className, children, description, aside, textValue, ...props }, ref) => {
   const labelId = React.useId();
   return <SelectPrimitive.Item ref={ref} label={textValue} aria-labelledby={labelId} className={cn(`relative flex w-full cursor-default select-none items-center border-b border-divider py-2 pl-2 pr-8 text-sm outline-none last:border-b-0 data-[selected]:bg-accent/50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`, className)} {...props}>
   <span className="absolute right-2 flex h-3.5 w-3.5 items-center justify-center"><SelectPrimitive.ItemIndicator><Check className="h-4 w-4" /></SelectPrimitive.ItemIndicator></span>
-  <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]"><SelectPrimitive.ItemText id={labelId}>{children}</SelectPrimitive.ItemText>{description}</span>
+  {aside === undefined || aside === null
+    ? <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]"><SelectPrimitive.ItemText id={labelId}>{children}</SelectPrimitive.ItemText>{description}</span>
+    : <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline gap-2"><SelectPrimitive.ItemText id={labelId} className="max-w-[65%] shrink-0 truncate">{children}</SelectPrimitive.ItemText><span className="min-w-0 flex-1 truncate text-right">{aside}</span></span>
+        {description}
+      </span>}
 </SelectPrimitive.Item>;
 });
 SelectItem.displayName = "SelectItem";
