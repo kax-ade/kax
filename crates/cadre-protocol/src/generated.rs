@@ -254,6 +254,8 @@ pub struct ArchiveChunkEntry {
 pub struct ArchiveContentsResponse {
     pub archive: ArchiveInfo,
     pub chunks: Vec<ArchiveChunkEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub projection: Option<ArchiveProjectionEntry>,
     pub unwraps: Vec<ArchiveUnwrapMaterial>,
     #[serde(rename = "urlTtlSeconds")]
     pub url_ttl_seconds: f64,
@@ -323,6 +325,8 @@ pub struct ArchiveInfo {
     pub owner_user_id: String,
     #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub parent_session_id: Option<String>,
+    #[serde(rename = "projectionRevision", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub projection_revision: Option<i64>,
     #[serde(rename = "sessionId")]
     pub session_id: String,
     pub status: ArchiveStatusSchema,
@@ -360,6 +364,21 @@ pub enum ArchiveKeyWrapRecipientSchema {
     Owner,
     #[serde(rename = "org")]
     Org,
+}
+
+/// `#/$defs/ArchiveProjectionEntry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveProjectionEntry {
+    /// `format: uri` in the artifact — asserted by nobody.
+    #[serde(rename = "getUrl")]
+    pub get_url: String,
+    #[serde(rename = "keyId")]
+    pub key_id: f64,
+    pub nonce: String,
+    pub revision: i64,
+    pub size: f64,
 }
 
 /// `#/$defs/ArchiveRotateKeyRequest`
@@ -6901,6 +6920,89 @@ pub struct PluginYankResult {
     pub yanked_at: Timestamp,
 }
 
+/// `#/$defs/PortableExecutionEvidence`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableExecutionEvidence {
+    #[serde(rename = "callSeq", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub call_seq: Option<i64>,
+    #[serde(rename = "executionId")]
+    pub execution_id: String,
+    #[serde(rename = "resultSeq", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub result_seq: Option<i64>,
+    pub source: String,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub succeeded: Option<bool>,
+}
+
+/// `#/$defs/PortableTranscript`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableTranscript {
+    pub coverage: PortableTranscriptCoverage,
+    pub events: Vec<PortableTranscriptEvent>,
+    pub evidence: Vec<PortableExecutionEvidence>,
+    pub format: String,
+    #[serde(rename = "producedAt")]
+    pub produced_at: Timestamp,
+    pub producer: PortableTranscriptProducer,
+    pub provider: String,
+    pub revision: i64,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub version: i64,
+}
+
+impl PortableTranscript {
+    /// The value the artifact pins `format` to.
+    pub const FORMAT: &'static str = "cadre.portable-transcript";
+}
+
+/// `#/$defs/PortableTranscriptCoverage`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableTranscriptCoverage {
+    pub complete: bool,
+    #[serde(rename = "omittedEvents")]
+    pub omitted_events: i64,
+    #[serde(rename = "sourceBytes")]
+    pub source_bytes: i64,
+}
+
+/// `#/$defs/PortableTranscriptEvent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableTranscriptEvent {
+    pub event: PortableTranscriptEventEvent,
+    pub seq: i64,
+    #[serde(rename = "sourceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_id: Option<String>,
+    pub ts: Timestamp,
+}
+
+/// `PortableTranscriptEvent.event`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableTranscriptEventEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub data: Option<serde_json::Value>,
+    pub kind: String,
+}
+
+/// `PortableTranscript.producer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortableTranscriptProducer {
+    pub name: String,
+    pub reader: String,
+}
+
 /// `#/$defs/PrData`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -7084,6 +7186,52 @@ pub struct ProjectRemoveCmd {
 impl ProjectRemoveCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "project.remove";
+}
+
+/// `#/$defs/ProjectionConfirmRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectionConfirmRequest {
+    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_key_id: Option<i64>,
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub nonce: String,
+    pub size: i64,
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub writer_id: Option<SharedWriterId>,
+}
+
+/// `#/$defs/ProjectionRegisterRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectionRegisterRequest {
+    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_key_id: Option<i64>,
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub revision: i64,
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub writer_id: Option<SharedWriterId>,
+}
+
+/// `#/$defs/ProjectionRegisterResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectionRegisterResponse {
+    #[serde(rename = "keyId")]
+    pub key_id: f64,
+    #[serde(rename = "objectKey")]
+    pub object_key: String,
+    /// `format: uri` in the artifact — asserted by nobody.
+    #[serde(rename = "putUrl")]
+    pub put_url: String,
+    pub revision: f64,
+    #[serde(rename = "ttlSeconds")]
+    pub ttl_seconds: f64,
 }
 
 /// `#/$defs/PromptEnhanceCancelCmd`
