@@ -26,6 +26,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "../ui/switch.js";
 import { Textarea } from "../ui/textarea.js";
 import { VENDOR_LABELS } from "./sections.js";
+import { ProviderLabel } from "../ProviderIcon.js";
 
 /** The providers an enhancement can run on: the daemon refuses any other (`prompt_enhance::supported`). */
 export const ENHANCEMENT_VENDORS: readonly Vendor[] = PROVIDER_IDS.filter((vendor) => providerCan(vendor, "promptEnhancement"));
@@ -269,7 +270,7 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
             <SelectContent>
               {ENHANCEMENT_VENDORS.map((vendor) => (
                 <SelectItem key={vendor} value={vendor}>
-                  {VENDOR_LABELS[vendor]}
+                  <ProviderLabel machineId={machineId} vendor={vendor} />
                 </SelectItem>
               ))}
             </SelectContent>

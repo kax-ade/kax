@@ -83,8 +83,8 @@ export function PluginSidebar() {
           .filter((plugin) => plugin.manifest.id === action.pluginId).map((plugin) => ({ machineId: target.machineId, plugin })));
         const held = holders.find(({ machineId }) => machines.get(machineId)?.online !== false) ?? holders[0];
         return <button key={`${action.pluginId}:${action.contributionId}`} type="button"
-        disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
-        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING_ROW)}
+        disabled={eligible(action).length === 0} aria-disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
+        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent aria-disabled:opacity-50", FOCUS_RING_ROW)}
         onClick={() => void open(action)}>
         <span className="shrink-0">{held ? <PluginIcon machineId={held.machineId} plugin={held.plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
       </button>; })}

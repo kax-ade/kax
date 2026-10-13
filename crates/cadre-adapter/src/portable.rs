@@ -391,8 +391,9 @@ mod tests {
         assert_eq!(doc.events.iter().map(|e| e.seq).collect::<Vec<_>>(), seqs);
     }
 
-    /// A Codex native command completion survives as a status event **and** as command evidence
-    /// with its own exit verdict — what commit/PR attribution reads after the provider is gone.
+    /// A Codex native command completion survives as the tool call and result it is drawn as, **and**
+    /// as execution evidence with its own exit verdict -- what commit/PR attribution reads after the
+    /// provider is gone.
     #[test]
     fn codex_command_completions_are_preserved_as_events_and_evidence() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -421,21 +422,14 @@ mod tests {
         let doc = build_portable_transcript(&path, Vendor::Codex, &req(3)).expect("a projection");
         assert_eq!(doc.provider, "codex");
         assert_eq!(doc.revision, 3);
-        let completed: Vec<&PortableTranscriptEvent> = doc
+        let results: Vec<&PortableTranscriptEvent> = doc
             .events
             .iter()
-            .filter(|e| {
-                e.event
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("phase"))
-                    .and_then(Value::as_str)
-                    == Some("codex_command_completed")
-            })
+            .filter(|e| e.event.kind == "tool_result")
             .collect();
-        assert_eq!(completed.len(), 2);
+        assert_eq!(results.len(), 2);
         assert_eq!(
-            completed[0].event.data.as_ref().expect("data")["detail"]["output"],
+            results[0].event.data.as_ref().expect("data")["output"],
             json!("[main abc1234] x\n")
         );
         let verdicts: Vec<(&str, &str, Option<bool>)> = doc
@@ -446,8 +440,8 @@ mod tests {
         assert_eq!(
             verdicts,
             vec![
-                ("exec-1", "command", Some(true)),
-                ("exec-2", "command", Some(false))
+                ("exec-1", "tool", Some(true)),
+                ("exec-2", "tool", Some(false))
             ]
         );
     }

@@ -2,13 +2,8 @@ import { vi } from "vitest";
 import type { PathTreeHandle, PathTreeOptions } from "../components/pathTree.js";
 
 /**
- * **`createPathTree`, stood in for, because jsdom cannot render the real one.**
- *
- * `PathPicker`'s tree is VS Code's `AsyncDataTree`, which sits on a virtualized `ListView`: it asks
- * layout how tall its viewport is, jsdom answers 0, and it renders **zero rows**. Measured, and not
- * worked around -- faking `clientHeight`, `clientWidth` and `getBoundingClientRect` on the host still
- * produced nothing, because the widget measures children it generates itself. The tree's own
- * behaviour is therefore covered in Playwright (`e2e/path-picker.spec.ts`), where layout is real.
+ * A controlled `createPathTree` for tests of the dialog's callers. The real REUI tree is covered
+ * by `components/pathTree.test.ts` and `e2e/path-picker.spec.ts`.
  *
  * What this preserves is everything *around* the widget: the dialog, the path field, the
  * selection line, the enablement of `Select`, and the callback the caller gets. Those are the parts

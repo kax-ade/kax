@@ -1,5 +1,6 @@
 //! `codex-tail/` — the read-only mirror of a Codex rollout file.
 
+mod items;
 pub mod normalize;
 
 pub use normalize::normalize_codex_rollout;

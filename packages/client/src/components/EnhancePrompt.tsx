@@ -16,7 +16,7 @@
  *   `data-cadre-composer-root` and their field `data-cadre-composer`, so one component serves both.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useAuiState } from "@assistant-ui/react";
+import { useAuiState } from "@cadre/assistant-ui-base";
 import { Loader2, Sparkles, Undo2 } from "lucide-react";
 import { providerLabel, type PromptEnhanceResultMsg } from "@cadre/protocol";
 import { useController } from "../react/context.js";

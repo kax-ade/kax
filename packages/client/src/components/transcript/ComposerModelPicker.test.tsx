@@ -30,6 +30,7 @@ const MACHINE: MachineInfo = {
     { vendor: "claude", id: "claude-opus-5", label: "Opus 5", source: "vendor" },
     { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
     { vendor: "codex", id: "gpt-5", label: "GPT-5", source: "vendor" },
+    { vendor: "codex", id: "gpt-5-mini", label: "GPT-5 mini", source: "vendor" },
   ],
 };
 
@@ -178,10 +179,10 @@ describe("composer approval mode pill", () => {
 });
 
 describe("composer model picker", () => {
-  it("keeps occupied-session metadata read-only and names version-only executables", async () => {
+  it("allows provider forks while keeping occupied-session settings read-only", async () => {
     setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: "bypass",
       occupant: { kind: "process", pid: 4821, processName: "2.1.280" } } });
-    expect(screen.getByTestId("composer-provider").getAttribute("disabled")).not.toBeNull();
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", false);
     expect(screen.getByTestId("composer-model").getAttribute("disabled")).not.toBeNull();
     expect(screen.getByTestId("composer-permission-mode").getAttribute("disabled")).not.toBeNull();
     expect(screen.getByTestId("composer-model").textContent).toContain("Opus 5");
@@ -194,6 +195,11 @@ describe("composer model picker", () => {
     expect(await screen.findByTestId("composer-native-approval-policy")).toHaveProperty("disabled", true);
     expect(screen.getByTestId("composer-native-approval-policy").textContent).toContain("never");
     expect(screen.queryByTestId("composer-permission-mode")).toBeNull();
+  });
+
+  it("keeps provider forking disabled for an observer of an occupied session", () => {
+    setup({ machine: MACHINE, observer: true, summary: { state: "occupied", permissionMode: "bypass" } });
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
   });
 
   it("does not claim an unreported native approval mode is Ask me", async () => {
@@ -403,12 +409,34 @@ describe("composer model picker", () => {
    * session whose process is gone, so the combination does not occur; what the assertion actually
    * pinned was the pane reading `status`, which made every real stopped session unwritable.
    *
-   * `session.setModel` against a `dead` conversation is a rebind the daemon answers by awakening it
-   * with that model (`ops.rs::awaken` honours the rebind target's `model`), so the control works.
+   * `session.setModel` against a `dead` conversation saves the choice without starting an agent.
+   * The next input resumes the conversation with that model.
    */
   it("still switches a stopped session, because that is the model it resumes under", () => {
     setup({ machine: MACHINE, summary: { status: "ended", state: "dead" } });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
+  });
+
+  it.each(["claude", "codex"] as const)("selects the next model for an exited %s session even with stale activity", async (vendor) => {
+    const user = userEvent.setup();
+    const model = vendor === "claude" ? "claude-sonnet-5" : "gpt-5-mini";
+    const label = vendor === "claude" ? "Sonnet 5" : "GPT-5 mini";
+    const { controller, store } = setup({ machine: MACHINE, working: true,
+      summary: { vendor, model: vendor === "claude" ? "claude-opus-5" : "gpt-5", status: "ended", state: "dead" } });
+
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: label }));
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", model);
+    expect(controller.sendInput).not.toHaveBeenCalled();
+    act(() => store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: { ...store.getState().sessions.get("s-1")!, model } }));
+    expect(screen.getByLabelText(PICKER).textContent).toContain(label);
+  });
+
+  it("does not let an observer select the next model of an exited Codex session", () => {
+    setup({ machine: MACHINE, observer: true, summary: { vendor: "codex", status: "ended", state: "dead" } });
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
   });
 
   /**

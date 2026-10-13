@@ -30,6 +30,7 @@ beforeEach(()=>{register.mockReset();open.mockClear();register.mockResolvedValue
 it("hides Assets when the active context is not local",async()=>{
   const store=mount();
   await userEvent.click(screen.getByRole("button",{name:"actions for Game"}));
+  await screen.findByRole("menu");
   expect(screen.getByRole("menuitem",{name:"Asset Library"})).toBeTruthy();
   act(()=>store.setState({active:{contextId:"remote"}}));
   expect(screen.queryByRole("menuitem",{name:"Asset Library"})).toBeNull();
@@ -37,6 +38,7 @@ it("hides Assets when the active context is not local",async()=>{
 it("opens Assets in the clicked project without creating a chat",async()=>{
   const store=mount();
   await userEvent.click(screen.getByRole("button",{name:"actions for Game"}));
+  await screen.findByRole("menu");
   await userEvent.click(screen.getByRole("menuitem",{name:"Asset Library"}));
   expect(open).toHaveBeenCalledWith(expect.objectContaining({workspacePath:"/game",machineId:"m1"}),"m1","Asset Library");
   expect(open.mock.calls[0]?.[0]).not.toHaveProperty("sessionId");
@@ -45,15 +47,18 @@ it("opens Assets in the clicked project without creating a chat",async()=>{
 it("names each checkout and binds the selected directory",async()=>{
   mount(["/game","/game-worktree"]);
   await userEvent.click(screen.getByRole("button",{name:"actions for Game"}));
+  await screen.findByRole("menu");
   await userEvent.click(screen.getByRole("menuitem",{name:"Asset Library · /game-worktree"}));
   expect(open).toHaveBeenCalledWith(expect.objectContaining({workspacePath:"/game-worktree"}),"m1","Asset Library");
 });
 it("removes the project entry when Assets is disabled",async()=>{
   const store=mount();
   await userEvent.click(screen.getByRole("button",{name:"actions for Game"}));
+  await screen.findByRole("menu");
   expect(screen.getByRole("menuitem",{name:"Asset Library"})).toBeTruthy();
   await userEvent.keyboard("{Escape}");
   act(()=>store.getState().setMachinePlugins("m1",[{...plugin,enabled:false}],true));
   await userEvent.click(screen.getByRole("button",{name:"actions for Game"}));
+  await screen.findByRole("menu");
   expect(screen.queryByRole("menuitem",{name:"Asset Library"})).toBeNull();
 });

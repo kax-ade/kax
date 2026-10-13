@@ -83,7 +83,7 @@ describe("MachineRowMenu", () => {
   */
   it("positions against an anchor that is not focusable", () => {
     mount();
-    const anchor = document.querySelector<HTMLElement>("[aria-haspopup='menu']");
+    const anchor = document.querySelector<HTMLElement>("[data-machine-menu-anchor]");
     expect(anchor).not.toBeNull();
     expect(anchor?.getAttribute("aria-hidden")).toBe("true");
 

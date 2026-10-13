@@ -100,7 +100,7 @@
         "longContext": []
       },
       "cliVersion": {
-        "minimum": "0.160.0"
+        "minimum": "0.162.1"
       }
     },
     {

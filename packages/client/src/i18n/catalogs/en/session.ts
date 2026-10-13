@@ -37,25 +37,6 @@ export const session = {
   },
   sessionPanel: {
     /**
-     * The sentence that replaced "This session is no longer running, so it accepts no more input."
-     *
-     * That one was a dead end for a conversation that was never dead: the daemon resumes a stopped
-     * conversation on the next message, in place, at the same id. So this states the consequence a
-     * reader could not otherwise discover -- a process starts -- and the reassurance they need to
-     * act on it, which is that nothing branches and nothing is lost.
-     *
-     * Leads with **what this is** -- a session whose agent has exited -- before what sending does.
-     * The version before it opened on "Nothing is running this session", which is true and tells a
-     * reader nothing about the thing in front of them; the question they arrive with is "what is
-     * this and why is it here", and "a {{vendor}} that has exited, which you can resume in CADRE"
-     * is the answer.
-     */
-    composerResumes:
-      "This is a {{vendor}} session that has exited - nothing is running it now. You can resume it "
-      + "here in CADRE: sending a message starts {{vendor}} again on this same conversation, and it "
-      + "continues from where it left off. Nothing is forked and nothing is lost.",
-    resumesAria: "session resumes on send",
-    /**
      * The one conversation that really cannot be continued, phrased as what to do instead.
      *
      * "Cannot be resumed" alone sends a reader hunting for the button they have missed. The
@@ -75,7 +56,7 @@ export const session = {
     /**
      * No summary for this id yet - a socket still connecting, or a session that has dropped out of
      * the listing. Deliberately not "ended": nothing has been said about this conversation, and
-     * declaring it over because nothing arrived is the same mistake `composerResumes` corrects.
+     * declaring it over because nothing arrived would mistake an unknown state for an ended one.
      */
     composerNotLoaded:
       "The daemon has not told this client anything about this session yet, so there is nowhere to "
@@ -320,6 +301,7 @@ export const session = {
      * once, on demand, beside the machine it is on.
      */
     sessionCardAria: "details for {{title}}",
+    sessionCardProvider: "Session provider and model",
     /**
      * The rest of a project's conversations, and **how many** of them there are.
      *
@@ -1459,6 +1441,8 @@ export const session = {
   tool: {
     verb: {
       ran: "Ran",
+      checkedOutput: "Checked command output",
+      sentInput: "Sent input to command",
       read: "Read",
       viewed: "Viewed",
       edited: "Edited",
@@ -1472,6 +1456,8 @@ export const session = {
     },
     verbRunning: {
       ran: "Running",
+      checkedOutput: "Checking command output",
+      sentInput: "Sending input to command",
       read: "Reading",
       viewed: "Viewing",
       edited: "Editing",
@@ -1485,6 +1471,15 @@ export const session = {
     },
     /** The card's title for a shell call. Every other card is titled with the vendor's tool name. */
     shell: "Shell",
+    agentInput: "Agent input",
+    arguments: "Arguments",
+    cliOutput: "CLI output",
+    runningCommand: "Running command",
+    ranCommand: "Ran command",
+    ranCommandIn: "Ran command in {{duration}}",
+    finished: "Finished",
+    combinedOutput: "Combined output for this batch",
+    sharedOutput: "This batch's combined output is shown in the first operation.",
     exitCode: "Exit code {{code}}",
     failed: "Failed",
     running: "Running…",
@@ -1525,6 +1520,10 @@ export const session = {
      * the locale's own plural rule.
      */
     summary: {
+      checkedOutput_one: "Checked command output {{count}} time",
+      checkedOutput_other: "Checked command output {{count}} times",
+      sentInput_one: "Sent command input {{count}} time",
+      sentInput_other: "Sent command input {{count}} times",
       ran_one: "Ran {{count}} command",
       ran_other: "Ran {{count}} commands",
       read_one: "Read {{count}} file",
@@ -1549,6 +1548,10 @@ export const session = {
       used_other: "Used {{count}} tools",
     },
     summaryClause: {
+      checkedOutput_one: "checked command output {{count}} time",
+      checkedOutput_other: "checked command output {{count}} times",
+      sentInput_one: "sent command input {{count}} time",
+      sentInput_other: "sent command input {{count}} times",
       ran_one: "ran {{count}} command",
       ran_other: "ran {{count}} commands",
       read_one: "read {{count}} file",
@@ -1573,6 +1576,10 @@ export const session = {
       used_other: "used {{count}} tools",
     },
     summaryRunning: {
+      checkedOutput_one: "Checking command output {{count}} time",
+      checkedOutput_other: "Checking command output {{count}} times",
+      sentInput_one: "Sending command input {{count}} time",
+      sentInput_other: "Sending command input {{count}} times",
       ran_one: "Running {{count}} command",
       ran_other: "Running {{count}} commands",
       read_one: "Reading {{count}} file",
@@ -1597,6 +1604,10 @@ export const session = {
       used_other: "Using {{count}} tools",
     },
     summaryRunningClause: {
+      checkedOutput_one: "checking command output {{count}} time",
+      checkedOutput_other: "checking command output {{count}} times",
+      sentInput_one: "sending command input {{count}} time",
+      sentInput_other: "sending command input {{count}} times",
       ran_one: "running {{count}} command",
       ran_other: "running {{count}} commands",
       read_one: "reading {{count}} file",

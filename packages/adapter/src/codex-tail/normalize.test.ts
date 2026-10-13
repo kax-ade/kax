@@ -218,22 +218,7 @@ describe("normalizeCodexRollout", () => {
     expect((events[0]!.data as { text: string }).text).toBe("run the tests");
   });
 
-  it("keeps a completed command's identity, output and verdict, and refuses a malformed one", () => {
-    const line = (item: unknown) => JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item } });
-    expect(normalizeCodexRollout(line({
-      type: "CommandExecution", id: "exec-1", command: ["/bin/zsh", "-lc", "git status --short"], cwd: "/project",
-      aggregated_output: " M file.ts\n", exit_code: 1, status: "completed",
-    }))).toEqual([{ kind: "status", data: { phase: "codex_command_completed", detail: {
-      id: "exec-1", command: ["/bin/zsh", "-lc", "git status --short"], cwd: "/project",
-      output: " M file.ts\n", exitCode: 1, isError: true,
-    } } }]);
-    expect(normalizeCodexRollout(line({ type: "CommandExecution", id: "bad", command: [null], aggregated_output: "x" })))
-      .toEqual([{ kind: "status", data: { phase: "item_completed" } }]);
-    const unknown = normalizeCodexRollout(line({ type: "CommandExecution", id: "u", command: ["git", "commit"], aggregated_output: "[main abc1234] x" }));
-    expect((unknown[0].data as { detail: Record<string, unknown> }).detail).not.toHaveProperty("isError");
-  });
-
-  // Not `AgentMessage` or `Reasoning`: those items have exact `response_item` twins that
+  // `AgentMessage` and `Reasoning` items have exact `response_item` twins that
   // are already rendered, so claiming those here would print every agent paragraph twice.
   it("leaves a non-user item_completed as the status it always was", () => {
     const line = JSON.stringify({
@@ -384,6 +369,110 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
+  it("gives a web_search_call its id, so the WebSearch item after it can answer it", () => {
+    const call = JSON.stringify({
+      type: "response_item",
+      payload: { type: "web_search_call", id: "ws_092", status: "completed", action: { type: "search", query: "rust stable" } },
+    });
+    expect(normalizeCodexRollout(call)[0]?.data).toMatchObject({ toolCallId: "ws_092", name: "web_search" });
+    const item = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type: "WebSearch", id: "ws_092", query: "rust stable" } },
+    });
+    expect(normalizeCodexRollout(item)).toEqual([
+      { kind: "tool_result", data: { toolCallId: "ws_092", output: "", isError: false } },
+    ]);
+  });
+
+  // The Rust twin (`codex_tail/items.rs`) has the measurements; these pin the same shapes here,
+  // because this copy is what a browser runs on an encrypted archive.
+  describe("tool items a rollout persists", () => {
+    const completed = (item: unknown) =>
+      normalizeCodexRollout(JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item } }));
+
+    it("turns a FileChange into the fileChange pair a live session emits", () => {
+      const events = completed({
+        type: "FileChange",
+        id: "exec-b9496",
+        status: "completed",
+        changes: {
+          "/p/a.rs": { type: "update", unified_diff: "@@ -1 +1 @@\n-a\n+b\n", move_path: null },
+          "/p/new.rs": { type: "add", content: "fn main() {}\n" },
+          "/p/old.rs": { type: "delete", content: "gone\n" },
+        },
+      });
+      const changes = [
+        { path: "/p/a.rs", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b\n" },
+        { path: "/p/new.rs", kind: { type: "add" }, diff: "fn main() {}\n" },
+        { path: "/p/old.rs", kind: { type: "delete" }, diff: "gone\n" },
+      ];
+      expect(events).toEqual([
+        { kind: "tool_call", data: { toolCallId: "exec-b9496", name: "fileChange", input: { changes } } },
+        { kind: "tool_result", data: { toolCallId: "exec-b9496", output: "completed", isError: false, changes } },
+      ]);
+    });
+
+    it("gives a FileChange under a shell call's id an id of its own", () => {
+      const events = completed({
+        type: "FileChange", id: "call_abc", status: "completed",
+        changes: { "/p/a.rs": { type: "update", unified_diff: "@@ -1 +1 @@\n-a\n+b\n", move_path: null } },
+      });
+      expect(events.map((e) => (e.data as { toolCallId: string }).toolCallId)).toEqual(["call_abc:fileChange", "call_abc:fileChange"]);
+    });
+
+    it("turns a nested CommandExecution into a commandExecution with its parse, exit code and duration", () => {
+      const events = completed({
+        type: "CommandExecution",
+        id: "exec-548f",
+        command: ["/bin/zsh", "-lc", "sed -n '1,185p' src/a.tsx"],
+        cwd: "file:///repo",
+        parsed_cmd: [{ type: "read", cmd: "sed -n '1,185p' src/a.tsx", name: "a.tsx", path: "src/a.tsx" }],
+        status: "failed",
+        aggregated_output: "sed: src/a.tsx: No such file",
+        exit_code: 1,
+        duration: { secs: 2, nanos: 500_000_000 },
+      });
+      expect(events).toEqual([
+        {
+          kind: "tool_call",
+          data: {
+            toolCallId: "exec-548f",
+            name: "commandExecution",
+            input: {
+              command: "sed -n '1,185p' src/a.tsx",
+              cwd: "/repo",
+              commandActions: [{ type: "read", command: "sed -n '1,185p' src/a.tsx", name: "a.tsx", path: "src/a.tsx" }],
+            },
+          },
+        },
+        {
+          kind: "tool_result",
+          data: { toolCallId: "exec-548f", output: "sed: src/a.tsx: No such file", isError: true, exitCode: 1, durationMs: 2500 },
+        },
+      ]);
+    });
+
+    it("does not draw a nested command with no verdict as a success", () => {
+      const isError = (extra: Record<string, unknown>) =>
+        (completed({ type: "CommandExecution", id: "exec-1", command: ["git", "commit"], aggregated_output: "[main abc1234] x", ...extra })[1]!.data as { isError: boolean }).isError;
+      expect(isError({})).toBe(true);
+      expect(isError({ status: "declined" })).toBe(true);
+      expect(isError({ status: "completed" })).toBe(false);
+      expect(isError({ exit_code: 0 })).toBe(false);
+    });
+
+    it("does not draw a direct command's item a second time", () => {
+      expect(completed({ type: "CommandExecution", id: "call_xyz", command: ["ls"], exit_code: 0 })).toEqual([]);
+    });
+
+    it("turns an ImageView into a view_image call on its path", () => {
+      expect(completed({ type: "ImageView", id: "exec-52171", path: "file:///repo/shot.png" })[0]).toEqual({
+        kind: "tool_call",
+        data: { toolCallId: "exec-52171", name: "view_image", input: { path: "/repo/shot.png" } },
+      });
+    });
+  });
+
   it("maps tool_search_call / tool_search_output to a paired tool_call and tool_result", () => {
     const call = JSON.stringify({
       type: "response_item",
@@ -481,10 +570,10 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
-  it("preserves the turn's model, drops world_state, and maps compacted to a status", () => {
+  it("preserves turn model and effort, drops world_state, and maps compacted to a status", () => {
     const turnContext = JSON.stringify({
       type: "turn_context",
-      payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never" },
+      payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never", effort: "high" },
     });
     const worldState = JSON.stringify({
       type: "world_state",
@@ -494,9 +583,7 @@ describe("normalizeCodexRollout", () => {
       type: "compacted",
       payload: { message: "Another language model started to solve this problem…" },
     });
-    expect(normalizeCodexRollout(turnContext)).toEqual([
-      { kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" } },
-    ]);
+    expect(normalizeCodexRollout(turnContext)).toEqual([{ kind: "status", data: { phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never", reasoningEffort: "high" } }]);
     expect(normalizeCodexRollout(worldState)).toEqual([]);
     expect(normalizeCodexRollout(compacted)).toEqual([
       { kind: "status", data: { phase: "compacted", detail: "Another language model started to solve this problem…" } },

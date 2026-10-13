@@ -17,7 +17,22 @@ if (typeof globalThis.localStorage === "undefined") {
   } as Storage;
 }
 
-// Radix primitives (Select, DropdownMenu, Dialog) rely on browser APIs jsdom lacks.
+// Base UI relies on browser APIs jsdom lacks. Browser suites exercise the real implementations.
+if (typeof window !== "undefined" && !window.PointerEvent) {
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    readonly isPrimary: boolean;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType ?? "mouse";
+      this.isPrimary = init.isPrimary ?? true;
+    }
+  }
+  window.PointerEvent = TestPointerEvent as typeof PointerEvent;
+  globalThis.PointerEvent = window.PointerEvent;
+}
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
     observe() {}

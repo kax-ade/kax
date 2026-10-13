@@ -268,7 +268,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       promptEnhancement: true,
     },
     models: { aliases: {}, longContext: [] },
-    cliVersion: { minimum: "0.160.0" },
+    cliVersion: { minimum: "0.162.1" },
   },
   gemini: {
     providerId: "gemini",

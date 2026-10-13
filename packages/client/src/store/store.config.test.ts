@@ -86,7 +86,7 @@ describe("resolveSettings", () => {
     // whole reason `read` promises `undefined` for absent rather than reusing falsiness.
     const { store } = machineStore({ [SETTINGS_DOC]: "" });
     const resolved = await resolveSettings(store);
-    expect(resolved.settings.themeId).toBe("quiet-editorial"); // the default, not the stale copy
+    expect(resolved.settings.themeId).toBe("alaya-lab"); // the default, not the stale copy
   });
 
   /**
@@ -680,11 +680,11 @@ describe("the transcript log level", () => {
 
 describe("settingsFromDocument", () => {
   it("reads an absent document as the defaults rather than throwing", () => {
-    expect(settingsFromDocument(undefined).themeId).toBe("quiet-editorial");
+    expect(settingsFromDocument(undefined).themeId).toBe("alaya-lab");
   });
 
   it("reads a corrupt document as the defaults rather than throwing", () => {
-    expect(settingsFromDocument("{not valid json").themeId).toBe("quiet-editorial");
+    expect(settingsFromDocument("{not valid json").themeId).toBe("alaya-lab");
   });
 });
 

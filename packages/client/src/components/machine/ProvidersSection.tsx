@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink } from "lucide-react";
 import {
   BUILTIN_MODELS,
   type CustomModelInput,
@@ -44,6 +45,12 @@ import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
+import { ConfigurationChoice } from "../settings/ConfigurationChoice.js";
+import { ItemGroup } from "../ui/item.js";
+import { ExecutablePathEditor } from "../settings/ExecutablePathEditor.js";
+import { samePath } from "../settings/nodeSource.js";
+import { usePlatform } from "../../platform/context.js";
+import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } from "./providerRecommendations.js";
 
 /**
  * The three ways a session can authenticate, **in the order a person picks between them**: the file
@@ -466,6 +473,7 @@ export function ProvidersSection({
   machineId,
   machineName,
   vendor = "claude",
+  probePending = false,
 }: {
   machineId: string;
   machineName: string;
@@ -478,6 +486,8 @@ export function ProvidersSection({
    * group costs one `machine.providers.read` — see `MachineSettingsModal`.
    */
   vendor?: Vendor;
+  /** A probe started by the caller; the shared Test control waits for it too. */
+  probePending?: boolean;
 }) {
   const t = useT();
   const controller = useController();
@@ -935,8 +945,17 @@ export function ProvidersSection({
     );
   }
 
+  const executableControls = <>
+    <ExecutableSection key={`${machineId}:${vendor}`} vendor={vendor} machineId={machineId} machineName={machineName}
+      executable={executable}
+      supportsChoices={snapshot?.providers.some((entry) => entry.executable?.method !== undefined) ?? false}
+      busy={busy} readOnly={!writable} onWrite={writeExecutable} />
+    {providerCan(vendor, "appServerRestart") ? <CodexDaemonRestart key={machineId} machineId={machineId}
+      disabled={busy || !writable || executableBlocksPage(executable) || stillChecking} /> : null}
+  </>;
+
   return (
-    <div className="flex flex-col gap-4 text-sm">
+    <div className="flex flex-col gap-4 text-sm" data-testid="provider-settings">
       <div className="flex flex-col text-xs text-muted-foreground">
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
         {/* #752: Claude and Codex are the alpha's agents. Said on the page itself, not only by the
@@ -966,7 +985,7 @@ export function ProvidersSection({
           <div role="alert" className="flex flex-col items-start gap-1">
             <p className="text-xs text-destructive">{t("machine.providers.readFailed", { message: loaded.error })}</p>
             <p className="text-xs text-muted-foreground">{t("machine.providers.readFailedHint")}</p>
-            <Button variant="outline" size="sm" onClick={read}>
+            <Button variant="outline" size="sm" onClick={() => read()}>
               {t("machine.providers.retry")}
             </Button>
           </div>
@@ -984,36 +1003,7 @@ export function ProvidersSection({
             `claude` installations (or has just upgraded one) cannot tell which from anything else
             here. See `ProviderExecutable`.
           */}
-          <ExecutableSection
-            vendor={vendor}
-            machineId={machineId}
-            machineName={machineName}
-            executable={executable}
-            busy={busy}
-            readOnly={!writable}
-            onWrite={writeExecutable}
-          />
-          {providerCan(vendor, "appServerRestart") ? (
-            <CodexDaemonRestart
-              key={machineId}
-              machineId={machineId}
-              disabled={busy || !writable || executableBlocksPage(executable) || stillChecking}
-            />
-          ) : null}
-          {progressSummaries !== undefined && controller.writeMachineProviderProgressSummaries !== undefined ? (
-            <div className="flex flex-col gap-1">
-              <label className="flex items-center gap-3 text-xs">
-                <Switch
-                  checked={progressSummaries}
-                  disabled={busy || !writable}
-                  aria-label={t("machine.providers.progressSummaries.aria")}
-                  onCheckedChange={(enabled) => void writeProgressSummaries(enabled)}
-                />
-                <span className="font-medium">{t("machine.providers.progressSummaries.label")}</span>
-              </label>
-              <p className="text-xs text-muted-foreground">{t("machine.providers.progressSummaries.hint")}</p>
-            </div>
-          ) : null}
+          {executableControls}
           {/*
             **Nothing below is shown until there is a program to describe.** Auth and models are
             properties of the CLI this machine launches, so with none found they would be settings
@@ -1034,6 +1024,7 @@ export function ProvidersSection({
             provider={snapshot.providers.find((entry) => entry.vendor === vendor)}
             busy={busy}
             readOnly={!writable}
+            probePending={probePending}
             onNotice={setNotice}
             // The page's own snapshot, replaced wholesale — the verdicts land on it beside every
             // other vendor's, so the panel that did not probe reads the same frame as the one that
@@ -1072,6 +1063,17 @@ export function ProvidersSection({
           />
           </>
           )}
+          {progressSummaries !== undefined && controller.writeMachineProviderProgressSummaries !== undefined ? (
+            <div className="flex flex-col gap-1">
+              <label className="flex items-center gap-3 text-xs">
+                <Switch checked={progressSummaries} disabled={busy || !writable}
+                  aria-label={t("machine.providers.progressSummaries.aria")}
+                  onCheckedChange={(enabled) => void writeProgressSummaries(enabled)} />
+                <span className="font-medium">{t("machine.providers.progressSummaries.label")}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t("machine.providers.progressSummaries.hint")}</p>
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -1173,15 +1175,16 @@ export function executableStillChecking(executable: ProviderExecutable | undefin
  *
  * # An older daemon
  *
- * No `method` means a daemon that predates the choice: the card renders as it always did, with no
- * radios, because offering a control the machine would ignore is worse than offering none. The
- * whole object absent renders nothing — guessing would put a wrong path on the page.
+ * No `method` anywhere in the response means a daemon that predates the choice: no radios.
+ * A capable daemon can omit one vendor's executable; offer its choices with no selection until
+ * the machine reports its current method, so an undetected vendor can still receive a manual path.
  */
 function ExecutableSection({
   vendor,
   machineId,
   machineName,
   executable,
+  supportsChoices,
   busy,
   readOnly,
   onWrite,
@@ -1190,68 +1193,97 @@ function ExecutableSection({
   machineId: string;
   machineName: string;
   executable: ProviderExecutable | undefined;
+  supportsChoices: boolean;
   busy: boolean;
   readOnly: boolean;
   onWrite: (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => Promise<void>;
 }) {
   const t = useT();
+  const platform = usePlatform();
+  const [installError, setInstallError] = useState<string>();
   const label = VENDOR_LABELS[vendor];
   const command = VENDOR_COMMANDS[vendor];
-  const [path, setPath] = useState(executable?.configuredPath ?? "");
+  const [path, setPath] = useState(executable?.configuredPath ?? executable?.path ?? "");
   const [browsing, setBrowsing] = useState(false);
-  /*
-    The field follows the machine whenever the machine's answer moves — a save, another window's
-    save, a re-read — rather than only on mount. Keyed on the stored value so a person's typing is
-    not overwritten by a re-read that carries the same stored path.
-  */
   const stored = executable?.configuredPath ?? "";
-  useEffect(() => setPath(stored), [stored, vendor]);
   /*
-    The path row the reader has opened but not yet committed. `null` is "show whatever the machine
-    says"; `"path"` is "this form is open". See the radio's `onChange`.
+    The path draft the reader has selected or edited but not yet committed. `undefined` follows
+    the machine's choice; `"path"` keeps the draft selected until it is applied.
   */
   const [pendingMethod, setPendingMethod] = useState<string | undefined>(undefined);
+  // Refresh stored paths without overwriting a draft kept open after a refused write.
+  useEffect(() => {
+    if (pendingMethod !== "path") setPath(stored || executable?.path || "");
+  }, [stored, executable?.path, vendor, pendingMethod]);
   const restartable = useRestartableDaemon(machineId);
 
-  // An older daemon. Nothing is rendered rather than a row that says "unknown", which would be a
-  // claim about the machine when the truth is a claim about the daemon.
-  if (executable === undefined) return null;
-  const method = executable.method;
+  // Do not infer a stored method when the machine has not reported one.
+  const method = executable?.method;
   const trimmed = path.trim();
   const locked = busy || readOnly;
+  const pathStyle = useSessionState((state) => state.machines.get(machineId)?.pathStyle);
+  const pathVersion = executable?.path && samePath(trimmed, executable.path, pathStyle) ? executable.version : undefined;
+
+  useEffect(() => {
+    if (method === "path" && trimmed === stored) setPendingMethod(undefined);
+  }, [method, trimmed, stored]);
 
   return (
     <section className="flex flex-col gap-2">
-      <h4 className={SECTION_LABEL}>
-        {t("machine.providers.executable.heading")}
-      </h4>
+      {executable ? <ExecutableStatus vendor={vendor} executable={executable} /> : null}
+      <p className="text-xs text-muted-foreground">{t("machine.providers.executable.recommended", { version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p>
+      {recommendsCliUpdate(vendor, executable?.version) ? <p role="status" className="text-xs text-warn">{t("machine.providers.executable.updateRecommended", { vendor: label, current: executable?.version ?? "", version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p> : null}
+      <div className="flex items-center justify-between gap-3">
+        <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+          setInstallError(undefined);
+          void platform.openExternal(PROVIDER_INSTALL_URLS[vendor]).catch((cause: unknown) => setInstallError(String(cause)));
+        }}><ExternalLink aria-hidden />{t(executable?.path ? "machine.providers.executable.update" : "workspace.home.install", { vendor: label })}</Button>
+      </div>
 
-      {method === undefined ? null : (
-        <div
+      {!supportsChoices ? null : (
+        <ItemGroup
           role="radiogroup"
           aria-label={t("machine.providers.executable.methodAria", { vendor: label })}
-          className="flex flex-col gap-1"
+          className="gap-1"
         >
-          <p className={EYEBROW}>
-            {t("machine.providers.executable.methodHeading")}
-          </p>
-          {[...METHODS, ...(METHODS.includes(method) ? [] : [method])].map((candidate) => {
+          {[...METHODS, ...(method === undefined || METHODS.includes(method) ? [] : [method])].map((candidate) => {
             const keys = METHOD_KEYS.get(candidate);
             const name =
               keys === undefined
                 ? t("machine.providers.executable.methodUnknown", { method: candidate })
                 : t(keys.label);
-            const envName = executable.envVar ?? "";
+            const envName = executable?.envVar ?? `CADRE_${vendor.toUpperCase()}_PATH`;
             const hint =
               keys === undefined ? null : t(keys.hint, { command, name: envName });
             return (
-              <div key={candidate} className="flex flex-col gap-1">
-                <label className="flex items-start gap-2 text-xs">
-                  <input
-                    type="radio"
-                    className="mt-0.5"
+                <ConfigurationChoice
+                    key={candidate}
                     name={`provider-executable-${vendor}`}
                     value={candidate}
+                    title={name}
+                    titleHint={candidate === "path" ? hint ?? undefined : undefined}
+                    detail={candidate === method && executable?.path ? <span className="block truncate font-mono" title={executable.path}>{executable.version ? `v${executable.version} · ` : ""}{executable.path}</span> : hint ?? undefined}
+                    editor={candidate === "path" ? (
+                      <ExecutablePathEditor
+                        version={pathVersion}
+                        path={path}
+                        disabled={locked}
+                        pathLabel={t("machine.providers.executable.pathAria", { vendor: label })}
+                        placeholder={t("machine.providers.executable.pathPlaceholder", { command })}
+                        browseLabel={t("machine.providers.executable.browseAria", { vendor: label })}
+                        browseTitle={t("machine.providers.executable.browse")}
+                        onChange={(value) => {
+                          setPath(value);
+                          setPendingMethod("path");
+                        }}
+                        onCommit={() => {
+                          if (trimmed === stored && method === "path" && pendingMethod === undefined) return;
+                          void onWrite(vendor, { method: "path", path: trimmed });
+                        }}
+                        onBrowse={() => setBrowsing(true)}
+                      />
+                    ) : undefined}
                     checked={pendingMethod === undefined ? candidate === method : candidate === pendingMethod}
                     /*
                       Refused rather than hidden, as the auth modes refuse theirs: an unknown method
@@ -1262,102 +1294,35 @@ function ExecutableSection({
                     disabled={
                       locked
                       || keys === undefined
-                      || (candidate === "env" && executable.envValue === undefined && method !== "env")
+                      || (candidate === "env" && executable?.envValue === undefined && method !== "env")
                     }
                     onChange={() => {
                       /*
                         Path is the one method that **is not committed by choosing it**. It needs a
                         file that has not been named yet, and committing "path" with none would send
                         the daemon a method it cannot resolve — which hides auth and models, and stops
-                        new sessions, until somebody finishes the form. So the row opens here and the
-                        commit is the Save or the picker (see `pendingMethod`).
+                        new sessions, until somebody finishes the form. So the draft is selected here and the
+                        commit is Enter or the picker (see `pendingMethod`).
                       */
-                      if (candidate === "path") return setPendingMethod("path");
+                      if (candidate === "path") {
+                        setPath((current) => current || executable?.path || "");
+                        setPendingMethod("path");
+                        return;
+                      }
                       setPendingMethod(undefined);
                       void onWrite(vendor, { method: candidate });
                     }}
-                  />
-                  <span className="flex min-w-0 flex-col">
-                    <span className="font-medium">{name}</span>
-                    {hint === null ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
-                    {candidate === "env" && envName !== "" ? (
-                      <span className="break-all text-xs text-muted-foreground">
-                        {executable.envValue === undefined
-                          ? t(
-                              restartable === undefined
-                                ? "machine.providers.executable.methodEnvUnset"
-                                : "machine.providers.executable.methodEnvUnsetHere",
-                              { name: envName },
-                            )
-                          : t("machine.providers.executable.methodEnvValue", {
-                              name: envName,
-                              value: executable.envValue,
-                            })}
-                      </span>
-                    ) : null}
-                  </span>
-                </label>
-
-                {/* Beside the label rather than inside it: the confirmation holds buttons, and
-                    interactive content inside a `<label>` is a second way to hit the radio. */}
-                {candidate === "env" && restartable !== undefined ? (
-                  <DaemonRestartLine daemon={restartable} />
-                ) : null}
-
-                {/* The path controls belong to their row, so a reader never has to work out which
-                    method a button applies to — `NodeRuntimeSettings`' layout, for the same reason. */}
-                {candidate === "path" && (method === "path" || pendingMethod === "path") ? (
-                  <form
-                    className="flex flex-wrap items-center gap-2 pl-5"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      if (trimmed === "") return;
-                      setPendingMethod(undefined);
-                      void onWrite(vendor, { method: "path", path: trimmed });
-                    }}
-                  >
-                    <Input
-                      aria-label={t("machine.providers.executable.pathAria", { vendor: label })}
-                      placeholder={t("machine.providers.executable.pathPlaceholder", { command })}
-                      value={path}
-                      disabled={locked}
-                      className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
-                      onChange={(event) => setPath(event.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      aria-label={t("machine.providers.executable.browseAria", { vendor: label })}
-                      disabled={locked}
-                      onClick={() => setBrowsing(true)}
-                    >
-                      {t("machine.providers.executable.browse")}
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="outline"
-                      size="sm"
-                      aria-label={t("machine.providers.executable.saveAria", { vendor: label })}
-                      disabled={
-                        locked
-                        || trimmed === ""
-                        // Already the program in use: nothing to save, and saying so is better than
-                        // a button that looks live and does nothing.
-                        || (trimmed === stored && method === "path" && pendingMethod === undefined)
-                      }
-                    >
-                      {t("machine.providers.executable.save")}
-                    </Button>
-                  </form>
-                ) : null}
-              </div>
+                />
             );
           })}
-        </div>
+        </ItemGroup>
       )}
 
-      <ExecutableStatus vendor={vendor} executable={executable} />
+      {executable?.envVar ? <p className="break-all text-xs text-muted-foreground">{executable.envValue === undefined
+        ? t(restartable === undefined ? "machine.providers.executable.methodEnvUnset" : "machine.providers.executable.methodEnvUnsetHere", { name: executable.envVar })
+        : t("machine.providers.executable.methodEnvValue", { name: executable.envVar, value: executable.envValue })}</p> : null}
+      {method === "env" && pendingMethod === undefined && restartable !== undefined ? <DaemonRestartLine daemon={restartable} /> : null}
+      {installError ? <p role="alert" className="text-xs text-destructive">{installError}</p> : null}
 
       {browsing ? (
         <PathPicker
@@ -1374,7 +1339,7 @@ function ExecutableSection({
               the daemon gives in the reply.
             */
             setPath(chosen);
-            setPendingMethod(undefined);
+            setPendingMethod("path");
             void onWrite(vendor, { method: "path", path: chosen });
           }}
           onCancel={() => setBrowsing(false)}
@@ -1543,7 +1508,8 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
   return (
     <div
       role={blocked ? "alert" : undefined}
-      className={cn("flex flex-col gap-0.5 rounded-md px-3 py-2", blocked ? "bg-destructive/10" : "bg-accent")}
+      className={cn("flex min-w-0 flex-col gap-1 border-t border-divider pt-3", blocked && "text-destructive")}
+      data-testid="provider-executable-status"
     >
       {executable.path === undefined ? (
         <p className="text-xs text-destructive">{t("machine.providers.executable.notFound", { vendor: label })}</p>
@@ -1559,7 +1525,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
               </span>
             ) : null
           ) : (
-            <span className="shrink-0 text-2xs text-muted-foreground">
+            <span className="shrink-0 text-2xs text-muted-foreground" title={executable.raw}>
               {t("machine.providers.executable.version", { version: executable.version })}
             </span>
           )}
@@ -1567,7 +1533,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
       )}
       {/* The `--version` line verbatim where it says more than the number — `claude` names the
           product in it — and only when it is not simply the version repeated. */}
-      {executable.raw !== undefined && executable.raw !== executable.version ? (
+      {executable.raw !== undefined && executable.version === undefined ? (
         <p className="truncate text-xs text-muted-foreground" title={executable.raw}>
           {executable.raw}
         </p>
@@ -1599,6 +1565,7 @@ function AuthGroup({
   provider,
   busy,
   readOnly,
+  probePending,
   onNotice,
   onProbed,
   onWrite,
@@ -1611,6 +1578,7 @@ function AuthGroup({
   provider: MachineProvider | undefined;
   busy: boolean;
   readOnly: boolean;
+  probePending: boolean;
   onNotice: (message: string | undefined) => void;
   /**
    * A probe settled and this is what the machine now says.
@@ -1866,43 +1834,19 @@ function AuthGroup({
         {t("machine.providers.auth.heading")}
       </h4>
 
-      <div
-        role="group"
-        aria-label={t("machine.providers.auth.activeAria", { vendor: label })}
-        className="flex flex-col gap-1 rounded bg-accent px-3 py-2"
-      >
-        <p className={EYEBROW}>
-          {t("machine.providers.auth.activeHeading", { vendor: label })}
-        </p>
+      <div role="group" aria-label={t("machine.providers.auth.activeAria", { vendor: label })} className="flex flex-col gap-2">
+        <p className={EYEBROW}>{t("machine.providers.auth.activeHeading", { vendor: label })}</p>
         <ActiveAuthCard vendor={vendor} provider={provider} mode={mode} />
-        {/*
-          **And whether any of it works** — the one question this card could not answer.
-
-          Placed here rather than in a section of its own because it is the same subject: the card
-          above says what the active mode *supplies*, and every sentence in it is about configuration.
-          A verdict is the only thing on this page derived from a real turn, so it belongs against the
-          configuration it tested and nowhere else.
-
-          `readOnly` hides the button rather than disabling it: pressing Test spends the machine
-          owner's credential, which is the same capability rule the daemon applies (`may_write`), so a
-          viewer on a shared machine is not shown a control the machine would refuse.
-        */}
-        <ProbeRow
-          vendor={vendor}
-          provider={provider}
-          busy={probing}
-          {...(readOnly ? {} : { onTest: () => void test() })}
-        />
+        <ProbeRow vendor={vendor} provider={provider}
+          busy={probing || probePending || provider?.probe?.state === "probing"}
+          {...(readOnly ? {} : { onTest: () => void test() })} />
       </div>
 
-      <div
+      <ItemGroup
         role="radiogroup"
         aria-label={t("machine.providers.auth.modeAria", { vendor: label })}
-        className="flex flex-col gap-1"
+        className="gap-1"
       >
-        <p className={EYEBROW}>
-          {t("machine.providers.auth.modeHeading")}
-        </p>
         {offered.map((candidate) => {
           const keys = MODE_KEYS[candidate];
           const name =
@@ -1945,24 +1889,20 @@ function AuthGroup({
                   })
                 : t(keys.hint, { vendor: label });
           return (
-            <label key={candidate} className="flex items-start gap-2 text-xs">
-              <input
-                type="radio"
-                className="mt-0.5"
+            <ConfigurationChoice
+                key={candidate}
                 name={`provider-mode-${vendor}`}
                 value={candidate}
+                title={name}
+                detail={blocked ? blockedReason : hint ?? undefined}
                 checked={candidate === mode}
                 disabled={busy || readOnly || blocked}
                 onChange={() => send({ mode: candidate })}
-              />
-              <span className="flex min-w-0 flex-col">
-                <span className="font-medium">{name}</span>
-                <span className="text-xs text-muted-foreground">{blocked ? blockedReason : hint}</span>
-              </span>
-            </label>
+            />
           );
         })}
-      </div>
+      </ItemGroup>
+
 
       <div className="flex flex-col gap-1">
         <p className={EYEBROW}>

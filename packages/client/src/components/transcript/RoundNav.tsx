@@ -71,7 +71,7 @@ export function RoundNav({
    * whether it forwards a ref is not a contract worth depending on. `VIEWPORT_ATTR` already exists
    * for this lookup and is what the window's own effects climb to.
    */
-  frameRef: React.RefObject<HTMLElement>;
+  frameRef: React.RefObject<HTMLElement | null>;
   /**
    * Mount back far enough that a round above the window is in the document.
    *
@@ -179,7 +179,8 @@ export function RoundNav({
     return () => clearTimeout(timer);
   }, [pending]);
 
-  if (rounds.length === 0) return null;
+  // Reserve the rail before history arrives so the transcript and composer never change width.
+  if (rounds.length === 0) return <div aria-hidden data-round-nav-inline className="w-7 shrink-0" />;
 
   return (
     <nav
@@ -370,7 +371,7 @@ function scrollToRound(viewport: HTMLElement | null, key: string): boolean {
  * mounts a new box. The observer is on the round wrappers, which are stable DOM objects for the life
  * of a round — `Unstable_MessageById` keys on ids the store holds still (see `scroll-anchor.ts`).
  */
-function useRoundInView(frameRef: React.RefObject<HTMLElement>, rounds: readonly RoundStub[]): string | undefined {
+function useRoundInView(frameRef: React.RefObject<HTMLElement | null>, rounds: readonly RoundStub[]): string | undefined {
   const [current, setCurrent] = useState<string | undefined>(undefined);
   // A primitive, so the effect below re-runs when the *set* of rounds changes and not on every
   // render that rebuilds the filtered array.

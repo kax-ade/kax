@@ -37,7 +37,8 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.160.0`, re-recorded for attachment methods and OAuth methods (#794).
+//!    `codex-cli 0.162.1`, re-recorded for `thread/attachmentOwner/list` and
+//!    `thread/prediction/updated`, two methods CADRE does not model (#1217).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -134,7 +135,7 @@
 /// because it makes an old measurement look current. Same rule as
 /// [`crate::claude::wire::RECORDED_AGAINST`] — which, unlike this one, has nothing left to
 /// re-measure it.
-pub const RECORDED_AGAINST: &str = "codex-cli 0.160.0";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.162.1";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -753,8 +754,18 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::reads(At::Params, "item.tool", Shape::Text, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.arguments", Shape::Opaque, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.changes", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(
+                At::Params,
+                "item.commandActions",
+                Shape::Array,
+                "normalize.rs::item_started",
+            ),
+            Claim::reads(At::Params, "item.cwd", Shape::Text, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.action", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.query", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.path", Shape::Opaque, "normalize.rs::item_started"),
         ],
-        note: "Command, MCP and file-change calls share the tool event vocabulary; paths are selected by item.type.",
+        note: "Command, MCP, file-change, web-search and image-view calls share the tool event vocabulary; paths are selected by item.type. `commandActions` is the vendor's own classification of a command (read/search/listFiles) and is what lets a Codex read be drawn as a read.",
     },
     MethodSpec {
         method: "item/completed",
@@ -1059,7 +1070,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 160, 0))
+            Some(crate::version::Version::new(0, 162, 1))
         );
     }
 }

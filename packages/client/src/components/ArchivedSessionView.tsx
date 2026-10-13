@@ -470,6 +470,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         </div>
       ) : null}
       <ReadOnlyTranscript
+        responseIdentity={{ vendor: state.window.vendor }}
         events={state.events}
         sessionId={sessionId}
         viewerUserId={server?.userId}

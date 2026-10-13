@@ -116,7 +116,101 @@ const field = async () => {
 const radio = (source: "system" | "custom" | "bundled") =>
   document.querySelector(`[data-node-source="${source}"] input[type=radio]`) as HTMLInputElement;
 
+async function typePath(user: ReturnType<typeof userEvent.setup>, path: string) {
+  const input = await field();
+  await user.clear(input);
+  await user.type(input, path);
+}
+
 describe("the Node runtime section", () => {
+  it("updates the diagnostics for an unchecked draft and a saved invalid path", async () => {
+    const user = userEvent.setup();
+    const invalid = { ...SYSTEM, configured: { path: "/missing/node", version: null, error: "could not run it: No such file or directory" } };
+    const controller = await mount({ writeMachineNode: vi.fn(async () => snapshot(invalid, "v2")) });
+    await typePath(user, "/missing/node");
+    const details = screen.getByTestId("node-runtime-status");
+    expect(details.textContent).toContain("Not checked");
+    expect(details.querySelector('[title="/missing/node"]')?.textContent).toBe("/missing/node");
+    expect(details.querySelector("dd.font-mono")?.textContent).toBe("—");
+    expect(controller.writeMachineNode).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(details.textContent).toContain("Unavailable"));
+    expect(details.textContent).toContain(invalid.configured.error);
+    expect(details.querySelector("dd.font-mono")?.textContent).toBe("—");
+    expect(radio("custom").checked).toBe(true);
+    expect(controller.writeMachineNode).toHaveBeenCalledWith("local", "/missing/node", "v1");
+    expect((screen.getByLabelText("node path") as HTMLInputElement).value).toBe("/missing/node");
+  });
+
+  it("settles Bundled and closes a Path draft when the write broadcasts before it returns", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], "local");
+    const initial = { ...SYSTEM, managed: MANAGED.managed };
+    const bundled = { ...initial, node: { ...MANAGED.managed!, source: "configured" as const }, configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null } };
+    let finish!: (next: MachineNodeSnapshot) => void;
+    const reads = vi.fn(async () => snapshot(initial));
+    const controller = {
+      readMachineNode: reads,
+      writeMachineNode: vi.fn(() => new Promise<MachineNodeSnapshot>((resolve) => { finish = resolve; })),
+    } as unknown as Controller;
+    render(<AppProvider value={{ store, controller }}>
+      <LocalDaemonProvider daemon={daemonStub()} onRunning={() => {}}><NodeRuntimeSettings /></LocalDaemonProvider>
+    </AppProvider>);
+    await daemonAnswered(reads);
+    await field();
+    await user.click(radio("bundled"));
+    act(() => store.getState().setMachineNodeRuntime("local", bundled));
+    await act(async () => { finish(snapshot(bundled, "v2")); });
+    await waitFor(() => expect(screen.queryByLabelText("node path")).toBeNull());
+    expect(radio("bundled").checked).toBe(true);
+    expect(radio("bundled").disabled).toBe(false);
+    expect(screen.queryByText("Saved.")).toBeNull();
+    expect(screen.getByTestId("node-runtime-status").querySelector(`[title="${MANAGED.managed!.path}"]`)?.textContent).toBe(MANAGED.managed!.path);
+  });
+
+  it("shows auto-detected path and version and keeps the editor inside the Path choice", async () => {
+    await mount();
+    await status();
+    expect(document.querySelector('[data-node-source="system"]')?.textContent).toContain("/opt/homebrew/bin/node");
+    expect(document.querySelector('[data-node-source="system"]')?.textContent).toContain(`v${SYSTEM.system?.version}`);
+    const input = await field();
+    expect(input.closest('[data-node-source]')?.getAttribute("data-node-source")).toBe("custom");
+  });
+  it("shows runtime diagnostics alongside the shared configuration controls", async () => {
+    await mount();
+    await status();
+    expect(screen.queryByText("Minimum Node.js")).toBeNull();
+    expect(screen.getByText("Runtime status")).toBeDefined();
+    expect(screen.queryByText("Source", { exact: true })).toBeNull();
+    expect(screen.queryByText("Download version")).toBeNull();
+    expect(screen.queryByText(/is too old/)).toBeNull();
+    const details = screen.getByTestId("node-runtime-status");
+    expect(details.compareDocumentPosition(screen.getByRole("radiogroup")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText("/opt/homebrew/bin/node")).toHaveLength(1);
+  });
+
+  it.each(["18.20.4", "21.9.0", "22.0.0", "26.9.0"])("warns only when the active Node %s is below the minimum", async (version) => {
+    const runtime: NodeRuntimeResolutionMsg = {
+      ...SYSTEM,
+      node: { ...SYSTEM.node!, version },
+      system: { ...SYSTEM.system!, version },
+    };
+    await mount({ readMachineNode: vi.fn(async () => snapshot(runtime)) });
+    await status();
+    const warning = screen.queryByText(`Node.js ${version} is too old. Update to 22 or newer.`);
+    expect(warning !== null).toBe(Number(version.split(".")[0]) < 22);
+  });
+
+  it("does not warn about the active runtime when only an inactive configured path is too old", async () => {
+    await mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
+    await status();
+    expect(screen.queryByText(/Node.js .* is too old/)).toBeNull();
+    expect(screen.getByText(BROKEN_CONFIGURED.configured!.error!)).toBeTruthy();
+  });
+
   it("unlocks a completed write after a runtime broadcast triggers a reread", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -133,42 +227,46 @@ describe("the Node runtime section", () => {
       <LocalDaemonProvider daemon={daemonStub()} onRunning={() => {}}><NodeRuntimeSettings /></LocalDaemonProvider>
     </AppProvider>);
     await daemonAnswered(reads);
-    await user.type(await field(), "/new/node");
-    await user.click(screen.getByLabelText("save node path"));
+    await typePath(user, "/new/node");
+    await user.keyboard("{Enter}");
     await waitFor(() => { expect(controller.writeMachineNode).toHaveBeenCalled(); });
     const updated = { ...SYSTEM, configured: { path: "/new/node", version: "22.12.0", error: null } };
     reads.mockImplementation(async () => snapshot(updated, "v2"));
     const before = reads.mock.calls.length;
     act(() => store.getState().setMachineNodeRuntime("local", updated));
-    await waitFor(() => { expect(reads.mock.calls.length).toBeGreaterThan(before); });
+    expect(reads.mock.calls.length).toBe(before);
     await act(async () => { finish(snapshot(updated, "v2")); });
     await waitFor(() => { expect(radio("system").disabled).toBe(false); });
   });
 
-  it("opens the custom path form without changing the machine until a path is saved", async () => {
+  it("shows a prefilled field only while Path is selected without writing until saved", async () => {
     const user = userEvent.setup();
     const controller = await mount({ writeMachineNode: vi.fn(async () => { throw new Error("disconnected"); }) });
     await status();
     expect(screen.queryByLabelText("node path")).toBeNull();
     await user.click(radio("custom"));
-    expect((await field()).value).toBe("");
+    expect((await field()).value).toBe(SYSTEM.system!.path);
     expect(radio("custom").checked).toBe(true);
     expect(controller.writeMachineNode).not.toHaveBeenCalled();
     await user.click(radio("system"));
-    await waitFor(() => { expect(screen.queryByLabelText("node path")).toBeNull(); });
+    expect(screen.queryByLabelText("node path")).toBeNull();
     expect(controller.writeMachineNode).not.toHaveBeenCalled();
     expect(radio("system").checked).toBe(true);
+    await user.click(radio("custom"));
+    expect((await field()).value).toBe(SYSTEM.system!.path);
   });
 
   it("leaves a custom draft when a download commits the bundled source", async () => {
     const user = userEvent.setup();
     const bundled = { ...MANAGED, configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null } };
     await mount({ installMachineNode: vi.fn(async () => snapshot(bundled, "v2")) });
-    await user.type(await field(), "/draft/node");
+    await typePath(user, "/draft/node");
     await user.click(screen.getByLabelText("download node runtime"));
     expect(await screen.findByText("Downloaded Node v22.12.0.")).toBeDefined();
     expect(radio("bundled").checked).toBe(true);
     expect(screen.queryByLabelText("node path")).toBeNull();
+    await user.click(radio("custom"));
+    expect((await field()).value).toBe(MANAGED.system?.path ?? "");
   });
 
   it("keeps a rejected new path open so it can be corrected and saved", async () => {
@@ -177,16 +275,19 @@ describe("the Node runtime section", () => {
       .mockRejectedValueOnce(new Error("Node executable was not found"))
       .mockResolvedValueOnce(snapshot({ ...SYSTEM, configured: { path: "/valid/node", version: "22.12.0", error: null } }));
     await mount({ writeMachineNode });
-    await user.type(await field(), "/missing/node");
-    await user.click(screen.getByLabelText("save node path"));
+    await typePath(user, "/missing/node");
+    await user.keyboard("{Enter}");
     expect(await screen.findByText("Node executable was not found")).toBeDefined();
     const draft = screen.getByLabelText("node path") as HTMLInputElement;
     expect(draft.value).toBe("/missing/node");
+    expect(screen.getByTestId("node-runtime-status").textContent).toContain("Unavailable");
+    expect(screen.getByTestId("node-runtime-status").getAttribute("aria-label")).toBe("Unavailable");
     expect(radio("custom").checked).toBe(true);
     await user.clear(draft);
     await user.type(draft, "/valid/node");
-    await user.click(screen.getByLabelText("save node path"));
-    expect(await screen.findByText("Saved.")).toBeDefined();
+    await user.keyboard("{Enter}");
+    await waitFor(() => { expect(screen.getByTestId("node-runtime-status").textContent).toContain("Available"); });
+    expect(screen.queryByText("Saved.")).toBeNull();
     expect(writeMachineNode).toHaveBeenLastCalledWith("local", "/valid/node", "v1");
   });
 
@@ -213,20 +314,20 @@ describe("the Node runtime section", () => {
   it("says which Node is in use and where it came from", async () => {
     await mount();
     expect((await status()).getAttribute("aria-label")).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
-    expect(screen.getByTitle("/opt/homebrew/bin/node").textContent).toBe("/opt/homebrew/bin/node");
-    expect(screen.getByText("Resolved from the system Node.")).toBeDefined();
+    expect(screen.getByTestId("node-runtime-status").querySelector('[title="/opt/homebrew/bin/node"]')?.textContent).toBe("/opt/homebrew/bin/node");
+    expect(screen.queryByText("Source", { exact: true })).toBeNull();
     // Nothing configured, so System is the selected row (design 2026-09-06 §4.1).
     await waitFor(() => { expect(radio("system").checked).toBe(true); });
     // Bundled is not downloaded, so it cannot be chosen and the download is offered on its row.
     expect(radio("bundled").disabled).toBe(true);
-    expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Download Node v22.12.0 (about 30 MB)");
+    expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Download");
   });
 
   /*
     **The evidence lines are awaited, like every other assertion in this file.**
 
     They were `getByText`, and they were the only *synchronous* content assertions here after an
-    async read -- `status()`, `field()` and the `Saved.` check all use `findBy*`. That inconsistency
+    async read -- `status()` and `field()` both use `findBy*`. That inconsistency
     reddened `main`: the second case below failed the `node` job on 399cd44e with "Unable to find an
     element with the text: The configured path ...", while the file passed alone every time, which is
     the signature of a race rather than of a missing line.
@@ -241,18 +342,19 @@ describe("the Node runtime section", () => {
     Awaiting removes the assumption instead of widening a timeout. It weakens nothing: a line that
     never appears still fails the case, and fails it saying the same thing.
   */
-  it("says that nothing was found, and puts the daemon's reason on the System row", async () => {
+  it("says that nothing was found, and lists the daemon's source diagnosis below the choices", async () => {
     await mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     expect((await status()).getAttribute("aria-label")).toBe("Node.js was not found on this machine.");
-    // The resolver's own sentence, verbatim and on the row it is about — not a sentence composed
-    // here, and no longer buried in a list of evidence below the field.
+    // The resolver's own sentence remains verbatim in the diagnostics below the choices.
     expect(await screen.findByText("no `node` on PATH")).toBeDefined();
     await waitFor(() => { expect(radio("system").disabled).toBe(true); });
   });
 
-  it("names a configured path that cannot be used, keeps Custom selected, and shows what runs instead", async () => {
+  it("names an unusable configured path and keeps Path selected without an extra fallback line", async () => {
     await mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
-    expect((await status()).getAttribute("aria-label")).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
+    expect((await status()).getAttribute("aria-label")).toBe("Unavailable");
+    expect(screen.getByTestId("node-runtime-status").textContent).toContain("Unavailable");
+    expect(screen.getByTestId("node-runtime-status").textContent).not.toContain("Using the system Node");
     expect(await screen.findByText("is Node v18.20.4; v22 or newer is needed")).toBeDefined();
     expect((await field()).value).toBe("/old/nvm/node");
     /*
@@ -272,7 +374,7 @@ describe("the Node runtime section", () => {
     // `mount` finishes the daemon's initial status/read effects before typing: the status
     // transition replaces the first input, leaving userEvent holding a detached node.
     const controller = await mount();
-    await user.type(await field(), "/usr/local/bin/node");
+    await typePath(user, "/usr/local/bin/node");
     // Nineteen keystrokes, each of which yields to the event loop: on a loaded CI runner the
     // default one-second window is not always enough, and the failure then reads as the field
     // never taking the text (`expected '' to be '/usr/local/bin/node'`).
@@ -280,11 +382,12 @@ describe("the Node runtime section", () => {
       () => { expect((screen.getByLabelText("node path") as HTMLInputElement).value).toBe("/usr/local/bin/node"); },
       { timeout: 5000 },
     );
-    await user.click(screen.getByLabelText("save node path"));
+    await user.keyboard("{Enter}");
     // The click starts an async write; asserting the spy straight after it is a race the runner
     // loses often enough to redden a merge.
     await waitFor(() => { expect(controller.writeMachineNode).toHaveBeenCalledWith("local", "/usr/local/bin/node", "v1"); });
-    expect(await screen.findByText("Saved.")).toBeDefined();
+    await waitFor(() => { expect(radio("system").disabled).toBe(false); });
+    expect(screen.queryByText("Saved.")).toBeNull();
   });
 
   /**
@@ -331,7 +434,7 @@ describe("the Node runtime section", () => {
    * box with it presented that file as something the reader had typed, and left a Save that would
    * rewrite the identical value.
    */
-  it("leaves the Custom box empty when the configured path is the bundled one", async () => {
+  it("prefills Path from auto-detect even when the configured path is the bundled one", async () => {
     const withBoth = {
       ...SYSTEM,
       configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null },
@@ -339,7 +442,7 @@ describe("the Node runtime section", () => {
     };
     await mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
     await waitFor(() => { expect(radio("bundled").checked).toBe(true); });
-    expect((await field()).value).toBe("");
+    expect((await field()).value).toBe(SYSTEM.system!.path);
   });
 
   /**
@@ -400,7 +503,7 @@ describe("the Node runtime section", () => {
       readMachineNode: vi.fn(async () =>
         snapshot({ ...SYSTEM, managed: MANAGED.managed, managedVersion: "22.20.0" })),
     });
-    expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Update to Node v22.20.0");
+    expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Update");
   });
 
   it("offers nothing on the Bundled row once it holds the version CADRE ships", async () => {
@@ -530,7 +633,7 @@ describe("the Node runtime section", () => {
 
   it("shows a remote machine's runtime read-only to a viewer who may not manage it", async () => {
     mountRemote(false);
-    expect((await status()).textContent).toBe("Node.js was not found on this machine.");
+    expect((await status()).textContent).toContain("Unavailable");
     expect(radio("custom").disabled).toBe(true);
     expect(screen.queryByLabelText("node path")).toBeNull();
     expect((screen.getByLabelText("download node runtime") as HTMLButtonElement).disabled).toBe(true);

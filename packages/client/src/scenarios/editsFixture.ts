@@ -152,3 +152,66 @@ export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
     { kind: "status", data: { phase: "away_summary", detail: "You asked for the reconnect backoff to be capped and covered; it is done and reviewed." } },
   ];
 }
+
+/**
+ * A Codex session that edited files, in the shapes the rollout normalizer emits for a current Codex
+ * (`codex_tail/items.rs`): the code-mode `exec` cell the model wrote, then a `fileChange` per patch
+ * that ran inside it, a `commandExecution` Codex itself parsed as a read, and the cell's own result.
+ * The same `fileChange` shape a live `codex app-server` sends, so one fixture stands for both.
+ */
+export function codexEditsTranscript(cwd: string): SeedTranscriptEvent[] {
+  const backoff = `${cwd}/crates/cadre-relay-client/src/backoff.rs`;
+  const test = `${cwd}/crates/cadre-relay-client/tests/backoff.rs`;
+  const cellCall = (id: string, script: string): SeedTranscriptEvent => ({ kind: "tool_call", data: { toolCallId: id, name: "exec", input: { input: script } } });
+  // A cell's items land between its call and its output, as the rollout writes them.
+  const cellEnd = (id: string): SeedTranscriptEvent => ({
+    kind: "tool_result",
+    data: { toolCallId: id, output: "Script completed\nWall time 0.3 seconds\nOutput:\n", isError: false },
+  });
+  return [
+    { kind: "user_message", data: { text: "Cap the reconnect backoff at 30 seconds and cover it with a test" } },
+    { kind: "assistant_text", data: { text: "I'll read the backoff first, then cap it and add a test." } },
+    {
+      kind: "tool_call",
+      data: {
+        toolCallId: "exec-read-1",
+        name: "commandExecution",
+        input: {
+          command: "sed -n '1,80p' crates/cadre-relay-client/src/backoff.rs",
+          cwd,
+          commandActions: [{ type: "read", command: "sed -n '1,80p' crates/cadre-relay-client/src/backoff.rs", name: "backoff.rs", path: "crates/cadre-relay-client/src/backoff.rs" }],
+        },
+      },
+    },
+    {
+      kind: "tool_result",
+      data: { toolCallId: "exec-read-1", output: "use std::time::Duration;\n\nconst BASE_MS: u64 = 250;\n", isError: false, exitCode: 0, durationMs: 4 },
+    },
+    cellCall("call_patch_1", 'text(await tools.apply_patch("*** Begin Patch\\n*** Update File: …backoff.rs …"))'),
+    {
+      kind: "tool_call",
+      data: {
+        toolCallId: "exec-patch-1",
+        name: "fileChange",
+        input: {
+          changes: [
+            {
+              path: backoff,
+              kind: { type: "update", move_path: null },
+              diff: "@@ -3,6 +3,8 @@\n /// The first retry waits this long.\n const BASE_MS: u64 = 250;\n+/// No retry waits longer than this, however many attempts have failed.\n+pub const MAX_MS: u64 = 30_000;\n \n pub fn delay(attempt: u32) -> Duration {\n-    Duration::from_millis(BASE_MS << attempt)\n+    Duration::from_millis(BASE_MS.saturating_mul(1 << attempt.min(16)).min(MAX_MS))\n }\n",
+            },
+            {
+              path: test,
+              kind: { type: "add" },
+              diff: "use cadre_relay_client::backoff::{delay, MAX_MS};\nuse std::time::Duration;\n\n#[test]\nfn no_delay_exceeds_the_cap() {\n    for attempt in 0..64 {\n        assert!(delay(attempt) <= Duration::from_millis(MAX_MS));\n    }\n}\n",
+            },
+          ],
+        },
+      },
+    },
+    { kind: "tool_result", data: { toolCallId: "exec-patch-1", output: "completed", isError: false } },
+    cellEnd("call_patch_1"),
+    { kind: "assistant_text", data: { text: "Capped the delay at `MAX_MS` and added a test that no attempt exceeds it." } },
+    { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+  ];
+}

@@ -1,7 +1,8 @@
 import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
-import type { ThreadMessageLike } from "@assistant-ui/react";
+import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
+import { commandInput, commandMetadata, linkCodexCommands, type CodexCommand } from "./codexCommands.js";
 import {
   DEFAULT_LOG_LEVEL,
   levelOf,
@@ -443,7 +444,7 @@ type ToolCallPartDraft = {
   argsText: string;
   result?: unknown;
   isError?: boolean;
-  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number } };
+  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] } };
 };
 
 /**
@@ -455,7 +456,7 @@ type ToolCallPartDraft = {
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
 function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
-  const meta: Record<string, boolean | number> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
+  const meta: Record<string, boolean | number | readonly CodexCommand[]> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
   const wire = d["durationMs"];
   if (typeof wire === "number" && Number.isFinite(wire) && wire >= 0) meta["durationMs"] = wire;
@@ -533,6 +534,122 @@ function promotedTodoWrites(events: readonly SessionEventMsg[]): Set<number> {
     if (typeof name === "string" && HIDDEN_TOOLS.has(name)) pending = index;
   });
   return promoted;
+}
+
+/**
+ * The tools a code-mode cell may call and still be hidden: each one, when it runs, leaves an item
+ * the normalizer draws as a row of its own (`fileChange`, `commandExecution`, `view_image`).
+ */
+const ITEM_TOOLS = new Set(["apply_patch", "exec_command", "view_image"]);
+
+/**
+ * The indices of the Codex code-mode `exec` cells that are drawn by their tools instead.
+ *
+ * A current Codex runs `apply_patch`, `exec_command` and `view_image` inside one JavaScript cell, and
+ * the rollout records the cell as an `exec` call *and* each tool that ran in it as an item, which the
+ * normalizer turns into a row of its own (`codex_tail/items.rs`). A live session draws only the
+ * items — the app-server sends no event for the cell — so drawing the cell as well put a "Used exec"
+ * row beside every edit in a mirrored or archived session, and nowhere in a live one.
+ *
+ * **Decided per cell, from the cell alone**, never by which items arrive near it. A command's item
+ * is written when the *command* ends, which is often after its cell's output or inside a later cell
+ * (a long build started in one and polled with `write_stdin` from the next) — measured over a real
+ * rollout, so timing cannot say which cell an item belongs to. Instead a cell is hidden only when
+ * all of these hold, and a cell that misses any of them stays drawn — it may be the only trace:
+ *
+ * - **every tool its script calls leaves a row** ({@link ITEM_TOOLS}), read as `tools.<name>(`
+ *   calls. A script that names `tools` any other way (`const t = tools`) could call anything through
+ *   the alias, so it is never hidden. A cell that polls (`write_stdin`), sleeps or calls anything
+ *   else is the only place that call is drawn;
+ * - **it says it completed.** A failed cell (a patch that did not verify, a thrown error) or a
+ *   yielded one (`Script running with cell ID …`) is the only place that is said;
+ * - **every command it started is shown to have exited**: one `"exit_code"` in its output per
+ *   `exec_command` call, and no `"session_id"` (a command it returned from while still running). A
+ *   command's own row arrives only when it ends, and never for one that is killed, so a cell that
+ *   printed just `.output` cannot show the command finished and is kept.
+ *
+ * Measured over 8,807 real cells on 2026-10-13: 3,304 hidden. Every rule here errs towards keeping a
+ * cell, because a kept cell costs one redundant row and a wrongly hidden one loses the only record. Results pair with calls **earliest-unanswered-first**, as the transcript pairs them, so a reused
+ * id cannot hide the wrong cell.
+ */
+function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
+  const drawn = new Set<number>();
+  // Every call under each id, in order; `undefined` for one that is not an eligible cell, so a result
+  // still consumes its turn in the queue.
+  const queues = new Map<string, ({ index: number; commands: number } | undefined)[]>();
+  events.forEach((event, index) => {
+    const kind = event.event.kind;
+    if (kind !== "tool_call" && kind !== "tool_result") return;
+    const data = dataOf(event);
+    const id = rawToolCallId(data);
+    if (id === undefined) return;
+    if (kind === "tool_call") {
+      const tools = data.name === "exec" ? itemToolCalls(data.input) : undefined;
+      const entry = tools === undefined ? undefined : { index, commands: tools.filter((tool) => tool === "exec_command").length };
+      const queue = queues.get(id);
+      if (queue) queue.push(entry);
+      else queues.set(id, [entry]);
+      return;
+    }
+    const cell = queues.get(id)?.shift();
+    if (cell === undefined) return;
+    if (typeof data.output !== "string" || !/^Script completed\r?\n/u.test(data.output)) return;
+    if (LEFT_RUNNING.test(data.output)) return;
+    if (exitedCommands(data.output) < cell.commands) return;
+    drawn.add(cell.index);
+  });
+  return drawn;
+}
+
+/** A command the cell returned from while it was still running. 1,853 of 17,538 in a real sample. */
+const LEFT_RUNNING = /"session_id"\s*:/u;
+
+/**
+ * How many of the output's lines are an `exec_command` sub-result saying its command exited: a JSON
+ * object carrying the tool's own `chunk_id` and an integer `exit_code`. Anything the script printed
+ * itself (`text({exit_code: 0})`) lacks the `chunk_id`, so it cannot stand in for a command's exit.
+ */
+function exitedCommands(output: string): number {
+  let count = 0;
+  for (const line of output.split(/\r?\n/u)) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as Record<string, unknown>;
+      if (typeof value.chunk_id === "string" && Number.isInteger(value.exit_code)) count += 1;
+    } catch {
+      // Not a sub-result.
+    }
+  }
+  return count;
+}
+
+/** Comments and string literals out of a script, so a tool named in either is not read as a call. */
+function codeOnly(script: string): string {
+  return script.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/gu, (match) =>
+    match.startsWith("/") ? " " : '""',
+  );
+}
+
+/**
+ * The tools a cell's script calls, when every one is in {@link ITEM_TOOLS} and there is at least one;
+ * otherwise `undefined`. A bare `tools` (an alias, a spread, `Object.keys(tools)`) disqualifies it,
+ * and so does a loop around `exec_command`: one call site could then start any number of commands,
+ * and the count of exits this checks against would be a guess.
+ */
+function itemToolCalls(input: unknown): string[] | undefined {
+  const raw = typeof input === "object" && input !== null ? (input as { input?: unknown }).input : undefined;
+  if (typeof raw !== "string") return undefined;
+  const body = codeOnly(raw);
+  if (/\btools\b(?!\s*\.)/u.test(body)) return undefined;
+  if (/\btools\s*\.\s*exec_command\b/u.test(body) && /\b(?:for|while|do)\b|\.(?:map|forEach|flatMap|reduce)\s*\(|Promise\s*\./u.test(body)) {
+    return undefined;
+  }
+  const named = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)/gu)].map((match) => match[1]!);
+  const called = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)\s*\(/gu)].map((match) => match[1]!);
+  // A tool named but not called (`tools.write_stdin.bind(…)`, a reference passed on) is not provably
+  // one of ours, so it counts against the cell too.
+  if (called.length === 0 || named.length !== called.length) return undefined;
+  return called.every((tool) => ITEM_TOOLS.has(tool)) ? called : undefined;
 }
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
@@ -1070,6 +1187,7 @@ export function eventsToMessages(
   // A subagent's events are its own, not rows of this transcript (#1033). Dropped before every
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
+  const nativeCommands = linkCodexCommands(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -1079,6 +1197,7 @@ export function eventsToMessages(
   const recordByIndex = new Map<number, CallRecord>();
   const callsByWireId = new Map<string, CallRecord[]>();
   const promoted = promotedTodoWrites(events);
+  const execCells = drawnExecCells(events);
   events.forEach((event, index) => {
     if (event.event.kind !== "tool_call") return;
     const data = dataOf(event);
@@ -1087,7 +1206,7 @@ export function eventsToMessages(
       toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
-      hidden: typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index),
+      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index),
     };
     recordByIndex.set(index, record);
     // A call with no id at all is unpairable - registering it under "" would let it swallow an
@@ -1298,6 +1417,7 @@ export function eventsToMessages(
           toolCallId: record.toolCallId,
           toolName: str(d.name, "tool"),
           argsText: jsonText(d.input),
+          ...(nativeCommands.byCall.has(index) ? { providerMetadata: { cadre: { codexCommands: nativeCommands.byCall.get(index)! } } } : {}),
         };
         if (record.pendingResult) {
           part.result = record.pendingResult.result;
@@ -1455,6 +1575,15 @@ export function eventsToMessages(
       }
 
       case "status": {
+        if (d.phase === "codex_command_completed") {
+          const command = nativeCommands.independent.get(index);
+          if (command) out.push(assistantMessage(id(), [{
+            type: "tool-call", toolCallId: uniqueToolCallId(command.id, event.seq, usedToolCallIds),
+            toolName: "commandExecution", argsText: jsonText(commandInput(command)), result: command.output,
+            isError: command.isError, providerMetadata: commandMetadata(command),
+          }]));
+          break;
+        }
         // The end-of-turn `result` status is claude's final text again: `normalize.rs` copies it
         // into `detail`, and the `assistant_text` events just above already carried it - so the row
         // was a collapsed duplicate of the answer it followed, on every single reply. Dropped here

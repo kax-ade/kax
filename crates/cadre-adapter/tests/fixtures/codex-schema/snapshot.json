@@ -763,6 +763,14 @@
         "string"
       ]
     },
+    "ServerNotification|item/started|params|item.action": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
+      ]
+    },
     "ServerNotification|item/started|params|item.arguments": {
       "present": true,
       "stringValues": [],
@@ -782,7 +790,35 @@
         "string"
       ]
     },
+    "ServerNotification|item/started|params|item.commandActions": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
+    "ServerNotification|item/started|params|item.cwd": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
     "ServerNotification|item/started|params|item.id": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|item/started|params|item.path": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|item/started|params|item.query": {
       "present": true,
       "stringValues": [],
       "types": [
@@ -1023,7 +1059,7 @@
       ]
     }
   },
-  "recordedAgainst": "codex-cli 0.160.0",
+  "recordedAgainst": "codex-cli 0.162.1",
   "unionMethods": {
     "ClientNotification": [
       "initialized"
@@ -1043,6 +1079,7 @@
       "thread/metadata/update",
       "thread/attachment/add",
       "thread/attachment/list",
+      "thread/attachmentOwner/list",
       "thread/attachment/remove",
       "thread/section/move",
       "thread/unarchive",
@@ -1147,6 +1184,7 @@
       "thread/name/updated",
       "thread/attachment/updated",
       "thread/goal/updated",
+      "thread/prediction/updated",
       "thread/goal/cleared",
       "thread/queue/changed",
       "project/changed",

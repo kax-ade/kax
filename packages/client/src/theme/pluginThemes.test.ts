@@ -86,7 +86,7 @@ describe("pluginThemes", () => {
     const [theme] = pluginThemes(["cadre.zero-theme"], [{ ...ZERO_THEME_PLUGIN.manifest, contributions: [shadow] }]);
     expect(theme?.id).toBe("quiet-editorial");
     const merged = mergeThemes(BUILTIN_THEMES, [theme!]);
-    expect(merged.filter((t) => t.id === "quiet-editorial")).toEqual([BUILTIN_THEMES[0]]);
+    expect(merged.filter((t) => t.id === "quiet-editorial")).toEqual([BUILTIN_THEMES.find((theme) => theme.id === "quiet-editorial")]);
   });
 });
 

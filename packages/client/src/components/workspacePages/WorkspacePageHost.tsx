@@ -86,8 +86,7 @@ export function WorkspacePageHost({
    */
   underneath?: "conversation" | "editor" | "home";
   /**
-   * Open the app's own settings at a section. Passed through to the local home page, whose setup
-   * checklist links to the daemon URL when no engine can be reached. The machine page and the plugin
+   * Home's app-settings link opens General. The machine page and the plugin
    * store used to take it too, to send *this box's* Node.js and name to the dialog; every machine's
    * settings are on the machine's own page now (design 2026-09-07), so neither needs a way there.
    *
@@ -95,10 +94,11 @@ export function WorkspacePageHost({
    * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
    * down. The slot is for callers that have no parent to take it from.
    */
-  onOpenSettings?: (section: "connection") => void;
+  onOpenSettings?: (section: "machine") => void;
 }) {
   const t = useT();
   const route = useWorkspaceRoute();
+  const setupActive = useSessionState((s) => s.quickSetupActive);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
@@ -244,7 +244,7 @@ export function WorkspacePageHost({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [route]);
 
-  if (!route) return null;
+  if (!route || setupActive) return null;
   const title = route.page === "home" && !local ? t("workspace.page.startTitle") : titleOf(route, t);
   const revealed =
     underneathProp ?? (activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : "home");
@@ -295,7 +295,7 @@ export function WorkspacePageHost({
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {route.page === "home" && local ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && local && !setupActive ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}

@@ -44,7 +44,7 @@ export const VIEWPORT_ATTR = "data-transcript-viewport";
  */
 export interface AnchoredToggle<T extends HTMLElement> {
   /** Put this on the row whose position must not change — the header, not the body it reveals. */
-  ref: RefObject<T>;
+  ref: RefObject<T | null>;
   /** Run the state change that opens or closes the body, holding {@link ref} where it is. */
   hold: (act: () => void) => void;
 }

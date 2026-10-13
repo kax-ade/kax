@@ -19,6 +19,20 @@ const call = (seq: number, id: string, name: string, input: unknown) =>
   evt(seq, "tool_call", { toolCallId: id, name, input });
 const result = (seq: number, id: string) => evt(seq, "tool_result", { toolCallId: id, output: "ok" });
 
+describe("Codex wrapped tool activity", () => {
+  it("shows a file edit and command instead of running exec", () => {
+    expect(sessionActivity([running(1), call(2, "t", "exec", 'await tools.apply_patch("*** Update File: src/a.ts")')])).toMatchObject({ verb: "editing", target: "a.ts", toolCallId: "t" });
+    expect(sessionActivity([running(1), call(2, "t", "functions.exec", 'await tools.exec_command({cmd: "pnpm test"})')])).toMatchObject({ verb: "running", target: "pnpm" });
+    expect(sessionActivity([running(1), call(2, "t", "exec", { input: 'await tools.apply_patch("*** Update File: src/a.ts")' })])).toMatchObject({ verb: "editing", target: "a.ts" });
+  });
+  it("describes a provider MCP call consistently inside and outside a wrapper", () => {
+    const direct = sessionActivity([running(1), call(2, "t", "mcp__weather__forecast", {})]);
+    const wrapped = sessionActivity([running(1), call(2, "t", "exec", "await tools.mcp__weather__forecast({});")]);
+    expect(direct).toMatchObject({ verb: "working", target: "weather.forecast" });
+    expect(wrapped).toEqual(direct);
+  });
+});
+
 describe("lifecycleKnown", () => {
   it("tells a transcript that never published a state from one that says it is idle", () => {
     // Both read `idle` to `sessionActivity`; only the second is a fact the round header may build on.
@@ -198,8 +212,8 @@ describe("sessionActivity", () => {
   });
 
   it("degrades an unrecognised tool to its name rather than dropping it", () => {
-    const activity = sessionActivity([running(1), call(2, "t-1", "mcp__weather__forecast", { city: "Oslo" })]);
-    expect(activity).toMatchObject({ kind: "running", verb: "running", target: "mcp__weather__forecast" });
+    const activity = sessionActivity([running(1), call(2, "t-1", "UnregisteredTool", { city: "Oslo" })]);
+    expect(activity).toMatchObject({ kind: "running", verb: "running", target: "UnregisteredTool" });
   });
 
   it("reports a session blocked on a person as requires_action", () => {

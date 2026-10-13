@@ -2,6 +2,16 @@ import { expect } from "@playwright/test";
 import { test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
+test("native 1M models need no switch and send the plain model id", async ({ page }) => {
+  await gotoScenario(page, "spawn-draft-native-1m");
+  await expect(page.getByRole("combobox", { name: "model", exact: true })).toContainText("Opus 4.7");
+  await expect(page.getByRole("switch", { name: "1M context" })).toHaveCount(0);
+  await page.getByRole("button", { name: "start chat", exact: true }).click();
+  await expect.poll(() => page.evaluate(() =>
+    window.__cadreScenario?.sent.find((command) => command.type === "session.spawn")
+  )).toMatchObject({ type: "session.spawn", args: { model: "claude-opus-4-7" } });
+});
+
 /**
  * The 1M-context switch, in a **real browser** rather than in jsdom.
  *

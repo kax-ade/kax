@@ -347,6 +347,39 @@ const SCENARIOS = [
   "org-sidebar",
 ];
 
+test("bundled Codex logo retains its SVG mask", async ({ page }) => {
+  const server = await serveDist(POLICY);
+  try {
+    await gotoScenario(page, "settings-this-machine-providers", { base: server.base });
+    const icon = page.locator("nav [data-provider-icon='codex']");
+    await expect(icon).toBeVisible();
+    const mask = await icon.evaluate((element) => getComputedStyle(element).maskImage);
+    expect(mask).toContain("data:image/svg+xml");
+    const pixels = await icon.evaluate(async (element) => {
+      const url = getComputedStyle(element).maskImage.slice(5, -2);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 64;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0, 64, 64);
+      const data = context.getImageData(0, 0, 64, 64).data;
+      let transparent = 0;
+      let opaque = 0;
+      for (let offset = 3; offset < data.length; offset += 4) {
+        if (data[offset] === 0) transparent++;
+        if (data[offset] === 255) opaque++;
+      }
+      return { transparent, opaque };
+    });
+    expect(pixels.transparent).toBeGreaterThan(500);
+    expect(pixels.opaque).toBeGreaterThan(500);
+  } finally {
+    await server.close();
+  }
+});
+
 for (const id of SCENARIOS) {
   test(`${id} raises no CSP violation under the shipped policy`, async ({ page }) => {
     const server = await serveDist(POLICY);

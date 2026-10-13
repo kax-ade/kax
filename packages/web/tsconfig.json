@@ -11,7 +11,15 @@
     "isolatedModules": true,
     "allowImportingTsExtensions": false,
     "lib": ["ES2022", "DOM"],
-    "types": ["node"]
+    "types": ["node"],
+    // This package is on React 18 while the desktop client is on React 19. A library's declarations
+    // (react-i18next's `<Trans>`) import `react` from pnpm's hoisted store, which holds one
+    // `@types/react` for the whole workspace - the client's. Pinning the name here makes every file
+    // in this program, the libraries' included, read the React this package actually runs.
+    "paths": {
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*"]
+    }
   },
   // `e2e` is in the program on purpose, for the reason packages/client's tsconfig gives: left out,
   // `tsc --noEmit` never sees the Playwright spec, so a mistyped locator or a stale shape fails at

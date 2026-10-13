@@ -223,7 +223,7 @@ function TakeKeyboardConfirm({
 }: {
   holderName: string;
   /** Where focus goes when the control that opened this no longer exists. */
-  fallbackFocus: React.RefObject<HTMLElement>;
+  fallbackFocus: React.RefObject<HTMLElement | null>;
   /**
    * A forced take-over has already been sent and not yet answered.
    *
@@ -990,16 +990,6 @@ export function SessionPanel({
   const composerNote = question.blocking
     ? translate("session.question.composerBlocked")
     : composerBlock;
-  /**
-   * Sending will **start an agent**, not just deliver a message — so it is said before the click
-   * rather than discovered from a process appearing.
-   *
-   * This is the affordance the report was asking for. There is no separate "Resume" command to give
-   * it a button: write intent *is* the trigger (`ops.rs::input`'s header), and a button that sent
-   * nothing but an awakening would be a second way to do what typing already does, with a wire
-   * message behind it that does not exist. So the composer is live and this says what it will do.
-   */
-  const resumesOnSend = writable && dead;
   /*
     Three sentences for three reasons - a gated mode, a machine that cannot launch the CLI, and a
     machine that can but advertises no PTY adapter - **are still drawn, and are drawn by
@@ -1838,6 +1828,7 @@ export function SessionPanel({
         />
       ) : null}
       <TranscriptRuntimeProvider
+        responseIdentity={{ vendor: session?.vendor }}
         events={roundHistory?.events ?? events}
         roundHistory={roundHistory}
         sessionId={sessionId}
@@ -2064,11 +2055,10 @@ export function SessionPanel({
 
             No `reason` under the field: the overlay is the reason, and a second sentence under a
             field the reader can already see is locked would be the duplication this is removing.
-            The model picker is passed `writable={false}` for the same reason the writable arm
-            passes `writable` - a model chosen for a session that cannot be typed into is a change
-            with no message to apply it to.
+            In-place settings stay read-only. Provider selection can export a frozen fork draft
+            without changing the original conversation or taking over its process.
           */
-          <div data-occupied-composer className="relative">
+          <div data-occupied-composer className="relative isolate">
             <div
               aria-hidden="true"
               data-occupied-composer-backdrop
@@ -2086,10 +2076,13 @@ export function SessionPanel({
                 </span>
               }
               footer={
-                <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-100 [&_button[role=combobox]>svg:last-child]:hidden">
+                // The provider menu stays live so the reader can fork into a chat of their own; the
+                // settings another program owns are visibly disabled rather than dressed as labels.
+                <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
                   <ComposerModelPicker
                     sessionId={sessionId}
                     writable={false}
+                    forkable={!isObserver}
                     mirrorEvents={events}
                     busy={turnRunning}
                     vendorName={vendorName}
@@ -2168,30 +2161,7 @@ export function SessionPanel({
         ) : (
           <>
           {/*
-            **What sending will do, said before it is done.** A resume stops nothing and loses
-            nothing — the daemon starts the vendor CLI again against the same transcript and hands
-            it the message — but it does start a process, and a composer that took a message on a
-            conversation the reader believes is finished should say so rather than let a running
-            agent be the announcement.
-
-            `role="note"` and not `status`: this is a standing fact about the conversation, exactly
-            as the terminal and observer notes above are, and a live region would re-announce it on
-            every render of an idle pane.
-
-            Rendered only while it is true. The moment the conversation is `alive` this disappears,
-            which is the honest signal that the next message is an ordinary one.
-          */}
-          {resumesOnSend ? (
-            <p
-              role="note"
-              aria-label={t("session.sessionPanel.resumesAria")}
-              className="mb-1 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
-            >
-              {t("session.sessionPanel.composerResumes", { vendor: vendorName })}
-            </p>
-          ) : null}
-          {/*
-            **Below the resume note and above the composer**, which is where a reader looks for
+            Above the composer, which is where a reader looks for
             "what happens to what I type". It renders nothing at all when the queue is empty, so
             the ordinary session pays no layout for it.
 

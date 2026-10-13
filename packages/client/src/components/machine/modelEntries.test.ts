@@ -52,9 +52,10 @@ describe("modelEntries", () => {
   });
 
   it("marks a 1M variant from the endpoint, not only one the CLI reported", () => {
-    const list = entries(["claude-fable-5-1", "claude-fable-5-1[1m]"]);
-    expect(list.filter((entry) => entry.key === "claude-fable-5-1")).toHaveLength(1);
-    expect(find(list, "claude-fable-5-1")?.longContext).toBe(true);
+    // A model that needs the variant: Fable 5+ is natively 1M and has no switch (`hasNativeLongContext`).
+    const list = entries(["claude-sonnet-4-6", "claude-sonnet-4-6[1m]"]);
+    expect(list.filter((entry) => entry.key === "claude-sonnet-4-6")).toHaveLength(1);
+    expect(find(list, "claude-sonnet-4-6")?.longContext).toBe(true);
   });
 
   it("takes no upstream tag when no endpoint has been asked", () => {
