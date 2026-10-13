@@ -1,4 +1,5 @@
-import { Bot, Cpu, FolderOpen, GitBranch } from "lucide-react";
+import { Cpu, FolderOpen, GitBranch } from "lucide-react";
+import { ProviderLabel } from "../ProviderIcon.js";
 import type { Vendor, WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
@@ -299,7 +300,6 @@ export function DraftControls({
         }}
       >
         <SelectTrigger aria-label={t("spawn.draft.providerAria")} className={TRIGGER}>
-          <Bot className={COMPOSER_PILL_ICON} aria-hidden />
           <SelectValue placeholder={t("spawn.draft.providerPlaceholder")} />
         </SelectTrigger>
         <SelectContent>
@@ -335,7 +335,7 @@ export function DraftControls({
                   )
                 }
               >
-                {vendor}
+                <ProviderLabel machineId={draft.machineId} vendor={vendor} label={vendor} />
               </SelectItem>
             );
           })}

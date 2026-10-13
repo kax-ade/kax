@@ -940,6 +940,13 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
         })
     }
 
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(ad::claude::executable::resolve_claude_executable(
+            &ad::path_search::PathSearchDeps::host(),
+            ad::path_search::SpawnVia::StdProcess,
+        ))
+    }
+
     async fn start(
         &self,
         _opts: ad::SpawnOptions,
@@ -983,6 +990,23 @@ pub fn tail_adapter(
 mod tests {
     use super::*;
     use cadre_protocol::generated::{SessionMode, Vendor};
+
+    #[test]
+    fn missing_claude_host_still_reports_the_installed_executable() {
+        use ad::AgentAdapter;
+        let adapter = MissingClaudeHostAdapter;
+        assert_eq!(
+            adapter.executable(),
+            Some(ad::claude::executable::resolve_claude_executable(
+                &ad::path_search::PathSearchDeps::host(),
+                ad::path_search::SpawnVia::StdProcess,
+            ))
+        );
+        assert!(
+            matches!(adapter.probe(), Some(ad::AdapterAvailability::Unavailable { reason })
+            if reason.contains("Claude host script was not found"))
+        );
+    }
 
     /// An adapter that starts nothing and remembers what it was asked to start with.
     #[derive(Debug, Default)]

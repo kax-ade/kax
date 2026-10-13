@@ -1,8 +1,8 @@
 /**
  * Settings › Connection › Node runtime: which Node.js the local daemon runs plugin services with.
  *
- * The provider executable format: source choices, a custom path form opened by its choice,
- * and the resolved runtime underneath. Nothing downloads without the click -- see
+ * The provider executable format: source choices, a custom path editor when selected,
+ * and the resolved runtime above. Nothing downloads without the click -- see
  * `crates/cadred/src/node_runtime.rs`.
  *
  * Renders nothing where there is no local daemon to ask, exactly as `DefaultMachineName` does and
@@ -20,10 +20,11 @@ import { useMachineManageable } from "../MachinePermissionIcon.js";
 import type { MachineNodeSnapshot } from "../../store/controller.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
-import { Input } from "../ui/input.js";
-import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
-import { cn } from "../../lib/utils.js";
-import { bundledAction, nodeSourceStates, selectedNodeSource, type NodeSource } from "./nodeSource.js";
+import { SECTION_LABEL } from "../ui/typography.js";
+import { ConfigurationChoice } from "./ConfigurationChoice.js";
+import { ExecutablePathEditor } from "./ExecutablePathEditor.js";
+import { ItemGroup } from "../ui/item.js";
+import { bundledAction, nodeSourceStates, samePath, selectedNodeSource, type NodeSource } from "./nodeSource.js";
 
 /** How the "In use" line names where the running Node came from. */
 const SOURCE_LABEL_KEYS = {
@@ -108,7 +109,7 @@ export function NodeRuntimeSettings({
   const pathStyle = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.pathStyle));
   const [busy, setBusy] = useState<"save" | "install" | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [notice, setNotice] = useState<"saved" | "downloaded" | undefined>(undefined);
+  const [notice, setNotice] = useState<"downloaded" | undefined>(undefined);
   /** Which read, write or install is the live one -- see `DefaultMachineName` for why it moves. */
   const generation = useRef(0);
   // A broadcast reread can supersede adoption without superseding mutation cleanup.
@@ -127,11 +128,11 @@ export function NodeRuntimeSettings({
       The Custom box holds a **custom** path, so it is filled from `configured` only when that path
       is one (see `selectedNodeSource`). Under a Bundled selection the configured path is the
       downloaded binary, and prefilling the box with it presented CADRE's own file as something the
-      reader had typed — and left a Save that would rewrite the same value.
+      reader had typed. Otherwise the field starts with the detected system path when selected.
     */
     const configured = next.resolution.configured;
     const custom = configured !== null && selectedNodeSource(next.resolution, pathStyle) === "custom";
-    setPath(custom ? configured.path : "");
+    setPath(custom ? configured.path : next.resolution.system?.path ?? "");
   }, [pathStyle]);
 
   useEffect(() => {
@@ -153,6 +154,9 @@ export function NodeRuntimeSettings({
   }, [controller, machineId, daemonState, adopt]);
 
   useEffect(() => {
+    // The mutation's result settles the draft and carries the fresh CAS token. Its broadcast
+    // must not supersede that result with a reread while the mutation is still in flight.
+    if (busy !== undefined) return;
     if (machineId === undefined || snapshot === undefined || rowResolution === undefined) return;
     if (JSON.stringify(rowResolution) === JSON.stringify(snapshot.resolution)) return;
     const mine = ++generation.current;
@@ -163,7 +167,7 @@ export function NodeRuntimeSettings({
         adopt(next);
       })
       .catch(() => undefined);
-  }, [controller, machineId, rowResolution, snapshot, adopt]);
+  }, [controller, machineId, rowResolution, snapshot, adopt, busy]);
 
   const run = useCallback(
     async (kind: "save" | "install", ask: () => Promise<MachineNodeSnapshot>, done: "saved" | "downloaded") => {
@@ -178,7 +182,7 @@ export function NodeRuntimeSettings({
         if (generation.current !== mine) return false;
         adopt(next);
         setEditingPath(false);
-        setNotice(done);
+        setNotice(done === "downloaded" ? "downloaded" : undefined);
         return true;
       } catch (err: unknown) {
         if (generation.current !== mine) return false;
@@ -228,10 +232,27 @@ export function NodeRuntimeSettings({
   const storedSource = selectedNodeSource(resolution, pathStyle);
   const selected = pending ?? (editingPath ? "custom" : storedSource);
   const states = nodeSourceStates(resolution, pathStyle);
+  const configuredMatches = resolution.configured !== null && samePath(trimmed, resolution.configured.path, pathStyle);
+  const knownPath = [resolution.node, resolution.system, resolution.managed]
+    .find((node) => node !== null && samePath(trimmed, node.path, pathStyle));
+  const node = selected === "custom"
+    ? configuredMatches
+      ? resolution.configured?.version ? { path: trimmed, version: resolution.configured.version, source: "configured" as const } : null
+      : knownPath ? { ...knownPath, source: "configured" as const } : null
+    : selected === "bundled" ? resolution.managed : resolution.node;
+  const uncheckedPath = selected === "custom" && !configuredMatches && !knownPath && error === undefined;
+  const nodeTooOld = Number(node?.version.split(".")[0]) < resolution.minimumMajor;
   const bundled = bundledAction(resolution);
-  const runtimeStatus = resolution.node
-    ? t("settings.connection.nodeUsing", { source: t(SOURCE_LABEL_KEYS[resolution.node.source]), version: resolution.node.version, path: resolution.node.path })
-    : t("settings.connection.nodeNotFound");
+  const runtimeStatus = uncheckedPath ? t("settings.quickSetup.runtimeUnchecked") : node
+    ? t("settings.connection.nodeUsing", { source: t(SOURCE_LABEL_KEYS[node.source]), version: node.version, path: node.path })
+    : t(selected === "custom" ? "settings.quickSetup.runtimeUnavailable" : "settings.connection.nodeNotFound");
+  const diagnostics = error !== undefined ? [error]
+    : notice !== undefined ? [t("settings.connection.nodeDownloaded", { version: resolution.managed?.version ?? resolution.managedVersion })]
+    : [
+      ...(nodeTooOld ? [t("settings.quickSetup.runtimeTooOld", { current: node?.version ?? "", minimum: resolution.minimumMajor })] : []),
+      ...states.flatMap((state) => state.reason && (state.source !== "custom" || configuredMatches) ? [state.reason] : []),
+    ];
+  if (diagnostics.length === 0 && !node && !uncheckedPath) diagnostics.push(runtimeStatus);
 
   /**
    * Move the machine to a source.
@@ -248,7 +269,7 @@ export function NodeRuntimeSettings({
     if (locked) return;
     if (next !== "custom" && next === storedSource) {
       setEditingPath(false);
-      setPath("");
+      setPath(resolution.system?.path ?? "");
       setError(undefined);
       setNotice(undefined);
       return;
@@ -279,9 +300,6 @@ export function NodeRuntimeSettings({
 
   return (
     <div className="flex min-w-0 flex-col gap-4 text-sm" data-testid="node-runtime-settings">
-      <div className="flex flex-col">
-        <span className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</span>
-      </div>
       {/* Why every control below is disabled, for a reader who may look at this machine but not
           manage it -- the same sentence the machine's other owner-only settings give. */}
       {!mayChange ? (
@@ -289,6 +307,21 @@ export function NodeRuntimeSettings({
           {t("settings.connection.nodeManageDenied")}
         </p>
       ) : null}
+
+      {/* Reserve the same space for diagnostics so errors and downloads cannot shift the choices. */}
+      <div role="status" aria-label={runtimeStatus} className="flex min-w-0 flex-col gap-2 text-xs" data-testid="node-runtime-status">
+        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 leading-4 [&>dt]:h-4 [&>dd]:h-4 [&>dd]:truncate">
+          <dt className="text-muted-foreground">{t("settings.quickSetup.runtimeStatus")}</dt><dd>{t(uncheckedPath ? "settings.quickSetup.runtimeUnchecked" : node ? "settings.quickSetup.available" : "settings.quickSetup.runtimeUnavailable")}</dd>
+          <dt className="text-muted-foreground">{t("settings.quickSetup.version")}</dt><dd className="font-mono">{node?.version ?? "—"}</dd>
+          <dt className="text-muted-foreground">{t("settings.quickSetup.executable")}</dt><dd className="break-all font-mono" title={selected === "custom" ? trimmed : node?.path}>{(selected === "custom" ? trimmed : node?.path) || "—"}</dd>
+        </dl>
+        <div className="h-8 min-w-0" data-testid="node-runtime-diagnostics">
+          <p role={error !== undefined ? "alert" : undefined} aria-label={error !== undefined ? t("settings.connection.nodeErrorAria") : undefined}
+            title={diagnostics.join(" ")} className={`line-clamp-2 break-words leading-4 ${notice !== undefined && error === undefined ? "text-muted-foreground" : nodeTooOld ? "text-warn" : "text-destructive"}`}>
+            {diagnostics.map((message, i) => <span key={i}>{message}{i < diagnostics.length - 1 ? " " : ""}</span>)}
+          </p>
+        </div>
+      </div>
 
       <section className="flex min-w-0 flex-col gap-2">
         <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
@@ -298,162 +331,70 @@ export function NodeRuntimeSettings({
           with the reason on it* rather than hidden. A choice present on one machine and absent on the
           next reads as a bug; a row that says why says strictly more.
         */}
-        <div
+        <ItemGroup
           role="radiogroup"
           aria-label={t("settings.connection.nodeSourceAria")}
           aria-describedby={mayChange ? undefined : deniedId}
-          className="flex flex-col gap-1"
+          className="gap-1"
         >
-          <p className={EYEBROW}>{t("machine.providers.executable.methodHeading")}</p>
           {states.map((state) => {
             const here = state.source === selected;
             return (
-              <div key={state.source} data-node-source={state.source} className="flex flex-col gap-1">
-                <label className="flex items-start gap-2 text-xs">
-                  <input
-                    type="radio"
-                    className="mt-0.5"
+              <div key={state.source} data-node-source={state.source}>
+                <ConfigurationChoice
                     name="node-source"
                     value={state.source}
+                    title={t(SOURCE_TITLE_KEYS[state.source])}
+                    titleHint={t(SOURCE_HINT_KEYS[state.source])}
+                    detail={state.located ? <span className="block truncate font-mono" title={state.located.path}>{`v${state.located.version} · ${state.located.path}`}</span> : <span className="font-mono">{state.source === "bundled" ? `v${resolution.managedVersion} · —` : "—"}</span>}
                     checked={here}
                     disabled={locked || !state.selectable}
                     onChange={() => {
-                      // Naming a custom path opens a draft, just like the provider Path method.
-                      if (state.source === "custom") return setEditingPath(true);
+                      // Selecting Path opens a draft without writing to the machine.
+                      if (state.source === "custom") {
+                        setPath((current) => current || resolution.system?.path || "");
+                        setEditingPath(true);
+                        setError(undefined);
+                        setNotice(undefined);
+                        return;
+                      }
                       choose(state.source);
                     }}
-                  />
-                  <span className="flex min-w-0 flex-col">
-                    <span className="font-medium">{t(SOURCE_TITLE_KEYS[state.source])}</span>
-                    <span className="text-xs text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
-                    {/* What this row would supply, or the machine's own words for why it supplies
-                        nothing. Never both, and never a sentence composed here. */}
-                    {state.located !== null ? (
-                      <span className="break-all text-xs text-muted-foreground">
-                        {t("settings.connection.nodeSourceFound", {
-                          version: state.located.version,
-                          path: state.located.path,
-                        })}
-                      </span>
-                    ) : state.reason !== undefined ? (
-                      <span className="break-all text-xs text-destructive">{state.reason}</span>
-                    ) : state.source === "bundled" ? (
-                      <span className="text-xs text-muted-foreground">
-                        {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}
-                      </span>
-                    ) : null}
-                  </span>
-                </label>
-
-                {/* The controls belong to their row rather than to the page, so a reader never has to
-                    work out which source a button applies to. */}
-                {state.source === "custom" && (storedSource === "custom" || editingPath) ? (
-                  <form
-                    className="flex flex-wrap items-center gap-2 pl-5"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      choose("custom");
-                    }}
-                  >
-                    <Input
-                      id="settings-node-path"
-                      aria-label={t("settings.connection.nodePathAria")}
-                      placeholder={t("settings.connection.nodePathPlaceholder")}
-                      value={path}
-                      disabled={locked}
-                      className="h-8 min-w-0 basis-32 flex-1 font-mono text-xs md:text-xs"
-                      onChange={(event) => setPath(event.target.value)}
-                    />
-                    {/*
-                      The file explorer the request asked for. `PathPicker` browses **the machine**
-                      over the protocol rather than the host, which is why it is the only route that
-                      also works for a machine reached over the relay — and the webview is granted no
-                      filesystem permission at all.
-                    */}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      aria-label={t("settings.connection.nodeBrowseAria")}
-                      disabled={locked}
-                      onClick={() => setBrowsing(true)}
-                    >
-                      {t("settings.connection.nodeBrowse")}
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="outline"
-                      size="sm"
-                      aria-label={t("settings.connection.nodePathSaveAria")}
-                      disabled={locked || trimmed === "" || (storedSource === "custom" && trimmed === resolution.configured?.path && !editingPath)}
-                    >
-                      {t("settings.connection.nodePathSave")}
-                    </Button>
-                  </form>
-                ) : null}
-
-                {/* Offered when there is nothing installed, **and** when what is installed is not the
-                    version CADRE now ships — see `bundledAction`. Gating it on "nothing installed"
-                    alone took away the only route to a newer bundled Node once an older one was on
-                    disk, which the old page kept by accident. Raised by an independent review. */}
-                {state.source === "bundled" && bundled !== null ? (
-                  <div className="pl-5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+                    editor={state.source === "custom" ? (
+                      <ExecutablePathEditor
+                        version={configuredMatches ? resolution.configured?.version ?? undefined : knownPath?.version}
+                        path={path}
+                        disabled={locked}
+                        pathLabel={t("settings.connection.nodePathAria")}
+                        placeholder={t("settings.connection.nodePathPlaceholder")}
+                        browseLabel={t("settings.connection.nodeBrowseAria")}
+                        browseTitle={t("settings.connection.nodeBrowse")}
+                        onChange={(value) => {
+                          setPath(value);
+                          setEditingPath(true);
+                          setError(undefined);
+                          setNotice(undefined);
+                        }}
+                        onCommit={() => {
+                          setEditingPath(true);
+                          choose("custom");
+                        }}
+                        onBrowse={() => setBrowsing(true)}
+                      />
+                    ) : undefined}
+                    action={state.source === "bundled" && bundled !== null ? <Button
+                      type="button" variant="outline" size="sm"
                       aria-label={t("settings.connection.nodeDownloadAria")}
                       disabled={locked || installing}
                       onClick={() => void run("install", () => controller.installMachineNode(machineId), "downloaded")}
-                    >
-                      {installing
-                        ? t("settings.connection.nodeDownloading", { version: resolution.managedVersion })
-                        : t(
-                            bundled === "update"
-                              ? "settings.connection.nodeUpdate"
-                              : "settings.connection.nodeDownload",
-                            { version: resolution.managedVersion },
-                          )}
-                    </Button>
-                  </div>
-                ) : null}
+                    >{t(installing ? "settings.connection.nodeDownloadingCompact" : bundled === "update" ? "settings.connection.nodeUpdateCompact" : "settings.connection.nodeDownloadCompact")}</Button> : undefined}
+                />
               </div>
             );
           })}
-        </div>
+        </ItemGroup>
 
-        {/* The resolved runtime can differ from the selected source after a rejected custom path. */}
-        <div
-          role="status"
-          aria-label={runtimeStatus}
-          className={cn("flex min-w-0 flex-col gap-0.5 rounded-md px-3 py-2 text-xs", resolution.node ? "bg-accent" : "bg-destructive/10 text-destructive")}
-          data-testid="node-runtime-status"
-        >
-          {resolution.node ? (
-            <>
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                <span className="min-w-0 flex-1 break-all font-mono" title={resolution.node.path}>{resolution.node.path}</span>
-                <span className="shrink-0 text-2xs text-muted-foreground">{t("machine.providers.executable.version", { version: resolution.node.version })}</span>
-              </div>
-              <p className="text-muted-foreground">{t("settings.connection.nodeResolvedSource", { source: t(SOURCE_LABEL_KEYS[resolution.node.source]) })}</p>
-            </>
-          ) : runtimeStatus}
-        </div>
       </section>
-
-      {error === undefined ? null : (
-        <p role="alert" aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      {notice !== undefined && error === undefined ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {notice === "saved"
-            ? t("settings.connection.nodeSaved")
-            : t("settings.connection.nodeDownloaded", { version: resolution.managed?.version ?? resolution.managedVersion })}
-        </p>
-      ) : null}
 
       {browsing && machineId !== undefined ? (
         <PathPicker
@@ -464,11 +405,12 @@ export function NodeRuntimeSettings({
             setBrowsing(false);
             /*
               The chosen file lands in the field and **is not saved by itself**. Browsing is picking a
-              candidate; committing it is the Save beside the box — the same separation the field has
-              always had for a typed path, and the reason a mis-click cannot change which Node this
-              machine runs.
+              candidate; pressing Enter commits it, just like a typed path.
             */
             setPath(chosen);
+            setEditingPath(true);
+            setError(undefined);
+            setNotice(undefined);
           }}
           onCancel={() => setBrowsing(false)}
         />

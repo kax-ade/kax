@@ -19,9 +19,8 @@ export interface ModelOption {
   /**
    * What a **1M-context** run of this model sends, when anything says one exists.
    *
-   * Absent means no evidence — the vendor advertised no `[1m]` sibling and CADRE's own floor claims
-   * none — and the switch beside the picker is then unavailable rather than merely off. Computed by
-   * {@link longContextIdFor}, which is the only place in the client that produces the suffix.
+   * Absent means no separate variant: native-1M models hide the switch, while legacy models
+   * without an advertised `[1m]` sibling disable it. Computed by {@link longContextIdFor}.
    */
   longContextId?: string;
   /**

@@ -16,6 +16,7 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { isThinkingHeartbeat, thinkingPiece } from "./convert.js";
+import { describeTool } from "./tool-kind.js";
 
 /**
  * The verb the strip shows. A closed set on purpose: the component turns each into a translated
@@ -373,6 +374,19 @@ function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?:
   const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
   const known = TOOLS[name];
   const toolCallId = idOf(data);
+  if (name === "exec" || name.startsWith("functions.") || name.startsWith("mcp__") || name === "apply_patch" || name === "fileChange") {
+    const description = describeTool(name, data.input);
+    const verbs: Partial<Record<typeof description.verb, ActivityVerb>> = {
+      ran: "running", read: "reading", viewed: "reading", edited: "editing", wrote: "writing",
+      searched: "searching", searchedWeb: "searching", fetched: "fetching", delegated: "delegating", called: "working",
+    };
+    const activity = (description.activities ?? [description]).find((item) => verbs[item.verb]);
+    const verb = activity && verbs[activity.verb];
+    if (activity && verb) {
+      const target = trim(activity.filePath ? basename(activity.filePath) : activity.kind === "shell" ? firstWord(activity.target) : activity.target);
+      return { verb, target, toolCallId };
+    }
+  }
   if (known) {
     const target = known.target ? trim(known.target(input)) : undefined;
     return { verb: known.verb, target, toolCallId };

@@ -117,7 +117,7 @@ export function PluginSectionFrame({
 
   const host = useRef<HTMLDivElement>(null);
   const [placeholder, setPlaceholder] = useState<PlaceholderShown | undefined>();
-  const controller = useRef<PluginFrameController>();
+  const controller = useRef<PluginFrameController | undefined>(undefined);
 
   useEffect(() => {
     if (collapsed || !host.current) return;

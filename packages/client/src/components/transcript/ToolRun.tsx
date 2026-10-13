@@ -20,13 +20,14 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
  * files", or "Ran 3 commands, edited 2 files" for a mixed burst (#1094, see `formatRunSummary`) — and
  * a chevron.
  *
- * # A run of one has no group header
+ * # A run of one operation has no group header
  *
  * It is already one line — the call's own header — and wrapping that in a second line that says
  * "Ran 1 command" would be two rows saying one thing. So a lone call is drawn bare, and the wrapper
  * `div` is still here: a call that becomes the first of two as the next one streams in keeps its DOM
  * parent, and with it its open/closed state (`planAgentRun` explains why that matters). The header
- * appears above it; nothing below it remounts.
+ * appears above it; nothing below it remounts. A single wrapper holding several operations is a
+ * group too, because it renders several independent rows.
  *
  * The call's own header and this one share a left edge and an icon column, so a lone call and a group
  * line up down the transcript — and both now sit on the same edge as the agent's prose (#1094).

@@ -3,7 +3,7 @@ import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
@@ -26,7 +26,7 @@ import { closeWorkspacePage, openLocalHome, useWorkspaceRoute } from "./workspac
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
-import { useController, useSessionState, useStoreApi } from "../react/context.js";
+import { AppProvider, useController, useSessionState, useStoreApi } from "../react/context.js";
 import { createRelayRegistry, onMachineRosterStale } from "../relay/registry.js";
 import { clearRegistryProblems, reportRegistryFailure } from "../relay/credentialRefusal.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
@@ -53,6 +53,12 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
+import { QuickSetupHost } from "./setup/QuickSetupHost.js";
+import { onQuickSetup, type QuickSetupIntent } from "./setup/intent.js";
+import { useOpenNewChat } from "./newChat.js";
+import type { ActiveScope } from "../store/context.js";
+import { scopedSetupController } from "./setup/scopedController.js";
+import { useT } from "../i18n/index.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -76,11 +82,42 @@ export function AppShell() {
   const controller = useController();
   const platform = usePlatform();
   const store = useStoreApi();
+  const t = useT();
+  const translation = useRef(t);
+  translation.current = t;
+  const backgroundGate = useMemo(() => scopedSetupController(controller, store, () => translation.current("settings.quickSetup.workspaceChanged"), true), [controller, store]);
+  const backgroundController = useSyncExternalStore(backgroundGate.subscribe, backgroundGate.getController);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setup, setSetup] = useState<QuickSetupIntent>();
+  const [setupReady, setSetupReady] = useState(false);
+  const [setupDecisionMade, setSetupDecisionMade] = useState(false);
+  const setupReturn = useRef<ActiveScope | undefined>(undefined);
+  const setupEntry = useRef<Promise<void>>(Promise.resolve());
+  const setupOwned = useRef(false);
+  const setupLifetime = useRef(0);
+  const openChat = useOpenNewChat();
+  const beginSetup = useCallback((intent: QuickSetupIntent) => {
+    if (setupOwned.current || !platform.hasLocalDaemon) return;
+    const lifetime = setupLifetime.current;
+    setupOwned.current = true;
+    setupReturn.current = { ...store.getState().active };
+    store.getState().setQuickSetupActive(true);
+    setSettingsOpen(false);
+    setSetupReady(false);
+    setSetup(intent);
+    // Let outgoing page/portal effects clean up before changing their transport.
+    setupEntry.current = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(async () => {
+      if (lifetime !== setupLifetime.current) return;
+      if (store.getState().active.contextId !== "local") await controller.switchContext({ contextId: "local" });
+    }).catch((error: unknown) => { reportWorkbenchProblem("Could not open local setup", error); })
+      .finally(() => { if (lifetime === setupLifetime.current) setSetupReady(true); });
+  }, [controller, platform.hasLocalDaemon, store]);
+  useEffect(() => onQuickSetup(beginSetup), [beginSetup]);
+  useEffect(() => () => { setupLifetime.current += 1; store.getState().setQuickSetupActive(false); }, [store]);
   // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
   // block lives; everything else keeps the dialog's own default.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("connection");
-  const openSettings = useCallback((section: SettingsSection = "connection") => {
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("machine");
+  const openSettings = useCallback((section: SettingsSection = "machine") => {
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
@@ -207,14 +244,14 @@ export function AppShell() {
    */
   const autoOpenedSettings = useRef(false);
   useEffect(() => {
-    if (autoOpenedSettings.current || !daemonNeedsSettings) return;
+    if (setupOwned.current || (store.getState().quickSetup.state === "pending" && !setupDecisionMade) || autoOpenedSettings.current || !daemonNeedsSettings) return;
     autoOpenedSettings.current = true;
     // Already there, and left alone. A user who opened Settings from the rail while the first probe
     // was still in flight would otherwise be thrown from the section they chose to Connection, by
     // an app "helping" them to the dialog they are looking at. The route counts as taken.
     if (settingsOpen) return;
     openSettings("connection");
-  }, [daemonNeedsSettings, openSettings, settingsOpen]);
+  }, [daemonNeedsSettings, openSettings, settingsOpen, setup, setupDecisionMade, store]);
 
   /**
    * The workspace's home page, opened by a **condition** rather than by a control (design
@@ -245,6 +282,35 @@ export function AppShell() {
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   const activeContextId = useSessionState((s) => s.active.contextId);
   const [pluginEditors, setPluginEditors] = useState<{ contextId: string; open: boolean }>();
+  const autoSetupDecided = useRef(false);
+  useEffect(() => {
+    if (autoSetupDecided.current || !workbenchStarted || pluginEditors?.contextId !== activeContextId) return;
+    autoSetupDecided.current = true;
+    setSetupDecisionMade(true);
+    const s = store.getState();
+    if (s.quickSetup.state !== "pending" || s.active.contextId !== "local" || s.activeSessionId || s.activeDraftMachineId || pluginEditors.open || settingsOpen || document.querySelector('[role="dialog"], [role="alertdialog"]') || (workspaceRoute && workspaceRoute.page !== "home")) return;
+    beginSetup({ target: "full", fromSettings: false });
+  }, [activeContextId, beginSetup, pluginEditors, settingsOpen, store, workbenchStarted, workspaceRoute]);
+  const exitSetup = async (chat?: { machineId: string; vendor: import("@cadre/protocol").Vendor; path?: string }) => {
+    await setupEntry.current;
+    const original = setupReturn.current;
+    if (!chat && original && original.contextId !== "local" && store.getState().contexts.has(original.contextId)) {
+      try { await controller.switchContext(original); }
+      catch (error) { reportWorkbenchProblem("Could not restore workspace", error); }
+    }
+    const fromSettings = setup?.fromSettings;
+    setSetup(undefined);
+    setupOwned.current = false;
+    store.getState().setQuickSetupActive(false);
+    if (chat) {
+      const s = store.getState();
+      if (!s.drafts[chat.machineId]) s.setDraft(chat.machineId, { vendor: chat.vendor, ...(chat.path ? { path: chat.path } : {}) });
+      openChat(chat.machineId, chat.path);
+    } else if (fromSettings) {
+      openSettings("machine");
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-quick-setup-target="full"]')?.focus());
+    } else openLocalHome();
+  };
   useEffect(() => {
     if (!workbenchStarted) return;
     let cancelled = false;
@@ -714,7 +780,7 @@ export function AppShell() {
     // rather than a class because it is a mode, not a modifier: exactly one value is true at a
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
+    <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
       <GearZeroSyncNotice />
       {/*
         Above the workbench and outside it, because it explains the state of everything below: the
@@ -751,7 +817,7 @@ export function AppShell() {
           way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
           6px gap and the radius doing the rest.
         */}
-        <div className="surface-pop flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
+        <div data-session-sidebar className="surface-pop flex w-[308px] shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
@@ -841,7 +907,8 @@ export function AppShell() {
           ) : null}
         </div>
       </div>
-      <SettingsModal open={settingsOpen} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen && !setup} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      {setup ? <AppProvider value={{ store, controller }}><QuickSetupHost target={setup.target} ready={setupReady} onExit={exitSetup} /></AppProvider> : null}
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is
         the one that leaves both parts empty, so a message rendered into either of them would be
@@ -849,14 +916,14 @@ export function AppShell() {
       */}
       <WorkbenchProblems />
       {/* Plugin widgets float over everything above: fixed boxes the workbench never lays out. */}
-      <PluginWidgetLayer />
+      {!setup ? <PluginWidgetLayer /> : null}
       {/*
         Every React subtree that lives inside a VS Code-owned node - the sidebar
         views and every session pane - renders from here. Placement inside the
         providers is the whole point: context crosses a portal, so those subtrees
         get the same store, platform and daemon context as anything else.
       */}
-      <PortalOutlet />
-    </div>
+      {!setup ? <PortalOutlet /> : null}
+    </div></AppProvider>
   );
 }

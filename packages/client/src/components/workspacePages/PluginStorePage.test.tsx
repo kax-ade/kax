@@ -2519,7 +2519,7 @@ it("offers both rosters, active machines first, and lets the active row win a sh
 
   const user = userEvent.setup();
   await user.click(await screen.findByRole("combobox", { name: "machine whose plugins to show" }));
-  expect(screen.getAllByRole("option").map((option) => option.textContent))
+  expect((await screen.findAllByRole("option")).map((option) => option.textContent))
     .toEqual(["Render Box", "Studio (via relay)", "Old Laptop"]);
 
   // The shared id carries the relay's row, not the local one's stand-in label.

@@ -56,6 +56,18 @@ describe("EngineSettings", () => {
     expect(store.getState().daemonUrl).toBe("ws://10.0.0.2:7878");
   });
 
+  it("keeps setup's daemon address behind a secondary connection control", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings setup /></AppProvider>);
+    expect(screen.queryByLabelText("daemon url")).toBeNull();
+    const button = screen.getByRole("button", { name: "Connection settings" });
+    fireEvent.click(button);
+    fireEvent.change(screen.getByLabelText("daemon url"), { target: { value: "ws://localhost:7979" } });
+    expect(store.getState().daemonUrl).toBe("ws://localhost:7979");
+    fireEvent.click(button);
+    expect(screen.queryByLabelText("daemon url")).toBeNull();
+  });
+
   /**
    * The Registry URL (spec 2026-09-08 §3.5): one registry, defaulted to the official one, refused
    * inline when it is not an address the Store could ever reach, and kept in the `~/.cadre/gui`

@@ -126,7 +126,7 @@ function renderMachineSwitcher(store = createSessionStore(), controller = stubCo
  */
 async function selectMachine(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
   await user.click(screen.getByLabelText("Switch machine"));
-  await user.click(screen.getByLabelText(`show ${name}`));
+  await user.click(await screen.findByLabelText(`show ${name}`));
 }
 
 /**
@@ -138,6 +138,7 @@ async function selectMachine(user: ReturnType<typeof userEvent.setup>, name: str
  */
 async function openProjectMenu(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
   await user.click(screen.getByLabelText(`actions for ${name}`));
+  await screen.findByRole("menu");
 }
 
 /** A relay context whose tree names one project checked out on two machines. */
@@ -410,7 +411,7 @@ describe("permissions", () => {
     await openProjectMenu(user, "cadre");
 
     // The menu is open -- its other items are there -- and holds no permissions item at all.
-    expect(screen.getByLabelText("actions for cadre").getAttribute("data-state")).toBe("open");
+    expect(screen.getByLabelText("actions for cadre").hasAttribute("data-popup-open")).toBe(true);
     expect(screen.queryByLabelText(/^permissions for/)).toBeNull();
   });
 });
@@ -545,7 +546,7 @@ describe("org creation", () => {
 
     await user.click(screen.getByLabelText("Switch machine"));
 
-    expect(screen.getByLabelText("new workspace")).toBeDefined();
+    expect(await screen.findByLabelText("new workspace")).toBeDefined();
   });
 
   /**
@@ -583,7 +584,7 @@ describe("org creation", () => {
     renderMachineSwitcher(relayStore());
 
     await user.click(screen.getByLabelText("Switch machine"));
-    await user.click(screen.getByLabelText("new workspace"));
+    await user.click(await screen.findByLabelText("new workspace"));
 
     expect(screen.getByLabelText("workspace name")).toBeDefined();
   });
@@ -610,7 +611,7 @@ describe("org creation", () => {
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
-    expect(screen.getByLabelText("new workspace")).toBeDefined();
+    expect(await screen.findByLabelText("new workspace")).toBeDefined();
     // "Add project" is not in this menu at all any more (and genuinely needs a workspace).
     expect(screen.queryByLabelText("add project")).toBeNull();
   });

@@ -82,7 +82,7 @@ function PluginWidget({ target: offered }: { target: PluginFrameTarget }) {
   // so the page under the empty part of a full-height box stays clickable. See `PetExtent`.
   const extent = useSyncExternalStore(onPluginWidgetPrefsChanged, () => pluginWidgetExtent(target.pluginId, target.contributionId));
   const host = useRef<HTMLDivElement>(null);
-  const controller = useRef<PluginFrameController>();
+  const controller = useRef<PluginFrameController | undefined>(undefined);
   const viewport = useSyncExternalStore(
     (notify) => {
       window.addEventListener("resize", notify);

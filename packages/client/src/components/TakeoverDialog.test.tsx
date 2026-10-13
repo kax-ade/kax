@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 
 function show(over: Partial<Parameters<typeof TakeoverDialog>[0]> = {}) {
@@ -37,10 +37,10 @@ describe("TakeoverDialog", () => {
    * ago, and the answer that ends nothing is the one a stray Enter should land on - the same rule
    * `TakeKeyboardConfirm` follows for the other take-over.
    */
-  it("cancels without confirming, and focus starts on Cancel", () => {
+  it("cancels without confirming, and focus starts on Cancel", async () => {
     const { onConfirm, onClose } = show();
     const cancel = screen.getByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(cancel);
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
     fireEvent.click(cancel);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();

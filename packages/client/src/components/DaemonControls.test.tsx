@@ -236,6 +236,15 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
 });
 
 describe("LocalDaemonSettings", () => {
+  it("shows the same process and storage details wherever the daemon settings are mounted", () => {
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true) }));
+    expect(screen.getByText("Process ID")).toBeDefined();
+    expect(screen.getByText("Listening port")).toBeDefined();
+    expect(screen.getByText("7878")).toBeDefined();
+    expect(screen.getByText("State directory")).toBeDefined();
+    expect(screen.getByText("Log file")).toBeDefined();
+  });
+
   it("renders nothing where there is no local daemon to manage", () => {
     const { container } = mount(<LocalDaemonSettings />, controls({ available: false, status: runningStatus() }));
     expect(container.textContent).toBe("");
@@ -246,8 +255,8 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true), stop }));
 
     const state = screen.getByLabelText("daemon state");
-    expect(state.textContent).toContain("running");
-    expect(state.textContent).toContain("pid 61176");
+    expect(state.textContent).toBe("running");
+    expect(screen.getByText("61176")).toBeDefined();
     expect(screen.getByText(/claude, codex/)).toBeDefined();
 
     fireEvent.click(screen.getByLabelText("stop daemon"));

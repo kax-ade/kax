@@ -50,7 +50,8 @@ pub const CLAUDE_PATH_ENV: &str = "CADRE_CLAUDE_PATH";
 ///    `claude` may well be a `.cmd` shim — an `sdk`-mode spawn runs one and a `pty`-mode spawn must
 ///    not, which is why this takes a [`SpawnVia`] rather than assuming one. A shim a terminal
 ///    binding refused is remembered only so the failure can name it.
-/// 3. A failure that names the problem and the fix.
+/// 3. The native install in `~/.local/bin`, which desktop launches may not have on `PATH`.
+/// 4. A failure that names the problem and the fix.
 ///
 /// # Errors
 ///
@@ -65,6 +66,30 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
 
     if let Some(on_path) = find_executable_on_path("claude", deps, via) {
         return Ok(on_path);
+    }
+
+    let (home_key, relative) = if deps.platform == Platform::Windows {
+        ("USERPROFILE", r".local\bin\claude.exe")
+    } else {
+        ("HOME", ".local/bin/claude")
+    };
+    if let Some(home) = deps
+        .env
+        .get(home_key)
+        .filter(|home| is_absolute(home, deps.platform))
+    {
+        let separator = if deps.platform == Platform::Windows {
+            '\\'
+        } else {
+            '/'
+        };
+        let candidate = format!(
+            "{}{separator}{relative}",
+            home.trim_end_matches(['/', '\\'])
+        );
+        if !via.refuses_path(&candidate, deps.platform) && (deps.is_executable)(&candidate) {
+            return Ok(candidate);
+        }
     }
 
     // Nothing this spawn can launch. If a batch shim is what it refused, say so: "not found" would
@@ -139,6 +164,65 @@ mod tests {
         deps.env
             .insert(CLAUDE_PATH_ENV.to_string(), value.to_string());
         deps
+    }
+
+    #[test]
+    fn a_native_install_is_detected_with_a_desktop_path() {
+        for (platform, home, installed) in [
+            (
+                Platform::Posix,
+                "/home/alice",
+                "/home/alice/.local/bin/claude",
+            ),
+            (
+                Platform::Windows,
+                r"C:\Users\Alice Smith",
+                r"C:\Users\Alice Smith\.local\bin\claude.exe",
+            ),
+        ] {
+            let mut deps = fake(platform, "/usr/bin", &[installed]);
+            deps.env.insert(
+                if platform == Platform::Windows {
+                    "USERPROFILE"
+                } else {
+                    "HOME"
+                }
+                .into(),
+                home.into(),
+            );
+            assert_eq!(
+                resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+                installed
+            );
+        }
+    }
+
+    #[test]
+    fn path_and_explicit_choices_outrank_the_native_install() {
+        let mut deps = fake(
+            Platform::Posix,
+            "/opt/bin",
+            &["/opt/bin/claude", "/home/alice/.local/bin/claude"],
+        );
+        deps.env.insert("HOME".into(), "/home/alice".into());
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/opt/bin/claude"
+        );
+        let deps = with_override(deps, "/missing/claude");
+        assert!(resolve_claude_executable(&deps, SpawnVia::StdProcess)
+            .unwrap_err()
+            .contains("not an executable"));
+    }
+
+    #[test]
+    fn a_missing_native_install_or_relative_home_is_not_a_match() {
+        let mut deps = fake(Platform::Posix, "/usr/bin", &[]);
+        deps.env.insert("HOME".into(), "/home/alice".into());
+        assert!(resolve_claude_executable(&deps, SpawnVia::StdProcess).is_err());
+        let mut deps = fake(Platform::Posix, "/usr/bin", &["alice/.local/bin/claude"]);
+        deps.env.insert("HOME".into(), "alice".into());
+        assert!(resolve_claude_executable(&deps, SpawnVia::StdProcess).is_err());
     }
 
     #[test]

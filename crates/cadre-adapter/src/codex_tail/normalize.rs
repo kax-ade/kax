@@ -58,7 +58,11 @@ fn classify_line(
     match parsed.get("type").and_then(Value::as_str) {
         Some("turn_context") => {
             let mut metadata = serde_json::Map::new();
-            for (source, target) in [("model", "model"), ("approval_policy", "approvalPolicy")] {
+            for (source, target) in [
+                ("model", "model"),
+                ("approval_policy", "approvalPolicy"),
+                ("effort", "reasoningEffort"),
+            ] {
                 if let Some(value) = payload
                     .and_then(|p| p.get(source))
                     .and_then(Value::as_str)
@@ -880,12 +884,12 @@ mod tests {
     #[test]
     fn mirror_metadata_preserves_the_recorded_codex_model() {
         let events = normalize(
-            json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-sol", "approval_policy": "never" } }),
+            json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-sol", "approval_policy": "never", "effort": "high" } }),
         );
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].data,
-            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "approvalPolicy": "never" })
+            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "approvalPolicy": "never", "reasoningEffort": "high" })
         );
     }
 

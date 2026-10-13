@@ -47,12 +47,12 @@ test("a menu that opens upwards leaves the trigger pointing up", async ({ page }
   expect(await chevron(picker)).toBe("down");
 
   await picker.click();
-  const menu = page.locator("[data-radix-select-viewport]");
+  const menu = page.locator("[data-slot=select-list]");
   await expect(menu).toBeVisible();
 
   // The premise of the case. If Radix ever stops flipping here the assertion below would pass for
   // the wrong reason, so the side is checked rather than assumed.
-  const side = await page.locator("[data-radix-popper-content-wrapper] [data-side]").getAttribute("data-side");
+  const side = await page.getByRole("listbox").locator("..").getAttribute("data-side");
   expect(side, "this picker is expected to collide and open upwards").toBe("top");
   expect(await chevron(picker)).toBe("up");
 
@@ -78,8 +78,8 @@ test("the composer's pills point up before anyone opens them, and the menu agree
   expect(await chevron(model)).toBe("up");
 
   await model.click();
-  await expect(page.locator("[data-radix-select-viewport]")).toBeVisible();
-  const side = await page.locator("[data-radix-popper-content-wrapper] [data-side]").getAttribute("data-side");
+  await expect(page.locator("[data-slot=select-list]")).toBeVisible();
+  const side = await page.getByRole("listbox").locator("..").getAttribute("data-side");
   expect(side, "dropUp asked for side=top and there is room for it here").toBe("top");
   expect(await chevron(model)).toBe("up");
 });

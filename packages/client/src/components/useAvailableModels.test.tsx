@@ -141,10 +141,10 @@ describe("useAvailableModels", () => {
     // The sentinel is exempt, always.
     expect(byId.get("default")?.longContextId).toBeUndefined();
     // A floor id whose sibling only a successful harvest would have produced.
-    expect(byId.get("claude-sonnet-5")?.longContextId).toBe("claude-sonnet-5[1m]");
+    expect(byId.get("claude-sonnet-5")?.longContextId).toBeUndefined();
     // Already the 1M form, and there is no plain sibling to turn it off into.
-    expect(byId.get("claude-opus-5[1m]")?.longContextId).toBe("claude-opus-5[1m]");
-    expect(byId.get("claude-opus-5[1m]")?.longContextOnly).toBe(true);
+    expect(byId.get("claude-opus-5[1m]")?.longContextId).toBeUndefined();
+    expect(byId.get("claude-opus-5[1m]")?.longContextOnly).toBeUndefined();
     expect(byId.get("sonnet")?.longContextOnly).toBeUndefined();
   });
 

@@ -96,7 +96,7 @@ export function useAltcha(
 ): { state: AltchaState; refresh: () => void } {
   const [state, setState] = useState<AltchaState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const expiryTimer = useRef<ReturnType<typeof setTimeout>>();
+  const expiryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // `deps` and `now` are seams, not reactive inputs, and they are held in refs so that a
   // caller passing an object literal cannot restart the solve on every render. Left in the

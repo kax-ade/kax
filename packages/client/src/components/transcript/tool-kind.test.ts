@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { codexExecCalls, codexExecResults } from "./codexExec.js";
 
 import {
   describeTool,
@@ -12,6 +13,70 @@ import {
 } from "./tool-kind.js";
 
 describe("describeTool", () => {
+  it("matches results emitted in Promise input order and counts the contained commands", () => {
+    const inputs = '[tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]';
+    const values = [{ chunk_id: "a", output: "first output", wall_time_seconds: 1, exit_code: 0 }, { chunk_id: "b", output: "second output", wall_time_seconds: 2, exit_code: 1 }];
+    for (const method of ["all", "allSettled"]) {
+      const records = method === "all" ? values : values.map((value) => ({ status: "fulfilled", value }));
+      for (const script of [
+        `text(await Promise.${method}(${inputs}));`,
+        `const results = await Promise.${method}(${inputs}); text(results);`,
+        `const results = await Promise.${method}(${inputs}); results.forEach(text);`,
+        `const results = await Promise.${method}(${inputs}); results.forEach((result) => text(result));`,
+        `const results = await Promise.${method}(${inputs}); for (const result of results) text(result);`,
+      ]) {
+        const calls = codexExecCalls(script);
+        expect(calls.map((call) => call.outputIndex)).toEqual([0, 1]);
+        const output = `Script completed\nWall time: 1.2 seconds\nOutput:\n\n${JSON.stringify(records)}`;
+        expect(codexExecResults(output, 2, true)).toEqual(values.map((result) => ({ result, isError: false })));
+        expect(summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input: script }), result: output }])).toMatchObject({ count: 2, counts: { ran: 2 }, failed: true });
+      }
+    }
+    const rejected = [{ status: "fulfilled", value: values[0] }, { status: "rejected", reason: "failed to launch" }];
+    expect(codexExecResults(JSON.stringify(rejected), 2, true)[1]).toEqual({ result: "failed to launch", isError: true });
+    for (const script of [
+      `const results = await Promise.all(${inputs}); results.reverse().forEach(text);`,
+      `const results = await Promise.all(${inputs}); results.forEach((result) => text("changed"));`,
+      `const results = await Promise.all(${inputs}); text(results[1]); text(results[0]);`,
+      `await Promise.all([tools.exec_command({cmd: "first"}).then(text), tools.exec_command({cmd: "second"}).then(text)]);`,
+    ]) expect(codexExecCalls(script).map((call) => call.outputIndex)).toEqual([undefined, undefined]);
+  });
+  it("matches indexed Promise results without assigning partial or unindexed output", () => {
+    const first = { i: 0, status: "fulfilled", value: { chunk_id: "a", output: "first", wall_time_seconds: 1.2, exit_code: 0 } };
+    const second = { i: 1, status: "fulfilled", value: { chunk_id: "b", output: "second", wall_time_seconds: 2.3, exit_code: 1 } };
+    const output = [second, first].map((item) => JSON.stringify(item)).join("\n");
+    const framed = `Script completed\nWall time: 2.4 seconds\nOutput:\n\n${output}`;
+    expect(codexExecResults(framed, 2)).toEqual([{ result: first.value, isError: false }, { result: second.value, isError: false }]);
+    expect(codexExecResults(output, 2)).toEqual([{ result: first.value, isError: false }, { result: second.value, isError: false }]);
+    for (const separator of ["", "\n\n", "\r\n"]) {
+      const pretty = [second, first].map((item) => JSON.stringify(item, null, 2)).join(separator);
+      expect(codexExecResults(pretty, 2)).toEqual([{ result: first.value, isError: false }, { result: second.value, isError: false }]);
+    }
+    expect(codexExecResults([{ type: "text", text: output }], 2)).toHaveLength(2);
+    expect(codexExecCalls('text(await tools.exec_command({cmd: "first"})); text(await tools.exec_command({cmd: "second"}));').map((call) => call.outputIndex)).toEqual([0, 1]);
+    expect(codexExecCalls('const results = await Promise.all([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]); text(results);').map((call) => call.outputIndex)).toEqual([0, 1]);
+    expect(codexExecResults([first.value, second.value].map((item) => JSON.stringify(item)).join("\n"), 2, true)).toEqual([{ result: first.value, isError: false }, { result: second.value, isError: false }]);
+    for (const invalid of [JSON.stringify(first), JSON.stringify([first, first]), "first\nsecond", JSON.stringify([first.value, second.value]), `${JSON.stringify(first)};${JSON.stringify(second)}`, `${output}\nwarning`]) {
+      expect(codexExecResults(invalid, 2)).toEqual([]);
+    }
+    expect(toolOutcome("shell", second.value, false, undefined)).toMatchObject({ output: "second", exitCode: 1, durationMs: 2300, failed: true });
+    expect(toolOutcome("shell", JSON.stringify(first.value), false, undefined)).toMatchObject({ output: "first", exitCode: 0, durationMs: 1200, failed: false });
+    expect(toolOutcome("shell", `Script completed\nWall time: 1.3 seconds\nOutput:\n\n${JSON.stringify(first.value)}`, false, undefined)).toMatchObject({ output: "first", durationMs: 1200 });
+    expect(summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input: 'await Promise.allSettled([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]);' }), result: output }]).failed).toBe(true);
+  });
+  it("distinguishes process output checks from input and new commands", () => {
+    for (const input of [{ session_id: 1 }, { session_id: 1, chars: "" }]) {
+      expect(describeTool("functions.write_stdin", input)).toMatchObject({ kind: "shell", verb: "checkedOutput" });
+    }
+    for (const chars of ["yes\n", " ", "\u0003"]) {
+      expect(describeTool("write_stdin", { session_id: 1, chars })).toMatchObject({ verb: "sentInput" });
+    }
+    const summary = summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input:
+      'await tools.exec_command({cmd: "pnpm test"}); await tools.write_stdin({session_id: 1, chars: ""}); await tools.write_stdin({session_id: 1, chars: "yes"});',
+    }), result: "finished" }]);
+    expect(summary.counts).toEqual({ ran: 1, checkedOutput: 1, sentInput: 1 });
+    expect(summary.allShell).toBe(false);
+  });
   it("reads a shell call the way each vendor spells it", () => {
     // Claude, the Codex rollout (`exec_command` with `cmd`, `shell` with an argv), the app-server.
     expect(describeTool("Bash", { command: "cargo test" })).toMatchObject({ kind: "shell", verb: "ran", command: "cargo test" });
@@ -92,6 +157,61 @@ describe("describeTool", () => {
     expect(describeTool("web_search", { type: "search", query: "rust stable" })).toMatchObject({ kind: "web", target: "rust stable" });
     expect(describeTool("web_search", { type: "search", queries: ["a", "b"] })).toMatchObject({ target: "a" });
     expect(describeTool("web_search", { type: "open_page", url: "https://doc.rust-lang.org" })).toMatchObject({ target: "https://doc.rust-lang.org" });
+  });
+
+  it("labels the activities inside modern Codex exec calls", () => {
+    const script = 'text(await tools.apply_patch("*** Begin Patch\\n*** Update File: src/a.ts\\n@@\\n-a\\n+b\\n*** End Patch"));';
+    expect(describeTool("exec", script)).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "src/a.ts",
+      activities: [{ kind: "edit", target: "src/a.ts" }],
+    });
+    const command = describeTool("functions.exec", 'text(await tools.exec_command({cmd: "pnpm test", workdir: "/repo"}));');
+    expect(command.activities).toEqual([describeTool("exec_command", { cmd: "pnpm test", workdir: "/repo" })]);
+    expect(command.command).toBeUndefined();
+    expect(describeTool("functions.apply_patch", "*** Update File: src/a.ts")).toMatchObject({ kind: "edit", filePath: "src/a.ts" });
+    expect(describeTool("exec", { input: script })).toEqual(describeTool("exec", script));
+    expect(describeTool("functions.exec", { input: 'await tools.exec_command({cmd: "pnpm test"});' })).toMatchObject({ activities: [{ kind: "shell", command: "pnpm test" }] });
+  });
+
+  it("uses a syntax parser rather than treating text in comments or strings as calls", () => {
+    const script = '// tools.apply_patch("fake")\nconst note = "tools.apply_patch(fake)";\ntext(await tools.exec_command({cmd: "echo done"}));';
+    expect(describeTool("exec", script).activities).toHaveLength(1);
+    expect(describeTool("exec", script).activities?.[0]).toMatchObject({ kind: "shell", target: "echo done" });
+    expect(describeTool("exec", "await tools.apply_patch(")).toMatchObject({ kind: "other", target: "exec" });
+    expect(describeTool("exec", 'text("no tools")')).toMatchObject({ kind: "other", target: "exec" });
+  });
+
+  it("never evaluates dynamic arguments, but keeps the tool's known activity", () => {
+    const script = 'await tools.exec_command({cmd: (() => { throw new Error("must never run"); })()});\nawait tools.apply_patch(patch);';
+    expect(describeTool("exec", script).activities).toMatchObject([{ kind: "shell" }, { kind: "edit" }]);
+    expect(describeTool("exec", script).activities?.[0]?.target).toBeUndefined();
+    expect(describeTool("exec", script).activities?.[1]?.filePath).toBeUndefined();
+  });
+
+  it("decodes static templates and bracket notation without losing source order", () => {
+    const script = 'await tools["apply_patch"](`*** Update File: src/a.ts`);\nawait Promise.all([tools.exec_command({cmd: "pnpm test"}), tools.view_image({path: "/shot.png"})]);';
+    expect(describeTool("exec", script).activities).toMatchObject([
+      { kind: "edit", filePath: "src/a.ts" }, { kind: "shell", command: "pnpm test" }, { kind: "read", filePath: "/shot.png" },
+    ]);
+  });
+
+  it("falls back rather than omitting indirect or shadowed tool calls", () => {
+    for (const indirect of [
+      'const {exec_command: run} = tools; await run({cmd: "pnpm test"});',
+      'const alias = tools; await alias.exec_command({cmd: "pnpm test"});',
+      'await tools[name]({cmd: "pnpm test"});',
+      'function f(tools) { tools.exec_command({cmd: "pnpm test"}); }',
+    ]) {
+      expect(describeTool("exec", `await tools.view_image({path: "/shot.png"}); ${indirect}`)).toMatchObject({ kind: "other", target: "exec" });
+    }
+  });
+
+  it("caches syntax results and bounds input size without interpreting non-JSON literals", () => {
+    const script = 'await tools.exec_command({cmd: 1n, env: /x/});';
+    const parsed = codexExecCalls(script);
+    expect(codexExecCalls(script)).toBe(parsed);
+    expect(parsed).toEqual([{ name: "exec_command", input: { cmd: undefined, env: undefined } }]);
+    expect(codexExecCalls(" ".repeat(128_001))).toEqual([]);
   });
 });
 
@@ -197,6 +317,13 @@ describe("summarizeRun", () => {
   it("reports a call in flight and a failed one", () => {
     const summary = summarizeRun([call("Bash", { result: undefined }), call("Bash", { isError: true })]);
     expect(summary).toMatchObject({ inFlight: true, failed: true });
+  });
+
+  it("counts nested commands and edited files as separate operations", () => {
+    const script = 'await tools.apply_patch("*** Update File: src/a.ts\\n*** Update File: src/b.ts");\nawait tools.exec_command({cmd: "pnpm test"});';
+    expect(summarizeRun([call("exec", { argsText: JSON.stringify(script) }), call("apply_patch", { argsText: JSON.stringify("*** Update File: src/a.ts") })])).toMatchObject({
+      count: 3, counts: { edited: 2, ran: 1 }, allShell: false,
+    });
   });
 });
 

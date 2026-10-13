@@ -18,7 +18,7 @@ for (const width of [390, 1280]) {
     const visibleNotice = page.locator("[data-occupied-composer-notice]");
     const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
     await notice.hover();
-    expect(await visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
+    await expect.poll(() => visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
     await notice.click();
     await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
   });
@@ -47,7 +47,10 @@ for (const width of [390, 1280]) {
     for (const id of ["composer-provider", "composer-model", "composer-permission-mode"]) {
       const metadata = page.getByTestId(id);
       await expect(metadata).toBeVisible();
-      await expect(metadata).toBeDisabled();
+      // The provider menu stays live: it is how the reader forks into a chat of their own. The
+      // settings another program owns are disabled (see e2e/occupied-composer.spec.ts).
+      if (id === "composer-provider") await expect(metadata).toBeEnabled();
+      else await expect(metadata).toBeDisabled();
       const box = await metadata.boundingBox();
       expect(box!.y).toBeGreaterThanOrEqual(noticeBox!.y + noticeBox!.height);
     }

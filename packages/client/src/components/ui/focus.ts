@@ -27,7 +27,7 @@
  * against, rather than on the control's own fill.
  */
 export const FOCUS_RING =
-  "focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:2px]";
+  "focus-visible:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:1px]";
 
 /**
  * The same indicator for controls that must react to plain `:focus`.
@@ -36,7 +36,11 @@ export const FOCUS_RING =
  * a dialog takes it), which does not always set `:focus-visible` - so those two, and the composer,
  * would show nothing at the moment they are handed focus.
  */
-export const FOCUS_RING_ALWAYS = "focus:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:2px]";
+export const FOCUS_RING_ALWAYS = "focus:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:1px]";
+
+/** Bordered fields paint focus on their existing edge instead of drawing a second frame. */
+export const FOCUS_RING_FIELD = "focus-visible:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:-1px]";
+export const FOCUS_RING_FIELD_ALWAYS = "focus:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:-1px]";
 
 /**
  * The same indicator, drawn *inside* the element - for rows in a menu or a listbox.
@@ -51,7 +55,7 @@ export const FOCUS_RING_ALWAYS = "focus:[outline:2px_var(--ring-style,solid)_var
  * container's own `overflow-hidden`, which is how you get an indicator that is present in the
  * cascade and invisible on screen.
  */
-export const FOCUS_RING_INSET = "focus:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:-2px]";
+export const FOCUS_RING_INSET = "focus:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:-1px]";
 
 /**
  * The inset ring for a **full-width row in a scrolling list**: the chat list's session and draft
@@ -60,4 +64,4 @@ export const FOCUS_RING_INSET = "focus:[outline:2px_var(--ring-style,solid)_var(
  * and a ring left on the row just clicked reads as a second selection beside the real one.
  */
 export const FOCUS_RING_ROW =
-  "focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:-2px]";
+  "focus-visible:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:-1px]";

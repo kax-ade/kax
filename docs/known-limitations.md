@@ -47,10 +47,14 @@ show an update-required message before creating a fork.
 
 **Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:
 
-- the setup checklist never reports it as signed in, because CADRE reads none of Gemini's own
+- the setup tutorial never reports it as signed in, because CADRE reads none of Gemini's own
   configuration;
 - a Gemini session cannot be restarted once it has stopped;
 - it gets less testing than the other two.
+
+The desktop setup tutorial links to vendor installation instructions and reuses the provider
+configuration panels from Settings. Installing an agent and signing in still happen through the vendor's own tools.
+Local machine Quick setups are available only in the desktop app.
 
 ## Subagents can be watched and stopped, not messaged
 

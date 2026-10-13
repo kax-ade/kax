@@ -22,8 +22,8 @@ import {
   useExternalMessageConverter,
   useExternalStoreRuntime,
   useThreadViewportStore,
-} from "@assistant-ui/react";
-import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@assistant-ui/react";
+} from "@cadre/assistant-ui-base";
+import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@cadre/assistant-ui-base";
 import type { StoreApi } from "zustand";
 import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import type { SessionEventMsg, Vendor } from "@cadre/protocol";
@@ -62,6 +62,10 @@ import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
 import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js";
+
+const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
+const EMPTY_IDENTITY: ResponseIdentity = {};
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -349,10 +353,12 @@ export function TranscriptRuntimeProvider({
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
+  responseIdentity = EMPTY_IDENTITY,
   children,
 }: {
   events: readonly SessionEventMsg[];
   roundHistory?: RoundHistoryState | undefined;
+  responseIdentity?: ResponseIdentity | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
   onSend?: ((text: string) => void) | undefined;
@@ -416,6 +422,7 @@ export function TranscriptRuntimeProvider({
   // Per transcript, and never a module constant: the memo holds the previous conversion, so two
   // transcripts sharing one would each throw away the other's identities on every event.
   const convert = useMemo(() => createMessageMemo(), []);
+  const identityContext = useMemo(() => ({ identities: responseIdentities(events, responseIdentity), fallback: responseIdentity }), [events, responseIdentity]);
   // Whole-array, always: tool pairing, orphan detection and id uniqueness all need to see every
   // event (see `convert.ts`), and a window over the *events* would turn a result whose call sits
   // above the window into a fabricated "unknown tool" line. It is the messages that are windowed,
@@ -609,6 +616,7 @@ export function TranscriptRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <ResponseIdentityContext.Provider value={identityContext}>
       <RoundHistoryContext.Provider value={roundHistory}>
       <WindowContext.Provider value={liveWindow}>
         <ViewerProvider
@@ -625,6 +633,7 @@ export function TranscriptRuntimeProvider({
         </ViewerProvider>
       </WindowContext.Provider>
       </RoundHistoryContext.Provider>
+      </ResponseIdentityContext.Provider>
     </AssistantRuntimeProvider>
   );
 }
@@ -641,7 +650,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId, closingMessageId } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId, details } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -710,7 +719,7 @@ function AssistantMessage() {
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
       {answers ? (
-        <MessageActions messageId={id} side="assistant" text={messageText(content)} />
+        <MessageActions messageId={id} side="assistant" text={messageText(content)} details={details} />
       ) : null}
     </MessagePrimitive.Root>
   );
@@ -854,6 +863,11 @@ function UserMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
+  const sentAt = useAuiState((state) => {
+    const round = state.message.metadata?.custom?.["round"] as { startedAt?: unknown } | undefined;
+    const at = round?.startedAt;
+    return typeof at === "string" ? at : undefined;
+  });
   const { name, userId, mine, grouped, plugin, automation } = useUserTurn();
   return (
     <MessagePrimitive.Root
@@ -862,7 +876,7 @@ function UserMessage() {
       <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
       <ComposedBy plugin={plugin} automation={automation} />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
-      <MessageActions messageId={id} side="user" text={messageText(content)} align="end" />
+      <MessageActions messageId={id} side="user" text={messageText(content)} align="end" sentAt={sentAt} />
     </MessagePrimitive.Root>
   );
 }
@@ -1122,6 +1136,7 @@ function WindowedMessages({
   unsettledKey: string | undefined;
 }) {
   const ids = unstable_useThreadMessageIds();
+  const identityContext = useContext(ResponseIdentityContext);
   const { start, sessionId, atBottom, extend, reachedStart, revealInFlight } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
   /** Scroll metrics captured just before a step is asked for; consumed by the layout effect. */
@@ -1525,6 +1540,7 @@ function WindowedMessages({
           sessionId={sessionId}
           running={round.key === runningKey}
           settled={round.key !== unsettledKey}
+          identity={round.promptEventIndex === undefined ? identityContext.fallback : identityContext.identities.get(round.promptEventIndex) ?? identityContext.fallback}
           prompt={
             round.promptId === undefined ? null : (
               <ThreadPrimitive.Unstable_MessageById
@@ -2321,12 +2337,14 @@ export function ReadOnlyTranscript({
   sessionId,
   viewerUserId,
   logLevel,
+  responseIdentity,
 }: {
   events: readonly SessionEventMsg[];
   sessionId: string;
   viewerUserId?: string | undefined;
   /** See `TranscriptRuntimeProvider`. Passed through so an archive obeys the reader's setting. */
   logLevel?: LogLevel | undefined;
+  responseIdentity?: ResponseIdentity | undefined;
 }) {
   return (
     <TranscriptRuntimeProvider
@@ -2334,6 +2352,7 @@ export function ReadOnlyTranscript({
       sessionId={sessionId}
       viewerUserId={viewerUserId}
       logLevel={logLevel}
+      responseIdentity={responseIdentity}
     >
       <TranscriptThread />
     </TranscriptRuntimeProvider>

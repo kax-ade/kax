@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
+import type { CompleteAttachment, PendingAttachment } from "@cadre/assistant-ui-base";
 import { createStagingAttachmentAdapter } from "./attachmentAdapter.js";
 
 /**

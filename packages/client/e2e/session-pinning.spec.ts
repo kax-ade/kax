@@ -32,7 +32,7 @@ test('pins a session into a band of its own, and puts it back when unpinned', as
   await expect(band).toBeVisible();
   await expect(band.getByRole('button', { name: /^open session / })).toHaveCount(1);
   await expect(rows.first()).toHaveAccessibleName(new RegExp(title));
-  await expect(rows.first()).toHaveAccessibleDescription('Pinned');
+  await expect(rows.first()).toHaveAccessibleDescription('Claude Pinned');
   // And it is still under its project, which is the half that makes this a shortcut rather than a
   // move: taking it out of the group would leave that group's own count disagreeing with its rows.
   await expect(chats.getByRole('button', { name: new RegExp(`^open session .*${title}`) })).toHaveCount(2);

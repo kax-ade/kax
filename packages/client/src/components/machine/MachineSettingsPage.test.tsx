@@ -351,15 +351,15 @@ async function openDetected() {
 }
 
 describe("MachineSettingsPage - the rail", () => {
-  it("lists General, Permissions, Providers, Prompt enhancement, Node.js and View in that order, and lands on General", () => {
+  it("lists Node.js before Providers and lands on General", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     // Providers is a heading over three agent buttons, not a button, so the button list skips it and
     // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js", "View",
+      "General", "Permissions", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "View",
     ]);
-    expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
+    expect(within(rail).getByText("Agents").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
   });
@@ -739,7 +739,7 @@ describe("MachineSettingsPage - providers", () => {
     const rail = screen.getByLabelText("machine settings sections");
     // Still named in the rail, and still the way in -- but as a heading over three entries rather
     // than a page of its own, so it is a label rather than a button.
-    expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
+    expect(within(rail).getByText("Agents").tagName).not.toBe("BUTTON");
     await selectProvider("Claude");
     expect(await screen.findByText("How Studio signs in to each agent, and which models it can start them with.")).toBeTruthy();
   });
@@ -757,9 +757,9 @@ describe("MachineSettingsPage - providers", () => {
   it("nests one entry per agent under Providers in the rail, each its own page", async () => {
     renderModal(seed(), withProviders());
     const rail = screen.getByLabelText("machine settings sections");
-    // The group is a heading rather than a page of its own: "Providers" names three pages, and a
+    // The group is a heading rather than a page of its own: "Agents" names three pages, and a
     // parent that is also a destination has to invent a fourth thing to show.
-    const group = within(rail).getByRole("group", { name: "Providers" });
+    const group = within(rail).getByRole("group", { name: "Agents" });
     expect(
       within(group)
         .getAllByRole("button")
@@ -897,8 +897,8 @@ describe("MachineSettingsPage - providers", () => {
     expect(screen.queryByText("sonnet")).toBeNull();
     expect(screen.queryByText("claude-opus-5[1m]")).toBeNull();
     expect(screen.getByText("claude-opus-5")).toBeTruthy();
-    // `[1m]` is a modifier: it marks the row it belongs to rather than adding one.
-    expect(screen.getAllByText("1M")).toHaveLength(1);
+    // Opus 5 has native 1M context, so an old suffix adds no variant badge.
+    expect(screen.queryByText("1M")).toBeNull();
     // Two harvested models (Sonnet, Opus 5), three the floor supplies (default, opus-4-8, sonnet-5
     // — the last of which is also harvested, so it wears both).
     expect(document.querySelectorAll('[data-model-tag="cli"]')).toHaveLength(2);
@@ -1376,9 +1376,9 @@ describe("MachineSettingsPage - providers", () => {
     renderProviders(seed(), controller);
     expect(await screen.findByText("/home/u/.npm/bin/claude")).toBeTruthy();
     expect(screen.getByText("v2.1.218")).toBeTruthy();
-    // The `--version` line verbatim, because it names the product and a bug report wants what the
-    // user would have seen.
-    expect(screen.getByText("2.1.218 (Claude Code)")).toBeTruthy();
+    // The full banner remains on hover without repeating the same version in another row.
+    expect(screen.getByTitle("2.1.218 (Claude Code)").textContent).toBe("v2.1.218");
+    expect(screen.queryByText("2.1.218 (Claude Code)")).toBeNull();
   });
 
   /**

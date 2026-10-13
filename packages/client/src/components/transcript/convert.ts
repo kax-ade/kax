@@ -1,7 +1,8 @@
 import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
-import type { ThreadMessageLike } from "@assistant-ui/react";
+import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
+import { commandInput, commandMetadata, linkCodexCommands, type CodexCommand } from "./codexCommands.js";
 import {
   DEFAULT_LOG_LEVEL,
   levelOf,
@@ -443,7 +444,7 @@ type ToolCallPartDraft = {
   argsText: string;
   result?: unknown;
   isError?: boolean;
-  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number } };
+  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] } };
 };
 
 /**
@@ -455,7 +456,7 @@ type ToolCallPartDraft = {
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
 function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
-  const meta: Record<string, boolean | number> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
+  const meta: Record<string, boolean | number | readonly CodexCommand[]> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
   const wire = d["durationMs"];
   if (typeof wire === "number" && Number.isFinite(wire) && wire >= 0) meta["durationMs"] = wire;
@@ -1186,6 +1187,7 @@ export function eventsToMessages(
   // A subagent's events are its own, not rows of this transcript (#1033). Dropped before every
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
+  const nativeCommands = linkCodexCommands(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -1415,6 +1417,7 @@ export function eventsToMessages(
           toolCallId: record.toolCallId,
           toolName: str(d.name, "tool"),
           argsText: jsonText(d.input),
+          ...(nativeCommands.byCall.has(index) ? { providerMetadata: { cadre: { codexCommands: nativeCommands.byCall.get(index)! } } } : {}),
         };
         if (record.pendingResult) {
           part.result = record.pendingResult.result;
@@ -1572,6 +1575,15 @@ export function eventsToMessages(
       }
 
       case "status": {
+        if (d.phase === "codex_command_completed") {
+          const command = nativeCommands.independent.get(index);
+          if (command) out.push(assistantMessage(id(), [{
+            type: "tool-call", toolCallId: uniqueToolCallId(command.id, event.seq, usedToolCallIds),
+            toolName: "commandExecution", argsText: jsonText(commandInput(command)), result: command.output,
+            isError: command.isError, providerMetadata: commandMetadata(command),
+          }]));
+          break;
+        }
         // The end-of-turn `result` status is claude's final text again: `normalize.rs` copies it
         // into `detail`, and the `assistant_text` events just above already carried it - so the row
         // was a collapsed duplicate of the answer it followed, on every single reply. Dropped here

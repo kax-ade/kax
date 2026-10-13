@@ -356,7 +356,7 @@ describe("machine switcher", () => {
     expect(within(chats).queryByText("Port the shell subsystem")).toBeNull();
 
     await user.click(screen.getByLabelText("Switch machine"));
-    await user.click(screen.getByLabelText("show Laptop"));
+    await user.click(await screen.findByLabelText("show Laptop"));
 
     expect(store.getState().activeMachineId).toBe("m-2");
     // Persisted against the *scope* it was chosen in, not as a single ungrouped key: the id alone
@@ -385,6 +385,7 @@ describe("machine switcher", () => {
 
     await user.click(screen.getByLabelText("Switch machine"));
 
+    await screen.findAllByLabelText(/^show /);
     expect(rosterEntries()).toEqual([
       { name: "Air", liveness: "online" },
       { name: "Studio", liveness: "online" },
@@ -576,15 +577,12 @@ describe("chat list rows", () => {
     expect(within(chats).queryByLabelText("claude session")).toBeNull();
   });
 
-  // The row is one line: status dot, title, time - in that order, and nothing else. The read-only
-  // badge that used to sit on a second line is gone, and so is the vendor icon that used to lead the
-  // title; the vendor is read once on the session's own header rather than once per row, and a
-  // second line halved how many chats the sidebar shows.
+  // Keep the row on one line; the provider logo shares the timestamp's trailing column.
   //
   // The dot **leads** rather than trails. Liveness is what somebody scans a conversation list for,
   // so it sits at the reader's entry point in a fixed column, and the timestamp - the one cell whose
   // width changes with its content - is the row's right edge.
-  it("puts the status dot, title and time on one line in that order, with no badge or icon", () => {
+  it("puts status, title, provider and time on one line without a read-only badge", () => {
     vi.useFakeTimers();
     try {
       // Two minutes after the seed, derived rather than written out - see the note on `RECENT`.
@@ -597,10 +595,16 @@ describe("chat list rows", () => {
       expect(within(chats).queryByLabelText("read-only")).toBeNull();
 
       const row = within(chats).getByLabelText(/open session Fix the transport race/);
-      const cells = [...row.children].map(
+      const cells = [...row.children].filter((child) => !child.classList.contains("sr-only")).map(
         (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
       );
-      expect(cells).toEqual(["running session", "Fix the transport race", "2m ago"]);
+      expect(cells).toEqual(["Claude", "Fix the transport race", "2m ago"]);
+      const provider = row.querySelector("[data-session-provider]")!;
+      expect(provider.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon")).toBe("claude");
+      expect(provider.querySelector("[data-session-status-dot] > span")?.getAttribute("title")).toBe("running session");
+      expect(row.querySelector("[data-session-time]")?.textContent).toBe("2m ago");
+      const descriptions = (row.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
+      expect(descriptions).toContain("Claude");
       // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
       // an `aria-label` on the button would otherwise have hidden.
       expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
@@ -805,10 +809,10 @@ describe("chat list rows", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items[0]!.textContent).toBe("Rename");
     expect(items[1]!.textContent).toBe("Pin");
-    await user.click(screen.getByRole("menuitem", { name: "pin session Fix the transport race" }));
+    await user.click(await screen.findByRole("menuitem", { name: "pin session Fix the transport race" }));
     expect(Object.values(store.getState().pinnedSessions)).toEqual([true]);
     await user.click(screen.getAllByLabelText("more actions for Fix the transport race")[0]!);
-    await user.click(screen.getByRole("menuitem", { name: "unpin session Fix the transport race" }));
+    await user.click(await screen.findByRole("menuitem", { name: "unpin session Fix the transport race" }));
     expect(store.getState().pinnedSessions).toEqual({});
   });
 
@@ -833,7 +837,7 @@ describe("chat list rows", () => {
     expect(screen.queryByLabelText("pinned sessions")).toBeNull();
 
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
-    await user.click(screen.getByRole("menuitem", { name: "pin session Fix the transport race" }));
+    await user.click(await screen.findByRole("menuitem", { name: "pin session Fix the transport race" }));
 
     const band = screen.getByLabelText("pinned sessions");
     expect(within(band).getByLabelText(/open session Fix the transport race/)).toBeDefined();
@@ -908,7 +912,7 @@ describe("chat list rows", () => {
     await user.keyboard("{Enter}");
     // Opening puts the keyboard on the first item, so Rename is already under it.
     const rename = await screen.findByLabelText("rename session Fix the transport race");
-    expect(document.activeElement).toBe(rename);
+    await waitFor(() => expect(document.activeElement).toBe(rename));
     await user.keyboard("{Enter}");
 
     const input = screen.getByLabelText("session name");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // The library's own conversion, run over our converter's output, so the part shapes these rules are
 // tested against are the ones a renderer actually receives. See the last block in this file.
-import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
+import { unstable_convertExternalMessages as convertExternalMessages } from "@cadre/assistant-ui-base";
 import type { SessionEventMsg } from "@cadre/protocol";
 
 import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";

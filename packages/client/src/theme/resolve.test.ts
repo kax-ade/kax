@@ -51,12 +51,21 @@ describe("the first-paint defaults in styles.css", () => {
    * That gap is not theoretical for `--popover`: its literal was `--card`'s own value, which is the
    * whole of #462, and it would have gone on being that after the derivation landed - so the fix
    * would have shipped with the defect still visible for the first frame of every launch. The
-   * measurement is made on `styles.css`'s *own* `bg`/`surface`/`fg`, not on a built-in palette,
-   * because the stylesheet has drifted from Quiet Editorial elsewhere (`--primary`, `--border` and
-   * the semantic colours are all pre-calibration values) and this should fail for a stale *derived*
-   * token rather than for that.
+   * measurement below is made on `styles.css`'s own `bg`/`surface`/`fg`, so it diagnoses stale derived
+   * tokens separately from the full default-theme agreement checked above it.
    */
   for (const mode of ["light", "dark"] as const) {
+    it(`paints the default Alaya Lab theme before bootstrap in ${mode}`, () => {
+      const theme = BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!;
+      const tokens = { ...firstPaintTokens("light"), ...firstPaintTokens(mode) };
+      for (const [key, value] of Object.entries(resolveTheme(theme, mode))) {
+        if (key === "--ring-style" || key === "--surface-style") continue;
+        expect(tokens[key], key).toBe(value);
+      }
+      expect(tokens["--font-body"]).toBe('"Geologica", ui-sans-serif, system-ui, sans-serif');
+      expect(tokens["--font-display"]).toBe(tokens["--font-body"]);
+    });
+
     it(`derives --accent and the raised surface to the values the ${mode} block hard-codes`, () => {
       const tokens = firstPaintTokens(mode);
       const palette = {

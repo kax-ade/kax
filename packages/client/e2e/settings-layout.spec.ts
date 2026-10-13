@@ -30,13 +30,13 @@ for (const width of [390, 640, 1024]) {
   }
 }
 
-test("Node.js opens its path form from the method choice, like providers", async ({ page }) => {
+test("Node.js shows its path editor only after selecting Path", async ({ page }) => {
   await gotoScenario(page, "settings-connection-node-runtime");
   await expect(page.getByTestId("node-runtime-status")).toBeVisible();
   await expect(page.getByLabel("node path", { exact: true })).toHaveCount(0);
-  await page.locator('[data-node-source="custom"] input').check();
+  await page.locator('[data-node-source="custom"]').getByRole("radio").check();
   await expect(page.getByLabel("node path", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("save node path", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("save node path", { exact: true })).toHaveCount(0);
 });
 
 test("the compact settings menu navigates and keeps provider choices separate", async ({ page }) => {
@@ -44,8 +44,8 @@ test("the compact settings menu navigates and keeps provider choices separate", 
   await gotoScenario(page, "settings-connection-node-runtime");
   const picker = page.getByRole("combobox", { name: "settings sections", exact: true });
   await picker.click();
-  await page.getByRole("option", { name: "This machine › Providers › Codex", exact: true }).click();
-  await expect(picker).toHaveText("This machine › Providers › Codex");
+  await page.getByRole("option", { name: "This machine › Agents › Codex", exact: true }).click();
+  await expect(picker).toHaveText("This machine › Agents › Codex");
   await picker.click();
   await page.getByRole("option", { name: "Appearance", exact: true }).click();
   await expect(picker).toHaveText("Appearance");

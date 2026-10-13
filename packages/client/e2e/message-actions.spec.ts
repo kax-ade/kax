@@ -2,15 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-/**
- * The message action row is **always drawn** (#1079), and its buttons have real tooltips.
- *
- * The owner's report was two defects in one row: the Copy/Branch icons under a prompt were held at
- * `opacity-0` until a hover, so nothing on screen said they existed, and the only affordance naming
- * them was a `title=` attribute, which macOS draws late or not at all and never on keyboard focus.
- *
- * Each case boots its own scenario, so the file stays parallel for CI's per-file sharding.
- */
+/** Reserved hover actions on prompts, always-visible response buttons, and accessible tooltips. */
 
 /** The reader's own prompt's row. */
 const USER_ROW = "[data-message-actions='user']";
@@ -37,19 +29,49 @@ async function hittable(page: Page, selector: string): Promise<boolean> {
   }, selector);
 }
 
-test("both buttons are drawn and hittable under a prompt before any hover", async ({ page }) => {
+test("user actions reveal over the message or reserved action area without reflow", async ({ page }) => {
   await gotoScenario(page, "message-actions-at-rest");
   const row = page.locator(USER_ROW).first();
   await expect(row).toBeVisible();
+  // Measure after the font settles so a font swap is not mistaken for hover reflow.
+  await page.evaluate(() => document.fonts.ready);
 
-  // The core assertion. No `hover()` has run, so a row still gated on `group-hover` fails here.
+  // Invisible actions still reserve their geometry and accept pointer/focus input.
   expect(await hittable(page, `${USER_ROW} [data-testid='message-copy']`)).toBe(true);
   expect(await hittable(page, `${USER_ROW} [data-testid='message-branch']`)).toBe(true);
 
-  // And it is not merely "present": the row must not be at zero opacity either, which a hit test
-  // alone would let through if the browser hit-tested the ancestor.
   const opacity = await row.evaluate((el) => getComputedStyle(el).opacity);
-  expect(opacity).toBe("1");
+  expect(opacity).toBe("0");
+  const bounds = await row.boundingBox();
+  await row.locator("xpath=..").hover();
+  await expect(row).toHaveCSS("opacity", "1");
+  await page.mouse.move(0, 0);
+  await expect(row).toHaveCSS("opacity", "0");
+  await row.hover();
+  await expect(row).toHaveCSS("opacity", "1");
+  expect(await row.boundingBox()).toEqual(bounds);
+  const sent = row.locator("[data-message-sent]");
+  await expect(sent).toHaveText(/\d+:\d+/);
+  expect((await sent.boundingBox())!.x).toBeLessThan((await row.locator("[data-testid='message-copy']").boundingBox())!.x);
+});
+
+test("assistant actions stay visible while footer metadata reveals on hover", async ({ page }) => {
+  await gotoScenario(page, "message-actions-at-rest");
+  const row = page.locator(ASSISTANT_ROW).last();
+  const details = row.locator("[data-response-details]");
+  await expect(row).toHaveCSS("opacity", "1");
+  await expect(details).toHaveCSS("opacity", "0");
+  await expect(details).toContainText(/tool use/);
+  await expect(details.locator(":scope > span").first()).toHaveText(/\d+ tool uses?/);
+  await expect(details).not.toContainText(/\b\d+(?:ms|s|m|h)\b/);
+  await expect(page.locator("[data-round-header]").last()).toContainText("cooked for");
+  await expect(page.locator("[data-round-header]").last()).not.toContainText(/tool use|done \d/);
+  await row.hover();
+  await expect(details).toHaveCSS("opacity", "1");
+  await page.mouse.move(0, 0);
+  await row.locator("[data-testid='message-copy']").focus();
+  await expect(details).toHaveCSS("opacity", "1");
+  await page.screenshot({ path: "screenshots/response-footer-metadata.png" });
 });
 
 test("the row is in the message's layout from the first paint", async ({ page }) => {

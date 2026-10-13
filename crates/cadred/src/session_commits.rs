@@ -6,6 +6,9 @@
 //! tool calls ran a history-writing `git` command (`commit`, `cherry-pick`, `revert`) **and** that
 //! call's result carries git's own summary line, `[<branch> <sha>] <subject>`. The sha is therefore
 //! something git printed into the session's record, not something inferred here.
+//! Current Codex native command-completion items carry both halves together, including commands
+//! run inside `functions.exec`. Their own exit verdict applies, and duplicate summary shas are
+//! counted once when both a native item and a paired tool result report the same execution.
 //!
 //! Both halves are required because either alone is weaker than it looks: a command can fail (a
 //! hook rejects it, there is nothing to commit), and a summary-shaped line can appear in the output
@@ -76,7 +79,11 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
             max_bytes: HISTORY_MAX_BYTES_MAX,
             max_lines: HISTORY_MAX_LINES_MAX,
         };
-        let window = read_window(path, vendor, &req).ok()?;
+        let window = match read_window(path, vendor, &req) {
+            Ok(window) => window,
+            Err(_) if pages.is_empty() => return None,
+            Err(_) => break,
+        };
         let more = window.has_more;
         // A window that did not move the cursor would be read again forever.
         let stuck = before == Some(window.start);
@@ -120,10 +127,54 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
     let mut seen = HashSet::new();
     let mut shas: VecDeque<String> = VecDeque::new();
     let mut exhaustive = true;
+    let mut record = |data: &serde_json::Value| {
+        let output = data
+            .get("output")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let (found, whole_result) = summary_shas(output);
+        if data.get("isError") == Some(&serde_json::Value::Bool(true))
+            || data
+                .get("exitCode")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|code| code != 0)
+            || output.lines().any(|line| {
+                line.strip_prefix("Process exited with code ")
+                    .and_then(|code| code.trim().parse::<i64>().ok())
+                    .is_some_and(|code| code != 0)
+            })
+        {
+            exhaustive &= found.is_empty() && whole_result;
+            return;
+        }
+        exhaustive &= whole_result;
+        for sha in found {
+            if seen.insert(sha.clone()) {
+                shas.push_back(sha);
+                if shas.len() > MAX_SHAS {
+                    shas.pop_front();
+                    exhaustive = false;
+                }
+            }
+        }
+    };
     for event in events {
         let Some(data) = event.event.data.as_ref() else {
             continue;
         };
+        // Current Codex executes commands inside `functions.exec`; these items carry the actual
+        // command and its own output, so attribution never depends on parsing JavaScript wrappers.
+        if event.event.kind == EventKind::Status
+            && data.get("phase").and_then(serde_json::Value::as_str)
+                == Some("codex_command_completed")
+        {
+            if let Some(detail) = data.get("detail") {
+                if command_of(detail).is_some_and(|command| writes_a_commit(&command)) {
+                    record(detail);
+                }
+            }
+            continue;
+        }
         let Some(id) = data.get("toolCallId").and_then(serde_json::Value::as_str) else {
             continue;
         };
@@ -137,24 +188,7 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
                 if !pending.remove(id) {
                     continue;
                 }
-                if data.get("isError") == Some(&serde_json::Value::Bool(true)) {
-                    continue;
-                }
-                let output = data
-                    .get("output")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let (found, whole_result) = summary_shas(output);
-                exhaustive &= whole_result;
-                for sha in found {
-                    if seen.insert(sha.clone()) {
-                        shas.push_back(sha);
-                        if shas.len() > MAX_SHAS {
-                            shas.pop_front();
-                            exhaustive = false;
-                        }
-                    }
-                }
+                record(data);
             }
             _ => {}
         }
@@ -168,7 +202,7 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
 /// the name (`Bash`, `shell`, `exec_command`, `commandExecution`) and agree about the field: a
 /// `command` or `cmd` that is a string, or an argv array (`["bash","-lc","git commit …"]`).
 fn command_of(data: &serde_json::Value) -> Option<String> {
-    let input = data.get("input")?;
+    let input = data.get("input").unwrap_or(data);
     let command = input.get("command").or_else(|| input.get("cmd"))?;
     match command {
         serde_json::Value::String(text) => Some(text.clone()),
@@ -347,8 +381,56 @@ mod tests {
         ];
         assert_eq!(
             committed_shas(&events),
-            (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], true)
+            (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], false)
         );
+    }
+
+    #[test]
+    fn codex_native_commands_attribute_only_successful_commits() {
+        let native = |id: &str, command: &str, output: &str, code: i64| {
+            event(
+                EventKind::Status,
+                json!({ "phase": "codex_command_completed", "detail": {
+                    "id": id, "command": ["/bin/zsh", "-lc", command], "output": output,
+                    "exitCode": code, "isError": code != 0,
+                }}),
+            )
+        };
+        let events = vec![
+            native("first", "git commit -m one", "[main aaaaaaa] one", 0),
+            native("log", "git log -1", "[main bbbbbbb] printed", 0),
+            native(
+                "failed",
+                "git commit -m two",
+                "[main ccccccc] hook failed",
+                1,
+            ),
+            native(
+                "amend",
+                "git commit --amend --no-edit",
+                "[main ddddddd] amended",
+                0,
+            ),
+            call("direct", json!("git commit -m one")),
+            result("direct", "[main aaaaaaa] one", false),
+        ];
+        assert_eq!(
+            committed_shas(&events),
+            (vec!["aaaaaaa".into(), "ddddddd".into()], false)
+        );
+    }
+
+    #[test]
+    fn legacy_failed_command_envelopes_do_not_claim_commits_or_complete_absence() {
+        let events = vec![
+            call("legacy", json!("git commit -m one && git push")),
+            result(
+                "legacy",
+                "Process exited with code 1\n[main aaaaaaa] one\nPush failed",
+                false,
+            ),
+        ];
+        assert_eq!(committed_shas(&events), (vec![], false));
     }
 
     /// **The cap is a bound on the work, not just on the answer.** A single hostile result with

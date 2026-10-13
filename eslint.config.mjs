@@ -34,6 +34,8 @@ export default defineConfig(
       // Gitignored copies of plugin sources the desktop build packs into the app (`pack-sidecar.mjs`):
       // linting them would report on a stale copy after the source is fixed.
       'packages/client/src-tauri/plugin-bundles/**',
+      // Generated SDK host bundle copied by `pack-sidecar.mjs`; lint its upstream source instead.
+      'packages/client/src-tauri/claude-host/**',
       // Other sessions' checkouts; `eslint .` from the primary checkout would otherwise lint them.
       '.claude/**',
     ],
