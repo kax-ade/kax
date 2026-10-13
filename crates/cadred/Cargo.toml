@@ -57,6 +57,9 @@ cadre-adapter = { path = "../cadre-adapter" }
 # official ACP SDK and its second async ecosystem; `cadred` is where the two meet, because `cadred`
 # is what decides which drivers this build registers.
 cadre-acp = { path = "../cadre-acp" }
+# The supervised native provider worker (`CADRE_PROVIDER_WORKER`). Registered only when that
+# variable names an executable; see `adapters::provider_worker_registration`.
+cadre-provider-host = { path = "../cadre-provider-host" }
 cadre-archive = { path = "../cadre-archive" }
 cadre-daemon = { path = "../cadre-daemon" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }

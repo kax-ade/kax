@@ -110,6 +110,12 @@ var addedAfterBaseline = map[string]string{
 	// one release, so this table is additive rather than a move. Prisma had no equivalent because
 	// there was exactly one wrap and exactly one passphrase kind.
 	"UserRootWrap": "migration 00013; one row per passphrase that can open a user's root key",
+	// Migration 00022. One sealed revision of an archive's portable CADRE transcript
+	// (`packages/protocol/src/portable-history.ts`), sealed with the same session key as the raw
+	// chunks and kept out of `ArchiveChunk` because those rows are the vendor's transcript
+	// reassembled by concatenation -- a projection among them would corrupt every reader that
+	// predates it. Prisma had no equivalent because the format did not exist.
+	"ArchiveProjection": "migration 00022; one sealed revision of an archive's portable CADRE transcript",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the

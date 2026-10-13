@@ -1,5 +1,13 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { MODELS_ARTIFACT, VARIANTS, buildArtifact, serialise, serialiseModels } from "./build.js";
+import {
+  MODELS_ARTIFACT,
+  PROVIDERS_ARTIFACT,
+  VARIANTS,
+  buildArtifact,
+  serialise,
+  serialiseModels,
+  serialiseProviders,
+} from "./build.js";
 import { collectSchemas } from "./emit.js";
 
 /**
@@ -27,3 +35,6 @@ for (const [variant, file] of VARIANTS) {
 // The built-in model floor, which is a data table rather than a schema — see `MODELS_ARTIFACT`.
 await writeFile(new URL(MODELS_ARTIFACT, OUT), serialiseModels(), "utf8");
 console.log(`wrote ${MODELS_ARTIFACT}`);
+// The built-in provider descriptors, likewise a data table — see `PROVIDERS_ARTIFACT`.
+await writeFile(new URL(PROVIDERS_ARTIFACT, OUT), serialiseProviders(), "utf8");
+console.log(`wrote ${PROVIDERS_ARTIFACT}`);

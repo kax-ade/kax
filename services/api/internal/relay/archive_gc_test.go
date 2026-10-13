@@ -39,6 +39,8 @@ type memoryGCStore struct {
 	archives map[string]SessionArchive
 	// chunks are keyed by archive id, then index.
 	chunks map[string]map[int]ArchiveChunk
+	// projections are keyed by archive id.
+	projections map[string][]ArchiveProjection
 	// calls counts every read and write, so "nothing was swept" can be asserted as "the store was
 	// never asked", which is stronger than "no rows changed".
 	calls int
@@ -50,6 +52,8 @@ func newMemoryGCStore() *memoryGCStore {
 	return &memoryGCStore{
 		archives: map[string]SessionArchive{},
 		chunks:   map[string]map[int]ArchiveChunk{},
+
+		projections: map[string][]ArchiveProjection{},
 	}
 }
 
@@ -136,6 +140,56 @@ func (m *memoryGCStore) ListArchiveChunks(_ context.Context, archiveID string) (
 	return out, nil
 }
 
+func (m *memoryGCStore) ListArchiveProjections(_ context.Context, archiveID string) ([]ArchiveProjection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	return append([]ArchiveProjection(nil), m.projections[archiveID]...), nil
+}
+
+func (m *memoryGCStore) ListUnconfirmedProjectionsOlderThan(_ context.Context, cutoff time.Time, limit int) ([]ArchiveProjection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	var out []ArchiveProjection
+	for _, rows := range m.projections {
+		for _, projection := range rows {
+			if projection.Confirmed || projection.CreatedAt >= cutoff.UnixMilli() {
+				continue
+			}
+			out = append(out, projection)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ArchiveID != out[j].ArchiveID {
+			return out[i].ArchiveID < out[j].ArchiveID
+		}
+		return out[i].Revision < out[j].Revision
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memoryGCStore) DeleteUnconfirmedArchiveProjection(_ context.Context, archiveID string, revision int, objectKey string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	rows := m.projections[archiveID]
+	for at, projection := range rows {
+		if projection.Revision != revision {
+			continue
+		}
+		if projection.Confirmed || projection.ObjectKey != objectKey {
+			return false, nil
+		}
+		m.projections[archiveID] = append(rows[:at], rows[at+1:]...)
+		return true, nil
+	}
+	return false, nil
+}
+
 func (m *memoryGCStore) DeleteExpiredSessionArchive(_ context.Context, archiveID string, notUpdatedAfter time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -147,6 +201,7 @@ func (m *memoryGCStore) DeleteExpiredSessionArchive(_ context.Context, archiveID
 	delete(m.archives, archiveID)
 	// ON DELETE CASCADE.
 	delete(m.chunks, archiveID)
+	delete(m.projections, archiveID)
 	return true, nil
 }
 

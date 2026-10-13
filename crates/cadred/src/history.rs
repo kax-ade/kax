@@ -249,6 +249,20 @@ impl HistoryService {
         self.git.summary_for_session(cmd, cwd, evidence).await
     }
 
+    /// A session's normalized events from its own transcript, oldest first, and whether the read
+    /// reached the start. `None` when the session has no readable transcript. For readers of
+    /// session evidence outside this service (the forge plugins).
+    pub async fn session_events(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<cadre_protocol::generated::SessionHistoryEvent>, bool)> {
+        let (path, vendor) = self.target(session_id).await?;
+        tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
     pub async fn vcs_diff(&self, cmd: &VcsDiffCmd) -> VcsDiffResult {
         let cwd = self.cwd_of(&cmd.session_id);
@@ -755,11 +769,23 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             if let Some(cmd) = vcs_remote_command(&command) {
-                if (self.role_for)(caller).is_none() {
-                    caller.reply(DaemonEvent::VcsRemoteResult(
-                        crate::git_view::remote_refusal(cmd),
-                    ));
-                    return;
+                // `vcs.remote` asks GitHub with the owner's `gh` sign-in, so -- like the GitHub
+                // plugin, which can share read-only review data deliberately -- it answers the
+                // owner alone. Any other role would read private forge data on borrowed credentials.
+                match (self.role_for)(caller) {
+                    None => {
+                        caller.reply(DaemonEvent::VcsRemoteResult(
+                            crate::git_view::remote_refusal(cmd),
+                        ));
+                        return;
+                    }
+                    Some(role) if role != cadre_protocol::generated::Role::Owner => {
+                        caller.reply(DaemonEvent::VcsRemoteResult(
+                            crate::git_view::remote_owner_only(cmd),
+                        ));
+                        return;
+                    }
+                    Some(_) => {}
                 }
                 let result = self.history.vcs_remote(cmd).await;
                 caller.reply(DaemonEvent::VcsRemoteResult(result));
@@ -1664,6 +1690,71 @@ mod tests {
             10,
             "the branch history is still there for the disclosure"
         );
+
+        // The same checkout and service with a current Codex rollout. Native command items run
+        // inside an exec wrapper; each one's own command/output is the evidence, not the wrapper.
+        let codex_path = transcript_dir.join("codex.jsonl");
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":"codex-test"}});
+        let native = |id: &str, command: &str, sha: &str, code: i64| {
+            serde_json::json!({
+                "timestamp":"2026-10-02T00:00:00Z", "type":"event_msg", "payload": {
+                    "type":"item_completed", "item": { "type":"CommandExecution", "id":id,
+                        "command":["/bin/zsh","-lc",command], "aggregated_output":format!("[main {sha}] result"),
+                        "exit_code":code, "status":if code == 0 { "completed" } else { "failed" }
+                    }
+                }
+            })
+        };
+        let codex_body = [
+            meta.clone(),
+            native("exec-four", "git commit -m 'commit 4'", &four, 0),
+            native("exec-log", "git log -1", &nine, 0),
+            native("exec-failed", "git commit -m failed", &nine, 1),
+            native("exec-seven", "git commit -am 'commit 7'", &seven, 0),
+        ]
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+        std::fs::write(&codex_path, codex_body).unwrap();
+        let tracked = codex_path.clone();
+        service.index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1_755_000_000_000,
+                path: tracked.clone(),
+                session_id: "s-mirrored".to_owned(),
+                vendor: Vendor::Codex,
+            }]
+        }));
+        let summary = service
+            .vcs_summary(&summary_cmd("s-mirrored"))
+            .await
+            .repo
+            .unwrap();
+        assert_eq!(
+            summary
+                .session_commits
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|commit| commit.subject.as_str())
+                .collect::<Vec<_>>(),
+            vec!["commit 7", "commit 4"]
+        );
+        // A failed chained command printed commit evidence; don't claim this search is exhaustive.
+        assert_eq!(summary.session_commits_complete, Some(false));
+        std::fs::write(
+            &codex_path,
+            format!("{meta}\n{}\n", native("log", "git log -1", &nine, 0)),
+        )
+        .unwrap();
+        let none = service
+            .vcs_summary(&summary_cmd("s-mirrored"))
+            .await
+            .repo
+            .unwrap();
+        assert_eq!(none.session_commits, Some(Vec::new()));
+        assert_eq!(none.commits.len(), 10);
     }
 
     /// **A relay caller with no machine role is refused for all three** — and the refusal is a
@@ -1800,6 +1891,44 @@ mod tests {
             !repo_summary.commits.is_empty(),
             "the observer reads the real log: {repo_summary:?}"
         );
+    }
+
+    /// **But not the forge.** `vcs.remote` asks GitHub with the owner's `gh` sign-in, so a shared
+    /// role is refused it -- what a collaborator sees of a forge is what the owner chose to share
+    /// through the GitHub plugin, never the owner's credentials by another door.
+    #[tokio::test]
+    async fn a_shared_role_is_refused_the_forge_read() {
+        let repo = crate::git_view::tests_support::repo("relay-git-forge-collaborator");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Collaborator);
+        let service = git_service(&manager, repo.path());
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service,
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsRemoteCmd(remote_cmd("s-mirrored")),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let remotes: Vec<VcsRemoteResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsRemoteResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(remotes.len(), 1);
+        assert!(remotes[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("only this machine's owner")));
+        assert!(remotes[0].prs.is_none() && remotes[0].remote_url.is_none());
     }
 
     /// The local socket answers all three rather than dropping them.

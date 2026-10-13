@@ -14,6 +14,7 @@ export * from "./open-enum.js";
 export * from "./primitives.js";
 export * from "./mentions.js";
 export * from "./binding.js";
+export * from "./providers.js";
 export * from "./pty.js";
 export * from "./shell.js";
 // Explicit, not `export *`: the module's `PluginScopeLevel` *type* would collide with the zod
@@ -37,6 +38,7 @@ export * from "./vcs.js";
 export * from "./fs.js";
 export * from "./search.js";
 export * from "./history.js";
+export * from "./portable-history.js";
 export * from "./round-history.js";
 export * from "./branch.js";
 export * from "./task-output.js";

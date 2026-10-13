@@ -65,6 +65,9 @@ test.describe("the Summary card", () => {
     ).toEqual(["plan", "subagents", "shells", "outputs", "sources"]);
     await expect(page.locator(`${card} [data-summary-group='git']`)).toHaveCount(0);
     await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
+    for (const id of ["summary-plan-item", "summary-subagent", "summary-shell", "summary-output", "summary-source"]) {
+      expect(await page.getByTestId(id).first().evaluate((node) => getComputedStyle(node).fontSize)).toBe("12px");
+    }
   });
 
   /*

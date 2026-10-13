@@ -1580,6 +1580,56 @@ describe("attachPluginBridge", () => {
     document.body.removeChild(iframe);
   });
 
+  it("accepts validated native panel content on the same instance port and returns row actions", async () => {
+    const iframe = fakeIframe();
+    const { port: posted } = capturePostedPort(iframe);
+    const render = vi.fn();
+    const host = attachPluginBridge(iframe, IDENTITY, () => false, { onPanelRender: render });
+    iframe.dispatchEvent(new Event("load"));
+    const port = await posted;
+    const call = (nonce: string, params: unknown) => new Promise<unknown>((resolve) => {
+      port.onmessage = (event) => resolve(event.data);
+      port.postMessage(request({ nonce, method: "cadre-plugin-bridge.panel.render", params }));
+    });
+    const document = { version: 1, blocks: [{ kind: "section", id: "test", title: "Test", rows: [{ id: "one", text: "Row" }] }] };
+    expect(await call("native-one", document)).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(render).toHaveBeenCalledWith(document);
+    expect(await call("native-two", { ...document, html: "<b>unsafe</b>" })).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(render).toHaveBeenCalledTimes(1);
+    const action = new Promise<unknown>((resolve) => { port.onmessage = (event) => resolve(event.data); });
+    host.pushPanelAction!("refresh");
+    expect(await action).toEqual({ type: "cadre-plugin-bridge.panel.action", id: "refresh" });
+    expect(await call("native-clear", null)).toMatchObject({ type: "cadre-plugin-bridge.result", result: { rendered: false } });
+    expect(render).toHaveBeenLastCalledWith(undefined);
+    host.dispose();
+    port.close();
+    iframe.remove();
+  });
+
+  it("withdraws native content when the frame ends its channel, so no dead action stays drawn", async () => {
+    const iframe = fakeIframe();
+    const { port: posted } = capturePostedPort(iframe);
+    const render = vi.fn();
+    const host = attachPluginBridge(iframe, IDENTITY, () => false, { onPanelRender: render });
+    iframe.dispatchEvent(new Event("load"));
+    const port = await posted;
+    const rendered = new Promise<unknown>((resolve) => { port.onmessage = (event) => resolve(event.data); });
+    port.postMessage(request({ nonce: "native", method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [{ kind: "section", id: "s", title: "S", rows: [{ id: "r", text: "Row", action: { url: "https://example.com/" } }] }] } }));
+    await rendered;
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ version: 1 }));
+    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "end" }));
+    await vi.waitFor(() => expect(render).toHaveBeenLastCalledWith(undefined));
+    host.dispose();
+    port.close();
+    iframe.remove();
+  });
+
+  it("refuses native panel rendering outside an opted-in panel host", async () => {
+    const session = new PluginBridgeSession(IDENTITY, () => true);
+    expect(await session.handle(request({ method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [] } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    session.dispose();
+  });
+
   it("hands the frame the host's resolved design tokens, read from the document", () => {
     const iframe = fakeIframe();
     const contentWindow = iframe.contentWindow!;

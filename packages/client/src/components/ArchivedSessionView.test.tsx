@@ -43,7 +43,7 @@ function noopController(): Controller {
 
 /** A read that holds the whole file: no seam, nothing more to load. */
 function wholeArchive(events: NormalizedEvent[]): ArchiveReadResult {
-  return { events, rawJsonl: "", bytesRead: 10, windowStart: 0, declaredTotalBytes: 10, vendor: "claude" };
+  return { events, rawJsonl: "", bytesRead: 10, windowStart: 0, declaredTotalBytes: 10, vendor: "claude", source: "raw" };
 }
 
 /**
@@ -62,6 +62,7 @@ function windowedArchive(events: NormalizedEvent[], steps: NormalizedEvent[][]):
       windowStart: 4096 - 1024 * index,
       declaredTotalBytes: 8192,
       vendor: "claude",
+      source: "raw",
     };
     if (next !== undefined) result.loadMore = async () => step(index + 1, [...next, ...held]);
     return result;

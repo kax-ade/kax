@@ -247,5 +247,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // 31 with `ModelOrigin`: which side of the vendor listed a model in a refresh. One row on a
     // machine's hello, and a closed enum meeting a newer daemon's third source would fail the hello
     // and drop the machine's whole row; open, an unknown origin is a word with no tag.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 31);
+    //
+    // 32 with `ProviderDriverKind` (Stage 4, provider registry): a descriptor rides each row of
+    // `machine.providers.result`, and a driver kind a newer daemon adds (a worker, an archive
+    // reader) must reach an older client as a word rather than fail every vendor's configuration.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 32);
 }

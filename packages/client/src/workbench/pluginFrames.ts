@@ -30,6 +30,8 @@ import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.js
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
+import githubManifest from "../../../../plugins/github/manifest.json" with { type: "json" };
+import gitlabManifest from "../../../../plugins/gitlab/manifest.json" with { type: "json" };
 import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
 
 /**
@@ -58,7 +60,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, coreManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 

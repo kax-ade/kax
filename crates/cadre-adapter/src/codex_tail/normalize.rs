@@ -723,6 +723,29 @@ mod tests {
         );
     }
 
+    /// A nested command whose item states no verdict -- no exit code, no `completed` status -- is not
+    /// drawn as a success, because commit and PR attribution read `isError: false` as "it ran".
+    #[test]
+    fn a_command_item_with_no_verdict_is_not_a_success() {
+        let result = |item: Value| item_completed(item)[1].data["isError"].clone();
+        let base = json!({ "type": "CommandExecution", "id": "exec-1", "command": ["git", "commit"],
+            "aggregated_output": "[main abc1234] x" });
+        assert_eq!(result(base.clone()), json!(true), "no exit code, no status");
+        let mut declined = base.clone();
+        declined["status"] = json!("declined");
+        assert_eq!(result(declined), json!(true), "declined");
+        let mut completed = base.clone();
+        completed["status"] = json!("completed");
+        assert_eq!(
+            result(completed),
+            json!(false),
+            "completed with no exit code"
+        );
+        let mut zero = base;
+        zero["exit_code"] = json!(0);
+        assert_eq!(result(zero), json!(false), "exit 0");
+    }
+
     /// A command whose item carries a `call_…` id is the `exec_command` row the rollout already drew;
     /// a second row would print every command twice.
     #[test]

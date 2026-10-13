@@ -99,12 +99,10 @@ pub fn mode_wire_name(mode: SessionMode) -> &'static str {
 }
 
 /// The vendor's name as a person reads it, for the human half of a refusal.
+///
+/// The provider descriptor's `product_name` (`crate::providers`).
 fn vendor_label(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "Claude",
-        Vendor::Codex => "Codex",
-        Vendor::Gemini => "Gemini CLI",
-    }
+    crate::providers::descriptor(vendor).product_name
 }
 
 /// Does this advertisement say the machine can run `vendor` in `mode`?
@@ -152,12 +150,13 @@ pub fn advertises_mode(
 /// `gemini` runs in `acp` and nothing else (D11). There is no `sdk` row for it because `sdk`
 /// names *the vendor's own Agent SDK driven as a subprocess*, which CADRE does not do for
 /// Gemini — the ACP client adapter speaks JSON-RPC to `gemini --acp` instead.
+///
+/// **Derived from the provider descriptor** (`crate::providers`): the modes of each provider's
+/// *enabled* session drivers. D9's gate is therefore the `enabled: false` on Claude's
+/// `claude-pty` driver, in the same table as the TypeScript's.
 #[must_use]
-pub fn vendor_modes(vendor: Vendor) -> &'static [SessionMode] {
-    match vendor {
-        Vendor::Claude | Vendor::Codex => &[SessionMode::Sdk],
-        Vendor::Gemini => &[SessionMode::Acp],
-    }
+pub fn vendor_modes(vendor: Vendor) -> Vec<SessionMode> {
+    crate::providers::descriptor(vendor).modes()
 }
 
 /// Does CADRE have an adapter for this `(vendor, mode)` anywhere? See [`vendor_modes`].
@@ -274,7 +273,7 @@ pub fn permission_mode_grants_all(mode: Option<&PermissionMode>) -> bool {
 pub fn permission_mode_supported(vendor: Vendor, mode: &PermissionMode) -> bool {
     match mode {
         PermissionMode::Ask | PermissionMode::Bypass => true,
-        PermissionMode::Plan => vendor == Vendor::Claude,
+        PermissionMode::Plan => crate::providers::descriptor(vendor).capabilities.plan_mode,
         PermissionMode::Unknown(_) => false,
     }
 }
@@ -1087,11 +1086,8 @@ fn same_mcp(
 /// records an endpoint nothing was ever asked to use.
 #[must_use]
 pub fn endpoint_env(vendor: Vendor, endpoint: &str) -> BTreeMap<String, String> {
-    let name = match vendor {
-        Vendor::Claude => "ANTHROPIC_BASE_URL",
-        Vendor::Codex => "OPENAI_BASE_URL",
-        Vendor::Gemini => "GOOGLE_GEMINI_BASE_URL",
-    };
+    // The variable is the provider descriptor's `endpoint_env` (`crate::providers`).
+    let name = crate::providers::descriptor(vendor).endpoint_env;
     BTreeMap::from([(name.to_owned(), endpoint.to_owned())])
 }
 
@@ -1228,7 +1224,7 @@ mod tests {
         assert_eq!(modes, vec!["sdk", "pty", "acp"]);
         for vendor in VENDORS {
             for mode in vendor_modes(vendor) {
-                assert!(modes.contains(&mode_wire_name(*mode).to_owned()));
+                assert!(modes.contains(&mode_wire_name(mode).to_owned()));
             }
         }
         assert!(!vendor_can_run_mode(Vendor::Claude, SessionMode::Acp));
@@ -2001,7 +1997,7 @@ mod tests {
     fn gemini_runs_in_acp_and_nothing_else() {
         // D11's first ACP batch. `sdk` names the vendor's own Agent SDK driven as a subprocess,
         // which CADRE does not do for Gemini; the ACP client adapter is the whole driver.
-        assert_eq!(vendor_modes(Vendor::Gemini), &[SessionMode::Acp]);
+        assert_eq!(vendor_modes(Vendor::Gemini), vec![SessionMode::Acp]);
         assert!(vendor_can_run_mode(Vendor::Gemini, SessionMode::Acp));
         assert!(!vendor_can_run_mode(Vendor::Gemini, SessionMode::Sdk));
         assert!(!vendor_can_run_mode(Vendor::Gemini, SessionMode::Pty));

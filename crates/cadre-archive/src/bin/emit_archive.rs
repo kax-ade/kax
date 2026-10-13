@@ -80,6 +80,7 @@ impl FakeRelay {
             owner_recovery_public_key: Some(self.owner_public_key.clone()),
             org_recovery_public_key: None,
             parent_session_id: None,
+            projection_revision: None,
         }
     }
 }
@@ -273,6 +274,9 @@ async fn main() {
                 owner: Some(owner.public_key.clone()),
                 org: None,
             },
+            // The interop fence is about the raw chunks a TypeScript reader reassembles; a
+            // projection is a separate object it never sees.
+            projection: None,
         },
     );
 

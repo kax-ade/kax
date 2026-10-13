@@ -410,20 +410,26 @@ Each chat has a **Summary** card at the top right, under the chat's header. It o
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is installed (it
-comes with CADRE), the card has a **Git** section.
-The plugin uses the same native controls and theme as the rest of the task panel. It has one
-collapsible Git header, a branch summary, and flat labels for commits, changes, and pull requests. Click a
-commit or changed file to open its diff in Review. The Git refresh button updates the data,
-and pull requests open their web page. These actions work in both Claude and Codex sessions.
+comes with CADRE), the card has a **Git** section. It uses the same controls and theme as the rest
+of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
+pull requests. Click a commit or changed file to open its diff in Review; the refresh button beside
+the header updates the data. These work the same in Claude and Codex chats.
 
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.
-- **Pull requests** - each one says where it came from: open on this branch (from the GitHub CLI,
-  `gh`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
-  section says the open ones could not be checked rather than claiming there are none. A pull
-  request row opens its page in your browser. Claude's PR-link records and successful
-  `gh pr create` command results—including Codex's native execution items—identify PRs
-  opened by the chat. A URL merely mentioned in a message is not counted.
+- **Pull requests** (or **Merge requests** for a GitLab remote) - added by the **GitHub** and
+  **GitLab** plugins, which extend Git. Both ship with CADRE; GitHub is turned on wherever Git
+  already was. Turning a forge plugin off stops it asking the forge -- rows that were only open on
+  the branch disappear -- while pull requests this chat itself opened stay listed from the chat's
+  own record, and the rest of the Git section is unaffected. A self-hosted GitHub Enterprise or GitLab host is added under the plugin's
+  **Additional hosts** setting. The forge is asked with this machine owner's `gh`/`glab` sign-in,
+  so only the owner sees these rows unless the owner sets **Who can read review data** to
+  *Anyone this machine is shared with*. Each row says where it came from: open on this branch
+  (from `gh` or `glab`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
+  section says the open ones could not be checked rather than claiming there are none. Clicking a
+  pull request opens its page in your browser. A request counts as opened by this chat when the
+  chat's record has Claude's PR link, or a successful `gh pr create` / `glab mr create` whose output
+  names it (Codex chats included). A URL merely mentioned in a message is not counted.
 - **Commits by this chat** - the commits this chat made, newest first. "Made by this chat" is read
   off the chat's own record: a command the agent ran that wrote a commit (`git commit`,
   `cherry-pick`, `revert`) and printed it. A commit made by hand in another terminal, by your editor,

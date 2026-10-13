@@ -1816,7 +1816,7 @@ impl State {
                             state.emit_session_event(
                                 &session_id,
                                 EventKind::Error,
-                                json!({ "message": err.to_string() }),
+                                err.event_data(),
                             );
                         });
                         break;

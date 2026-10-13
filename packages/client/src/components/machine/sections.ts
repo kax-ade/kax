@@ -19,7 +19,7 @@
  * GUI's config. Both belong on the machine's page and neither is the daemon's to configure.
  */
 
-import type { Vendor } from "@cadre/protocol";
+import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@cadre/protocol";
 import type { MessageKey } from "../../i18n/index.js";
 
 /**
@@ -75,10 +75,17 @@ export const DAEMON_SECTIONS: readonly MachineSectionDef[] = MACHINE_SECTIONS.fi
  * one, for the reason `ProvidersSection` gives: configuration is exactly what somebody does before a
  * vendor has ever run here.
  */
-export const PROVIDER_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
+export const PROVIDER_VENDORS: readonly Vendor[] = PROVIDER_IDS;
 
-/** Product names, spelled the same in every language. `SessionPanel` keeps the same map. */
-export const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+/**
+ * Product names, spelled the same in every language. Read off the provider descriptors
+ * (`@cadre/protocol`'s `PROVIDERS`), which every surface that names a provider now shares.
+ */
+export const VENDOR_LABELS: Record<Vendor, string> = {
+  claude: PROVIDERS.claude.label,
+  codex: PROVIDERS.codex.label,
+  gemini: PROVIDERS.gemini.label,
+};
 
 /**
  * The agents the alpha offers but does not stand behind yet (#752): Claude and Codex are the alpha's
@@ -87,4 +94,6 @@ export const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: 
  * signed in as (`setupSteps.ts` `READS_A_REFERENCE`); and the new-chat picker does not offer it at all
  * (`draftSpawn.ts` `DRAFT_VENDORS`).
  */
-export const EXPERIMENTAL_VENDORS: ReadonlySet<Vendor> = new Set<Vendor>(["gemini"]);
+export const EXPERIMENTAL_VENDORS: ReadonlySet<Vendor> = new Set<Vendor>(
+  PROVIDER_IDS.filter((vendor) => PROVIDERS[vendor].experimental),
+);

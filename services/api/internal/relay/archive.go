@@ -94,6 +94,63 @@ type ArchiveChunk struct {
 	CreatedAt int64
 }
 
+// ArchiveProjection is a `public."ArchiveProjection"` row: one sealed revision of the archive's
+// portable CADRE transcript (`packages/protocol/src/portable-history.ts`).
+//
+// Addressed, sealed and epoch-stamped exactly as an ArchiveChunk is, and kept out of that table on
+// purpose: the chunk rows are the vendor's transcript reassembled by concatenation, and a projection
+// among them would corrupt every reader that predates it. See migration 00022.
+type ArchiveProjection struct {
+	ArchiveID string
+	Revision  int
+	KeyID     int
+	// ObjectKey is read back, never recomputed, for the reason ArchiveChunk.ObjectKey is.
+	ObjectKey string
+	Nonce     string
+	Size      int
+	// CoversBytes is how much of the vendor transcript the daemon had archived when it built this
+	// revision. Migration 00022 explains why it is stored: it is what lets a reader tell a **stale**
+	// projection -- a resumed session whose own seal failed -- from a current one, and fall back to
+	// the raw transcript rather than hiding the turns the resume added.
+	CoversBytes int64
+	Confirmed   bool
+	CreatedAt   int64
+}
+
+// RegisterProjectionInput claims one revision's slot.
+type RegisterProjectionInput struct {
+	ArchiveID string
+	Revision  int
+	KeyID     int
+	ObjectKey string
+	// CoversBytes is the raw transcript the projection was built from, as the daemon reported it.
+	CoversBytes int64
+	// ExpectedKeyID makes the claim conditional on the archive's epoch, transactionally, as
+	// RegisterChunkInput's does.
+	ExpectedKeyID *int
+}
+
+// ConfirmProjectionInput is one revision's sealed-and-uploaded report.
+type ConfirmProjectionInput struct {
+	ArchiveID     string
+	Revision      int
+	Nonce         string
+	Size          int
+	ExpectedKeyID *int
+}
+
+// latestConfirmedProjection is the newest confirmed revision, or false when there is none.
+func latestConfirmedProjection(projections []ArchiveProjection) (ArchiveProjection, bool) {
+	var latest ArchiveProjection
+	found := false
+	for _, projection := range projections {
+		if projection.Confirmed && (!found || projection.Revision > latest.Revision) {
+			latest, found = projection, true
+		}
+	}
+	return latest, found
+}
+
 // ArchiveKeyWrap is a `public."ArchiveKeyWrap"` row: the session key, boxed for one recipient at
 // one epoch.
 type ArchiveKeyWrap struct {
@@ -206,6 +263,15 @@ type ArchiveStore interface {
 	ConfirmArchiveChunk(ctx context.Context, input ConfirmChunkInput) (ArchiveChunk, error)
 	// ListArchiveChunks reads an archive's chunks, epoch then index ascending.
 	ListArchiveChunks(ctx context.Context, archiveID string) ([]ArchiveChunk, error)
+
+	// RegisterArchiveProjection claims a portable-transcript revision's slot, comparing
+	// ExpectedKeyID transactionally exactly as RegisterArchiveChunk does, and answering
+	// ErrArchiveKeyEpochChanged for the same verdict. A confirmed revision comes back untouched.
+	RegisterArchiveProjection(ctx context.Context, input RegisterProjectionInput) (ArchiveProjection, error)
+	// ConfirmArchiveProjection marks a revision uploaded. ErrNotFound when the slot does not exist.
+	ConfirmArchiveProjection(ctx context.Context, input ConfirmProjectionInput) (ArchiveProjection, error)
+	// ListArchiveProjections reads every revision of an archive, confirmed or not, ascending.
+	ListArchiveProjections(ctx context.Context, archiveID string) ([]ArchiveProjection, error)
 
 	// UpsertArchiveKeyWrap deposits one wrap. Keyed on (archive, epoch, recipient), so a rotation
 	// *adds* a wrap rather than replacing one -- see the note on ArchiveKeyWrap.

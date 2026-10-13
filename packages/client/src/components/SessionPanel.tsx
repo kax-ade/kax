@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
-import { takeoverRefusal } from "@cadre/protocol";
+import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { transcriptIsPending } from "./transcript/pending.js";
@@ -75,7 +75,6 @@ const EMPTY_COMMANDS: readonly SlashCommand[] = [];
  * running here in a terminal" reads like a typo. Falls back to the raw value so a vendor added later
  * is named rather than blank.
  */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * Why the composer will not take input, in the order the reasons override each other.
@@ -546,7 +545,7 @@ export function SessionPanel({
           // 152036`), the pid alone when it did not. Composed once, spliced into every sentence.
           // Native Claude installs use the version as the executable's basename.
           const processName = occupant.processName !== undefined && /^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(occupant.processName)
-            ? `${VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? ""} ${occupant.processName}`.trim()
+            ? `${providerLabel(session?.vendor) ?? session?.vendor ?? ""} ${occupant.processName}`.trim()
             : occupant.processName;
           const who = processName === undefined
             ? t("session.sessionPanel.occupantPid", { pid: occupant.pid })
@@ -948,9 +947,9 @@ export function SessionPanel({
    * Nothing is said about an ended session or one already in a terminal: the first is already
    * explained by the composer, and the second has the switch.
    */
-  // `VENDOR_LABELS` stays untranslated - "Claude" and "Codex" are product names in every language.
+  // The provider label stays untranslated - "Claude" and "Codex" are product names in every language.
   // Only the anonymous fallback, which is a description rather than a name, goes through a key.
-  const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? t("session.sessionPanel.vendorFallback");
+  const vendorName = providerLabel(session?.vendor) ?? session?.vendor ?? t("session.sessionPanel.vendorFallback");
   /**
    * Whether this reader may write to this conversation, and the sentence that stands in when they
    * may not. One derivation, read by the field, the send gate and the model picker, so the three can
@@ -1397,7 +1396,7 @@ export function SessionPanel({
       }}
     />
   ) : null;
-  const branchAction = session && session.vendor !== "gemini" ? openBranch : undefined;
+  const branchAction = session && providerCan(session.vendor, "branching") ? openBranch : undefined;
   const header = session ? (
     <BranchContext.Provider value={branchAction}>
       <SessionHeader
@@ -1529,7 +1528,7 @@ export function SessionPanel({
             className="px-3 py-1 text-xs text-muted-foreground"
           >
             {t("session.sessionPanel.terminalModeNote", {
-              vendor: VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? t("session.sessionPanel.agentFallback"),
+              vendor: providerLabel(session?.vendor) ?? session?.vendor ?? t("session.sessionPanel.agentFallback"),
             })}
           </p>
         ) : null}

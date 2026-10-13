@@ -871,6 +871,7 @@ mod tests {
         enabled: bool,
     ) -> MachinePluginState {
         MachinePluginState {
+            blocked: None,
             enabled,
             icon_file: None,
             question: None,

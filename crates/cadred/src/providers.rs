@@ -170,6 +170,10 @@ impl ProvidersStore {
                 let entry = stored.get(vendor_wire_name(vendor));
                 MachineProvider {
                     vendor,
+                    // The built-in descriptor (Stage 4, provider registry). Additive: an older
+                    // client strips it, and a newer one reading an older daemon falls back to the
+                    // same table compiled into it.
+                    descriptor: Some(cadre_protocol::providers::descriptor(vendor).to_wire()),
                     // **Filled by `result`, not here.** `describe` reads files; the executable
                     // comes from a path resolver and a version memo, and keeping the two apart is
                     // what lets every test of this function stay independent of the host's `PATH`.
@@ -565,7 +569,10 @@ impl ProvidersStore {
     /// being true. Stated here rather than only in the UI so the two cannot drift.
     #[must_use]
     pub fn reads_a_settings_file(vendor: Vendor) -> bool {
-        matches!(vendor, Vendor::Claude | Vendor::Codex)
+        // The provider descriptor's `reads_settings_file`, the same fact the client reads.
+        cadre_protocol::providers::descriptor(vendor)
+            .capabilities
+            .reads_settings_file
     }
 
     /// `settings-file` mode: the auth the **vendor's own configuration** names, and nothing else.
@@ -3448,6 +3455,24 @@ mod tests {
     /// Gemini has no file CADRE reads, so the mode is **honestly empty** rather than quietly
     /// equivalent to `cli`. The client disables the choice and says why; this is the daemon half of
     /// the same statement, so the two cannot drift into offering a mode that does nothing.
+    /// Every provider row advertises the built-in descriptor (Stage 4). Additive: a client that
+    /// predates the field strips it, and one that reads it gets exactly the table it also ships.
+    #[test]
+    fn every_provider_row_advertises_its_descriptor() {
+        let dir = temp_dir("descriptor-advertised");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        let (providers, _) = store.describe();
+        assert_eq!(providers.len(), VENDORS.len());
+        for provider in &providers {
+            assert_eq!(
+                provider.descriptor.as_ref(),
+                Some(&cadre_protocol::providers::descriptor(provider.vendor).to_wire()),
+            );
+        }
+        let wire = serde_json::to_value(&providers[0]).expect("serialises");
+        assert_eq!(wire["descriptor"]["providerId"], "claude");
+    }
+
     #[test]
     fn gemini_has_no_settings_file_to_read_and_says_so_by_injecting_nothing() {
         let dir = temp_dir("settings-file-gemini");

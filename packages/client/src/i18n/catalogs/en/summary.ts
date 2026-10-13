@@ -115,6 +115,18 @@ export const summary = {
     /** A binary file has no line counts. */
     binary: "binary",
     prsTitle: "Pull requests",
+    /** A GitLab remote's review requests (contributed by the GitLab plugin). */
+    mrsTitle: "Merge requests",
+    /** Remotes on both GitHub and GitLab. */
+    reviewsTitle: "Pull and merge requests",
+    remoteFailed: "Remote git information could not be read, so some references may be missing.",
+    rowsOmitted: "{{count}} more entries were omitted from this panel.",
+    prSourceBoth: "Opened by this session, open now",
+    prSourceSession: "Opened by this session",
+    prSourceGh: "Open on this branch",
+    prsPartial: "Only this session's recent history was read for pull requests.",
+    prsFailed: "This session's own pull requests could not be read, so some may be missing.",
+    forgeUnavailable: "The forge could not be asked, so a pull request from this session may be open or closed.",
     /** Issues the forge confirmed, found through `#N` in the branch's recent commit subjects. */
     issuesTitle: "Issues referenced by commits",
     /** The forge could not be asked, so these are numbers from commit subjects and nothing more. */

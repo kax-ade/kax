@@ -229,14 +229,10 @@ export const PluginContributionPanelSection = z.object({
   /** A `frame/<id>.html` document, exactly as an editor's. */
   entry: PluginEntry,
   /*
-    **`frame` was removed from this arm (`#1115`).** A section is always a plain sandboxed iframe in
-    host chrome: `frameKindOf` (`workbench/pluginPane.tsx`) is consulted only on the pane path an
-    editor and a `panelView` share, and `PluginSectionFrame` never reads this field. A manifest that
-    declared `{"kind":"panelSection","frame":"native"}` therefore validated and then rendered an
-    iframe with no signal that the request had been ignored -- a field a host silently drops being
-    worse than one that does not exist. See "A panel section is always a plain iframe…" under
-    **Plugins** in `docs/known-limitations.md`, which is where a plugin author is told the same
-    thing in the reader's own terms.
+    **`frame` was removed from this arm (`#1115`).** Every section keeps a sandboxed iframe
+    controller; the manifest does not select its presentation. A controller may publish validated
+    native content with `CadreBridge.renderPanel`, which reuses the host's task-panel components.
+    Without a native document, its HTML frame remains visible. See `docs/plugin-panel-api.md`.
   */
 });
 export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributionPanelSection>;
@@ -369,6 +365,48 @@ export const PluginContributionService = z.object({
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
+/**
+ * A versioned contract or extension-point name: `<owner plugin id>.<name>`, e.g.
+ * `cadre.git-panel.reviewRequests`. The owner prefix is what lets the daemon refuse a package that
+ * declares a point under another plugin's namespace (`packages.rs`); the name itself carries no
+ * version, which lives beside it as a semver.
+ */
+export const PluginContractName = z.string().max(160).regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?\.[a-zA-Z][a-zA-Z0-9-]{0,63}$/);
+/** How an owner accepts contributions at a point. See the composition design's mode table. */
+export const PluginExtensionMode = z.enum(["collection", "decoration", "strategy"]);
+export type PluginExtensionModeMsg = z.infer<typeof PluginExtensionMode>;
+
+/**
+ * A point this plugin **owns** and other plugins may extend: the owner decides layout and merging,
+ * contributors supply typed data through their own service method. `version` is the contract's
+ * semver, independent of the package's.
+ */
+export const PluginContributionExtensionPoint = z.object({
+  kind: z.literal("extensionPoint"),
+  id: PluginContractName,
+  version: PluginVersion,
+  mode: PluginExtensionMode,
+  title: PluginContributionTitle.optional(),
+});
+export type PluginContributionExtensionPointMsg = z.infer<typeof PluginContributionExtensionPoint>;
+
+/**
+ * This plugin's contribution **to another plugin's point**. `target` names the point, `version` the
+ * semver range of its contract this handler speaks, and `handler` one method of this same package's
+ * own `service` -- never another package's, never an arbitrary executable. Registering grants
+ * nothing: the handler runs under its own service's declared methods and access, and the broker
+ * calls it with the original caller's authority, not the owner's.
+ */
+export const PluginContributionExtension = z.object({
+  kind: z.literal("extension"),
+  id: PluginContributionId,
+  target: PluginContractName,
+  version: z.string().min(1).max(64),
+  handler: z.string().min(1).max(128),
+  title: PluginContributionTitle.optional(),
+});
+export type PluginContributionExtensionMsg = z.infer<typeof PluginContributionExtension>;
+
 // One exported const per branch, as every other discriminated union in the barrel declares
 // them: an anonymous object literal inline in the union emits as an inline JSON Schema object,
 // which a struct generator has no name to give. See schema/unions.test.ts.
@@ -379,6 +417,8 @@ export const PluginContribution = z.discriminatedUnion("kind", [
   PluginContributionService,
   PluginContributionPanelSection,
   PluginContributionPanelView,
+  PluginContributionExtensionPoint,
+  PluginContributionExtension,
 ]);
 export type PluginContributionMsg = z.infer<typeof PluginContribution>;
 
@@ -427,6 +467,16 @@ export const PluginManifest = z.object({
   settings: z.array(PluginSettingField).optional(),
   /** Absent: the client falls back to the package's own icon file, then to the first contribution kind. */
   icon: PluginIcon.optional(),
+  /**
+   * Other plugins this one needs, by id, each with the semver range of the package it was built
+   * against. The daemon loads a package whose requirement is missing or out of range, but holds it
+   * **blocked** (`MachinePluginState.blocked`): installed, not enabled, and saying why. Installing a
+   * requirement never enables it, and disabling one leaves its dependents installed but inactive.
+   *
+   * Keyed by a plain string rather than `PluginId`: a keyed record emits `propertyNames`, which the
+   * Rust generator does not carry. The daemon holds each key to the plugin-id grammar on load.
+   */
+  requires: z.record(z.string(), z.string().min(1).max(64)).optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
@@ -510,6 +560,14 @@ export const MachinePluginState = z.object({
    */
   question: z.string().min(1).max(64).optional(),
   shadowed: PluginShadowed.optional(),
+  /**
+   * Why this plugin cannot run on this machine although its package loaded: a `requires` entry
+   * that is missing, disabled or out of range, or an extension whose target point is absent or
+   * speaks an incompatible contract. **One sentence per reason**, written by the daemon. A blocked
+   * plugin may still be enabled -- the switch is the person's -- but its service and extensions
+   * stay inactive until every reason clears, and a dependent never blocks the plugin it extends.
+   */
+  blocked: z.array(z.string().min(1).max(500)).max(32).optional(),
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 

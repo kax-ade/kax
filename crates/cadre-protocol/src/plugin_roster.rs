@@ -8,9 +8,9 @@
 //! `packages/protocol/src/envelope.ts::decodeDaemonEventTolerant`.
 
 use crate::generated::{
-    PluginContribution, PluginContributionEditor, PluginContributionPanelSection,
-    PluginContributionPanelView, PluginContributionService, PluginContributionTheme,
-    PluginContributionWidget, PluginPermission,
+    PluginContribution, PluginContributionEditor, PluginContributionExtension,
+    PluginContributionExtensionPoint, PluginContributionPanelSection, PluginContributionPanelView,
+    PluginContributionService, PluginContributionTheme, PluginContributionWidget, PluginPermission,
 };
 
 /// The `kind` of every arm [`PluginContribution`] declares, read off the generated `KIND` consts.
@@ -31,6 +31,8 @@ pub const PLUGIN_CONTRIBUTION_KINDS: &[&str] = &[
     PluginContributionService::KIND,
     PluginContributionPanelSection::KIND,
     PluginContributionPanelView::KIND,
+    PluginContributionExtensionPoint::KIND,
+    PluginContributionExtension::KIND,
 ];
 
 /// The `kind` literal of a decoded contribution. Exhaustive on purpose: see
@@ -46,6 +48,10 @@ pub fn contribution_kind(contribution: &PluginContribution) -> &'static str {
             PluginContributionPanelSection::KIND
         }
         PluginContribution::PluginContributionPanelView(_) => PluginContributionPanelView::KIND,
+        PluginContribution::PluginContributionExtensionPoint(_) => {
+            PluginContributionExtensionPoint::KIND
+        }
+        PluginContribution::PluginContributionExtension(_) => PluginContributionExtension::KIND,
     }
 }
 
@@ -184,6 +190,8 @@ mod tests {
                 "kind": kind, "id": "x", "title": "X", "name": "X", "entry": "frame/x.html",
                 "scope": scope, "panel": "summary", "radius": "4px", "density": "compact",
                 "light": palette, "dark": palette,
+                // The composition arms: a point's mode and contract version, an extension's target.
+                "mode": "collection", "version": "1.0.0", "target": "a.b.c", "handler": "h",
             });
             let decoded: PluginContribution =
                 serde_json::from_value(raw).unwrap_or_else(|err| panic!("{kind}: {err}"));
