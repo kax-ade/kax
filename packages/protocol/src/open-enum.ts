@@ -122,6 +122,9 @@ export const OPEN_ENUM_EXPORTS = [
   "McpServerStatus",
   "ModeRefusalReason",
   "ModelHarvestOutcome",
+  // Which side of the vendor listed a model in a refresh: its CLI or its provider endpoint. Open
+  // because a third source (a gateway catalogue) is likely, and one row must not fail a hello.
+  "ModelOrigin",
   "PermissionMode",
   "PermissionWithdrawalCause",
   "PlanEntryPriority",
