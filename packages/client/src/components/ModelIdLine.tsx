@@ -5,7 +5,7 @@ import type { EndpointModels } from "./useEndpointModels.js";
 import type { ModelOption } from "./useAvailableModels.js";
 
 /**
- * **The id under a model's name, in a menu** — the line that answers "which Opus?".
+ * **The id beside a model's name, in a menu** — the text that answers "which Opus?".
  *
  * # Why a row needs one at all
  *
@@ -74,12 +74,17 @@ export function ModelIdLine({
     has something to say about that id, the line is what says it.
   */
   if (note === undefined && shown === option.label) return null;
+  /*
+    Rendered as the row's right-hand `aside`, beside the name: a picker row is at most two lines (name
+    and id, then the description), so what the endpoint said about the id is its tooltip — and,
+    for a screen reader, its text — rather than a third line.
+  */
   return (
-    <span className="block truncate text-2xs text-muted-foreground" data-testid="model-id-line">
+    <span className="text-2xs text-muted-foreground/70" data-testid="model-id-line" title={note}>
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
           copies into a config file, and a sentence around it makes that harder for no gain. */}
       <span data-testid="model-id">{shown}</span>
-      {note === undefined ? null : <span>{` · ${note}`}</span>}
+      {note === undefined ? null : <span className="sr-only">{` · ${note}`}</span>}
     </span>
   );
 }
