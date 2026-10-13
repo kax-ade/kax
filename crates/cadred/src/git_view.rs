@@ -1286,6 +1286,15 @@ pub fn remote_refusal(cmd: &VcsRemoteCmd) -> VcsRemoteResult {
     remote_failed(cmd, "this machine is not shared with you")
 }
 
+/// A shared viewer asking for the forge read only the owner's credentials can make.
+#[must_use]
+pub fn remote_owner_only(cmd: &VcsRemoteCmd) -> VcsRemoteResult {
+    remote_failed(
+        cmd,
+        "only this machine's owner can read GitHub through it; the owner can share review data from the GitHub plugin's settings",
+    )
+}
+
 /* ------------------------------------------------------------------ *
  * The command matchers
  * ------------------------------------------------------------------ */

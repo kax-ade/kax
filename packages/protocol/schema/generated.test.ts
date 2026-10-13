@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { MODELS_ARTIFACT, VARIANTS, buildArtifact, serialise, serialiseModels } from "./build.js";
+import {
+  MODELS_ARTIFACT,
+  PROVIDERS_ARTIFACT,
+  VARIANTS,
+  buildArtifact,
+  serialise,
+  serialiseModels,
+  serialiseProviders,
+} from "./build.js";
 
 /**
  * This suite is also the *loader-agreement* check. `pnpm generate` runs under tsx and
@@ -40,6 +48,18 @@ describe("committed artifacts are current", () => {
   it("keeps the built-in model artifact current", async () => {
     const path = new URL(`./generated/${MODELS_ARTIFACT}`, import.meta.url);
     const fresh = serialiseModels();
+    expect(await readFile(path, "utf8")).toBe(fresh);
+    expect(await readFile(path)).toEqual(Buffer.from(fresh, "utf8"));
+  });
+
+  /**
+   * The built-in provider descriptors, whose committed bytes the Rust mirror is compared against
+   * (`crates/cadre-protocol/tests/providers_fresh.rs`) — the same hole-in-the-middle argument as the
+   * model floor above.
+   */
+  it("keeps the built-in provider artifact current", async () => {
+    const path = new URL(`./generated/${PROVIDERS_ARTIFACT}`, import.meta.url);
+    const fresh = serialiseProviders();
     expect(await readFile(path, "utf8")).toBe(fresh);
     expect(await readFile(path)).toEqual(Buffer.from(fresh, "utf8"));
   });

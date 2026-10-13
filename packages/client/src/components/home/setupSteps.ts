@@ -32,10 +32,17 @@
  * disables the vendor where the choice is actually made — the new-chat picker — and nothing here.
  */
 
-import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor, VendorUnavailable } from "@cadre/protocol";
+import {
+  PROVIDER_IDS,
+  providerCan,
+  type MachineProvider,
+  type NodeRuntimeResolutionMsg,
+  type Vendor,
+  type VendorUnavailable,
+} from "@cadre/protocol";
 
 /** The agents this page reports on, in the order it lists them. */
-export const SETUP_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
+export const SETUP_VENDORS: readonly Vendor[] = PROVIDER_IDS;
 
 /**
  * Which vendors CADRE reads any configuration of its own for.
@@ -51,7 +58,7 @@ export const SETUP_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
  * the provider poll never stopped. For these vendors the most that can be known is that the daemon
  * can launch it, and that is what the step is allowed to ask for.
  */
-const READS_A_REFERENCE: Record<Vendor, boolean> = { claude: true, codex: true, gemini: false };
+const READS_A_REFERENCE = (vendor: Vendor): boolean => providerCan(vendor, "readsSettingsFile");
 
 /**
  * Where a step stands.
@@ -218,7 +225,7 @@ export function agentStatus(
     does not exist. **Checked after the probe** rather than before it — the reason it used to come
     first was that nothing else could ever answer for such a vendor, and a probe can.
   */
-  if (!READS_A_REFERENCE[vendor]) {
+  if (!READS_A_REFERENCE(vendor)) {
     return { vendor, state: "configured", ...(probing ? { probing } : {}) };
   }
   // **After the arms above and before this one**, which is where it was: a machine that has not

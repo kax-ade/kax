@@ -459,6 +459,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     ));
     deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
     deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    // The portable CADRE transcript every archive seals beside the raw one at finalize. Wired
+    // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
+    // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
+    deps.portable_history = Some(Arc::new(crate::portable_history::PortableHistory));
     // `archive` stays `None`, which `cadre-daemon` documents as a *supported* configuration rather
     // than a degraded one: grants release at epoch 0 and everything else is unchanged. It is not
     // wired because `archiveDepsFor` needs a relay-authenticated `ArchiveClient` — a signed
@@ -622,6 +626,25 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(gear_zero_assets),
     );
     plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
+    // The forge plugins (GitHub, GitLab) extend the Git panel through these routers. They read a
+    // session's own record through the history service, which is built further down; the cell is
+    // filled there, and a call that lands before it answers without session provenance.
+    let forge_history: Arc<std::sync::OnceLock<Arc<crate::history::HistoryService>>> =
+        Arc::new(std::sync::OnceLock::new());
+    for forge in [crate::forges::Forge::GitHub, crate::forges::Forge::GitLab] {
+        plugins_shared.set_service(
+            forge.plugin_id(),
+            Arc::new(crate::forges::Router::new(
+                forge,
+                crate::asset_studio::StudioAuthorizer::new(
+                    Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                    crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+                ),
+                Arc::clone(&forge_history),
+                state_dir.clone(),
+            )),
+        );
+    }
     // And a generic router for every `node` service the roster holds (UI Studio, today): the same
     // session -> workspace -> role chain in front of a supervised child whose method list is the
     // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
@@ -772,6 +795,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
+    let _ = forge_history.set(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
     // and by every relay binding, so its in-flight cap and its cancel table see every enhancement

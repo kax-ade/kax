@@ -141,6 +141,17 @@ fn changes_of(raw: Option<&Value>) -> Value {
     Value::Array(list)
 }
 
+/// Whether a command item ran unsuccessfully -- **or never said that it ran successfully**. An
+/// item with no exit code and no `completed` status (`declined`, or a build that stopped writing
+/// either) is not a success: commit and pull-request attribution read `isError: false` as "this ran
+/// and git printed that", and a command that was never shown to have run must not claim a sha.
+fn command_failed(exit_code: Option<i64>, status: &str) -> bool {
+    match exit_code {
+        Some(code) => code != 0 || status == "failed",
+        None => status != "completed",
+    }
+}
+
 /// A shell command that ran inside a cell, as a `commandExecution` pair.
 ///
 /// A *direct* one (its id a `call_…` the rollout drew as `exec_command`) emits nothing: that call
@@ -161,7 +172,7 @@ fn command_execution(id: &str, item: &Value) -> Vec<NormalizedEvent> {
     let mut result = json!({
         "toolCallId": id,
         "output": item.get("aggregated_output").and_then(Value::as_str).unwrap_or(""),
-        "isError": exit_code.is_some_and(|code| code != 0) || status == "failed",
+        "isError": command_failed(exit_code, status),
     });
     if let Some(code) = exit_code {
         result["exitCode"] = json!(code);

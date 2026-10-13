@@ -662,6 +662,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadre-provider-host"
+version = "0.2.20"
+dependencies = [
+ "async-trait",
+ "cadre-adapter",
+ "cadre-protocol",
+ "cadre-provider-ipc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cadre-provider-ipc"
+version = "0.2.20"
+dependencies = [
+ "async-trait",
+ "cadre-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "cadre-relay-client"
 version = "0.2.20"
 dependencies = [
@@ -768,6 +795,7 @@ dependencies = [
  "cadre-fs",
  "cadre-plugin-ipc",
  "cadre-protocol",
+ "cadre-provider-host",
  "cadre-shell",
  "cadre-transport",
  "cadre-vcs",

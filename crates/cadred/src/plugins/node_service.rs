@@ -92,7 +92,11 @@ impl ServiceSpec {
                 // an editor is, so their ids are admitted for the same reason.
                 PluginContribution::PluginContributionPanelSection(c) => Some(c.id.clone()),
                 PluginContribution::PluginContributionPanelView(c) => Some(c.id.clone()),
-                PluginContribution::PluginContributionTheme(_) => None,
+                // An extension is called by the broker on behalf of the frame that asked, and it
+                // names itself as the caller's contribution so the router admits it.
+                PluginContribution::PluginContributionExtension(c) => Some(c.id.clone()),
+                PluginContribution::PluginContributionTheme(_)
+                | PluginContribution::PluginContributionExtensionPoint(_) => None,
             })
             .collect();
         let methods = service

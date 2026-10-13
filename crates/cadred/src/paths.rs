@@ -2455,6 +2455,10 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 pub struct StoredPlugins {
     #[serde(default)]
     pub zero_split_version: u8,
+    /// `1` once [`migrate_forge_split`] has run: GitHub moved out of the Git panel into its own
+    /// plugin, enabled wherever Git already was.
+    #[serde(default)]
+    pub forge_split_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -2862,6 +2866,24 @@ pub fn migrate_zero_plugins(state_dir: &Path) -> std::io::Result<()> {
             }
         }
         stored.zero_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// GitHub's pull requests moved out of the Git panel into the `cadre.github` plugin, which extends
+/// it. Run once: wherever Git is already on, GitHub is switched on with it, so the pull requests a
+/// person could see do not vanish because the package split. A machine that later turns GitHub off
+/// keeps it off -- the version stamp is what stops this from re-enabling it.
+pub fn migrate_forge_split(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.forge_split_version >= 1 {
+            return Ok(false);
+        }
+        if stored.enabled.contains("cadre.git-panel") {
+            stored.enabled.insert("cadre.github".into());
+        }
+        stored.forge_split_version = 1;
         Ok(true)
     })?;
     Ok(())

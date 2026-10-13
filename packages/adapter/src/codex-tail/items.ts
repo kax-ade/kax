@@ -86,7 +86,9 @@ function commandExecution(id: string, item: Json): NormalizedEvent[] {
   const result: Json = {
     toolCallId: id,
     output: str(item.aggregated_output) ?? "",
-    isError: (exitCode !== undefined && exitCode !== 0) || item.status === "failed",
+    // Not a success unless the item says so: no exit code and no `completed` status (`declined`, or a
+    // build that wrote neither) must not let attribution claim a sha. Twin of the Rust `command_failed`.
+    isError: exitCode !== undefined ? exitCode !== 0 || item.status === "failed" : item.status !== "completed",
   };
   if (exitCode !== undefined) result.exitCode = exitCode;
   const ms = durationMs(item.duration);

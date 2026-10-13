@@ -92,6 +92,10 @@ pub struct BridgedAdapter {
     /// `None` in every test-side registry and in every construction that has no state directory,
     /// which is the pre-existing behaviour exactly: no store, no injection.
     providers: Option<Arc<crate::providers::ProvidersStore>>,
+    /// Whether this wraps a supervised provider worker, whose failure event ends the stream as an
+    /// error. `false` for every built-in driver, so their error events pass through exactly as
+    /// before whatever their data carries.
+    provider_worker: bool,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -112,7 +116,15 @@ impl BridgedAdapter {
             inner,
             can_set_model,
             providers: None,
+            provider_worker: false,
         }
+    }
+
+    /// Mark this as a supervised provider worker. See [`Self::provider_worker`].
+    #[must_use]
+    pub fn as_provider_worker(mut self) -> Self {
+        self.provider_worker = true;
+        self
     }
 
     /// Give this adapter the machine's provider store, so a `profile`-mode vendor authenticates
@@ -350,6 +362,7 @@ impl dm::AgentAdapter for BridgedAdapter {
             }
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        let provider_worker = self.provider_worker;
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
                 inner: Arc::from(session),
@@ -357,9 +370,20 @@ impl dm::AgentAdapter for BridgedAdapter {
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
-            // `error`-kind event instead. So every item is `Ok`, and that is a faithful mapping
-            // rather than a swallowed error: there is no `Err` on the input side to lose.
-            events: Box::pin(events.into_stream().map(|event| {
+            // `error`-kind event instead. So every item is `Ok` — with one exception, and only on
+            // an adapter registered as a provider worker: the supervisor's failure event
+            // (`cadre_provider_host::worker_failure_message`, a marker the supervisor strips from
+            // the worker's own events) becomes the stream's `Err`, so the daemon finishes that
+            // session as `error`. A worker that died is never a session that completed.
+            events: Box::pin(events.into_stream().map(move |event| {
+                if provider_worker {
+                    if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
+                        // The whole failure record, not just its sentence: `workerFailure` (the
+                        // turn in flight, acknowledged or not, the resume handle, `replayed`) is
+                        // what a client needs to offer recovery.
+                        return Err(dm::AgentError::with_data(message, event.data));
+                    }
+                }
                 Ok(dm::NormalizedEvent {
                     kind: event.kind,
                     data: event.data,
@@ -683,7 +707,52 @@ pub fn create_adapter_registry_with(
     if let Some(fake) = fake_adapter_registration() {
         registry.register(Arc::new(with_providers(fake, providers)));
     }
+    if let Some(worker) = provider_worker_registration() {
+        registry.register(Arc::new(worker));
+    }
     registry
+}
+
+/// The supervised native provider worker, when `CADRE_PROVIDER_WORKER` names one.
+///
+/// # Why it is registered beside the built-in drivers and never in their place
+///
+/// A worker borrows a wire vendor (`CADRE_PROVIDER_WORKER_VENDOR`) because the wire `Vendor` enum is
+/// closed, but it takes its **own** adapter id, and `cadre_provider_host` refuses the built-in ones.
+/// So a spawn naming no adapter still resolves to the vendor's real driver, and the worker is reached
+/// only by a spawn that names its id (`adapterId`). Registering nothing without the variable is what
+/// keeps every existing machine exactly as it was.
+///
+/// # Why it gets no provider store
+///
+/// [`BridgedAdapter::with_providers`] injects the borrowed vendor's **credentials** into the child's
+/// environment. A worker is third-party code that merely borrows the vendor's name; handing it the
+/// machine owner's Anthropic or OpenAI token would be exactly the leak the spec's "credentials are
+/// passed only to the selected driver" rule forbids.
+///
+/// `false` for `can_set_model`: whether a worker can is known only after its handshake, per session,
+/// and `false` is the safe direction (see the module docs).
+///
+/// A misconfiguration is printed and the worker skipped — the real drivers must still come up.
+#[must_use]
+pub fn provider_worker_registration() -> Option<BridgedAdapter> {
+    match cadre_provider_host::config::from_env() {
+        Ok(None) => None,
+        Ok(Some(worker)) => {
+            eprintln!(
+                "cadred: registering the provider worker {} as adapter {:?} (vendor {:?}). It runs \
+                 with this user's authority and is reached only by a spawn naming that adapter id.",
+                worker.spec().executable.display(),
+                ad::AgentAdapter::id(&worker),
+                ad::AgentAdapter::vendor(&worker),
+            );
+            Some(BridgedAdapter::new(Arc::new(worker), false).as_provider_worker())
+        }
+        Err(why) => {
+            eprintln!("cadred: the provider worker was not registered: {why}");
+            None
+        }
+    }
 }
 
 /// `adapter.with_providers(store)` when there is a store, and the adapter untouched when there is
@@ -875,7 +944,7 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
             let resolver = node.unwrap_or_else(ad::claude_host::fallback_node_resolver);
             BridgedAdapter::new(
                 Arc::new(ad::claude_host::ClaudeHostAdapter::new(script, resolver)),
-                true,
+                sets_model(cadre_protocol::generated::Vendor::Claude),
             )
         }
         None => {
@@ -887,7 +956,10 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
               same shape the mirrors use for a vendor that writes no transcript: `None` is a
               statement rather than a gap.
             */
-            BridgedAdapter::new(Arc::new(MissingClaudeHostAdapter), true)
+            BridgedAdapter::new(
+                Arc::new(MissingClaudeHostAdapter),
+                sets_model(cadre_protocol::generated::Vendor::Claude),
+            )
         }
     };
 
@@ -895,13 +967,24 @@ fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<Bridged
         claude,
         BridgedAdapter::new(
             Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
-            false,
+            sets_model(cadre_protocol::generated::Vendor::Codex),
         ),
-        BridgedAdapter::new(Arc::new(cadre_acp::GeminiAcpAdapter::new()), false),
+        BridgedAdapter::new(
+            Arc::new(cadre_acp::GeminiAcpAdapter::new()),
+            sets_model(cadre_protocol::generated::Vendor::Gemini),
+        ),
         // `ad::pty::ClaudePtyAdapter` is **deliberately absent** — D9's Preview gate, whose other
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
         // retained and this is one line to restore.
     ]
+}
+
+/// Whether `vendor`'s driver changes model in place — the provider descriptor's `sets_model`, the
+/// same flag the client's `vendorCanSetModel` reads, so the registration and the UI cannot disagree.
+fn sets_model(vendor: cadre_protocol::generated::Vendor) -> bool {
+    cadre_protocol::providers::descriptor(vendor)
+        .capabilities
+        .sets_model
 }
 
 /// The `claude` registration when this build cannot find its host script.
@@ -971,18 +1054,35 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
 /// argument D12 rests on, and returning `None` is where it becomes code rather than prose. An
 /// `Option` rather than a panic because "this vendor has no mirror" is an ordinary fact about the
 /// product, and a caller that has to handle it is a caller that cannot forget it.
+///
+/// **Which mirror a vendor has is the provider descriptor's answer** (its enabled `mirror` driver,
+/// `cadre_protocol::providers`), and [`compiled_mirror`] maps that driver id to the compiled adapter
+/// that implements it. The two halves are split on purpose: the descriptor is data a future provider
+/// package also supplies, while the id → implementation map is where this build's compiled drivers
+/// live. A Stage 6 worker-backed provider plugs in at `compiled_mirror`'s fallthrough — an id with no
+/// compiled implementation is where a supervised worker would be looked up instead.
+///
+/// **Not yet for mirrors.** The worker protocol (`cadre-provider-ipc` v1) carries live session
+/// operations only — start, send, interrupt, approvals, stop, resume — and no transcript discovery
+/// or tailing, so there is no worker a mirror id could fall through to today. The *session* half of
+/// that seam is the registry's adapter-id lookup: [`provider_worker_registration`] registers a
+/// worker under its own id, and `session.spawn` reaches it by naming that id.
 #[must_use]
 pub fn tail_adapter(
     vendor: cadre_protocol::generated::Vendor,
 ) -> Option<Arc<dyn ad::AgentAdapter>> {
-    match vendor {
-        cadre_protocol::generated::Vendor::Claude => {
-            Some(Arc::new(ad::claude_tail::ClaudeTailAdapter))
-        }
-        cadre_protocol::generated::Vendor::Codex => {
-            Some(Arc::new(ad::codex_tail::CodexTailAdapter))
-        }
-        cadre_protocol::generated::Vendor::Gemini => None,
+    cadre_protocol::providers::descriptor(vendor)
+        .mirror_driver()
+        .and_then(compiled_mirror)
+}
+
+/// The compiled adapter behind a mirror driver id, or `None` for an id this build has no compiled
+/// implementation of.
+fn compiled_mirror(driver_id: &str) -> Option<Arc<dyn ad::AgentAdapter>> {
+    match driver_id {
+        "claude-tail" => Some(Arc::new(ad::claude_tail::ClaudeTailAdapter)),
+        "codex-tail" => Some(Arc::new(ad::codex_tail::CodexTailAdapter)),
+        _ => None,
     }
 }
 
@@ -990,6 +1090,76 @@ pub fn tail_adapter(
 mod tests {
     use super::*;
     use cadre_protocol::generated::{SessionMode, Vendor};
+
+    /// A provider worker's failure reaches the daemon's stream as an `Err` that still carries the
+    /// supervisor's structured record. Flattened to its sentence, a client could no longer tell
+    /// which turn was in flight, whether the worker had accepted it, or how to resume it.
+    #[tokio::test]
+    async fn a_provider_worker_failure_keeps_its_structured_record_across_the_bridge() {
+        use dm::AgentAdapter as _;
+        use futures::StreamExt as _;
+        let failure = serde_json::json!({
+            "message": "The provider worker failed: it exited.",
+            cadre_provider_host::WORKER_FAILURE_KEY: {
+                "cause": "exited",
+                "turnInFlight": { "turnId": "s/turn-1", "acknowledged": true },
+                "recovery": "resume",
+                "resumeHandle": "echo-v1:s",
+                "replayed": false,
+            },
+        });
+        let fake = ad::testing::fake::FakeAdapter::new(ad::testing::fake::FakeAdapterConfig {
+            scripted: vec![ad::testing::fake::ScriptedEvent {
+                kind: cadre_protocol::generated::EventKind::Error,
+                data: failure.clone(),
+            }],
+            ..Default::default()
+        });
+        let bridged = BridgedAdapter::new(Arc::new(fake), false).as_provider_worker();
+        let started = bridged
+            .start(dm::SpawnOptions::default())
+            .await
+            .expect("start");
+        let mut events = started.events;
+        let err = loop {
+            match events.next().await.expect("the failure before the end") {
+                Ok(_) => continue,
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err.to_string(), "The provider worker failed: it exited.");
+        assert_eq!(err.event_data(), failure);
+    }
+
+    /// The provider descriptor (`cadre_protocol::providers`) is a hand-written table of facts the
+    /// compiled drivers own: their adapter ids, their `CADRE_*_PATH` variables, and the CLI build
+    /// their wire contract was recorded against. `cadre-protocol` cannot depend on the drivers, so
+    /// this is where the two are held together — a renamed adapter id or a re-recorded contract that
+    /// is not also a descriptor edit fails here.
+    #[test]
+    fn the_provider_descriptors_name_the_compiled_drivers() {
+        use cadre_protocol::providers::descriptor;
+        let registry = create_adapter_registry();
+        for vendor in cadre_protocol::binding::VENDORS {
+            let d = descriptor(vendor);
+            let default = registry.resolve(vendor, None).expect("a default driver");
+            assert_eq!(default.id(), d.default_driver());
+            assert_eq!(
+                tail_adapter(vendor).map(|adapter| adapter.id()),
+                d.mirror_driver()
+            );
+            assert_eq!(crate::executables::override_env(vendor), d.env_var);
+        }
+        let recorded = |line: &str| ad::version::Version::find_in(line).map(|v| v.to_string());
+        assert_eq!(
+            descriptor(Vendor::Claude).cli_minimum.map(str::to_owned),
+            recorded(ad::claude::wire::RECORDED_AGAINST)
+        );
+        assert_eq!(
+            descriptor(Vendor::Codex).cli_minimum.map(str::to_owned),
+            recorded(ad::codex_app_server::contract::RECORDED_AGAINST)
+        );
+    }
 
     #[test]
     fn missing_claude_host_still_reports_the_installed_executable() {
@@ -1746,5 +1916,84 @@ mod tests {
         assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
         assert_eq!(registry.modes_for(Vendor::Claude), vec![SessionMode::Sdk]);
         assert_eq!(registry.modes_for(Vendor::Gemini), vec![SessionMode::Acp]);
+    }
+
+    /// A driver whose session emits one ordinary event and then a supervisor-produced worker
+    /// failure — the shape `cadre_provider_host` gives a crashed provider worker.
+    #[derive(Debug)]
+    struct CrashingWorker;
+
+    #[async_trait::async_trait]
+    impl ad::AgentAdapter for CrashingWorker {
+        fn id(&self) -> &'static str {
+            "crashing-worker"
+        }
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+        fn capabilities(&self) -> ad::AdapterCapabilities {
+            ad::AdapterCapabilities {
+                interactive_approvals: false,
+                mode: None,
+            }
+        }
+        async fn start(
+            &self,
+            _opts: ad::SpawnOptions,
+        ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
+            let (sink, events) = ad::queue::channel();
+            sink.emit(
+                cadre_protocol::generated::EventKind::AssistantText,
+                serde_json::json!({ "text": "partial" }),
+            );
+            sink.emit(
+                cadre_protocol::generated::EventKind::Error,
+                serde_json::json!({
+                    "message": "The provider worker failed: the worker exited with status 101.",
+                    cadre_provider_host::WORKER_FAILURE_KEY: { "cause": "exited" },
+                }),
+            );
+            sink.close();
+            Ok((Box::new(RecordingSession::default()), events))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_worker_failure_ends_the_stream_as_an_error_not_a_completion() {
+        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false).as_provider_worker();
+        let started = dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
+        let items: Vec<_> = started.events.collect().await;
+        assert_eq!(items.len(), 2);
+        assert!(items[0].is_ok(), "ordinary events still pass as events");
+        let Err(err) = &items[1] else {
+            panic!("the failure must be the stream's error, not an event");
+        };
+        assert!(err.to_string().contains("exited with status 101"), "{err}");
+    }
+
+    /// The same event from a built-in driver is an event: only an adapter registered as a provider
+    /// worker has its failure marker turned into a stream error.
+    #[tokio::test]
+    async fn a_built_in_drivers_error_event_is_never_turned_into_a_stream_error() {
+        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false);
+        let started = dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
+        let items: Vec<_> = started.events.collect().await;
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn no_provider_worker_is_registered_without_the_variable() {
+        assert!(
+            std::env::var_os(cadre_provider_host::config::WORKER_ENV).is_none(),
+            "this test asserts the *unset* behaviour and the variable is set"
+        );
+        assert!(provider_worker_registration().is_none());
+        let ids: Vec<&str> = registrations().iter().map(|a| a.inner.id()).collect();
+        assert_eq!(ids, vec!["claude", "codex-app-server", "gemini-acp"]);
     }
 }

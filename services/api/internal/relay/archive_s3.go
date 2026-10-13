@@ -54,6 +54,10 @@ type ChunkObjectKeyInput struct {
 	// only where no fence resolves (see checkWriterLease's two fail-open paths), which keeps the
 	// pre-F1 key shape for archives that have no writer lease to be superseded by.
 	FenceEpoch *int
+	// Projection addresses a portable-transcript revision rather than a chunk: Index is then the
+	// revision. A distinct `p` prefix, so the two families can never name one object, and so the
+	// orphan audit can tell them apart from the key alone.
+	Projection bool
 }
 
 // ArchiveStorage is the object store as the archive routes see it.
@@ -93,7 +97,11 @@ func chunkObjectKey(in ChunkObjectKeyInput) string {
 	if in.FenceEpoch != nil {
 		epoch = "e" + strconv.Itoa(*in.FenceEpoch) + "-"
 	}
-	return "ws/" + in.WorkspaceID + "/sess/" + in.SessionID + "/" +
+	family := ""
+	if in.Projection {
+		family = "p"
+	}
+	return "ws/" + in.WorkspaceID + "/sess/" + in.SessionID + "/" + family +
 		strconv.Itoa(in.KeyID) + "-" + epoch + strconv.Itoa(in.Index) + ".bin"
 }
 

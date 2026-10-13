@@ -59,6 +59,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -635,8 +636,14 @@ type publishedManifest struct {
 		ID      string  `json:"id"`
 		Entry   *string `json:"entry"`
 		Runtime *string `json:"runtime"`
-		Methods *[]any  `json:"methods"`
+		Methods *[]struct {
+			Name string `json:"name"`
+		} `json:"methods"`
+		Target  *string `json:"target"`
+		Handler *string `json:"handler"`
+		Version *string `json:"version"`
 	} `json:"contributions"`
+	Requires map[string]string `json:"requires"`
 }
 
 func readManifest(raw []byte) (publishedManifest, error) {
@@ -659,6 +666,9 @@ func readManifest(raw []byte) (publishedManifest, error) {
 // The theme contribution names no file, and neither does `icon` -- which is `{ glyph, tone }`, two
 // names into art the client bundles, and never a path. The icon *file* is discovered below.
 func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error {
+	if err := checkComposition(manifest); err != nil {
+		return err
+	}
 	var named []string
 	services := 0
 	for index, contribution := range manifest.Contributions {
@@ -696,6 +706,67 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 		// `PluginServiceEntry` pin the grammar in the schema that already accepted this manifest.
 		if _, ok := files[relative]; !ok {
 			return refuse("%s is missing from the package", relative)
+		}
+	}
+	return nil
+}
+
+// ownedBy is the daemon's `extensions::owned_by`: a point is `<plugin id>.<one segment>`.
+func ownedBy(name, pluginID string) bool {
+	rest, ok := strings.CutPrefix(name, pluginID+".")
+	return ok && rest != "" && !strings.Contains(rest, ".")
+}
+
+// semverRange is the grammar Rust's `semver::VersionReq` accepts: comma-separated comparators,
+// each an optional operator and a partial version whose missing or wildcard parts are `*`/`x`/`X`,
+// or a bare `*`. Held here so a range the daemon would refuse is refused at publish instead.
+var semverRange = regexp.MustCompile(`^\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?)(?:\s*,\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?))*\s*$`)
+
+// checkComposition holds `requires`, extension points and extensions to the daemon's load rules
+// (`crates/cadred/src/plugins/packages.rs::check_package`), sentence for sentence, so a package the
+// catalog accepts is one a daemon will load.
+func checkComposition(manifest publishedManifest) error {
+	for id, rangeText := range manifest.Requires {
+		if id == manifest.ID || !pluginID.MatchString(id) {
+			return refuse("requires %q is not another plugin's id", id)
+		}
+		if !semverRange.MatchString(rangeText) {
+			return refuse("requires %q: %q is not a semver range", id, rangeText)
+		}
+	}
+	var methods []string
+	for _, contribution := range manifest.Contributions {
+		if contribution.Kind == "service" && contribution.Methods != nil {
+			for _, method := range *contribution.Methods {
+				methods = append(methods, method.Name)
+			}
+		}
+	}
+	for index, contribution := range manifest.Contributions {
+		where := fmt.Sprintf("contributions[%d] (%s)", index, contribution.ID)
+		switch contribution.Kind {
+		case "extensionPoint":
+			if !ownedBy(contribution.ID, manifest.ID) {
+				return refuse("%s: an extension point must be named under %s", where, manifest.ID)
+			}
+		case "extension":
+			if contribution.Version == nil || !semverRange.MatchString(*contribution.Version) {
+				version := ""
+				if contribution.Version != nil {
+					version = *contribution.Version
+				}
+				return refuse("%s: %q is not a semver range", where, version)
+			}
+			if contribution.Target != nil && ownedBy(*contribution.Target, manifest.ID) {
+				return refuse("%s: a plugin cannot extend its own point %s", where, *contribution.Target)
+			}
+			if contribution.Handler == nil || !slices.Contains(methods, *contribution.Handler) {
+				handler := ""
+				if contribution.Handler != nil {
+					handler = *contribution.Handler
+				}
+				return refuse("%s: handler %q is not a method of this package's service", where, handler)
+			}
 		}
 	}
 	return nil

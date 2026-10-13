@@ -232,6 +232,9 @@
         },
         "urlTtlSeconds": {
           "type": "number"
+        },
+        "projection": {
+          "$ref": "#/$defs/ArchiveProjectionEntry"
         }
       },
       "required": [
@@ -367,6 +370,10 @@
             "string",
             "null"
           ]
+        },
+        "projectionRevision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
         }
       },
       "required": [
@@ -429,6 +436,40 @@
         "owner",
         "org"
       ]
+    },
+    "ArchiveProjectionEntry": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "keyId": {
+          "type": "number"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "coversBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "getUrl": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "revision",
+        "keyId",
+        "nonce",
+        "size",
+        "getUrl"
+      ],
+      "additionalProperties": true
     },
     "ArchiveRotateKeyRequest": {
       "type": "object",
@@ -4382,6 +4423,15 @@
         },
         "shadowed": {
           "$ref": "#/$defs/PluginShadowed"
+        },
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "maxItems": 32
         }
       },
       "required": [
@@ -4830,6 +4880,9 @@
         },
         "progressSummaries": {
           "type": "boolean"
+        },
+        "descriptor": {
+          "$ref": "#/$defs/ProviderDescriptor"
         }
       },
       "required": [
@@ -6329,6 +6382,11 @@
       ],
       "additionalProperties": true
     },
+    "PluginContractName": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?:\\.[a-z0-9][a-z0-9-]{0,63})?\\.[a-zA-Z][a-zA-Z0-9-]{0,63}$"
+    },
     "PluginContribution": {
       "anyOf": [
         {
@@ -6348,6 +6406,12 @@
         },
         {
           "$ref": "#/$defs/PluginContributionPanelView"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionExtensionPoint"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionExtension"
         }
       ]
     },
@@ -6380,6 +6444,70 @@
         "title",
         "entry",
         "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PluginContributionExtension": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "extension"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "target": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "handler": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "target",
+        "version",
+        "handler"
+      ],
+      "additionalProperties": true
+    },
+    "PluginContributionExtensionPoint": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "extensionPoint"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "mode": {
+          "$ref": "#/$defs/PluginExtensionMode"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "version",
+        "mode"
       ],
       "additionalProperties": true
     },
@@ -6630,6 +6758,14 @@
         "message"
       ],
       "additionalProperties": true
+    },
+    "PluginExtensionMode": {
+      "type": "string",
+      "enum": [
+        "collection",
+        "decoration",
+        "strategy"
+      ]
     },
     "PluginFrameKind": {
       "type": "string",
@@ -6891,6 +7027,14 @@
         },
         "icon": {
           "$ref": "#/$defs/PluginIcon"
+        },
+        "requires": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         }
       },
       "required": [
@@ -7451,6 +7595,169 @@
       ],
       "additionalProperties": true
     },
+    "PortableExecutionEvidence": {
+      "type": "object",
+      "properties": {
+        "executionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "callSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resultSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "executionId",
+        "source",
+        "succeeded"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscript": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "const": "cadre.portable-transcript"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "producedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "producer": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reader": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "name",
+            "reader"
+          ],
+          "additionalProperties": true
+        },
+        "coverage": {
+          "$ref": "#/$defs/PortableTranscriptCoverage"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortableTranscriptEvent"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortableExecutionEvidence"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "provider",
+        "revision",
+        "sessionId",
+        "producedAt",
+        "producer",
+        "coverage",
+        "events",
+        "evidence"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscriptCoverage": {
+      "type": "object",
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "sourceBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedEvents": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "complete",
+        "sourceBytes",
+        "omittedEvents"
+      ],
+      "additionalProperties": true
+    },
+    "PortableTranscriptEvent": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ts": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "event": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "data": {}
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "event"
+      ],
+      "additionalProperties": true
+    },
     "PrData": {
       "type": "object",
       "properties": {
@@ -7701,6 +8008,91 @@
       ],
       "additionalProperties": true
     },
+    "ProjectionConfirmRequest": {
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "expectedKeyId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fenceEpoch": {
+          "$ref": "#/$defs/Shared_fenceEpoch"
+        },
+        "writerId": {
+          "$ref": "#/$defs/Shared_writerId"
+        }
+      },
+      "required": [
+        "nonce",
+        "size"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectionRegisterRequest": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
+        },
+        "coversBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedKeyId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fenceEpoch": {
+          "$ref": "#/$defs/Shared_fenceEpoch"
+        },
+        "writerId": {
+          "$ref": "#/$defs/Shared_writerId"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectionRegisterResponse": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "number"
+        },
+        "objectKey": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "number"
+        },
+        "putUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "ttlSeconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "revision",
+        "objectKey",
+        "keyId",
+        "putUrl",
+        "ttlSeconds"
+      ],
+      "additionalProperties": true
+    },
     "PromptEnhanceCancelCmd": {
       "type": "object",
       "properties": {
@@ -7860,6 +8252,143 @@
         "profile"
       ]
     },
+    "ProviderCapabilities": {
+      "type": "object",
+      "properties": {
+        "setsModel": {
+          "type": "boolean"
+        },
+        "requeriesMcp": {
+          "type": "boolean"
+        },
+        "planMode": {
+          "type": "boolean"
+        },
+        "branching": {
+          "type": "boolean"
+        },
+        "forkNeedsSameFolder": {
+          "type": "boolean"
+        },
+        "rewindCaveat": {
+          "type": "boolean"
+        },
+        "readsSettingsFile": {
+          "type": "boolean"
+        },
+        "appServerRestart": {
+          "type": "boolean"
+        },
+        "promptEnhancement": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ProviderCliVersion": {
+      "type": "object",
+      "properties": {
+        "minimum": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "ProviderDescriptor": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "experimental": {
+          "type": "boolean"
+        },
+        "newChat": {
+          "type": "boolean"
+        },
+        "drivers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderDriver"
+          }
+        },
+        "executable": {
+          "$ref": "#/$defs/ProviderExecutableSpec"
+        },
+        "installUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loginCommand": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpointEnv": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ProviderCapabilities"
+        },
+        "models": {
+          "$ref": "#/$defs/ProviderModelCatalog"
+        },
+        "cliVersion": {
+          "$ref": "#/$defs/ProviderCliVersion"
+        }
+      },
+      "required": [
+        "providerId",
+        "label",
+        "productName",
+        "drivers",
+        "capabilities"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderDriver": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderDriverKind"
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "enabled"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderDriverKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "session",
+        "mirror"
+      ]
+    },
     "ProviderExecutable": {
       "type": "object",
       "properties": {
@@ -7909,6 +8438,24 @@
         "env"
       ]
     },
+    "ProviderExecutableSpec": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "envVar": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "command",
+        "envVar"
+      ],
+      "additionalProperties": true
+    },
     "ProviderExecutableState": {
       "type": "string",
       "minLength": 1,
@@ -7919,6 +8466,25 @@
         "rejected",
         "missing"
       ]
+    },
+    "ProviderModelCatalog": {
+      "type": "object",
+      "properties": {
+        "aliases": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "longContext": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": true
     },
     "ProviderProbe": {
       "type": "object",

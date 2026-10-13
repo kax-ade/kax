@@ -135,6 +135,9 @@ const DEBUG_PHASES: ReadonlySet<string> = new Set([
   "hook_response",
   "thinking_tokens",
   "item_completed",
+  // A Codex command's own output and verdict (`codex_tail::normalize`), carried as evidence for
+  // session commit/PR attribution. The command's tool row already shows it to a reader.
+  "codex_command_completed",
   "turn/started",
   "thread/started",
   "subagent_start",
@@ -330,6 +333,10 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   api_error: "session.transcript.log.apiError",
   init: "session.transcript.log.init",
   thinking_tokens: "session.transcript.log.thinkingTokens",
+  // An archive's portable transcript carried an event kind this build does not know (a namespaced
+  // third-party one, or a core kind added later). The row's body names the provider and the kind and
+  // holds a bounded preview; see `crypto/portable-transcript.ts`.
+  portable_unknown_event: "session.transcript.log.portableUnknownEvent",
 };
 
 export function phaseLabelKey(phase: string): MessageKey | undefined {

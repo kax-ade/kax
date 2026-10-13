@@ -70,6 +70,21 @@ pub struct SessionEvidence {
 /// Blocking: call it from `spawn_blocking`.
 #[must_use]
 pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
+    let (events, complete) = read_events(path, vendor)?;
+    let (shas, exhaustive) = committed_shas(&events);
+    Some(SessionEvidence {
+        shas,
+        complete: complete && exhaustive,
+    })
+}
+
+/// A transcript's normalized events, oldest first, read back from its end in at most
+/// [`MAX_PAGES`] windows, and whether the read reached its start. `None` when it cannot be read.
+/// Shared by every reader of session evidence (commits here, review requests in `forges`).
+///
+/// Blocking: call it from `spawn_blocking`.
+#[must_use]
+pub fn read_events(path: &Path, vendor: Vendor) -> Option<(Vec<SessionHistoryEvent>, bool)> {
     let mut pages: Vec<Vec<SessionHistoryEvent>> = Vec::new();
     let mut before = None;
     let mut complete = false;
@@ -99,12 +114,7 @@ pub fn read_evidence(path: &Path, vendor: Vendor) -> Option<SessionEvidence> {
     }
     // Pages were read newest first; the pairing below needs a call before its result.
     pages.reverse();
-    let events: Vec<SessionHistoryEvent> = pages.into_iter().flatten().collect();
-    let (shas, exhaustive) = committed_shas(&events);
-    Some(SessionEvidence {
-        shas,
-        complete: complete && exhaustive,
-    })
+    Some((pages.into_iter().flatten().collect(), complete))
 }
 
 /// The object names this session's tool calls printed as new commits, oldest first, distinct —
@@ -127,12 +137,27 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
     let mut seen = HashSet::new();
     let mut shas: VecDeque<String> = VecDeque::new();
     let mut exhaustive = true;
-    let mut record = |data: &serde_json::Value| {
+    // `needs_verdict`: a native command item states its own verdict, and one that states none is
+    // not a success -- it claims nothing, and the search is no longer exhaustive.
+    let mut record = |data: &serde_json::Value, needs_verdict: bool| {
         let output = data
             .get("output")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         let (found, whole_result) = summary_shas(output);
+        if needs_verdict
+            && data
+                .get("isError")
+                .and_then(serde_json::Value::as_bool)
+                .is_none()
+            && data
+                .get("exitCode")
+                .and_then(serde_json::Value::as_i64)
+                .is_none()
+        {
+            exhaustive = false;
+            return;
+        }
         if data.get("isError") == Some(&serde_json::Value::Bool(true))
             || data
                 .get("exitCode")
@@ -170,7 +195,7 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
         {
             if let Some(detail) = data.get("detail") {
                 if command_of(detail).is_some_and(|command| writes_a_commit(&command)) {
-                    record(detail);
+                    record(detail, true);
                 }
             }
             continue;
@@ -188,7 +213,7 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
                 if !pending.remove(id) {
                     continue;
                 }
-                record(data);
+                record(data, false);
             }
             _ => {}
         }
@@ -245,7 +270,15 @@ pub fn writes_a_commit(command: &str) -> bool {
             };
         }
         if matches!(tokens.get(i), Some(&("commit" | "cherry-pick" | "revert"))) {
-            return true;
+            // `--dry-run` writes nothing; a summary line beside it came from something else.
+            let rest = &tokens[i + 1..];
+            if !rest
+                .iter()
+                .take_while(|t| **t != "git")
+                .any(|t| *t == "--dry-run")
+            {
+                return true;
+            }
         }
     }
     false
@@ -418,6 +451,23 @@ mod tests {
             committed_shas(&events),
             (vec!["aaaaaaa".into(), "ddddddd".into()], false)
         );
+    }
+
+    #[test]
+    fn a_native_command_with_no_verdict_claims_nothing_and_is_not_exhaustive() {
+        let events = vec![event(
+            EventKind::Status,
+            json!({ "phase": "codex_command_completed", "detail": {
+                "id": "u", "command": ["git", "commit", "-m", "x"], "output": "[main aaaaaaa] x",
+            }}),
+        )];
+        assert_eq!(committed_shas(&events), (vec![], false));
+    }
+
+    #[test]
+    fn a_dry_run_commit_is_not_a_commit() {
+        assert!(!writes_a_commit("git commit --dry-run && git log -1"));
+        assert!(writes_a_commit("git commit --dry-run; git commit -m real"));
     }
 
     #[test]

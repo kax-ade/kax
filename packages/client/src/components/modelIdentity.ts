@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import { PROVIDERS, type Vendor } from "@cadre/protocol";
 
 /**
  * Which advertised ids name the **same model** — a display concern, and only a display concern.
@@ -77,13 +77,10 @@ export const DEFAULT_MODEL_ID = "default";
  * display grouping for ids a machine advertises.
  */
 export const MODEL_ALIASES: Record<Vendor, Readonly<Record<string, string>>> = {
-  claude: {
-    opus: "claude-opus-4-8",
-    sonnet: "claude-sonnet-5",
-    haiku: "claude-haiku-4-5",
-  },
-  codex: {},
-  gemini: {},
+  // Moved into the provider catalogue (`@cadre/protocol`'s `PROVIDERS[vendor].models`) unchanged.
+  claude: PROVIDERS.claude.models.aliases,
+  codex: PROVIDERS.codex.models.aliases,
+  gemini: PROVIDERS.gemini.models.aliases,
 };
 
 /**

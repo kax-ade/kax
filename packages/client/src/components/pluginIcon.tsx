@@ -23,7 +23,7 @@
  * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
 import { useEffect, useState } from "react";
-import { AppWindow, Cog, Columns3, HandHelping, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
+import { AppWindow, Blocks, Cog, Columns3, HandHelping, Plug, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
 import type { MachinePluginStateMsg, PluginContributionMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
 import { readPluginAsset } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
@@ -88,6 +88,8 @@ const kinds: Readonly<Record<PluginContributionMsg["kind"], LucideIcon>> = {
   service: Cog,
   panelSection: PanelsTopLeft,
   panelView: Columns3,
+  extensionPoint: Blocks,
+  extension: Plug,
 };
 
 /** The manifest's own glyph, else a glyph for what the plugin contributes, else the generic piece. */

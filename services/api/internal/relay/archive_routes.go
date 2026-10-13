@@ -27,6 +27,8 @@ import (
 //	PUT    /archives/{sessionId}/chunks/{index} confirm a chunk
 //	POST   /archives/{sessionId}/keywraps       deposit a boxed session key
 //	GET    /archives/{sessionId}/contents       read it back -> presigned GETs + unwrap material
+//	POST   /archives/{sessionId}/projections    register a portable-transcript revision -> presigned PUT
+//	PUT    /archives/{sessionId}/projections/{revision} confirm one
 //
 // Anything else under `/archives` is 404 from the mux, as it was before this file existed.
 //
@@ -78,6 +80,7 @@ var (
 	archiveIdentityFence = errorBody{Error: "identity fenced", Code: "identity_fenced"}
 	archiveNoLease       = errorBody{Error: "writer lease not established", Code: "lease_not_established"}
 	archiveChunkSealed   = errorBody{Error: "chunk already confirmed", Code: "chunk_already_confirmed"}
+	archiveProjSealed    = errorBody{Error: "projection already confirmed", Code: "projection_already_confirmed"}
 	archiveNoRecovery    = errorBody{Error: "session owner has no recovery key"}
 	archiveNoStorage     = errorBody{Error: "archive storage not configured"}
 	archiveForkCollision = errorBody{Error: "newSessionId already in use"}
@@ -111,6 +114,10 @@ type archiveInfo struct {
 	UpdatedAt              int64   `json:"updatedAt"`
 	OwnerRecoveryPublicKey *string `json:"ownerRecoveryPublicKey"`
 	OrgRecoveryPublicKey   *string `json:"orgRecoveryPublicKey"`
+	// ProjectionRevision is the newest confirmed portable-transcript revision, omitted when there is
+	// none -- which is also what an older relay sends, so a reader cannot tell the two apart and
+	// does not need to.
+	ProjectionRevision *int `json:"projectionRevision,omitempty"`
 }
 
 type chunkRegisterResponse struct {
@@ -144,6 +151,39 @@ type archiveContentsResponse struct {
 	Chunks        []archiveChunkEntry `json:"chunks"`
 	Unwraps       []archiveUnwrap     `json:"unwraps"`
 	URLTTLSeconds int                 `json:"urlTtlSeconds"`
+	// Projection is the newest confirmed portable transcript; omitted, not null, when there is none,
+	// because the schema makes it `.optional()` and a null there is a different document.
+	Projection *archiveProjectionEntry `json:"projection,omitempty"`
+}
+
+// archiveProjectionEntry is `ArchiveProjectionEntry`.
+type archiveProjectionEntry struct {
+	Revision int    `json:"revision"`
+	KeyID    int    `json:"keyId"`
+	Nonce    string `json:"nonce"`
+	Size     int    `json:"size"`
+	// CoversBytes is the raw history the projection was built from, omitted when the daemon did not
+	// say -- which a reader must distinguish from "it covers nothing".
+	CoversBytes *int64 `json:"coversBytes,omitempty"`
+	GetURL      string `json:"getUrl"`
+}
+
+// projectionRegisterResponse is `ProjectionRegisterResponse`.
+type projectionRegisterResponse struct {
+	Revision   int    `json:"revision"`
+	ObjectKey  string `json:"objectKey"`
+	KeyID      int    `json:"keyId"`
+	PutURL     string `json:"putUrl"`
+	TTLSeconds int    `json:"ttlSeconds"`
+}
+
+// projectionInfo is the confirm route's answer, `ChunkInfo`'s shape with a revision for an index.
+type projectionInfo struct {
+	Revision  int    `json:"revision"`
+	KeyID     int    `json:"keyId"`
+	Nonce     string `json:"nonce"`
+	Size      int    `json:"size"`
+	Confirmed bool   `json:"confirmed"`
 }
 
 type sessionForkEvent struct {
@@ -244,7 +284,7 @@ func NewArchiveRoutes(config ArchiveConfig) (*ArchiveRoutes, error) {
 	}}, nil
 }
 
-// register mounts the nine routes on a mux.
+// register mounts the eleven routes on a mux.
 //
 // Method-and-wildcard patterns (Go 1.22's `ServeMux`), so a GET to a POST-only path answers 405
 // rather than falling through to a handler that would have to check. `{sessionId}` never matches a
@@ -273,6 +313,8 @@ func (a *ArchiveRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /archives/{sessionId}/contents", a.requireStorage(gate(a.readContents)))
 	mux.Handle("POST /archives/{sessionId}/chunks", a.requireStorage(gate(a.registerChunk)))
 	mux.Handle("PUT /archives/{sessionId}/chunks/{index}", gate(a.confirmChunk))
+	mux.Handle("POST /archives/{sessionId}/projections", a.requireStorage(gate(a.registerProjection)))
+	mux.Handle("PUT /archives/{sessionId}/projections/{revision}", gate(a.confirmProjection))
 }
 
 // requireStorage answers 409 when this deployment has no object store.
@@ -904,7 +946,40 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	}
 
 	keyIDs := distinctKeyIDs(chunks)
+
+	// The newest confirmed portable transcript, presigned from its stored key like a chunk. Its
+	// epoch joins the set the unwraps are gathered for, or a projection sealed after a rotation
+	// whose chunks all predate it would be handed out with no key that opens it.
+	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "list an archive's projections")
+		return
+	}
+	var projection *archiveProjectionEntry
+	if latest, ok := latestConfirmedProjection(projections); ok {
+		getURL, err := a.deps.Storage.PresignGet(latest.ObjectKey)
+		if err != nil {
+			a.storeFailure(w, err, "presign a projection download")
+			return
+		}
+		projection = &archiveProjectionEntry{
+			Revision: latest.Revision, KeyID: latest.KeyID, Nonce: latest.Nonce,
+			Size: latest.Size, CoversBytes: projectionCovers(latest), GetURL: getURL,
+		}
+		// Every epoch from 0 to the projection's own joins the set: the gate below requires a key
+		// for each of them, so the unwraps for each have to be gathered or a caller who holds them
+		// all would be refused.
+		for epoch := 0; epoch <= latest.KeyID; epoch++ {
+			keyIDs = withKeyID(keyIDs, epoch)
+		}
+	}
+
 	unwraps := []archiveUnwrap{}
+	// Whether the unwraps came from grants the *caller* chose by machine and session. Those carry
+	// matching epoch numbers but nothing ties their boxed keys to this archive -- the fork restore
+	// legitimately names the new session's id -- so they can open whatever chunks they really open,
+	// but they cannot vouch for the projection, where an epoch number alone is the whole check.
+	callerChoseGrants := false
 	if grantMachineID != "" && grantSessionID != "" {
 		grants, err := a.deps.Archives.ListKeyGrants(ctx, grantMachineID, principal.ID)
 		if err != nil {
@@ -912,6 +987,7 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 			return
 		}
 		unwraps = append(unwraps, grantUnwrapsFor(grants, grantSessionID, keyIDs)...)
+		callerChoseGrants = len(unwraps) > 0
 	}
 	if len(unwraps) == 0 && principal.ID == row.OwnerUserID {
 		for _, keyID := range keyIDs {
@@ -973,6 +1049,17 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 	}
 
+	// **The projection goes only to a caller who holds a key for every epoch it can contain.** The
+	// daemon seals the whole reconstructed history under the epoch it was writing at, so a grantee
+	// keyed from a later epoch -- holding no wrap for an earlier one -- would otherwise read the
+	// earlier epochs' messages through it. The required epochs are **every epoch from 0 to the
+	// projection's own**: a run whose chunks never confirmed still put its history into the
+	// projection, so the confirmed chunks alone would not name every epoch it holds. A caller
+	// refused here gets the chunks, each behind its own epoch, which is exactly what its keys cover.
+	if projection != nil && (callerChoseGrants || !unwrapsCoverEpochs(unwraps, projectionEpochs(projection.KeyID))) {
+		projection = nil
+	}
+
 	info, err := a.decorate(ctx, row)
 	if err != nil {
 		a.storeFailure(w, err, "read an archive's recovery material")
@@ -980,8 +1067,172 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	}
 	writeArchiveJSON(w, http.StatusOK, archiveContentsResponse{
 		Archive: info, Chunks: presigned, Unwraps: unwraps,
-		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(),
+		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(), Projection: projection,
 	})
+}
+
+// ---- POST /archives/{sessionId}/projections ----
+
+// registerProjection claims a portable-transcript revision's slot and mints its upload URL.
+//
+// registerChunk's route, decision for decision -- the same ownership, the same strict lease, the
+// same fast `expectedKeyId` rejection in front of the transactional one -- because the projection
+// is sealed under the same session key and the epoch invariant applies to it unchanged: the key
+// that sealed it must be the key wrapped at `(archiveId, keyId, recipient)`.
+func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	revision, coversBytes, expectedKeyID, lease, ok := decodeProjectionRegister(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	admitted, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict)
+	if !ok {
+		return
+	}
+
+	keyID := row.CurrentKeyID
+	if expectedKeyID != nil && *expectedKeyID != keyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
+		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
+		KeyID: keyID, Index: revision, FenceEpoch: admitted.FenceEpoch, Projection: true,
+	})
+	// Absent from the request means "unknown", and the row carries 0 for it -- the same value a
+	// daemon that does not send the field has always produced. The *response* is where unknown and
+	// zero are told apart: see `readContents`.
+	var coversBytesInt int64
+	if coversBytes != nil {
+		coversBytesInt = int64(*coversBytes)
+	}
+	projection, err := a.deps.Archives.RegisterArchiveProjection(ctx, RegisterProjectionInput{
+		ArchiveID: row.ID, Revision: revision, KeyID: keyID, ObjectKey: objectKey,
+		CoversBytes: coversBytesInt, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrArchiveKeyEpochChanged) {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "register a projection")
+		return
+	}
+	// A confirmed revision is immutable: its ciphertext is what readers already render.
+	if projection.Confirmed {
+		writeArchiveJSON(w, http.StatusConflict, archiveProjSealed)
+		return
+	}
+	putURL, err := a.deps.Storage.PresignPut(projection.ObjectKey)
+	if err != nil {
+		a.storeFailure(w, err, "presign a projection upload")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, projectionRegisterResponse{
+		Revision: projection.Revision, ObjectKey: projection.ObjectKey, KeyID: projection.KeyID,
+		PutURL: putURL, TTLSeconds: a.deps.Storage.URLTTLSeconds(),
+	})
+}
+
+// ---- PUT /archives/{sessionId}/projections/{revision} ----
+
+func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	revision, err := strconv.Atoi(r.PathValue("revision"))
+	if err != nil || revision < 1 {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	// `ProjectionConfirmRequest` is `ChunkConfirmRequest`'s shape exactly.
+	nonce, size, expectedKeyID, lease, ok := decodeChunkConfirm(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict); !ok {
+		return
+	}
+	projection, err := a.deps.Archives.ConfirmArchiveProjection(ctx, ConfirmProjectionInput{
+		ArchiveID: row.ID, Revision: revision, Nonce: nonce, Size: size, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "confirm a projection")
+		return
+	}
+	if expectedKeyID != nil && projection.KeyID != *expectedKeyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, projectionInfo{
+		Revision: projection.Revision, KeyID: projection.KeyID, Nonce: projection.Nonce,
+		Size: projection.Size, Confirmed: projection.Confirmed,
+	})
+}
+
+// projectionCovers is what the contents route reports for a confirmed revision's coverage.
+//
+// `nil` -- the member omitted -- for a row carrying 0, because 0 is what the column defaults to and
+// both "the daemon said nothing" and "there was no raw transcript yet" land there. Reporting 0 would
+// tell a browser the projection covers no bytes of a non-empty archive, which would send it to the
+// raw reader for an archive that is perfectly current. `.optional()` on the wire is where unknown
+// lives, and a projection whose coverage is unknown is preferred, not distrusted.
+func projectionCovers(projection ArchiveProjection) *int64 {
+	if projection.CoversBytes <= 0 {
+		return nil
+	}
+	value := projection.CoversBytes
+	return &value
+}
+
+// withKeyID adds one epoch to an ascending set, keeping it ascending and distinct.
+func withKeyID(keyIDs []int, keyID int) []int {
+	for _, existing := range keyIDs {
+		if existing == keyID {
+			return keyIDs
+		}
+	}
+	keyIDs = append(keyIDs, keyID)
+	sort.Ints(keyIDs)
+	return keyIDs
 }
 
 // ---- shared handler helpers ----
@@ -1079,7 +1330,18 @@ func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) (archi
 	if err != nil {
 		return archiveInfo{}, err
 	}
-	return toArchiveInfo(row, ownerKey, orgKey), nil
+	info := toArchiveInfo(row, ownerKey, orgKey)
+	// A resuming daemon seals the revision after this one, so the read routes have to say which
+	// is newest. An error is an error rather than "none": answering "none" would have the daemon
+	// register a revision that is already confirmed.
+	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
+	if err != nil {
+		return archiveInfo{}, err
+	}
+	if latest, ok := latestConfirmedProjection(projections); ok {
+		info.ProjectionRevision = pointer(latest.Revision)
+	}
+	return info, nil
 }
 
 // storeFailure answers 500 and records what failed.
@@ -1198,4 +1460,53 @@ func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (m
 		return nil, false
 	}
 	return members, true
+}
+
+// unwrapsCoverEpochs reports whether the material handed back opens every one of `epochs`
+// **with one kind of secret** -- which is the question, because the projection is sealed under a
+// single epoch's key and anyone who opens that key reads every epoch the projection holds.
+//
+// Owner and grant wraps are one class: the caller opens them with a key they already hold. Org wraps
+// are another: they open only with the org secret a quorum ceremony reconstructs. Pooling the two
+// let a manager who is also a later-epoch grantee pass the check on org wraps for the earlier epochs
+// -- then open the projection with their *grant* key and read those epochs without the ceremony.
+//
+// So the projection goes to a caller whose personal material alone covers every epoch, or to a
+// caller who holds **no** personal material and whose org material covers every epoch: there the
+// only key that opens the projection's epoch is an org wrap, so reading it already needs the
+// ceremony the earlier epochs need. A caller with partial personal material and org wraps for the
+// rest is refused the projection and keeps the raw chunks, each behind the secret its own wrap needs.
+func unwrapsCoverEpochs(unwraps []archiveUnwrap, epochs []int) bool {
+	personal := map[int]bool{}
+	org := map[int]bool{}
+	for _, unwrap := range unwraps {
+		if unwrap.Kind == "org" {
+			org[unwrap.KeyID] = true
+		} else {
+			personal[unwrap.KeyID] = true
+		}
+	}
+	covers := func(held map[int]bool) bool {
+		for _, epoch := range epochs {
+			if !held[epoch] {
+				return false
+			}
+		}
+		return true
+	}
+	if covers(personal) {
+		return true
+	}
+	return len(personal) == 0 && covers(org)
+}
+
+// projectionEpochs is every epoch a projection sealed at `projectionKeyID` can hold history from:
+// 0 up to its own. Chunks confirmed under a *later* epoch are not in it -- the daemon seals the
+// history it had -- so they do not raise what its reader must hold.
+func projectionEpochs(projectionKeyID int) []int {
+	epochs := make([]int, 0, projectionKeyID+1)
+	for epoch := 0; epoch <= projectionKeyID; epoch++ {
+		epochs = append(epochs, epoch)
+	}
+	return epochs
 }

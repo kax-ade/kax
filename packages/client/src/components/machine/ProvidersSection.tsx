@@ -11,6 +11,8 @@ import {
   type ProviderExecutableMethod,
   type ProviderProfile,
   type Vendor,
+  PROVIDERS,
+  providerCan,
 } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
@@ -41,7 +43,7 @@ import {
 } from "../ui/select.js";
 import { cn } from "../../lib/utils.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
-import { EXPERIMENTAL_VENDORS } from "./sections.js";
+import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
 import { ConfigurationChoice } from "../settings/ConfigurationChoice.js";
@@ -50,12 +52,6 @@ import { ExecutablePathEditor } from "../settings/ExecutablePathEditor.js";
 import { samePath } from "../settings/nodeSource.js";
 import { usePlatform } from "../../platform/context.js";
 import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } from "./providerRecommendations.js";
-
-/**
- * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
- * they are spelled the same in every language.
- */
-const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * The three ways a session can authenticate, **in the order a person picks between them**: the file
@@ -77,7 +73,7 @@ const MODES: readonly ProviderAuthMode[] = ["settings-file", "cli", "profile"];
  * daemon's copy is the one that decides, so a client that got this wrong would disable a working
  * choice or offer a dead one rather than break anything.
  */
-const READS_A_SETTINGS_FILE: Record<Vendor, boolean> = { claude: true, codex: true, gemini: false };
+const READS_A_SETTINGS_FILE = (vendor: Vendor): boolean => providerCan(vendor, "readsSettingsFile");
 
 /** The label and hint for a mode CADRE knows. An unknown one is named as itself instead. */
 const MODE_KEYS: Record<string, { label: MessageKey; hint: MessageKey }> = {
@@ -971,7 +967,7 @@ export function ProvidersSection({
       executable={executable}
       supportsChoices={snapshot?.providers.some((entry) => entry.executable?.method !== undefined) ?? false}
       busy={busy} readOnly={!writable} onWrite={writeExecutable} />
-    {vendor === "codex" ? <CodexDaemonRestart key={machineId} machineId={machineId}
+    {providerCan(vendor, "appServerRestart") ? <CodexDaemonRestart key={machineId} machineId={machineId}
       disabled={busy || !writable || executableBlocksPage(executable) || stillChecking} /> : null}
   </>;
 
@@ -1111,7 +1107,11 @@ export function ProvidersSection({
  * **The command each vendor is started with**, as a person would type it. Untranslated: it is a
  * program name, and the placeholder and hint are about finding exactly this string.
  */
-const VENDOR_COMMANDS: Record<Vendor, string> = { claude: "claude", codex: "codex", gemini: "gemini" };
+const VENDOR_COMMANDS: Record<Vendor, string> = {
+  claude: PROVIDERS.claude.executable.command,
+  codex: PROVIDERS.codex.executable.command,
+  gemini: PROVIDERS.gemini.executable.command,
+};
 
 /** How many times the post-restart re-read is retried, and how long it waits between tries. */
 const RESTART_READ_ATTEMPTS = 6;
@@ -1879,7 +1879,7 @@ function AuthGroup({
           */
           const blocked =
             (candidate === "profile" && profiles.length === 0) ||
-            (candidate === "settings-file" && !READS_A_SETTINGS_FILE[vendor]);
+            (candidate === "settings-file" && !READS_A_SETTINGS_FILE(vendor));
           const blockedReason =
             candidate === "settings-file"
               ? t("machine.providers.auth.modeSettingsFileNone", { vendor: label })
@@ -2156,7 +2156,7 @@ function AuthGroup({
         the effect, because "CADRE reads your settings file" is exactly the sentence somebody would
         otherwise read as "and therefore obeys the permissions in it".
       */}
-      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
+      {mode === "settings-file" && READS_A_SETTINGS_FILE(vendor) && fileSupplies ? (
         <p role="note" className="text-xs text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
@@ -2261,7 +2261,7 @@ function ActiveAuthCard({
       // a daemon older than the field has one it cannot describe.
       return (
         <p className="text-xs text-muted-foreground">
-          {READS_A_SETTINGS_FILE[vendor]
+          {READS_A_SETTINGS_FILE(vendor)
             ? t("machine.providers.auth.activeSettingsFileUnknown", { vendor: label })
             : t("machine.providers.auth.modeSettingsFileNone", { vendor: label })}
         </p>
@@ -2409,7 +2409,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
     // upgrade a daemon that is behaving correctly.
     return (
       <p className="text-xs text-muted-foreground">
-        {vendor === "gemini"
+        {!READS_A_SETTINGS_FILE(vendor)
           ? t("machine.providers.auth.referenceNone")
           : t("machine.providers.auth.referenceUnknown", { vendor: label })}
       </p>

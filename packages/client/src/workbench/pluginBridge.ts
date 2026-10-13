@@ -3,6 +3,7 @@ import { machinePlugin } from "./pluginRegistry.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 import { readPluginFrameTokens, type PluginFrameTokens } from "./pluginTokens.js";
 import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
+import { PluginPanelDocument, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_ACTION, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 /**
  * The generic host-side half of a plugin editor's message bridge.
  *
@@ -873,6 +874,7 @@ export class PluginBridgeSession {
      * `!== true` at the gate rather than a truthiness check on an optional field.
      */
     private readonly dataPermissions: (() => boolean) | undefined = undefined,
+    private readonly panelRegistration: ((request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined) | undefined = undefined,
   ) {}
 
   /**
@@ -1063,7 +1065,8 @@ export class PluginBridgeSession {
       chose the string. Note the identity handed to the handler below is `this.identity`, the one the
       guard matched the request against -- never the request's own fields.
     */
-    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
+    const registration = this.panelRegistration?.(request)
+      ?? getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
       ?? this.dataRegistration?.(request)
       ?? this.openRegistration?.(request)
       /*
@@ -1400,6 +1403,7 @@ export class PluginBridgeSession {
 
 export interface PluginBridgeHost {
   dispose(): void;
+  pushPanelAction?(id: string): void;
   /**
    * Push the live frame the design tokens as they stand **now**, if it has a channel.
    *
@@ -1419,6 +1423,8 @@ export interface PluginBridgeHost {
 
 export interface PluginBridgeHostOptions {
   isCurrent?: () => boolean;
+  /** Only a panel-section host offers native presentation; other placements refuse it. */
+  onPanelRender?: (document: PluginPanelDocumentMsg | undefined) => void;
   /**
    * Told once, after a second `load` has revoked the channel and the frame's dataset reads
    * `"revoked"`. The bridge itself never grants the new document anything -- it cannot tell a
@@ -1507,6 +1513,9 @@ export function attachPluginBridge(
   let cancelLoadedWait: (() => void) | undefined;
 
   const closeChannel = (): void => {
+    // Native content is the channel's: once the frame can no longer answer its actions, the host must
+    // stop drawing them, whichever way the channel ended (an `end` fence, revocation, disposal).
+    if (session !== undefined) options.onPanelRender?.(undefined);
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
     cancelLoadedWait?.();
@@ -1593,7 +1602,16 @@ export function attachPluginBridge(
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
     // must not post at all once that pair is no longer the live one.
-    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration, dataPermissions);
+    const panelRegistration = options.onPanelRender === undefined ? undefined : (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined =>
+      request.method !== PLUGIN_PANEL_RENDER ? undefined : {
+        effect: "read",
+        handler: (params) => {
+          const document = params === null ? undefined : PluginPanelDocument.parse(params);
+          options.onPanelRender!(document);
+          return { rendered: document !== undefined };
+        },
+      };
+    const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration, dataPermissions, panelRegistration);
     const boundPort = channel.port1;
     session = boundSession;
     port = boundPort;
@@ -1657,7 +1675,7 @@ export function attachPluginBridge(
    * a replaced port and a disposed bridge are all "this frame is not the one to tell". `"*"` is the
    * only legal target for an opaque-origin frame -- see {@link grantChannel}.
    */
-  const pushToFrame = (message: PluginBridgeTokens | PluginBridgeLocale): void => {
+  const pushToFrame = (message: PluginBridgeTokens | PluginBridgeLocale | { type: typeof PLUGIN_PANEL_ACTION; id: string }): void => {
     if (disposed || revoked || port === undefined) return;
     if (options.isCurrent?.() === false) return;
     port.postMessage(message);
@@ -1679,6 +1697,9 @@ export function attachPluginBridge(
     },
     pushLocale() {
       pushToFrame({ type: PLUGIN_BRIDGE_LOCALE_MESSAGE, locale: iframe.ownerDocument.documentElement.lang || "en" });
+    },
+    pushPanelAction(id) {
+      pushToFrame({ type: PLUGIN_PANEL_ACTION, id });
     },
   };
 }

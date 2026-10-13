@@ -1,5 +1,6 @@
 import {
   advertisesMode,
+  PROVIDERS,
   TERMINAL_CAPABLE_VENDORS,
   type MachineCapability,
   type Vendor,
@@ -337,24 +338,30 @@ export function spawnModeArgs(
 }
 
 /**
- * Proper nouns, and therefore **not** catalog entries: "Claude" and "Codex" are the products'
- * names in every language. (`SessionPanel` holds an identical copy; deduplicating the two is a
- * separate change, and this one deliberately leaves both alone.)
+ * The vendor as this note names it — a proper noun, read off the provider descriptor
+ * (`@cadre/protocol`'s `PROVIDERS`) so the map cannot drift. Untranslated for that reason.
+ *
+ * `gemini` is deliberately **absent**, exactly as it always was: the note prints the raw vendor id
+ * for a provider this map does not cover, and widening it changes what a reader sees.
  */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const VENDOR_LABELS: Record<string, string> = {
+  claude: PROVIDERS.claude.label,
+  codex: PROVIDERS.codex.label,
+};
 
 /**
- * What a vendor's CLI is called and how to point CADRE at it - the `cli-missing` sentence's fallback,
- * for the machines that send no `unavailable` of their own.
+ * The CLI the `cli-missing` sentence falls back to, for the machines that send no `unavailable` of
+ * their own — the two native vendors whose resolvers this note was written against. Read from the
+ * descriptors so the executable and its variable cannot drift from the daemon's.
  *
  * The daemon's own message is better than this in every way when it exists (it knows the platform's
- * executable name and the exact search it did), so this is only ever the relay case's answer. Kept
- * to facts the resolvers own: `packages/adapter/src/claude/executable.ts` and
- * `codex-app-server/executable.ts` look for these executables and read these variables.
+ * executable name and the exact search it did), so this is only ever the relay case's answer.
+ * `gemini` is absent here too, and for the same reason as above: adding it changes the printed
+ * variable, which is a change of its own.
  */
-const VENDOR_CLI: Record<string, { exe: string; env: string }> = {
-  claude: { exe: "claude", env: "CADRE_CLAUDE_PATH" },
-  codex: { exe: "codex", env: "CADRE_CODEX_PATH" },
+const VENDOR_CLI: Partial<Record<string, { exe: string; env: string }>> = {
+  claude: { exe: PROVIDERS.claude.executable.command, env: PROVIDERS.claude.executable.envVar },
+  codex: { exe: PROVIDERS.codex.executable.command, env: PROVIDERS.codex.executable.envVar },
 };
 
 /**

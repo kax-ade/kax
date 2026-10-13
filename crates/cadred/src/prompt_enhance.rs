@@ -264,7 +264,10 @@ pub fn settings_version(settings: &PromptEnhancementSettings) -> String {
 /// Whether `vendor` can run an enhancement at all. Claude and Codex only: both adapters mark the
 /// end of a turn in a way [`one_turn`] reads, and both honour `persistSession: false`.
 fn supported(vendor: Vendor) -> bool {
-    matches!(vendor, Vendor::Claude | Vendor::Codex)
+    // The provider descriptor's `prompt_enhancement` capability, which the page reads too.
+    cadre_protocol::providers::descriptor(vendor)
+        .capabilities
+        .prompt_enhancement
 }
 
 /// Store new settings, under the `expected` compare-and-swap.

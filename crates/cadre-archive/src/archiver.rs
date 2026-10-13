@@ -50,7 +50,8 @@ use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
     ArchiveKeyWrapRecipientSchema, ArchiveRotateKeyResponse, ArchiveStatusPatch,
     ArchiveStatusSchema, ArchiveVendorSchema, ChunkConfirmRequest, ChunkRegisterRequest,
-    ChunkRegisterResponse, WriterLease,
+    ChunkRegisterResponse, ProjectionConfirmRequest, ProjectionRegisterRequest,
+    ProjectionRegisterResponse, WriterLease,
 };
 use tokio::sync::watch;
 
@@ -119,6 +120,73 @@ pub trait ArchiveClientLike: Send + Sync {
     ) -> Result<ArchiveRotateKeyResponse>;
     /// `PUT <presigned>`.
     async fn put_object(&self, put_url: &str, ciphertext: &[u8]) -> Result<()>;
+
+    /// `POST /archives/:sessionId/projections` — claim a portable-transcript revision's slot.
+    ///
+    /// Defaulted to the answer a relay that predates portable history gives (404), so every
+    /// existing implementation keeps compiling and *behaves* like an older relay: the archiver
+    /// treats that as "no projection this time" and archives the raw transcript exactly as before.
+    async fn register_projection(
+        &self,
+        session_id: &str,
+        body: ProjectionRegisterRequest,
+    ) -> Result<ProjectionRegisterResponse> {
+        let _ = (session_id, body);
+        Err(projections_unsupported())
+    }
+
+    /// `PUT /archives/:sessionId/projections/:revision`. Defaulted as
+    /// [`Self::register_projection`] is.
+    async fn confirm_projection(
+        &self,
+        session_id: &str,
+        revision: i64,
+        body: ProjectionConfirmRequest,
+    ) -> Result<()> {
+        let _ = (session_id, revision, body);
+        Err(projections_unsupported())
+    }
+}
+
+/// What a relay without the projection routes answers: its mux has no such path.
+fn projections_unsupported() -> ArchiveError {
+    ArchiveError::Http {
+        status: 404,
+        body: r#"{"error":"not found"}"#.to_owned(),
+    }
+}
+
+/// Builds the portable CADRE transcript for an archive — the reconstructed, provider-independent
+/// history sealed beside the raw transcript (`packages/protocol/src/portable-history.ts`).
+///
+/// A trait because the builder is the vendor history readers (`cadre_adapter::portable`), and this
+/// crate depends on no adapter: the composition root that already holds both injects it.
+#[async_trait]
+pub trait ProjectionSource: Send + Sync {
+    /// The serialized `PortableTranscript` for `transcript_path` at `revision`, or `Ok(None)` when
+    /// this vendor has no history reader — the archive is then sealed with its raw transcript only,
+    /// never with a projection guessed through another vendor's parser.
+    async fn build(
+        &self,
+        transcript_path: &Path,
+        vendor: ArchiveVendorSchema,
+        session_id: &str,
+        revision: i64,
+    ) -> Result<Option<BuiltProjection>>;
+}
+
+/// A serialized projection and how much raw transcript it was built from.
+///
+/// The second field is what the relay stores as `coversBytes`, and it is why this is not a bare
+/// `Vec<u8>`: a resumed session appends raw history *after* an earlier revision was sealed, so a
+/// reader needs to be able to tell a projection that still covers the archive from one that predates
+/// the turns it is being shown. See `ArchiveProjectionEntry.coversBytes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltProjection {
+    /// The serialized `PortableTranscript`.
+    pub document: Vec<u8>,
+    /// Bytes of the vendor transcript the document was reconstructed from.
+    pub covers_bytes: i64,
 }
 
 /// Reads the transcript file. Injected so tests can drive growth without a filesystem.
@@ -232,6 +300,9 @@ pub struct ArchiverDeps {
     pub now: NowFn,
     /// The only recovery keys a session key may be sealed to. See [`TrustedRecoveryKeys`].
     pub trusted_recovery_keys: TrustedRecoveryKeys,
+    /// Builds the portable transcript sealed at finalize. `None` archives the raw transcript only,
+    /// which is exactly what every archive written before portable history contains.
+    pub projection: Option<Arc<dyn ProjectionSource>>,
 }
 
 /// Immutable identity of the session being archived.
@@ -488,6 +559,25 @@ impl SessionArchiver {
         if self.status() != Some(ArchiverStatus::Active) {
             return;
         }
+        // The portable transcript is sealed *after* the last raw chunk is durable and *before* the
+        // archive is marked complete, so a complete archive's projection describes the history its
+        // chunks hold. Never fatal: the raw transcript is the archive, and the projection is a
+        // rendering of it that a reader can do without.
+        if let Err(err) = self.seal_projection().await {
+            if err.http_status() == Some(409)
+                && err.error_code().as_deref() == Some("identity_fenced")
+            {
+                // A verdict about who the writer is, not a projection failure: terminal here as on
+                // the chunk path, and the status patch below would be fenced too.
+                self.fence_out();
+                return;
+            }
+            eprintln!(
+                "[cadred:archive] {}: the portable transcript was not sealed ({err}); the raw \
+                 transcript is archived and is what a reader falls back to",
+                self.init.session_id
+            );
+        }
         let patch = ArchiveStatusPatch {
             status: ArchiveStatusSchema::Complete,
             fence_epoch: self.current_lease().map(|l| l.fence_epoch),
@@ -601,6 +691,163 @@ impl SessionArchiver {
             }
         }
         Ok(())
+    }
+
+    /// Seal the portable transcript as the next revision and upload it beside the raw chunks.
+    ///
+    /// Returns the revision confirmed, or `Ok(None)` when there was nothing to seal: no
+    /// [`ArchiverDeps::projection`], an archiver that is not active, or a vendor with no history
+    /// reader.
+    ///
+    /// # The same key, under the same rule
+    ///
+    /// The document is sealed exactly as a chunk is — `secretbox(b64(bytes), K_s)` — and under the
+    /// same key lock, with `expectedKeyId` on register and the relay-stamped epoch echoed on
+    /// confirm. So the crate's invariant holds for it unchanged: the key that sealed it is the key
+    /// wrapped at `(archiveId, keyId, recipient)`, and the relay, which stamps that `keyId`, only
+    /// ever holds ciphertext. Building the document is *outside* the lock — it reads and resolves
+    /// the whole transcript, and a rotation must not wait for that.
+    ///
+    /// # Revisions
+    ///
+    /// One past the archive's `projectionRevision`. If that revision turns out to be confirmed
+    /// already (a predecessor process finalized after this one read the manifest), the manifest is
+    /// re-read and the document rebuilt once at the next revision: a confirmed revision is
+    /// immutable, and overwriting it is not something this side gets to decide.
+    ///
+    /// # Errors
+    /// Whatever the relay or the builder answered. A relay without the projection routes answers
+    /// 404, and the caller ([`Self::finalize`]) logs and carries on.
+    pub async fn seal_projection(&self) -> Result<Option<i64>> {
+        let Some(source) = self.deps.projection.clone() else {
+            return Ok(None);
+        };
+        let mut retried = false;
+        loop {
+            let Some(state) = self.state() else {
+                return Ok(None);
+            };
+            if state.status != ArchiverStatus::Active {
+                return Ok(None);
+            }
+            let revision = state
+                .archive
+                .as_ref()
+                .and_then(|archive| archive.projection_revision)
+                .unwrap_or(0)
+                .max(0)
+                + 1;
+            let Some(built) = source
+                .build(
+                    &self.init.transcript_path,
+                    self.init.vendor,
+                    &self.init.session_id,
+                    revision,
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            if built.document.is_empty() {
+                return Ok(None);
+            }
+            match self
+                .upload_projection(revision, &built.document, built.covers_bytes)
+                .await
+            {
+                Err(err)
+                    if !retried
+                        && err.http_status() == Some(409)
+                        && err.error_code().as_deref() == Some("projection_already_confirmed") =>
+                {
+                    retried = true;
+                    if let Ok(Some(archive)) =
+                        self.deps.client.find_archive(&self.init.session_id).await
+                    {
+                        let confirmed = archive.projection_revision.unwrap_or(revision);
+                        self.with_state(|state| {
+                            if let Some(held) = state.archive.as_mut() {
+                                held.projection_revision = Some(confirmed.max(revision));
+                            }
+                        });
+                    } else {
+                        self.with_state(|state| {
+                            if let Some(held) = state.archive.as_mut() {
+                                held.projection_revision = Some(revision);
+                            }
+                        });
+                    }
+                }
+                other => return other.map(Some),
+            }
+        }
+    }
+
+    /// Seal, register, PUT, confirm — the chunk sequence, for one projection revision.
+    ///
+    /// `covers_bytes` rides on the register call, which is where the relay stores it and hands it
+    /// back; a reader compares it against the archive's chunk sizes to see whether a resumed session
+    /// has appended history this revision does not hold.
+    async fn upload_projection(
+        &self,
+        revision: i64,
+        document: &[u8],
+        covers_bytes: i64,
+    ) -> Result<i64> {
+        let _guard = self.key_op.lock().await;
+        let Some(state) = self.state() else {
+            return Err(ArchiveError::message(
+                "projection sealed with no archiver state",
+            ));
+        };
+        if state.status != ArchiverStatus::Active {
+            return Err(ArchiveError::message(
+                "the archiver stopped before its projection was sealed",
+            ));
+        }
+        let sealed = secretbox_seal(&b64_encode(document), &self.session_key())?;
+        let cipher_bytes = b64_decode(&sealed.ciphertext)?;
+        let lease = self.current_lease();
+        let registered = self
+            .deps
+            .client
+            .register_projection(
+                &self.init.session_id,
+                ProjectionRegisterRequest {
+                    revision,
+                    // Zero is "nothing known", which the relay reports as an *absent* coverage
+                    // rather than as an empty one -- see `projectionCovers`.
+                    covers_bytes: (covers_bytes > 0).then_some(covers_bytes),
+                    expected_key_id: Some(state.key_id),
+                    fence_epoch: lease.as_ref().map(|l| l.fence_epoch),
+                    writer_id: lease.as_ref().map(|l| l.writer_id.clone()),
+                },
+            )
+            .await?;
+        self.deps
+            .client
+            .put_object(&registered.put_url, &cipher_bytes)
+            .await?;
+        self.deps
+            .client
+            .confirm_projection(
+                &self.init.session_id,
+                revision,
+                ProjectionConfirmRequest {
+                    nonce: sealed.nonce,
+                    size: i64::try_from(document.len()).unwrap_or(i64::MAX),
+                    expected_key_id: Some(f64_to_i64(registered.key_id)),
+                    fence_epoch: lease.as_ref().map(|l| l.fence_epoch),
+                    writer_id: lease.map(|l| l.writer_id),
+                },
+            )
+            .await?;
+        self.with_state(|state| {
+            if let Some(archive) = state.archive.as_mut() {
+                archive.projection_revision = Some(revision);
+            }
+        });
+        Ok(revision)
     }
 
     // ── internals ────────────────────────────────────────────────────────────────────────

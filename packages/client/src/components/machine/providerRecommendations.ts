@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import { PROVIDERS, type Vendor } from "@cadre/protocol";
 import { compareVersions } from "../../plugins/pluginUpdates.js";
 
 // Claude: claudeCodeVersion in the pinned SDK 0.3.287's package.json.
@@ -10,10 +10,11 @@ export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
   gemini: "0.55.1",
 };
 
+/** Where each vendor says to install it: the provider descriptor's `installUrl`. */
 export const PROVIDER_INSTALL_URLS: Record<Vendor, string> = {
-  claude: "https://docs.claude.com/en/docs/claude-code/setup",
-  codex: "https://github.com/openai/codex",
-  gemini: "https://github.com/google-gemini/gemini-cli",
+  claude: PROVIDERS.claude.installUrl,
+  codex: PROVIDERS.codex.installUrl,
+  gemini: PROVIDERS.gemini.installUrl,
 };
 
 export function recommendsCliUpdate(vendor: Vendor, version: string | undefined): boolean {

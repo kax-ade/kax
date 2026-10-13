@@ -452,6 +452,15 @@ describe("normalizeCodexRollout", () => {
       ]);
     });
 
+    it("does not draw a nested command with no verdict as a success", () => {
+      const isError = (extra: Record<string, unknown>) =>
+        (completed({ type: "CommandExecution", id: "exec-1", command: ["git", "commit"], aggregated_output: "[main abc1234] x", ...extra })[1]!.data as { isError: boolean }).isError;
+      expect(isError({})).toBe(true);
+      expect(isError({ status: "declined" })).toBe(true);
+      expect(isError({ status: "completed" })).toBe(false);
+      expect(isError({ exit_code: 0 })).toBe(false);
+    });
+
     it("does not draw a direct command's item a second time", () => {
       expect(completed({ type: "CommandExecution", id: "call_xyz", command: ["ls"], exit_code: 0 })).toEqual([]);
     });

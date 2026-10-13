@@ -477,6 +477,10 @@ export const workspace = {
     kindService: "Service",
     kindPanelSection: "Panel section",
     kindPanelView: "Panel view",
+    kindExtensionPoint: "Extension point",
+    kindExtension: "Extension",
+    /** On a card whose requirements are not met: the daemon's own sentences follow. */
+    blocked: "Cannot run here",
     /** Beside a theme contribution in the drawer: make it this window's theme (and take its fonts). */
     applyTheme: "Apply",
     applyThemeAria: "Apply the {{theme}} theme",

@@ -88,6 +88,7 @@ fn deps(
         transcript,
         now: Arc::new(|| 0),
         trusted_recovery_keys: trusted(),
+        projection: None,
     }
 }
 

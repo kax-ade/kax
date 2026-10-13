@@ -239,7 +239,7 @@ added to `SummaryBody`, not to a registry: the sections are not pluggable, the *
 
 The whole panel uses `text-xs` (12px) for primary content and main headings, with `text-2xs`
 (11px) for metadata and quiet subsection labels. The shared `Row` sets the primary size for
-every row, including commit, file, issue, and pull-request titles.
+built-in and native plugin rows alike, including commit, file, issue, and pull-request titles.
 
 - **Goals** - the plan (`board.ts`'s newest checklist), with the current task highlighted.
 - **Subagents** - every agent the chat started, running first (`useSessionSubagents`).
@@ -247,7 +247,7 @@ every row, including commit, file, issue, and pull-request titles.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
 - **Git** - not a built-in: the `cadre.git-panel` plugin's section (below). It shows the branch
-  (marked when it is a worktree) with ahead/behind and a count of uncommitted files, the pull
+  (marked when it is a worktree) with ahead/behind and clickable uncommitted files, the pull
   requests (from `gh` and from the session's own record, each row saying which), and the commits
   *this session* made with the branch's history behind a disclosure. "This session's" is read off
   its transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window.
@@ -256,7 +256,11 @@ every row, including commit, file, issue, and pull-request titles.
 
 The Summary card's Git section is the **`cadre.git-panel` plugin's** `panelSection`
 (`plugins/git-panel`), drawn in the card through the plugin host like any other contributed
-section. The card has no built-in git of its own any more: `components/git/GitSections.tsx` was
+section. The plugin publishes a [native panel document](./plugin-panel-api.md), and CADRE draws it
+with the same `SectionGroup`, `Section`, `Row`, and `Overflow` components as built-in sections.
+Its sandbox is a hidden data controller; it supplies no visible HTML or CSS. Branch, commits,
+and changes share one fold and flat subsection labels; rows open the existing Review
+tab or a safe external link. The card has no built-in git of its own: `components/git/GitSections.tsx` was
 built as a plugin boundary so the feature could move, the plugin was written, and for a while both
 drew side by side (#1103) until the built-in copy and the card's `git` slot were removed.
 `useGitView.ts` and `gitModel.ts` stay, because the Review tab opens git diffs through them and the

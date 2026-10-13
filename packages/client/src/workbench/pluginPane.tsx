@@ -22,6 +22,7 @@ import { pluginTabState, samePluginTabState, type PluginTabState } from "./plugi
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
 import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
+import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
 export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
@@ -322,6 +323,7 @@ export interface PluginPlaceholder {
 export interface PluginFrameControllerOptions {
   /** Absent: a host that wants nothing drawn while the frame is not there (the widget layer). */
   placeholder?: PluginPlaceholder;
+  panel?: { render(document: PluginPanelDocumentMsg | undefined, onAction?: (id: string) => void): void };
 }
 
 /**
@@ -616,6 +618,7 @@ export class PluginFrameController {
    */
   private showNotice(text: string): void {
     if (this.disposed || !this.host || this.notice) return;
+    this.options.panel?.render(undefined);
     const notice = document.createElement("div");
     notice.setAttribute("role", "alert");
     notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
@@ -668,6 +671,12 @@ export class PluginFrameController {
     this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
       document: html,
+      onPanelRender: this.options.panel === undefined ? undefined : (document) => {
+        if (this.iframe !== iframe) return;
+        this.options.panel?.render(document, (id) => {
+          if (this.iframe === iframe) this.bridge?.pushPanelAction?.(id);
+        });
+      },
       onBlocked: (reason) => {
         if (this.iframe !== iframe) return;
         this.showNotice(`This plugin's editor could not start: ${reason}. Close and reopen the tab to try again.`);
@@ -733,6 +742,7 @@ export class PluginFrameController {
    */
   private replaceRevokedFrame(iframe: HTMLIFrameElement): void {
     if (this.disposed || this.iframe !== iframe) return;
+    this.options.panel?.render(undefined);
     const now = Date.now();
     this.rebuilds = this.rebuilds.filter((at) => now - at < PLUGIN_FRAME_REBUILD_WINDOW_MS);
     if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
@@ -744,6 +754,7 @@ export class PluginFrameController {
   }
 
   private teardownFrame(): void {
+    this.options.panel?.render(undefined);
     this.nativeFrame?.dispose();
     this.nativeFrame = undefined;
     this.notice?.remove();
