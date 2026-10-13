@@ -17,6 +17,11 @@ describe("host-rendered plugin panels", () => {
     fireEvent.click(screen.getByRole("button", { name: "Git" }));
     expect(screen.queryByText("Commit one")).toBeNull();
   });
+  it("treats a plugin's translation values as values, never as i18next options", () => {
+    // `returnObjects` would hand React a catalog subtree and crash the card; it is forced off.
+    const { container } = render(<PluginPanelContent document={{ version: 1, blocks: [{ kind: "section", id: "x", title: { message: "summary.git", values: { returnObjects: true } } }] }} namespace="x:summary" onAction={() => {}} />);
+    expect(container.querySelector("[data-summary-section]")?.getAttribute("aria-label")).toBe("summary.git");
+  });
   it("renders data as text and limits long lists with shared overflow", () => {
     render(<PluginPanelContent document={{ version: 1, blocks: [{ kind: "section", id: "rows", title: "Rows", rows: Array.from({ length: 6 }, (_, index) => ({ id: String(index), text: `<script>${index}</script>` })) }] }} namespace="plugin:example:summary" onAction={() => {}} />);
     expect(screen.queryByText("<script>5</script>")).toBeNull();

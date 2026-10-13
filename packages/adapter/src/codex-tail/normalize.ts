@@ -146,9 +146,11 @@ function eventMsg(
         && Array.isArray(command.command) && command.command.every((part: unknown) => typeof part === "string")
         && typeof command.aggregated_output === "string") {
         const exitCode = Number.isInteger(command.exit_code) ? command.exit_code as number : undefined;
+        // `isError` only when the item states a verdict; absent is unknown, never success.
+        const stated = exitCode !== undefined || command.status === "completed" || command.status === "failed";
         return [{ kind: "status", data: { phase: "codex_command_completed", detail: {
           id: command.id, command: command.command, output: command.aggregated_output,
-          isError: command.status === "failed" || (exitCode !== undefined && exitCode !== 0),
+          ...(stated ? { isError: command.status === "failed" || (exitCode !== undefined && exitCode !== 0) } : {}),
           ...(typeof command.cwd === "string" ? { cwd: command.cwd } : {}),
           ...(exitCode !== undefined ? { exitCode } : {}),
         } } }];

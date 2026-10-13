@@ -225,11 +225,14 @@ fn command_item(item: &Value) -> Option<Value> {
     }
     let output = item.get("aggregated_output")?.as_str()?;
     let exit_code = item.get("exit_code").and_then(Value::as_i64);
-    let mut detail = json!({
-        "id": id, "command": command, "output": output,
-        "isError": item.get("status").and_then(Value::as_str) == Some("failed")
-            || exit_code.is_some_and(|code| code != 0),
-    });
+    let status = item.get("status").and_then(Value::as_str);
+    let mut detail = json!({ "id": id, "command": command, "output": output });
+    // `isError` only when the item states a verdict. An item with neither an exit code nor a
+    // terminal status leaves it absent, and attribution reads that as unknown, never as success.
+    if exit_code.is_some() || matches!(status, Some("completed" | "failed")) {
+        detail["isError"] =
+            json!(status == Some("failed") || exit_code.is_some_and(|code| code != 0));
+    }
     if let Some(cwd) = item.get("cwd").and_then(Value::as_str) {
         detail["cwd"] = json!(cwd);
     }
@@ -660,6 +663,10 @@ mod tests {
             "type": "item_completed", "item": { "type": "CommandExecution", "id": "bad", "command": [null], "aggregated_output": "unsafe" }
         }}));
         assert_eq!(invalid[0].data, json!({ "phase": "item_completed" }));
+        let unknown = normalize(json!({ "type": "event_msg", "payload": {
+            "type": "item_completed", "item": { "type": "CommandExecution", "id": "u", "command": ["git", "commit"], "aggregated_output": "[main abc1234] x" }
+        }}));
+        assert_eq!(unknown[0].data["detail"].get("isError"), None);
     }
 
     /// **Not `AgentMessage` or `Reasoning`.** Those items have exact `response_item` twins

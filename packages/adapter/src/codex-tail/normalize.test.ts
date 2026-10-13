@@ -229,6 +229,8 @@ describe("normalizeCodexRollout", () => {
     } } }]);
     expect(normalizeCodexRollout(line({ type: "CommandExecution", id: "bad", command: [null], aggregated_output: "x" })))
       .toEqual([{ kind: "status", data: { phase: "item_completed" } }]);
+    const unknown = normalizeCodexRollout(line({ type: "CommandExecution", id: "u", command: ["git", "commit"], aggregated_output: "[main abc1234] x" }));
+    expect((unknown[0].data as { detail: Record<string, unknown> }).detail).not.toHaveProperty("isError");
   });
 
   // Not `AgentMessage` or `Reasoning`: those items have exact `response_item` twins that
