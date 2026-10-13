@@ -439,7 +439,10 @@ async fn two_concurrent_sends_cannot_both_become_the_turn_in_flight() {
         },
     );
     let (session, _events) = adapter.start(opts(&[])).await.expect("start");
-    let (first, second) = tokio::join!(session.send("hang"), session.send("second"));
+    // Both turns hang: `send` awaits before it claims the slot, so either may claim first, and a
+    // turn that settled quickly would free the slot before the other arrived — a race in the test,
+    // not the property. Whichever claims first stays in flight, so the other must be refused.
+    let (first, second) = tokio::join!(session.send("hang"), session.send("hang"));
     let refused = [&first, &second]
         .iter()
         .filter(|r| {
