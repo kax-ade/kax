@@ -333,6 +333,10 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   api_error: "session.transcript.log.apiError",
   init: "session.transcript.log.init",
   thinking_tokens: "session.transcript.log.thinkingTokens",
+  // An archive's portable transcript carried an event kind this build does not know (a namespaced
+  // third-party one, or a core kind added later). The row's body names the provider and the kind and
+  // holds a bounded preview; see `crypto/portable-transcript.ts`.
+  portable_unknown_event: "session.transcript.log.portableUnknownEvent",
 };
 
 export function phaseLabelKey(phase: string): MessageKey | undefined {

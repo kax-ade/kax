@@ -7,7 +7,8 @@ import {
   secretboxOpen,
 } from "@cadre/crypto";
 import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
-import type { ArchiveChunkEntry, ArchiveContentsResponse } from "@cadre/protocol";
+import type { ArchiveChunkEntry, ArchiveContentsResponse, ArchiveProjectionEntry } from "@cadre/protocol";
+import { readPortableTranscript, type PortableTranscriptInfo } from "./portable-transcript.js";
 
 /**
  * How much of the transcript the first window holds: **8 MB of plaintext, counted back from the
@@ -117,6 +118,15 @@ export interface ArchiveReadResult {
   /** Which normalizer rendered `events`; carried so a view can phrase a vendor-specific caveat. */
   vendor: ArchiveContentsResponse["archive"]["vendor"];
   /**
+   * Where `events` came from: the archive's **portable CADRE transcript** (the reconstructed history
+   * the daemon sealed beside the raw one), or the vendor's raw transcript run through this page's
+   * own normalizer. A projection is preferred whenever it is present and readable, so the same
+   * archive renders the same history whichever readers this build happens to ship.
+   */
+  source: "projection" | "raw";
+  /** Present exactly when `source` is `"projection"`. */
+  projection?: PortableTranscriptInfo;
+  /**
    * Load one more step of older history and return the **whole** accumulated window, re-normalized.
    *
    * Absent exactly when there is nothing more this page will read: either the window already starts
@@ -133,7 +143,12 @@ export interface ArchiveReadResult {
   loadMore?: () => Promise<ArchiveReadResult>;
 }
 
-export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret";
+/**
+ * `no-reader`: the archive has no portable transcript this build can read, **and** its vendor has no
+ * raw reader here. The archive is retained and intact; it is just not displayable by this page, and
+ * it is never guessed at through another vendor's parser.
+ */
+export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret" | "no-reader";
 
 export class ArchiveReadError extends Error {
   constructor(
@@ -179,6 +194,36 @@ interface WindowState {
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
   const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
   const ceiling = boundedBytes(inputs.maxBytes, MAX_ARCHIVE_PLAINTEXT_BYTES);
+  // Eagerly, but leniently: see `unwrapArchiveSessionKeys`. Before any fetch, so an archive that was
+  // never shared with this caller says so without downloading anything.
+  const keys = unwrapArchiveSessionKeys(contents, inputs);
+  const fetchImpl = inputs.fetchImpl ?? fetch;
+  const declaredTotalBytes = chunkOffsets(chunks)[chunks.length]!;
+
+  if (contents.projection !== undefined) {
+    const projected = await readProjection(contents.projection, keys, fetchImpl, ceiling);
+    if (projected !== undefined) {
+      return {
+        events: projected.events,
+        rawJsonl: "",
+        bytesRead: contents.projection.size,
+        // The projection is the whole reconstructed history in one object, so there is no seam to
+        // draw: what it omitted (if anything) is reported through `projection.complete` instead.
+        windowStart: 0,
+        declaredTotalBytes,
+        vendor: contents.archive.vendor,
+        source: "projection",
+        projection: projected.info,
+      };
+    }
+  }
+  if (!hasRawReader(contents.archive.vendor)) {
+    throw new ArchiveReadError(
+      "no-reader",
+      `no reader for ${contents.archive.vendor} transcripts and no portable transcript in this archive`,
+    );
+  }
+
   const ctx: WindowContext = {
     chunks,
     offsets: chunkOffsets(chunks),
@@ -187,12 +232,55 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
     // the smaller of the two keeps one number in charge of memory.
     step: Math.min(boundedBytes(inputs.windowBytes, ARCHIVE_WINDOW_BYTES), ceiling),
     vendor: contents.archive.vendor,
-    // Eagerly, but leniently: see `unwrapArchiveSessionKeys`. Before any fetch, so an archive that
-    // was never shared with this caller says so without downloading anything.
-    keys: unwrapArchiveSessionKeys(contents, inputs),
-    fetchImpl: inputs.fetchImpl ?? fetch,
+    keys,
+    fetchImpl,
   };
   return loadOlder(ctx, { cut: chunks.length, parts: [], bytes: 0 });
+}
+
+/**
+ * The vendors whose **raw** transcript this page can normalize: the compatibility readers kept for
+ * archives written before portable transcripts existed. Anything else is displayable only through a
+ * projection.
+ */
+export function hasRawReader(vendor: string): boolean {
+  return vendor === "claude" || vendor === "codex";
+}
+
+/**
+ * Fetch, decrypt and decode the archive's portable transcript, or `undefined` when it cannot be
+ * used and the raw reader should be tried instead.
+ *
+ * **Every failure here falls back rather than throws**, the missing epoch key included: the raw
+ * transcript is the archive and the projection a rendering of it, so a projection this page cannot
+ * open must never make an otherwise readable archive unreadable. Weighed against `ceiling` before
+ * the fetch, from the manifest's declared size, as a chunk is.
+ */
+async function readProjection(
+  entry: ArchiveProjectionEntry,
+  keys: Map<number, string>,
+  fetchImpl: typeof fetch,
+  ceiling: number,
+): Promise<{ events: NormalizedEvent[]; info: PortableTranscriptInfo } | undefined> {
+  const sessionKey = keys.get(entry.keyId);
+  if (sessionKey === undefined || !(entry.size <= ceiling)) return undefined;
+  let res: Response;
+  try {
+    res = await fetchImpl(entry.getUrl);
+  } catch {
+    return undefined;
+  }
+  if (!res.ok) return undefined;
+  try {
+    const cipherBytes = new Uint8Array(await res.arrayBuffer());
+    const plaintextB64 = secretboxOpen({ nonce: entry.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
+    if (plaintextB64 === null) return undefined;
+    return readPortableTranscript(bytesToUtf8(b64decode(plaintextB64)));
+  } catch {
+    // A `PortableTranscriptError` (not a projection, or a newer major version than this build
+    // reads) or a malformed plaintext: either way, the raw reader is the honest answer.
+    return undefined;
+  }
 }
 
 /**
@@ -258,6 +346,7 @@ function windowResult(ctx: WindowContext, state: WindowState): ArchiveReadResult
     windowStart: state.cut > 0 ? ctx.offsets[state.cut]! + from : 0,
     declaredTotalBytes: ctx.offsets[ctx.chunks.length]!,
     vendor: ctx.vendor,
+    source: "raw",
   };
   if (state.cut > 0 && state.bytes < ctx.ceiling) {
     result.loadMore = () => loadOlder(ctx, state);
@@ -371,8 +460,9 @@ function wholeRecord(line: string): boolean {
  * sticky `turn_context`. (The Rust tailer needs line 0 because `locate_codex` identifies a file by
  * it; nothing in the page does.)
  *
- * Nothing is stored normalized: the archive is the raw JSONL and only the raw JSONL, so this is a
- * pure read-path decision.
+ * This is the **compatibility** path: an archive written since portable transcripts exist carries
+ * its own reconstructed history, which `readArchive` prefers (see `readProjection`). Only a vendor
+ * listed in `hasRawReader` reaches this function at all.
  */
 function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], rawJsonl: string): NormalizedEvent[] {
   if (vendor === "claude") return normalizeClaudeTranscript(rawJsonl);

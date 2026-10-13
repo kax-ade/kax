@@ -6149,6 +6149,15 @@ interface ArchivedScenarioFixture {
   chunkBytes: Uint8Array;
   contents: ArchiveContentsResponse;
   sessionId: string;
+  /** The sealed portable transcript, when the fixture was given one. */
+  projectionBytes?: Uint8Array;
+}
+
+/** Options for {@link archivedScenarioFixture} beyond the raw transcript. */
+interface ArchivedScenarioOptions {
+  vendor?: ArchiveContentsResponse["archive"]["vendor"];
+  /** A portable CADRE transcript document, sealed beside the raw chunk under the same key. */
+  projection?: unknown;
 }
 
 /**
@@ -6187,7 +6196,7 @@ const OLD_ARCHIVE_JSONL = [
   { type: "assistant", uuid: "a10", parentUuid: "a9", timestamp: "2026-06-16T14:41:16.884Z", message: { role: "assistant", content: [{ type: "text", text: "And the chat row's title cell has no `min-w-0`, so a long title pushes the clock off the edge." }] } },
 ].map((r) => `${JSON.stringify(r)}\n`).join("");
 
-function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
+function archivedScenarioFixture(rawJsonl?: string, options: ArchivedScenarioOptions = {}): ArchivedScenarioFixture {
   const server = {
     ...RELAY_USER,
     usk: RELAY_USER.secretKey,
@@ -6209,18 +6218,36 @@ function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   const sealedKey = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
   const getUrl = "https://objects.test/archive/session-archived/0.bin";
   const now = Date.parse("2026-06-26T00:00:00.000Z");
+  const projection = options.projection === undefined
+    ? undefined
+    : (() => {
+      const bytes = new TextEncoder().encode(JSON.stringify(options.projection));
+      const sealed = secretboxSeal(b64(bytes), sessionKey);
+      return {
+        bytes: b64decode(sealed.ciphertext),
+        entry: {
+          revision: 1,
+          keyId: 0,
+          nonce: sealed.nonce,
+          size: bytes.byteLength,
+          getUrl: "https://objects.test/archive/session-archived/projection-1.bin",
+        },
+      };
+    })();
 
   return {
     server,
     chunkBytes,
     sessionId,
+    ...(projection === undefined ? {} : { projectionBytes: projection.bytes }),
     contents: {
+      ...(projection === undefined ? {} : { projection: projection.entry }),
       archive: {
         id: "archive-session-archived",
         sessionId,
         workspaceId: "workspace-core",
         ownerUserId: server.userId,
-        vendor: "claude",
+        vendor: options.vendor ?? "claude",
         status: "complete",
         currentKeyId: 0,
         chunkCount: 1,
@@ -6241,6 +6268,51 @@ function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
       urlTtlSeconds: 60,
     },
   };
+}
+
+/** The portable transcript `archived-session-portable` seals: the reconstructed thread, plus one event no build knows. */
+const PORTABLE_SCENARIO_PROJECTION = {
+  format: "cadre.portable-transcript",
+  version: 1,
+  provider: "claude",
+  revision: 1,
+  sessionId: "session-archived",
+  producedAt: "2026-06-26T00:00:00.000Z",
+  producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
+  coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
+  events: [
+    { seq: 0, ts: "2026-06-16T09:12:04.120Z", event: { kind: "user_message", data: { userId: "u", name: "Liu", text: "Ship the portable archive." } }, sourceId: "u-1" },
+    { seq: 120, ts: "2026-06-16T09:12:09.000Z", event: { kind: "assistant_text", data: { text: "Rendered from the portable CADRE transcript." } }, sourceId: "a-1" },
+    { seq: 260, ts: "2026-06-16T09:12:11.000Z", event: { kind: "acme.deploy", data: { target: "staging", ok: true } } },
+  ],
+  evidence: [],
+};
+
+/** Mount an archive fixture behind a fetch that serves its manifest, its chunk and its projection. */
+function archivedScenario(fixture: ArchivedScenarioFixture): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: "light" });
+  activateServer(store, fixture.server);
+  store.getState().patchContext(fixture.server.serverId, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+  });
+  const archiveFetch: typeof fetch = async (input) => {
+    const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+    if (new URL(rawUrl).pathname === `/archives/${fixture.sessionId}/contents`) {
+      return jsonResponse(fixture.contents);
+    }
+    if (rawUrl === fixture.contents.chunks[0]!.getUrl) {
+      return new Response(arrayBufferOf(fixture.chunkBytes), { status: 200 });
+    }
+    if (fixture.projectionBytes !== undefined && rawUrl === fixture.contents.projection?.getUrl) {
+      return new Response(arrayBufferOf(fixture.projectionBytes), { status: 200 });
+    }
+    return jsonResponse({ error: "not found" }, 404);
+  };
+  return renderComponent(
+    store,
+    controller,
+    <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
+  );
 }
 
 /**
@@ -11079,6 +11151,47 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
       );
+    },
+  },
+  {
+    /**
+     * **Portable history**: an archive that carries the daemon's own reconstructed transcript beside
+     * the vendor's raw one, and the reader rendering *that* — not re-parsing the raw bytes.
+     *
+     * The raw chunk here says something the projection does not ("raw transcript, not rendered"), so
+     * a reader that fell back by mistake is visible on screen. The projection also carries a
+     * namespaced event from a provider this build has never heard of, which renders as a bounded
+     * generic row naming the provider rather than vanishing or failing the archive.
+     */
+    id: "archived-session-portable",
+    title: "Archived Session - portable CADRE transcript",
+    description:
+      "The archive's sealed portable transcript is preferred over the vendor's raw one, and an "
+      + "unknown namespaced event from another provider becomes a bounded generic row.",
+    render() {
+      return archivedScenario(archivedScenarioFixture(
+        `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Raw transcript, not rendered." }] } })}\n`,
+        { projection: PORTABLE_SCENARIO_PROJECTION },
+      ));
+    },
+  },
+  {
+    /**
+     * An archive written by a provider this page has no raw reader for, and with no portable
+     * transcript in it: retained, intact, and said to be unreadable here - never guessed at through
+     * another vendor's parser. The raw bytes are shaped like a Claude transcript on purpose, so a
+     * reader that guessed would put words on screen.
+     */
+    id: "archived-session-unreadable",
+    title: "Archived Session - no reader for this provider",
+    description:
+      "A Gemini archive with no portable transcript renders a clear unavailable state instead of "
+      + "being parsed as some other vendor's file.",
+    render() {
+      return archivedScenario(archivedScenarioFixture(
+        `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Guessed through the Claude parser." }] } })}\n`,
+        { vendor: "gemini" },
+      ));
     },
   },
   {

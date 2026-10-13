@@ -783,6 +783,13 @@ export const session = {
     failureDecryptFailed:
       "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
     failureFetchFailed: "The archive's encrypted chunks could not be downloaded from the relay.",
+    failureNoReader:
+      "This archive is intact and retained, but CADRE has no reader for {{vendor}} transcripts here "
+      + "- and it carries no portable CADRE transcript to render instead. It is never opened through "
+      + "another vendor's parser; install a reader for {{vendor}} and open it again.",
+    failureProjectionPartial:
+      "The archive's own portable transcript was rebuilt from part of the session: the oldest "
+      + "{{omitted}} events are not in it.",
     seamNote:
       "Earlier history is above this line and is not loaded: this page holds the last {{size}} of {{total}}.",
     seamRewindCaveat:
@@ -1381,6 +1388,7 @@ export const session = {
       apiError: "API error",
       init: "Session initialized",
       thinkingTokens: "Thinking",
+      portableUnknownEvent: "An event this version of CADRE cannot display",
       /**
        * **Why this chat view has no conversation in it** — and its retraction.
        *

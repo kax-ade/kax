@@ -10,6 +10,7 @@ import { Button } from "./ui/button.js";
 import {
   ArchiveReadError,
   hasOrgUnwrap,
+  hasRawReader,
   orgSecretOpensArchive,
   readArchive,
   type ArchiveReadResult,
@@ -62,10 +63,11 @@ const FAILURE_KEYS = {
   "no-unwrap-secret": "session.archivedSessionView.failureNoUnwrapSecret",
   "decrypt-failed": "session.archivedSessionView.failureDecryptFailed",
   "fetch-failed": "session.archivedSessionView.failureFetchFailed",
+  "no-reader": "session.archivedSessionView.failureNoReader",
 } as const satisfies Record<ArchiveFailure, MessageKey>;
 
-function failureMessage(reason: ArchiveFailure): string {
-  return t(FAILURE_KEYS[reason]);
+function failureMessage(reason: ArchiveFailure, values?: Record<string, string>): string {
+  return t(FAILURE_KEYS[reason], values);
 }
 
 /** The arithmetic is untouched - only the unit is a catalog value. */
@@ -200,9 +202,11 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         return;
       }
 
+      let vendor = "";
       try {
         const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
         const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
+        vendor = archiveContents.archive.vendor;
         if (!cancelled) setContents(archiveContents);
         const result = await readArchive(archiveContents, {
           ...keyInputs,
@@ -219,7 +223,13 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         // through rather than flattening it to a token.
         setState(
           err instanceof ArchiveReadError
-            ? { status: "error", reason: err.reason, message: failureMessage(err.reason) }
+            ? {
+                status: "error",
+                reason: err.reason,
+                // The vendor is the one thing a `no-reader` failure has to name: it is the answer to
+                // "a reader for what?".
+                message: failureMessage(err.reason, { vendor }),
+              }
             : { status: "error", message: err instanceof Error ? err.message : String(err) },
         );
       }
@@ -441,11 +451,24 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   // replayed conversation still sit on their side of it.
   return (
     <div ref={pane} className="flex min-h-0 flex-1 flex-col">
-      {state.window.windowStart > 0 ? (
+      {state.window.windowStart > 0 && hasRawReader(state.window.vendor) ? (
         <ArchiveSeam window={state.window} extending={extending} problem={stepProblem} onLoadEarlier={loadEarlier} />
       ) : null}
       {/* The reader's own setting applies to an archive too: the filter is in the converter, which
           the live path and the decrypted-in-page path share. */}
+      {state.window.projection !== undefined && !state.window.projection.complete ? (
+        // A projection says how much of the session it holds, in its own terms. A partial one is
+        // said out loud rather than presented as the whole conversation.
+        <div
+          data-archive-projection-partial
+          role="status"
+          className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          {tr("session.archivedSessionView.failureProjectionPartial", {
+            omitted: String(state.window.projection.omittedEvents),
+          })}
+        </div>
+      ) : null}
       <ReadOnlyTranscript
         events={state.events}
         sessionId={sessionId}
