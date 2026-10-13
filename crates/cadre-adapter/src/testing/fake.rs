@@ -801,21 +801,15 @@ impl FakeAdapter {
 /// Preview gate removes it from `cadred`'s registration list, not from the tree — so a test that
 /// builds its own registry can still stand a fake in for it. What a `pty` fake will *not* do is
 /// shadow anything in the default registry, because nothing is there to shadow.
+///
+/// Read off the provider descriptor's session drivers (`cadre_protocol::providers`), gated ones
+/// included. Every pair with no driver there answers "nothing to stand in for" rather than being
+/// silently treated as `sdk`: Codex has no PTY driver (§5.3), Gemini has no `sdk` driver (its whole
+/// driver is the ACP one) and no PTY one, and the two native vendors have no `acp` driver (D2 keeps
+/// them native).
 #[must_use]
 pub fn default_adapter_id_for(vendor: Vendor, mode: SessionMode) -> Option<&'static str> {
-    match (vendor, mode) {
-        (Vendor::Claude, SessionMode::Sdk) => Some("claude"),
-        (Vendor::Codex, SessionMode::Sdk) => Some("codex-app-server"),
-        (Vendor::Gemini, SessionMode::Acp) => Some("gemini-acp"),
-        (Vendor::Claude, SessionMode::Pty) => Some("claude-pty"),
-        // Every remaining pair answers "nothing to stand in for" rather than being silently
-        // treated as `sdk`: Codex has no PTY driver (§5.3), Gemini has no `sdk` driver (its whole
-        // driver is the ACP one) and no PTY one, and the two native vendors have no `acp` driver
-        // (D2 keeps them native).
-        (Vendor::Codex | Vendor::Gemini, SessionMode::Pty)
-        | (Vendor::Gemini, SessionMode::Sdk)
-        | (Vendor::Claude | Vendor::Codex, SessionMode::Acp) => None,
-    }
+    cadre_protocol::providers::descriptor(vendor).session_driver(mode)
 }
 
 /// The default id for a vendor, which is what a spawn naming no adapter resolves to.

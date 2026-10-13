@@ -170,6 +170,10 @@ impl ProvidersStore {
                 let entry = stored.get(vendor_wire_name(vendor));
                 MachineProvider {
                     vendor,
+                    // The built-in descriptor (Stage 4, provider registry). Additive: an older
+                    // client strips it, and a newer one reading an older daemon falls back to the
+                    // same table compiled into it.
+                    descriptor: Some(cadre_protocol::providers::descriptor(vendor).to_wire()),
                     // **Filled by `result`, not here.** `describe` reads files; the executable
                     // comes from a path resolver and a version memo, and keeping the two apart is
                     // what lets every test of this function stay independent of the host's `PATH`.
@@ -565,7 +569,10 @@ impl ProvidersStore {
     /// being true. Stated here rather than only in the UI so the two cannot drift.
     #[must_use]
     pub fn reads_a_settings_file(vendor: Vendor) -> bool {
-        matches!(vendor, Vendor::Claude | Vendor::Codex)
+        // The provider descriptor's `reads_settings_file`, the same fact the client reads.
+        cadre_protocol::providers::descriptor(vendor)
+            .capabilities
+            .reads_settings_file
     }
 
     /// `settings-file` mode: the auth the **vendor's own configuration** names, and nothing else.

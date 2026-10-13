@@ -35,12 +35,14 @@ fn mode_of(adapter: &dyn AgentAdapter) -> SessionMode {
 ///
 /// **`gemini` is the first vendor whose default is not an `sdk` driver** — it has only the ACP
 /// one — so a reader must not infer a mode from this.
+///
+/// **Read off the provider descriptor** (`cadre_protocol::providers`): the first *enabled* session
+/// driver of the vendor's provider. This is the seam a dynamic provider registry (Stage 6 of the
+/// plugin-composition design) extends — a worker-backed provider contributes a descriptor whose
+/// default driver id names its supervised worker, and this lookup stays the one answer to "what
+/// would a spawn naming no adapter have picked".
 pub(crate) fn default_adapter_id(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex-app-server",
-        Vendor::Gemini => "gemini-acp",
-    }
+    cadre_protocol::providers::descriptor(vendor).default_driver()
 }
 
 fn vendor_str(vendor: Vendor) -> &'static str {
