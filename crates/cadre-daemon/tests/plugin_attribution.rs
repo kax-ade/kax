@@ -45,6 +45,7 @@ fn plugin_input(text: &str, plugin_id: &str, name: Option<&str>) -> ClientComman
             contribution_id: Some("cadre.example.view".to_string()),
             name: name.map(str::to_string),
         }),
+        effort: None,
     })
 }
 
@@ -69,6 +70,7 @@ fn human_input(text: &str) -> ClientCommand {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     })
 }
 
@@ -561,6 +563,7 @@ async fn a_held_mention_turn_keeps_its_attribution() {
                 }],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Ann"))),
         )

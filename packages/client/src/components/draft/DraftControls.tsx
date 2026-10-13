@@ -20,6 +20,7 @@ import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { LongContextToggle } from "../LongContextToggle.js";
+import { EffortPicker } from "../EffortPicker.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { useEndpointModels, useProbedProviders } from "../useEndpointModels.js";
@@ -154,6 +155,8 @@ export function DraftControls({
   const project = folder?.project;
   const showWorktree = folderHasIsolation(folder);
   const selectedModel = models.find((option) => option.id === model);
+  const effort = useSessionState((s) => (draft.vendor === undefined ? undefined : s.effortByVendor[draft.vendor]));
+  const setEffort = useSessionState((s) => s.setEffort);
   /*
     Hidden entirely for a vendor with no 1M model anywhere in its list, rather than drawn dead.
 
@@ -446,6 +449,19 @@ export function DraftControls({
           onChange={onLongContext}
         />
       ) : null}
+
+      {/*
+        The level the first message is sent at. Stored as the vendor's, which is what the chat's first
+        `session.input` reads once the session exists — and what the vendor's next new chat starts at.
+      */}
+      <EffortPicker
+        vendor={draft.vendor}
+        model={selectedModel}
+        value={effort}
+        disabled={disabled}
+        testId="draft-effort"
+        onChange={(next) => { if (draft.vendor !== undefined) setEffort(draft.vendor, undefined, next); }}
+      />
 
       {/*
         **What this session will ask about**, after everything about what it will run.

@@ -533,6 +533,13 @@ impl dm::AgentSession for BridgedSession {
             .map_err(|e| agent_error(&e))
     }
 
+    async fn set_effort(&self, effort: &str) -> Result<(), dm::AgentError> {
+        self.inner
+            .set_effort(effort)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     async fn interrupt(&self) -> Result<InterruptOutcome, dm::AgentError> {
         self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
@@ -1874,6 +1881,8 @@ mod tests {
                 description: None,
                 source: cadre_protocol::generated::ModelSource::Vendor,
                 origin: None,
+                efforts: None,
+                default_effort: None,
             }],
         );
         let forwarded = dm::AgentAdapter::models(&bridged);

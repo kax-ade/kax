@@ -3878,6 +3878,16 @@
         },
         "origin": {
           "$ref": "#/$defs/ModelOrigin"
+        },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelEffort"
+          },
+          "maxItems": 16
+        },
+        "defaultEffort": {
+          "$ref": "#/$defs/ModelEffort"
         }
       },
       "required": [
@@ -5728,6 +5738,10 @@
         "takeover-not-supported",
         "subagent-read-only"
       ]
+    },
+    "ModelEffort": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
     },
     "ModelHarvestOutcome": {
       "type": "string",
@@ -10627,6 +10641,9 @@
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
+        },
+        "effort": {
+          "$ref": "#/$defs/ModelEffort"
         }
       },
       "required": [

@@ -133,6 +133,10 @@ struct FakeState {
     /// gate and must reach no agent at all, so a test that switched them and found an entry here
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
+    /// Every reasoning effort this session was asked for, in order.
+    efforts: Vec<String>,
+    /// Set to make `set_effort` refuse, as a session that cannot change it does.
+    effort_error: Option<String>,
     /// How many times this session was asked for its MCP roster again.
     mcp_refreshes: usize,
     /// Set after the session is running, which is the only shape this failure has in life: a
@@ -235,6 +239,18 @@ impl FakeSession {
     #[must_use]
     pub fn models(&self) -> Vec<String> {
         self.state.lock().unwrap().models.clone()
+    }
+
+    pub fn efforts(&self) -> Vec<String> {
+        self.state.lock().unwrap().efforts.clone()
+    }
+
+    pub fn fail_effort(&self, message: &str) {
+        self.state.lock().unwrap().effort_error = Some(message.to_string());
+    }
+
+    pub fn allow_effort(&self) {
+        self.state.lock().unwrap().effort_error = None;
     }
 
     pub fn fail_interrupt(&self, message: &str) {
@@ -437,6 +453,15 @@ impl AgentSession for FakeSession {
         }
         self.state.lock().unwrap().models.push(model.to_string());
         Ok(())
+    }
+
+    async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state.efforts.push(effort.to_string());
+        match state.effort_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
     }
 
     /// Recorded rather than merely accepted, because the assertion the daemon's tests need is

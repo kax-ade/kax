@@ -185,6 +185,8 @@ pub fn builtin_models(vendor: Vendor) -> Vec<MachineModel> {
                     source: ModelSource::Vendor,
                     // CADRE's own table: neither side of the vendor listed it.
                     origin: None,
+                    efforts: None,
+                    default_effort: None,
                 })
                 .collect()
         })

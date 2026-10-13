@@ -1,0 +1,81 @@
+import { Gauge } from "lucide-react";
+import type { Vendor } from "@cadre/protocol";
+import { useT } from "../i18n/index.js";
+import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "./composer-chrome.js";
+import { DEFAULT_EFFORT, effortLabel, effortLevelsFor, effortOffered, type EffortSource } from "./effort.js";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "./ui/select.js";
+
+/**
+ * **The reasoning effort a message is sent at**, beside the model it applies to.
+ *
+ * A "next message" control like the model pill: what is picked travels on the next `session.input`
+ * and the daemon applies it before that turn. `Default` hands the level back to the vendor. The
+ * levels are the ones the machine says this model takes, or the vendor's usual set when it has not
+ * said; a model that takes none hides the pill rather than offering a choice that does nothing.
+ */
+export function EffortPicker({
+  vendor,
+  model,
+  value,
+  disabled,
+  disabledWhy,
+  testId,
+  onChange,
+}: {
+  vendor: Vendor | undefined;
+  /** The chosen model's row, for which levels it takes. */
+  model: EffortSource | undefined;
+  /** The level chosen, or `undefined` for none (the vendor's own). */
+  value: string | undefined;
+  disabled?: boolean;
+  disabledWhy?: string;
+  testId: string;
+  onChange: (effort: string) => void;
+}) {
+  const t = useT();
+  const levels = effortLevelsFor(vendor, model);
+  if (levels.length === 0) return null;
+  // A level this model does not list (picked for another model) is still shown, so the pill never
+  // claims a level other than the one the next message will carry.
+  const current = value ?? DEFAULT_EFFORT;
+  const options = [DEFAULT_EFFORT, ...levels, ...(current === DEFAULT_EFFORT || levels.includes(current) ? [] : [current])];
+  /*
+    What Default is, said as precisely as the machine allows. Claude clears its flag, so the agent's
+    own configuration applies. A codex thread cannot clear a level once set, so Default there is the
+    model's own default level where the machine reports one.
+  */
+  const codexDefault = vendor === "codex" ? model?.defaultEffort : undefined;
+  const defaultDetail = codexDefault === undefined
+    ? t("spawn.effort.defaultDetail")
+    : t("spawn.effort.modelDefault", { level: effortLabel(codexDefault, t) });
+  return (
+    <Select dropUp value={current} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger
+        data-testid={testId}
+        aria-label={`${t("spawn.effort.aria")}: ${effortLabel(current, t)}`}
+        {...(disabledWhy === undefined
+          ? effortOffered(current, model) ? {} : { title: t("spawn.effort.notOffered") }
+          : { title: disabledWhy })}
+        className={COMPOSER_PILL}
+      >
+        <Gauge className={COMPOSER_PILL_ICON} aria-hidden />
+        {/* "Effort" rather than a bare "Default", which beside the model pill reads as the model's. */}
+        <span className="truncate">{current === DEFAULT_EFFORT ? t("spawn.effort.pill") : effortLabel(current, t)}</span>
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((level) => (
+          <SelectItem
+            key={level}
+            value={level}
+            className="py-1.5 text-xs"
+            {...(level === DEFAULT_EFFORT
+              ? { description: <span className="text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80">{defaultDetail}</span> }
+              : {})}
+          >
+            {effortLabel(level, t)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}

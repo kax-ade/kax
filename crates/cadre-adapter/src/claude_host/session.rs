@@ -541,6 +541,18 @@ impl AgentSession for ClaudeHostSession {
         Ok(())
     }
 
+    /// The SDK's session-scoped flag layer (`applyFlagSettings`), which is what `/effort` sets: it
+    /// holds for every later request and is never written to a settings file.
+    async fn set_effort(&self, effort: &str) -> Result<(), AdapterError> {
+        self.control(
+            "setEffort",
+            json!({ "control": "setEffort", "value": effort }),
+            "change reasoning effort",
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
         self.control("interrupt", json!({ "control": "interrupt" }), "interrupt")
             .await?;
@@ -730,14 +742,19 @@ mod tests {
     /// change — or a refused interrupt — was taken for a success and the daemon's binding moved
     /// anyway. An independent review found it.
     ///
-    /// The three controls CADRE has are named here individually, deliberately. A fourth added
+    /// The four controls CADRE has are named here individually, deliberately. A fifth added
     /// later is **not** covered by this case — the array and the dispatch are both hand-written, so
     /// there is nothing to enumerate (an earlier version of this comment claimed otherwise, which
-    /// an independent review corrected). What it does guarantee is that the three that exist are
+    /// an independent review corrected). What it does guarantee is that the four that exist are
     /// right, and that a regression in the shared `control` is caught.
     #[tokio::test]
     async fn a_host_refusal_is_an_error_for_every_control() {
-        for (name, control) in [("setModel", 0), ("setPermissionMode", 1), ("interrupt", 2)] {
+        for (name, control) in [
+            ("setModel", 0),
+            ("setPermissionMode", 1),
+            ("interrupt", 2),
+            ("setEffort", 3),
+        ] {
             let (session, transport) = wedged_session();
             // Answer the request the client is about to make, in the refusal shape the host sends.
             let answering = tokio::spawn({
@@ -772,9 +789,17 @@ mod tests {
                     .set_permission_mode("plan")
                     .await
                     .map(|()| String::new()),
-                _ => session.interrupt().await.map(|o| format!("{o:?}")),
+                2 => session.interrupt().await.map(|o| format!("{o:?}")),
+                _ => session.set_effort("high").await.map(|()| String::new()),
             };
             answering.abort();
+            if control == 3 {
+                // The frame names the host's own control and carries the level untouched.
+                let sent = transport.sent();
+                let request = sent.last().expect("the control was sent");
+                assert_eq!(request["params"]["control"], "setEffort");
+                assert_eq!(request["params"]["value"], "high");
+            }
             let err = outcome
                 .err()
                 .unwrap_or_else(|| panic!("{name} took a refusal for a success"));

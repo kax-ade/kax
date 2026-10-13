@@ -16,6 +16,30 @@
  * end would make the list disagree with the control that writes it.
  */
 export const spawn = {
+  /** The reasoning-effort pill beside the model, in a chat's composer and on the new-chat card. */
+  effort: {
+    aria: "Reasoning effort for the next message",
+    /** The pill while no level is picked. */
+    pill: "Effort",
+    /** Each level's name. A level the vendor adds later is shown as its own word. */
+    levels: {
+      default: "Default",
+      none: "None",
+      minimal: "Minimal",
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      xhigh: "Extra high",
+      max: "Max",
+    },
+    defaultDetail: "Whatever the agent is configured for",
+    /** Codex's Default: the model's own level, `{{level}}` its name. */
+    modelDefault: "The model's default: {{level}}",
+    /** The pill's tooltip when the chosen level is not one this model takes. */
+    notOffered: "This model does not take this level, so the agent's own applies",
+    /** The pill's tooltip when it cannot be changed here. */
+    unavailableWhy: "The reasoning effort can be changed by someone who can write in this chat",
+  },
   /**
    * The composer-first chat, which replaced `SpawnFlow`'s modal (design 2026-08-21 §3.6).
    *
