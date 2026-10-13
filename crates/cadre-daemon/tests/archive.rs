@@ -505,14 +505,17 @@ impl cadre_archive::ProjectionSource for FixedProjection {
         vendor: cadre_protocol::generated::ArchiveVendorSchema,
         session_id: &str,
         revision: i64,
-    ) -> cadre_archive::Result<Option<Vec<u8>>> {
+    ) -> cadre_archive::Result<Option<cadre_archive::BuiltProjection>> {
         self.asked.lock().unwrap().push((
             transcript_path.to_path_buf(),
             vendor,
             session_id.to_string(),
             revision,
         ));
-        Ok(Some(PROJECTION.to_vec()))
+        Ok(Some(cadre_archive::BuiltProjection {
+            document: PROJECTION.to_vec(),
+            covers_bytes: 0,
+        }))
     }
 }
 

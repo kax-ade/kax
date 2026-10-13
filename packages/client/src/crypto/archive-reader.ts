@@ -200,7 +200,7 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
   const fetchImpl = inputs.fetchImpl ?? fetch;
   const declaredTotalBytes = chunkOffsets(chunks)[chunks.length]!;
 
-  if (contents.projection !== undefined) {
+  if (contents.projection !== undefined && projectionStillCovers(contents)) {
     const projected = await readProjection(contents.projection, keys, fetchImpl, ceiling);
     if (projected !== undefined) {
       return {
@@ -248,6 +248,32 @@ export function hasRawReader(vendor: string): boolean {
 }
 
 /**
+ * Whether the archive's projection still describes the archive.
+ *
+ * A projection is built from whatever raw history existed at one instant, and a **resumed** session
+ * appends more afterwards — and if that resume's own seal fails, `finalize` logs it and completes
+ * the archive with the older revision still the newest confirmed one. Preferring it unconditionally
+ * would then hide every turn the resume added, from an archive whose raw transcript has them: the
+ * reader would be looking at a truthful rendering of a session that has since grown. So the
+ * manifest's `coversBytes` is compared against the archive's own declared raw size, and a projection
+ * that no longer covers it is not used.
+ *
+ * **Absent or zero means unknown, and unknown is trusted.** `coversBytes` is optional and additive, so
+ * an older relay or an archive written before the field existed carries neither — and treating that
+ * as "covers nothing" would send every one of those archives to the raw reader for no reason. The
+ * same asymmetry applies to `declaredTotalBytes`: zero (an empty archive, or a manifest with no
+ * chunks) cannot show a projection to be stale.
+ */
+function projectionStillCovers(contents: ArchiveContentsResponse): boolean {
+  const covers = contents.projection?.coversBytes;
+  if (covers === undefined || covers <= 0) return true;
+  const declared = chunkOffsets(
+    [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index),
+  ).at(-1)!;
+  return declared <= covers;
+}
+
+/**
  * Fetch, decrypt and decode the archive's portable transcript, or `undefined` when it cannot be
  * used and the raw reader should be tried instead.
  *
@@ -255,6 +281,19 @@ export function hasRawReader(vendor: string): boolean {
  * transcript is the archive and the projection a rendering of it, so a projection this page cannot
  * open must never make an otherwise readable archive unreadable. Weighed against `ceiling` before
  * the fetch, from the manifest's declared size, as a chunk is.
+ *
+ * # The bound is enforced twice, because the manifest is the relay's claim
+ *
+ * `entry.size` comes from a row the relay wrote, and the relay never sees a payload byte (#168/#169)
+ * — so it is a declared size, not a measured one, and a manifest can under-report. `arrayBuffer()`
+ * has already materialised the body by the time anything here could weigh it, which is the same
+ * residual `readChunk` carries and states. What this function adds is the second half: the
+ * **decrypted plaintext** is checked before it is parsed, so a body larger than the manifest claims
+ * costs one buffer rather than that buffer plus a base64 decode plus a JSON tree. A response is
+ * additionally refused outright when the server volunteers a `content-length` over the bound.
+ *
+ * Both checks fail **closed into the fallback**: an over-sized projection is not this page's problem
+ * to solve, and the raw reader can still open the archive.
  */
 async function readProjection(
   entry: ArchiveProjectionEntry,
@@ -272,13 +311,22 @@ async function readProjection(
   }
   if (!res.ok) return undefined;
   try {
+    const declared = res.headers.get("content-length");
+    if (declared !== null && !(Number(declared) <= ceiling)) return undefined;
     const cipherBytes = new Uint8Array(await res.arrayBuffer());
+    // Sealed as `secretbox(b64(plaintext))`, so the box is the base64 text of the document: three
+    // bytes of ciphertext per four of plaintext plus the tag, and never less than the plaintext.
+    if (!(cipherBytes.byteLength <= ceiling)) return undefined;
     const plaintextB64 = secretboxOpen({ nonce: entry.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
     if (plaintextB64 === null) return undefined;
-    return readPortableTranscript(bytesToUtf8(b64decode(plaintextB64)));
+    if (!(plaintextB64.length <= ceiling)) return undefined;
+    const plaintext = b64decode(plaintextB64);
+    if (!(plaintext.byteLength <= ceiling)) return undefined;
+    return readPortableTranscript(bytesToUtf8(plaintext));
   } catch {
     // A `PortableTranscriptError` (not a projection, or a newer major version than this build
-    // reads) or a malformed plaintext: either way, the raw reader is the honest answer.
+    // reads), an out-of-memory failure on a body no bound could have refused in time, or a malformed
+    // plaintext: either way, the raw reader is the honest answer.
     return undefined;
   }
 }

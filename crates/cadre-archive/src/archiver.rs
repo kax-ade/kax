@@ -172,7 +172,21 @@ pub trait ProjectionSource: Send + Sync {
         vendor: ArchiveVendorSchema,
         session_id: &str,
         revision: i64,
-    ) -> Result<Option<Vec<u8>>>;
+    ) -> Result<Option<BuiltProjection>>;
+}
+
+/// A serialized projection and how much raw transcript it was built from.
+///
+/// The second field is what the relay stores as `coversBytes`, and it is why this is not a bare
+/// `Vec<u8>`: a resumed session appends raw history *after* an earlier revision was sealed, so a
+/// reader needs to be able to tell a projection that still covers the archive from one that predates
+/// the turns it is being shown. See `ArchiveProjectionEntry.coversBytes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltProjection {
+    /// The serialized `PortableTranscript`.
+    pub document: Vec<u8>,
+    /// Bytes of the vendor transcript the document was reconstructed from.
+    pub covers_bytes: i64,
 }
 
 /// Reads the transcript file. Injected so tests can drive growth without a filesystem.
@@ -723,7 +737,7 @@ impl SessionArchiver {
                 .unwrap_or(0)
                 .max(0)
                 + 1;
-            let Some(document) = source
+            let Some(built) = source
                 .build(
                     &self.init.transcript_path,
                     self.init.vendor,
@@ -734,10 +748,13 @@ impl SessionArchiver {
             else {
                 return Ok(None);
             };
-            if document.is_empty() {
+            if built.document.is_empty() {
                 return Ok(None);
             }
-            match self.upload_projection(revision, &document).await {
+            match self
+                .upload_projection(revision, &built.document, built.covers_bytes)
+                .await
+            {
                 Err(err)
                     if !retried
                         && err.http_status() == Some(409)
@@ -767,7 +784,16 @@ impl SessionArchiver {
     }
 
     /// Seal, register, PUT, confirm — the chunk sequence, for one projection revision.
-    async fn upload_projection(&self, revision: i64, document: &[u8]) -> Result<i64> {
+    ///
+    /// `covers_bytes` rides on the register call, which is where the relay stores it and hands it
+    /// back; a reader compares it against the archive's chunk sizes to see whether a resumed session
+    /// has appended history this revision does not hold.
+    async fn upload_projection(
+        &self,
+        revision: i64,
+        document: &[u8],
+        covers_bytes: i64,
+    ) -> Result<i64> {
         let _guard = self.key_op.lock().await;
         let Some(state) = self.state() else {
             return Err(ArchiveError::message(
@@ -789,6 +815,9 @@ impl SessionArchiver {
                 &self.init.session_id,
                 ProjectionRegisterRequest {
                     revision,
+                    // Zero is "nothing known", which the relay reports as an *absent* coverage
+                    // rather than as an empty one -- see `projectionCovers`.
+                    covers_bytes: (covers_bytes > 0).then_some(covers_bytes),
                     expected_key_id: Some(state.key_id),
                     fence_epoch: lease.as_ref().map(|l| l.fence_epoch),
                     writer_id: lease.as_ref().map(|l| l.writer_id.clone()),

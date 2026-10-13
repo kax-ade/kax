@@ -9,7 +9,7 @@ use std::path::Path;
 
 use cadre_adapter::history::HistoryError;
 use cadre_adapter::portable::{build_portable_transcript, PortableRequest};
-use cadre_archive::{ArchiveError, ProjectionSource};
+use cadre_archive::{ArchiveError, BuiltProjection, ProjectionSource};
 use cadre_protocol::generated::{ArchiveVendorSchema, Vendor};
 
 /// Builds a session's projection on a blocking thread: it reads and resolves the whole transcript.
@@ -24,7 +24,7 @@ impl ProjectionSource for PortableHistory {
         vendor: ArchiveVendorSchema,
         session_id: &str,
         revision: i64,
-    ) -> cadre_archive::Result<Option<Vec<u8>>> {
+    ) -> cadre_archive::Result<Option<BuiltProjection>> {
         let path = transcript_path.to_path_buf();
         let session_id = session_id.to_owned();
         let produced_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -42,7 +42,7 @@ fn build_document(
     session_id: &str,
     revision: i64,
     produced_at: String,
-) -> cadre_archive::Result<Option<Vec<u8>>> {
+) -> cadre_archive::Result<Option<BuiltProjection>> {
     let vendor = match vendor {
         ArchiveVendorSchema::Claude => Vendor::Claude,
         ArchiveVendorSchema::Codex => Vendor::Codex,
@@ -57,9 +57,20 @@ fn build_document(
         max_bytes: None,
     };
     match build_portable_transcript(path, vendor, &req) {
-        Ok(document) => serde_json::to_vec(&document)
-            .map(Some)
-            .map_err(|err| ArchiveError::Decode(err.to_string())),
+        Ok(document) => {
+            // The coverage the builder measured, not one taken here: `read_full` reads the file to
+            // the byte, so this is exactly the history the events were reconstructed from, and it is
+            // what lets a reader see that a later resume appended turns this revision lacks.
+            let covers_bytes = document.coverage.source_bytes;
+            serde_json::to_vec(&document)
+                .map(|bytes| {
+                    Some(BuiltProjection {
+                        document: bytes,
+                        covers_bytes,
+                    })
+                })
+                .map_err(|err| ArchiveError::Decode(err.to_string()))
+        }
         // No reader for this vendor: the archive keeps its raw transcript only, rather than a
         // projection guessed through somebody else's parser.
         Err(HistoryError::UnsupportedVendor(_)) => Ok(None),
@@ -92,12 +103,19 @@ mod tests {
         .expect("fixture");
         drop(file);
 
-        let bytes = PortableHistory
+        let built = PortableHistory
             .build(&path, ArchiveVendorSchema::Claude, "s-1", 1)
             .await
             .expect("built")
             .expect("claude has a reader");
-        let document: PortableTranscript = serde_json::from_slice(&bytes).expect("schema");
+        // Coverage is the file it read, so a later resume's projection is distinguishable from this
+        // one by a reader comparing it against the archive's own chunk sizes.
+        assert_eq!(
+            built.covers_bytes,
+            i64::try_from(std::fs::metadata(&path).expect("meta").len()).expect("len")
+        );
+        let document: PortableTranscript = serde_json::from_slice(&built.document).expect("schema");
+        assert_eq!(document.coverage.source_bytes, built.covers_bytes);
         assert_eq!(document.format, PortableTranscript::FORMAT);
         assert_eq!(document.provider, "claude");
         assert_eq!(document.session_id, "s-1");
