@@ -266,11 +266,20 @@ impl AgentAdapter for WorkerAdapter {
                     .map_err(|err| refuse(call_error("resume", err)))?;
                 // Forget the old record only once the recovery is known to be alive; a worker that
                 // already died again has just written a fresh one under the same handle.
-                if process.failure().is_none() {
-                    self.wrecks
+                //
+                // **The check is made under the lock the failure hook writes through.** `fail`
+                // records the failure before it runs the hook, so with the lock held either the
+                // failure is already visible here (and the record it wrote is kept), or the hook is
+                // still to come and will write its record after this removal. Checking first and
+                // locking second let a death land between the two and its fresh record be removed.
+                {
+                    let mut wrecks = self
+                        .wrecks
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&handle.encode());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if process.failure().is_none() {
+                        wrecks.remove(&handle.encode());
+                    }
                 }
                 sink.emit(
                     EventKind::Status,
@@ -531,6 +540,17 @@ fn failure_data(
     })
 }
 
+/// Whether an `alreadyIdle` answer settles the turn now in the slot.
+///
+/// Only when it is the turn the interrupt was *about* -- captured before the request went out, since
+/// a send can claim the slot while the interrupt is outstanding -- **and** the worker had
+/// acknowledged it. The slot is claimed before a send's request is written, so an unacknowledged
+/// claim may be a send still queued behind this interrupt: "idle" says nothing about a turn the
+/// worker has not received, and that send's own ack or refusal is what settles it.
+fn idle_settles(current: Option<&TurnInFlight>, interrupted: Option<&String>) -> bool {
+    current.is_some_and(|turn| turn.acknowledged && Some(&turn.turn_id) == interrupted)
+}
+
 /// The boxed session handed to the daemon.
 #[derive(Debug)]
 struct SessionHandle(Arc<WorkerSession>);
@@ -740,7 +760,7 @@ impl AgentSession for SessionHandle {
                     .turn
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if turn.as_ref().map(|current| &current.turn_id) == interrupted.as_ref() {
+                if idle_settles(turn.as_ref(), interrupted.as_ref()) {
                     *turn = None;
                 }
                 InterruptOutcome::AlreadyIdle
@@ -756,5 +776,29 @@ impl AgentSession for SessionHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(ResumeHandle::encode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(id: &str, acknowledged: bool) -> TurnInFlight {
+        TurnInFlight {
+            turn_id: id.to_owned(),
+            acknowledged,
+        }
+    }
+
+    #[test]
+    fn idle_settles_only_the_acknowledged_turn_the_interrupt_was_about() {
+        let about = "s/turn-1".to_owned();
+        assert!(idle_settles(Some(&turn("s/turn-1", true)), Some(&about)));
+        // A claim the worker has not acknowledged may be a send queued behind the interrupt.
+        assert!(!idle_settles(Some(&turn("s/turn-1", false)), Some(&about)));
+        // A newer turn that claimed the slot meanwhile.
+        assert!(!idle_settles(Some(&turn("s/turn-2", true)), Some(&about)));
+        assert!(!idle_settles(Some(&turn("s/turn-1", true)), None));
+        assert!(!idle_settles(None, Some(&about)));
     }
 }

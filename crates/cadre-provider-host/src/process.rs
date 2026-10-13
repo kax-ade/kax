@@ -313,6 +313,49 @@ impl Shared {
     }
 }
 
+/// The variables a provider worker inherits from the daemon. Everything else is cleared before the
+/// spec's own `env` is laid on top. Matched case-insensitively, because Windows names are.
+const WORKER_ENV_NAMES: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USER",
+    "USERNAME",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "SYSTEMDRIVE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TERM",
+];
+
+/// Whether a worker inherits the daemon's variable `name`.
+fn worker_inherits(name: &str) -> bool {
+    name.len() > 3 && name[..3].eq_ignore_ascii_case("LC_")
+        || WORKER_ENV_NAMES
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+}
+
 /// A running, handshaken worker.
 #[derive(Clone)]
 pub struct WorkerProcess {
@@ -386,31 +429,18 @@ impl WorkerProcess {
         }
         // **The daemon's environment, minus every inherited credential.** `env` was laid over the
         // whole environment, so starting CADRE from a shell that held an API key handed that key to
-        // every configured worker. `env_clear` is what makes the allowlist below an allowlist --
-        // without it these are the variables the child would have inherited regardless, and every
-        // other one (a key, a token) still reaches the worker. A worker gets what the spec asks for
-        // and what a program needs to start, which is the same split `asset-studio/supervisor.rs`
-        // makes for services through `filtered_service_env`. That helper is not reachable from this
-        // crate (the dependency runs `cadred` -> here), so the list is kept equal to its
-        // `ALLOWED_ENV_NAMES` by hand: change one, change both.
-        let mut command = command;
-        command.args(&spec.args);
+        // every configured worker. `env_clear` is what makes the list below an allowlist -- without
+        // it every other variable (a key, a token) still reaches the worker.
+        //
+        // The list is wider than `asset-studio/supervisor.rs`'s `ALLOWED_ENV_NAMES` on purpose. A
+        // service there is a script CADRE ships; a provider worker is an agent runtime somebody
+        // else wrote, and it legitimately needs *who* it runs as (`USER`, `USERNAME`, `LOGNAME` --
+        // Python's `getpass.getuser()` has no other source on Windows), *where* its configuration
+        // lives (the XDG directories, `APPDATA`), and the locale and terminal it inherits. None of
+        // those is a secret. `LC_*` is passed as a prefix.
         command.env_clear();
-        for key in [
-            "PATH",
-            "HOME",
-            "USERPROFILE",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "SystemRoot",
-            "WINDIR",
-            "COMSPEC",
-            "PATHEXT",
-            "LANG",
-            "LC_ALL",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
+        for (key, value) in std::env::vars_os() {
+            if key.to_str().is_some_and(worker_inherits) {
                 command.env(key, value);
             }
         }
