@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ConversationId, DisplayName, UserId, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
+import { PROVIDERS, PROVIDER_IDS, ProviderDescriptor, providerModes } from "./providers.js";
 
 
 /**
@@ -111,7 +112,7 @@ export function permissionModeGrantsAll(mode: PermissionMode | undefined): boole
  */
 export function permissionModeSupported(vendor: Vendor, mode: PermissionMode): boolean {
   if (mode === "ask" || mode === "bypass") return true;
-  if (mode === "plan") return vendor === "claude";
+  if (mode === "plan") return PROVIDERS[vendor].capabilities.planMode;
   return false;
 }
 
@@ -1036,6 +1037,16 @@ export const MachineProvider = z.object({
    * after the change.
    */
   progressSummaries: z.boolean().optional(),
+  /**
+   * **What this daemon knows about the provider itself** — its label, drivers, executable,
+   * capabilities and model catalogue (Stage 4, provider registry). See `providers.ts`.
+   *
+   * Additive and optional in both directions: a daemon older than the field sends none, and a client
+   * then reads the built-in {@link PROVIDERS} table it already ships; a client older than the field
+   * strips the key. It is the seam a provider this build has never heard of will describe itself
+   * through — every field inside is tolerant, so a richer descriptor never costs the row its parse.
+   */
+  descriptor: ProviderDescriptor.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
@@ -1149,9 +1160,11 @@ export function advertisesMode(
  * ACP client adapter speaks JSON-RPC to `gemini --acp` instead.
  */
 const VENDOR_MODES: Record<Vendor, readonly SessionMode[]> = {
-  claude: ["sdk"],
-  codex: ["sdk"],
-  gemini: ["acp"],
+  // Derived from each provider's enabled session drivers (`providers.ts`), so the D9 gate is now the
+  // `enabled` flag on Claude's `claude-pty` driver rather than a row here.
+  claude: providerModes("claude") as readonly SessionMode[],
+  codex: providerModes("codex") as readonly SessionMode[],
+  gemini: providerModes("gemini") as readonly SessionMode[],
 };
 
 /** Does CADRE have an adapter for this `(vendor, mode)` anywhere? See {@link VENDOR_MODES}. */
@@ -1166,7 +1179,7 @@ export function vendorCanRunMode(vendor: Vendor, mode: SessionMode): boolean {
  * when the `pty` rows go, and refills when they come back.
  */
 export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
-  (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "pty"));
+  PROVIDER_IDS.filter((vendor) => vendorCanRunMode(vendor, "pty"));
 
 /**
  * Whether a vendor can be told to use a different model **without restarting the agent process** —
@@ -1192,9 +1205,9 @@ export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
  * UI say so before the click instead of after it.
  */
 const VENDOR_SETS_MODEL: Record<Vendor, boolean> = {
-  claude: true,
-  codex: false,
-  gemini: false,
+  claude: PROVIDERS.claude.capabilities.setsModel,
+  codex: PROVIDERS.codex.capabilities.setsModel,
+  gemini: PROVIDERS.gemini.capabilities.setsModel,
 };
 
 /**
@@ -1228,9 +1241,9 @@ export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
  * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.
  */
 const VENDOR_REQUERIES_MCP: Record<Vendor, boolean> = {
-  claude: false,
-  codex: true,
-  gemini: false,
+  claude: PROVIDERS.claude.capabilities.requeriesMcp,
+  codex: PROVIDERS.codex.capabilities.requeriesMcp,
+  gemini: PROVIDERS.gemini.capabilities.requeriesMcp,
 };
 
 /**
@@ -1296,10 +1309,11 @@ export interface ModeRefusal {
   message: string;
 }
 
+/** The product name a refusal spells (`Gemini CLI`, not the UI's `Gemini`). See `providers.ts`. */
 const VENDOR_LABELS: Record<Vendor, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  gemini: "Gemini CLI",
+  claude: PROVIDERS.claude.productName,
+  codex: PROVIDERS.codex.productName,
+  gemini: PROVIDERS.gemini.productName,
 };
 
 /**
@@ -1310,7 +1324,7 @@ const VENDOR_LABELS: Record<Vendor, string> = {
  * one that gets forgotten is the one a take-over path reads.
  */
 export const ACP_VENDORS: readonly Vendor[] =
-  (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "acp"));
+  PROVIDER_IDS.filter((vendor) => vendorCanRunMode(vendor, "acp"));
 
 /**
  * Why this conversation cannot be **taken over**, or `undefined` when it can be.
@@ -2069,14 +2083,8 @@ function sortKeys(value: unknown): unknown {
  * that records an endpoint nothing was ever asked to use.
  */
 export function endpointEnv(vendor: Vendor, endpoint: string): Record<string, string> {
-  switch (vendor) {
-    case "claude":
-      return { ANTHROPIC_BASE_URL: endpoint };
-    case "codex":
-      return { OPENAI_BASE_URL: endpoint };
-    case "gemini":
-      return { GOOGLE_GEMINI_BASE_URL: endpoint };
-  }
+  // The variable is the provider descriptor's `endpointEnv` (`providers.ts`).
+  return { [PROVIDERS[vendor].endpointEnv]: endpoint };
 }
 
 /**

@@ -4836,6 +4836,9 @@
         },
         "progressSummaries": {
           "type": "boolean"
+        },
+        "descriptor": {
+          "$ref": "#/$defs/ProviderDescriptor"
         }
       },
       "required": [
@@ -7949,6 +7952,143 @@
         "profile"
       ]
     },
+    "ProviderCapabilities": {
+      "type": "object",
+      "properties": {
+        "setsModel": {
+          "type": "boolean"
+        },
+        "requeriesMcp": {
+          "type": "boolean"
+        },
+        "planMode": {
+          "type": "boolean"
+        },
+        "branching": {
+          "type": "boolean"
+        },
+        "forkNeedsSameFolder": {
+          "type": "boolean"
+        },
+        "rewindCaveat": {
+          "type": "boolean"
+        },
+        "readsSettingsFile": {
+          "type": "boolean"
+        },
+        "appServerRestart": {
+          "type": "boolean"
+        },
+        "promptEnhancement": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ProviderCliVersion": {
+      "type": "object",
+      "properties": {
+        "minimum": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "ProviderDescriptor": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "experimental": {
+          "type": "boolean"
+        },
+        "newChat": {
+          "type": "boolean"
+        },
+        "drivers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderDriver"
+          }
+        },
+        "executable": {
+          "$ref": "#/$defs/ProviderExecutableSpec"
+        },
+        "installUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loginCommand": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpointEnv": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ProviderCapabilities"
+        },
+        "models": {
+          "$ref": "#/$defs/ProviderModelCatalog"
+        },
+        "cliVersion": {
+          "$ref": "#/$defs/ProviderCliVersion"
+        }
+      },
+      "required": [
+        "providerId",
+        "label",
+        "productName",
+        "drivers",
+        "capabilities"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderDriver": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderDriverKind"
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "enabled"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderDriverKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "session",
+        "mirror"
+      ]
+    },
     "ProviderExecutable": {
       "type": "object",
       "properties": {
@@ -7998,6 +8138,24 @@
         "env"
       ]
     },
+    "ProviderExecutableSpec": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "envVar": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "command",
+        "envVar"
+      ],
+      "additionalProperties": true
+    },
     "ProviderExecutableState": {
       "type": "string",
       "minLength": 1,
@@ -8008,6 +8166,25 @@
         "rejected",
         "missing"
       ]
+    },
+    "ProviderModelCatalog": {
+      "type": "object",
+      "properties": {
+        "aliases": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "longContext": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": true
     },
     "ProviderProbe": {
       "type": "object",

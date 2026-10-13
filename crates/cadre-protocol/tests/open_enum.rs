@@ -243,5 +243,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // closed enum meeting a newer daemon's category would fail `MachinePluginBroken`, then the
     // `broken` array, then the whole `machine.plugins.result` -- every plugin on the machine gone
     // from the Store over one word, which is the defect the per-entry roster read exists to undo.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 30);
+    //
+    // 31 with `ProviderDriverKind` (Stage 4, provider registry): a descriptor rides each row of
+    // `machine.providers.result`, and a driver kind a newer daemon adds (a worker, an archive
+    // reader) must reach an older client as a word rather than fail every vendor's configuration.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 31);
 }
