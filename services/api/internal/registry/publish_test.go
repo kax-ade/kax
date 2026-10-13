@@ -1360,6 +1360,34 @@ func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 			name:         "a theme, which names nothing",
 			contribution: []map[string]any{{"kind": "theme", "id": "a"}},
 		},
+		{
+			// The composition rules the daemon applies on load, applied here so the catalog
+			// cannot publish a package every daemon refuses.
+			name:         "an extension point under the package's own id",
+			contribution: []map[string]any{{"kind": "extensionPoint", "id": testPluginID + ".points", "version": "1.0.0", "mode": "collection"}},
+		},
+		{
+			name:         "an extension point under another plugin's id",
+			contribution: []map[string]any{{"kind": "extensionPoint", "id": "cadre.git-panel.reviewRequests", "version": "1.0.0", "mode": "collection"}},
+			wantErr:      "an extension point must be named under " + testPluginID,
+		},
+		{
+			name: "an extension whose handler is a method of its own service",
+			contribution: []map[string]any{
+				{"kind": "service", "id": "s", "runtime": "daemon", "methods": []any{map[string]any{"name": "reviews", "access": "read"}}},
+				{"kind": "extension", "id": "r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"},
+			},
+		},
+		{
+			name:         "an extension whose handler is no method of its service",
+			contribution: []map[string]any{{"kind": "extension", "id": "r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"}},
+			wantErr:      "handler \"reviews\" is not a method of this package's service",
+		},
+		{
+			name:         "an extension of the package's own point",
+			contribution: []map[string]any{{"kind": "extension", "id": "r", "target": testPluginID + ".points", "version": "^1.0.0", "handler": "x"}},
+			wantErr:      "cannot extend its own point",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

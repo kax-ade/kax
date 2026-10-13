@@ -4379,6 +4379,15 @@
         },
         "shadowed": {
           "$ref": "#/$defs/PluginShadowed"
+        },
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "maxItems": 32
         }
       },
       "required": [
@@ -6318,6 +6327,11 @@
       ],
       "additionalProperties": true
     },
+    "PluginContractName": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?:\\.[a-z0-9][a-z0-9-]{0,63})?\\.[a-zA-Z][a-zA-Z0-9-]{0,63}$"
+    },
     "PluginContribution": {
       "anyOf": [
         {
@@ -6337,6 +6351,12 @@
         },
         {
           "$ref": "#/$defs/PluginContributionPanelView"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionExtensionPoint"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionExtension"
         }
       ]
     },
@@ -6369,6 +6389,70 @@
         "title",
         "entry",
         "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PluginContributionExtension": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "extension"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "target": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "handler": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "target",
+        "version",
+        "handler"
+      ],
+      "additionalProperties": true
+    },
+    "PluginContributionExtensionPoint": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "extensionPoint"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "mode": {
+          "$ref": "#/$defs/PluginExtensionMode"
+        },
+        "title": {
+          "$ref": "#/$defs/PluginContributionTitle"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "version",
+        "mode"
       ],
       "additionalProperties": true
     },
@@ -6619,6 +6703,14 @@
         "message"
       ],
       "additionalProperties": true
+    },
+    "PluginExtensionMode": {
+      "type": "string",
+      "enum": [
+        "collection",
+        "decoration",
+        "strategy"
+      ]
     },
     "PluginFrameKind": {
       "type": "string",
@@ -6880,6 +6972,14 @@
         },
         "icon": {
           "$ref": "#/$defs/PluginIcon"
+        },
+        "requires": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         }
       },
       "required": [

@@ -30,7 +30,8 @@ import { confirmPluginAction, pluginEffectLabelKey } from "./pluginConfirm.js";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
 import { isPluginInstalled } from "../workbench/pluginScope.js";
-import { machinePlugin } from "../workbench/pluginRegistry.js";
+import { machinePlugin, machinePlugins } from "../workbench/pluginRegistry.js";
+import { pluginExtensionRegistration, type PluginExtensionDeps } from "./pluginExtensions.js";
 import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
@@ -509,8 +510,18 @@ function hostConfirmNonce(): string {
    * **separate** function rather than folded into `dataRegistration` because the two sit at
    * different arms: this one must be consulted before the service forward.
    */
+  const extensions: PluginExtensionDeps = {
+    roster: machinePlugins,
+    call: async (identity, method, params, timeoutMs) => {
+      if (identity.machineId === undefined) throw new Error("an extension call needs a machine");
+      return await client.call({ ...identity, machineId: identity.machineId }, method, params, timeoutMs);
+    },
+  };
+  // The host's own families that must sit before the service forward: `open`, then the extension
+  // broker. Both answer for every plugin, so neither has a (plugin, contribution, method) triple to
+  // be registered under.
   const openRegistration = (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined =>
-    pluginBridgeOpenRegistration(request, open ?? EMPTY_OPENERS);
+    pluginBridgeOpenRegistration(request, open ?? EMPTY_OPENERS) ?? pluginExtensionRegistration(request, extensions);
 
   const runtime: PluginHostRuntime = {
     chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,

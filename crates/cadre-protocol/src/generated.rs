@@ -4091,6 +4091,8 @@ pub struct MachinePluginBroken {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginState {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub blocked: Option<Vec<String>>,
     pub enabled: bool,
     #[serde(rename = "iconFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub icon_file: Option<PluginIconFile>,
@@ -5963,6 +5965,9 @@ pub struct PluginContextRef {
     pub workspace_path: Option<String>,
 }
 
+/// `#/$defs/PluginContractName`
+pub type PluginContractName = String;
+
 /// `#/$defs/PluginContribution`
 ///
 /// Dispatched on `kind`. `#[serde(untagged)]` would be the obvious
@@ -5984,6 +5989,10 @@ pub enum PluginContribution {
     PluginContributionPanelSection(PluginContributionPanelSection),
     /// `kind`: `panelView`
     PluginContributionPanelView(PluginContributionPanelView),
+    /// `kind`: `extensionPoint`
+    PluginContributionExtensionPoint(PluginContributionExtensionPoint),
+    /// `kind`: `extension`
+    PluginContributionExtension(PluginContributionExtension),
 }
 
 impl<'de> serde::Deserialize<'de> for PluginContribution {
@@ -6018,6 +6027,12 @@ impl<'de> serde::Deserialize<'de> for PluginContribution {
             Some("panelView") => serde_json::from_value(value)
                 .map(Self::PluginContributionPanelView)
                 .map_err(D::Error::custom),
+            Some("extensionPoint") => serde_json::from_value(value)
+                .map(Self::PluginContributionExtensionPoint)
+                .map_err(D::Error::custom),
+            Some("extension") => serde_json::from_value(value)
+                .map(Self::PluginContributionExtension)
+                .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "PluginContribution: unknown `kind` {other:?}"
             ))),
@@ -6043,6 +6058,43 @@ pub struct PluginContributionEditor {
 impl PluginContributionEditor {
     /// The value the artifact pins `kind` to.
     pub const KIND: &'static str = "editor";
+}
+
+/// `#/$defs/PluginContributionExtension`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionExtension {
+    pub handler: String,
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub target: PluginContractName,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<PluginContributionTitle>,
+    pub version: String,
+}
+
+impl PluginContributionExtension {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "extension";
+}
+
+/// `#/$defs/PluginContributionExtensionPoint`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionExtensionPoint {
+    pub id: PluginContractName,
+    pub kind: String,
+    pub mode: PluginExtensionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<PluginContributionTitle>,
+    pub version: PluginVersion,
+}
+
+impl PluginContributionExtensionPoint {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "extensionPoint";
 }
 
 /// `#/$defs/PluginContributionId`
@@ -6188,6 +6240,17 @@ pub struct PluginError {
 impl PluginError {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "plugin.error";
+}
+
+/// `#/$defs/PluginExtensionMode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginExtensionMode {
+    #[serde(rename = "collection")]
+    Collection,
+    #[serde(rename = "decoration")]
+    Decoration,
+    #[serde(rename = "strategy")]
+    Strategy,
 }
 
 /// `#/$defs/PluginFrameKind`
@@ -6419,6 +6482,8 @@ pub struct PluginManifest {
     pub id: PluginId,
     pub name: String,
     pub permissions: Vec<PluginPermission>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub requires: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings: Option<Vec<PluginSettingField>>,
     pub version: PluginVersion,
