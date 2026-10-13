@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { Cpu, FolderOpen, GitBranch } from "lucide-react";
+import { useSessionState } from "../../react/context.js";
 import { ProviderLabel } from "../ProviderIcon.js";
 import type { Vendor, WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
@@ -12,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select.js";
-import type { ModelOption } from "../useAvailableModels.js";
+import { shownModelOptions, type ModelOption } from "../useAvailableModels.js";
 import { type MachineAdvertisement } from "../SpawnModeChoice.js";
 import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
@@ -170,6 +172,12 @@ export function DraftControls({
     condition under which it answers at all.
   */
   const endpoint = useEndpointModels(draft.machineId, draft.vendor, !disabled && models.length > 0);
+  // The Models list's "Show" filter, honoured here. The chosen model always stays listed.
+  const hiddenSources = useSessionState((s) => (draft.vendor === undefined ? undefined : s.hiddenModelSources[draft.vendor]));
+  const menu = useMemo(
+    () => shownModelOptions(models, hiddenSources, selectedModel?.id, endpoint.served),
+    [models, hiddenSources, selectedModel?.id, endpoint.served],
+  );
   /*
     **The verdicts, and the ask that produces them** (provider-probe spec §6.2).
 
@@ -373,7 +381,7 @@ export function DraftControls({
           <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
         </SelectTrigger>
         <SelectContent>
-          {models.map((model) => (
+          {menu.map((model) => (
             <SelectItem
               key={model.id}
               value={model.id}

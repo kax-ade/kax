@@ -13,7 +13,7 @@ import { LongContextToggle } from "../LongContextToggle.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { splitModifier } from "../modelIdentity.js";
-import { modelIdToSend, modelOptionsFor, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { modelIdToSend, modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 
 /**
@@ -263,6 +263,12 @@ export function ComposerModelPicker({
     two panes on one machine still ask once.
   */
   const endpoint = useEndpointModels(machineId ?? "", vendor, !disabled);
+  // The Models list's "Show" filter, honoured here. The running model always stays listed.
+  const hiddenSources = useSessionState((s) => (vendor === undefined ? undefined : s.hiddenModelSources[vendor]));
+  const menu = useMemo(
+    () => shownModelOptions(models, hiddenSources, option?.id, endpoint.served),
+    [models, hiddenSources, option?.id, endpoint.served],
+  );
 
   /*
     `/model` with no id, answered by opening the control that already exists rather than by a second
@@ -318,7 +324,7 @@ export function ComposerModelPicker({
           </span>
         </SelectTrigger>
         <SelectContent>
-          {models.map((option) => (
+          {menu.map((option) => (
             <SelectItem
               key={option.id}
               value={option.id}

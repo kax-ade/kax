@@ -25,6 +25,7 @@ import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
 import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
+import { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Switch } from "../ui/switch.js";
@@ -283,14 +284,7 @@ export function shownModelId(vendor: Vendor, row: ModelRow, endpoint: EndpointMo
   return naming.confirmed ?? naming.id;
 }
 
-/**
- * Where CADRE learned about a model. A row carries every tag that applies, because one id can be
- * reported by the CLI, listed by the endpoint, shipped in the built-in table and added by hand.
- */
-export type ModelSourceTag = "cli" | "upstream" | "custom" | "builtin";
-
-/** The order tags are drawn and filtered in: the CLI's own word first, CADRE's fallback last. */
-export const MODEL_SOURCE_TAGS: readonly ModelSourceTag[] = ["cli", "upstream", "custom", "builtin"];
+export { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
 
 /** Each tag's chip text and tooltip. `upstream`'s tooltip names the endpoint, so it is built apart. */
 const TAG_KEYS: Record<ModelSourceTag, { label: MessageKey; title: MessageKey }> = {
@@ -2509,7 +2503,10 @@ function ModelsGroup({
    * default and stays true of a tag that first appears later — a profile asked for its list, an id
    * added. Kept across a Refresh, because the reader chose it and the list underneath is the same.
    */
-  const [hiddenTags, setHiddenTags] = useState<ReadonlySet<ModelSourceTag>>(() => new Set());
+  // Persisted per vendor (`hiddenModelSources`), and honoured by the composers' model menus too.
+  const hiddenList = useSessionState((s) => s.hiddenModelSources[vendor]);
+  const setHiddenModelSources = useSessionState((s) => s.setHiddenModelSources);
+  const hiddenTags: ReadonlySet<ModelSourceTag> = useMemo(() => new Set(hiddenList ?? []), [hiddenList]);
   // A row with no tag (an origin this build cannot name) has no chip to hide it by, so it stays.
   const shown = entries.filter((entry) => entry.tags.length === 0 || entry.tags.some((tag) => !hiddenTags.has(tag)));
   const tagTitle = (tag: ModelSourceTag): string => {
@@ -2687,14 +2684,12 @@ function ModelsGroup({
                   key={tag}
                   type="button"
                   aria-pressed={on}
-                  onClick={() =>
-                    setHiddenTags((current) => {
-                      const next = new Set(current);
-                      if (on) next.add(tag);
-                      else next.delete(tag);
-                      return next;
-                    })
-                  }
+                  onClick={() => {
+                    const next = new Set(hiddenTags);
+                    if (on) next.add(tag);
+                    else next.delete(tag);
+                    setHiddenModelSources(vendor, MODEL_SOURCE_TAGS.filter((each) => next.has(each)));
+                  }}
                   className={cn(
                     "rounded-full border px-2 py-0.5 text-2xs",
                     on

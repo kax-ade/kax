@@ -375,6 +375,181 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
     out
 }
 
+/// The catalog key prefix an endpoint's list is filed under: `endpoint:<redacted url>`.
+const ENDPOINT_KEY_PREFIX: &str = "endpoint:";
+
+/// Where the last list each vendor's endpoint gave is kept, so it survives a restart.
+const ENDPOINT_MODELS_FILE: &str = "endpoint-models.json";
+
+/// What the endpoint half of a harvest came to.
+enum EndpointAnswer {
+    Listed { note: String, count: usize },
+    Failed { note: String },
+}
+
+/// One vendor's last endpoint answer, as written to [`ENDPOINT_MODELS_FILE`].
+///
+/// The **redacted** models URL is kept beside the ids, so a list is only ever read back for the
+/// endpoint that gave it: a profile switched while the daemon was down must not have the old
+/// gateway's ids offered as the new one's. Ids and labels only — never a token or a header.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedEndpoint {
+    endpoint: String,
+    models: Vec<PersistedEndpointModel>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedEndpointModel {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+fn read_persisted_endpoints(
+    state_dir: &Path,
+) -> std::collections::BTreeMap<String, PersistedEndpoint> {
+    std::fs::read(state_dir.join(ENDPOINT_MODELS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Remember `found` as `vendor`'s endpoint list. Best effort: a failed write costs the next boot's
+/// fallback, never this refresh, so it is logged and not returned.
+fn persist_endpoint(state_dir: &Path, vendor: Vendor, found: &crate::discovery::Discovered) {
+    let mut all = read_persisted_endpoints(state_dir);
+    all.insert(
+        vendor_wire_name(vendor).to_string(),
+        PersistedEndpoint {
+            endpoint: found.endpoint.clone(),
+            models: found
+                .models
+                .iter()
+                .map(|model| PersistedEndpointModel {
+                    id: model.id.clone(),
+                    label: model.label.clone(),
+                })
+                .collect(),
+        },
+    );
+    let path = state_dir.join(ENDPOINT_MODELS_FILE);
+    let written = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(state_dir)?;
+        let json = serde_json::to_string_pretty(&all)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        // Renamed over the target, as `config.json` is, so a crash mid-write leaves the old list.
+        let scratch = crate::paths::scratch_path(&path);
+        std::fs::write(&scratch, format!("{json}\n"))?;
+        std::fs::rename(&scratch, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&scratch);
+        })
+    })();
+    if let Err(err) = written {
+        eprintln!("[cadre] could not keep the endpoint's model list for the next start: {err}");
+    }
+}
+
+/// **Put each vendor's last endpoint list back into the catalog**, before anything is fetched.
+///
+/// Run at daemon start, so a machine whose endpoint is down — or not yet reachable — still offers
+/// the ids it last served, tagged as the endpoint's, until a fetch succeeds and replaces them. Only
+/// for a vendor whose *current* provider points at the same endpoint the list came from.
+pub fn restore_endpoint_models(
+    providers: &crate::providers::ProvidersStore,
+    catalog: &cadre_adapter::models::ModelCatalog,
+) {
+    for (name, persisted) in read_persisted_endpoints(providers.state_dir()) {
+        let Some(vendor) = vendor_from_wire(&name) else {
+            continue;
+        };
+        let Some((base_url, _)) = providers.harvest_endpoint(vendor) else {
+            continue;
+        };
+        let Ok(url) = crate::discovery::models_url(&base_url) else {
+            continue;
+        };
+        if cadre_protocol::binding::redact_endpoint(&url) != persisted.endpoint {
+            continue;
+        }
+        let found = crate::discovery::Discovered {
+            endpoint: persisted.endpoint,
+            reported: persisted.models.len(),
+            models: persisted
+                .models
+                .into_iter()
+                .filter(|model| cadre_adapter::models::is_wire_safe(&model.id))
+                .map(|model| crate::discovery::DiscoveredModel {
+                    id: model.id,
+                    label: model.label,
+                })
+                .collect(),
+        };
+        catalog.replace_list(
+            vendor,
+            ENDPOINT_KEY_PREFIX,
+            &format!("{ENDPOINT_KEY_PREFIX}{}", found.endpoint),
+            endpoint_models(vendor, &found),
+        );
+    }
+}
+
+/// Ask `vendor`'s provider endpoint for its models and file the answer. `None` when no endpoint is
+/// configured. A failure leaves whatever list is already filed — a restored one included.
+async fn harvest_endpoint_half(
+    providers: &crate::providers::ProvidersStore,
+    transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
+    catalog: &cadre_adapter::models::ModelCatalog,
+    vendor: Vendor,
+) -> Option<EndpointAnswer> {
+    let (base_url, token) = providers.harvest_endpoint(vendor)?;
+    Some(
+        match crate::discovery::discover(transport, &base_url, token.as_deref()).await {
+            Ok(found) => {
+                let count = found.models.len();
+                let note = format!("{count} from {}", found.endpoint);
+                // Keyed by the **redacted** URL, so nothing that could carry a credential enters a map
+                // whose keys are iterated for the advertisement. Replacing every other endpoint's list,
+                // so a switched profile does not leave the old gateway's ids in the menu.
+                if catalog.replace_list(
+                    vendor,
+                    ENDPOINT_KEY_PREFIX,
+                    &format!("{ENDPOINT_KEY_PREFIX}{}", found.endpoint),
+                    endpoint_models(vendor, &found),
+                ) {
+                    persist_endpoint(providers.state_dir(), vendor, &found);
+                    EndpointAnswer::Listed { note, count }
+                } else {
+                    EndpointAnswer::Failed { note }
+                }
+            }
+            // The sentence is `DiscoveryFailure`'s, which never carries the token, the transport's own
+            // error or a byte of the response body. `crate::discovery`'s header is the fence.
+            Err((failure, endpoint)) => EndpointAnswer::Failed {
+                note: failure.message(&endpoint),
+            },
+        },
+    )
+}
+
+/// **Fetch every vendor's endpoint list at daemon start** — the endpoint half of a refresh, alone.
+///
+/// The CLI half is deliberately not run: it starts a vendor session, which the module header
+/// refuses to do at boot. An endpoint is one HTTP request. On failure nothing changes, so the list
+/// [`restore_endpoint_models`] put back stands until a later refresh succeeds.
+pub async fn fetch_endpoint_models_at_start(
+    providers: &crate::providers::ProvidersStore,
+    transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
+    catalog: &cadre_adapter::models::ModelCatalog,
+) {
+    for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
+        if let Some(EndpointAnswer::Failed { note }) =
+            harvest_endpoint_half(providers, transport, catalog, vendor).await
+        {
+            eprintln!("[cadre] {} models: the endpoint was not read at start ({note}); keeping the last list", vendor_wire_name(vendor));
+        }
+    }
+}
+
 /// **Harvest one vendor's models from its provider endpoint *and* its CLI, and file one outcome.**
 ///
 /// # Why the endpoint is asked at all
@@ -416,31 +591,12 @@ pub async fn harvest_with_endpoint(
 
     // **The endpoint first, and its outcome deliberately not filed yet.** `record_list` writes the
     // list and nothing else; the outcome is settled below, once both halves have reported.
-    let mut endpoint_note: Option<String> = None;
-    let mut endpoint_count: Option<usize> = None;
-    if let Some((base_url, token)) = providers.harvest_endpoint(vendor) {
-        match crate::discovery::discover(transport, &base_url, token.as_deref()).await {
-            Ok(found) => {
-                let models = endpoint_models(vendor, &found);
-                let count = found.models.len();
-                // Keyed by the **redacted** URL, so nothing that could carry a credential enters a
-                // map whose keys are iterated for the advertisement. No stamp: there is no file to
-                // `stat`, which is the case `ModelCatalog::get` keeps an entry for.
-                if catalog.record_list(
-                    vendor,
-                    &format!("endpoint:{}", found.endpoint),
-                    None,
-                    models,
-                ) {
-                    endpoint_count = Some(count);
-                }
-                endpoint_note = Some(format!("{count} from {}", found.endpoint));
-            }
-            // The sentence is `DiscoveryFailure`'s, which never carries the token, the transport's
-            // own error or a byte of the response body. `crate::discovery`'s header is the fence.
-            Err((failure, endpoint)) => endpoint_note = Some(failure.message(&endpoint)),
-        }
-    }
+    let (endpoint_note, endpoint_count) =
+        match harvest_endpoint_half(providers, transport, catalog, vendor).await {
+            Some(EndpointAnswer::Listed { note, count }) => (Some(note), Some(count)),
+            Some(EndpointAnswer::Failed { note }) => (Some(note), None),
+            None => (None, None),
+        };
 
     let cli_outcome = cli.await;
     // Read back what the CLI filed rather than re-deriving it: its sentence is the useful half
@@ -2881,6 +3037,97 @@ mod tests {
             crate::providers::ProvidersStore::with_home(&dir, &home),
             dir,
         )
+    }
+
+    fn endpoint_ids(catalog: &cadre_adapter::models::ModelCatalog) -> Vec<String> {
+        let mut ids: Vec<String> = catalog
+            .for_vendor(Vendor::Claude)
+            .into_iter()
+            .filter(|m| m.origin == Some(cadre_protocol::generated::ModelOrigin::Endpoint))
+            .map(|m| m.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// **An endpoint's list survives a restart, and a fetch at start refreshes it.** A boot whose
+    /// fetch fails keeps the persisted list; a boot whose profile now points elsewhere does not.
+    #[tokio::test]
+    async fn an_endpoints_list_is_kept_across_a_restart_and_refetched_at_start() {
+        let (providers, dir) = store_with_profile("endpoint-persist", "http://gw.example");
+
+        // First boot: nothing persisted, the fetch at start succeeds and is written down.
+        let first = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        restore_endpoint_models(&providers, &first);
+        assert!(endpoint_ids(&first).is_empty());
+        fetch_endpoint_models_at_start(&providers, &FakeEndpoint::serving(ENDPOINT_BODY), &first)
+            .await;
+        let served = vec![
+            "claude-fable-5",
+            "claude-fable-5-1",
+            "claude-opus-5",
+            "glm-5.3",
+        ];
+        assert_eq!(endpoint_ids(&first), served);
+        assert!(dir.join(ENDPOINT_MODELS_FILE).exists());
+
+        // Second boot, endpoint down: the persisted list is restored and the failed fetch keeps it.
+        let second = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        restore_endpoint_models(&providers, &second);
+        assert_eq!(endpoint_ids(&second), served);
+        fetch_endpoint_models_at_start(&providers, &FakeEndpoint::refusing(503), &second).await;
+        assert_eq!(endpoint_ids(&second), served);
+        let fable = second
+            .for_vendor(Vendor::Claude)
+            .into_iter()
+            .find(|m| m.id == "claude-fable-5")
+            .expect("restored");
+        assert_eq!(
+            fable.label, "Fable 5",
+            "the endpoint's own name comes back too"
+        );
+
+        // The file holds ids and names, never the token.
+        let written = std::fs::read_to_string(dir.join(ENDPOINT_MODELS_FILE)).expect("file");
+        assert!(!written.contains("sk-x"), "{written}");
+
+        // Third boot, profile switched to another gateway: the old gateway's ids are not offered.
+        let (moved, _moved_dir) =
+            store_with_profile("endpoint-persist-moved", "http://other.example");
+        std::fs::copy(
+            dir.join(ENDPOINT_MODELS_FILE),
+            moved.state_dir().join(ENDPOINT_MODELS_FILE),
+        )
+        .expect("copy");
+        let third = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        restore_endpoint_models(&moved, &third);
+        assert!(endpoint_ids(&third).is_empty());
+    }
+
+    /// A refresh against a new endpoint replaces the old endpoint's ids rather than adding to them.
+    #[tokio::test]
+    async fn a_new_endpoints_list_replaces_the_old_ones() {
+        let (providers, _dir) = store_with_profile("endpoint-replace", "http://gw.example");
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        catalog.record_list(
+            Vendor::Claude,
+            "endpoint:http://old.example/v1/models",
+            None,
+            endpoint_models(
+                Vendor::Claude,
+                &crate::discovery::Discovered {
+                    endpoint: "http://old.example/v1/models".to_string(),
+                    models: vec![crate::discovery::DiscoveredModel {
+                        id: "old-only".to_string(),
+                        label: None,
+                    }],
+                    reported: 1,
+                },
+            ),
+        );
+        fetch_endpoint_models_at_start(&providers, &FakeEndpoint::serving(ENDPOINT_BODY), &catalog)
+            .await;
+        assert!(!endpoint_ids(&catalog).contains(&"old-only".to_string()));
     }
 
     /// **The id the whole feature exists for reaches the catalog.**
