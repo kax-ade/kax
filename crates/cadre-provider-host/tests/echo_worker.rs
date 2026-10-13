@@ -6,6 +6,7 @@ use std::time::Duration;
 use cadre_adapter::queue::Events;
 use cadre_adapter::types::{AgentAdapter, NormalizedEvent, SpawnOptions};
 use cadre_protocol::generated::{EventKind, Vendor};
+use cadre_protocol::lifecycle::InterruptOutcome;
 use cadre_provider_host::{Limits, WorkerAdapter, WorkerSpec, WORKER_FAILURE_KEY};
 use serde_json::{json, Value};
 
@@ -126,6 +127,58 @@ async fn a_handshake_and_a_turn_produce_ordered_events_and_a_stop_ends_cleanly()
     while let Some(event) = next(&mut events).await {
         assert!(!is_error(&event), "{event:?}");
     }
+}
+
+/// The child gets the spec's `env` and what a program needs to start -- and **nothing else**.
+///
+/// The defect this pins: an `env` laid over the whole inherited environment handed every
+/// configured worker whatever credential the daemon was started with. The probe variable is planted
+/// in this test process's own environment, so inheritance alone would carry it into the worker;
+/// the allowlist plus `env_clear` is what stops it. `PATH` is checked in the same breath, because an
+/// allowlist that strips too much is a worker that cannot find its own runtime.
+#[tokio::test]
+async fn a_worker_inherits_no_credential_but_keeps_what_it_needs_to_start() {
+    const SECRET: &str = "CADRE_TEST_INHERITED_SECRET";
+    std::env::set_var(SECRET, "s3cr3t-from-the-daemons-own-environment");
+    let adapter = adapter();
+    let (session, mut events) = adapter
+        .start(opts(&[("CADRE_TEST_SPECIFIED", "from-the-spec")]))
+        .await
+        .expect("start");
+    let _ = until(&mut events, |e| phase(e) == Some("init")).await;
+
+    session
+        .send(&format!("env:{SECRET}"))
+        .await
+        .expect("accepted");
+    let turn = until(&mut events, |e| phase(e) == Some("result")).await;
+    assert_eq!(
+        texts(&turn),
+        vec!["<unset>"],
+        "a credential in the daemon's environment reached the worker"
+    );
+
+    session
+        .send("env:CADRE_TEST_SPECIFIED")
+        .await
+        .expect("accepted");
+    let turn = until(&mut events, |e| phase(e) == Some("result")).await;
+    assert_eq!(
+        texts(&turn),
+        vec!["from-the-spec"],
+        "the spec's own env must still be set"
+    );
+
+    session.send("env:PATH").await.expect("accepted");
+    let turn = until(&mut events, |e| phase(e) == Some("result")).await;
+    assert_ne!(
+        texts(&turn),
+        vec!["<unset>"],
+        "PATH must survive the allowlist"
+    );
+
+    session.stop().await.expect("stopped");
+    std::env::remove_var(SECRET);
 }
 
 #[tokio::test]
@@ -270,6 +323,56 @@ async fn a_crash_mid_turn_is_an_error_that_names_the_turn_and_recovery_never_rep
     );
     let turn = until(&mut events, |e| phase(e) == Some("result")).await;
     assert_eq!(texts(&turn), vec!["echo: ", "fresh"]);
+    resumed.stop().await.expect("stopped");
+}
+
+/// A recovery that itself crashes, inside `session/resume`, must not forget the turn it was
+/// recovering: the next recovery is still told the original accepted turn's id.
+#[tokio::test]
+async fn a_crash_during_recovery_keeps_the_original_turn_for_the_next_recovery() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = dir.path().join("log");
+    let log_s = log.display().to_string();
+    let adapter = adapter();
+    let (session, mut events) = adapter
+        .start(opts(&[("ECHO_WORKER_LOG", &log_s)]))
+        .await
+        .expect("start");
+    let handle = session.vendor_session_id().expect("resumable");
+    session.send("crash-mid-turn").await.expect("accepted");
+    let seen = until(&mut events, is_error).await;
+    let turn_id = seen.last().expect("error").data[WORKER_FAILURE_KEY]["turnInFlight"]["turnId"]
+        .as_str()
+        .expect("a turn id")
+        .to_owned();
+
+    let mut crashing = opts(&[
+        ("ECHO_WORKER_LOG", &log_s),
+        ("ECHO_WORKER_CRASH_ON_RESUME", "1"),
+    ]);
+    crashing
+        .args
+        .insert("resume".into(), Value::String(handle.clone()));
+    assert!(
+        adapter.start(crashing).await.is_err(),
+        "the recovery crashed"
+    );
+
+    let mut recover = opts(&[("ECHO_WORKER_LOG", &log_s)]);
+    recover
+        .args
+        .insert("resume".into(), Value::String(handle.clone()));
+    let (resumed, mut events) = adapter.start(recover).await.expect("resumed");
+    let seen = until(&mut events, |e| phase(e) == Some("recovered")).await;
+    assert_eq!(
+        seen.last().expect("recovered").data["inFlightTurn"]["turnId"],
+        turn_id.as_str(),
+        "the second recovery must still be told the original turn"
+    );
+    assert_eq!(
+        log_lines(&log).last().map(String::as_str),
+        Some(format!("resume {turn_id}").as_str())
+    );
     resumed.stop().await.expect("stopped");
 }
 
@@ -427,6 +530,47 @@ async fn a_same_size_replacement_with_its_mtime_restored_is_still_caught() {
     let err = session.send("after").await.expect_err("refused");
     assert!(err.to_string().contains("replaced in place"), "{err}");
     until(&mut events, is_error).await;
+}
+
+/// An `alreadyIdle` interrupt must not free a turn that claimed the slot while it was outstanding.
+///
+/// The worker answers about the turn in flight when it *received* the request, so a send that claims
+/// the slot before the reply lands is a different turn than the one the answer is about. Clearing the
+/// slot by value rather than unconditionally is the whole of the fix: without it the reply erases the
+/// newer turn, and the crash that follows reports no turn in flight -- the send that replaced an
+/// interrupted turn becomes invisible, and the next send is let in beside it.
+#[tokio::test]
+async fn an_already_idle_interrupt_does_not_free_a_turn_that_claimed_the_slot_meanwhile() {
+    let adapter = adapter();
+    let (session, mut events) = adapter
+        // 300ms between the interrupt request and its reply: long enough for the send below to land.
+        .start(opts(&[("ECHO_WORKER_INTERRUPT_DELAY_MS", "300")]))
+        .await
+        .expect("start");
+    let _ = until(&mut events, |e| phase(e) == Some("init")).await;
+
+    // The slot is empty when the interrupt is captured, and a turn claims it 80ms later -- while the
+    // reply is still outstanding. `alreadyIdle` is the echo worker's only answer.
+    let (interrupted, racing) = tokio::join!(session.interrupt(), async {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        session.send("never-settles").await
+    });
+    assert_eq!(
+        interrupted.expect("interrupted"),
+        InterruptOutcome::AlreadyIdle
+    );
+    racing.expect("the second turn claims the slot and hangs");
+
+    // The reply has landed by now. The hung turn still holds the slot, so a third send is refused
+    // *because of it*; without the fix the reply erased the claim and this send is accepted.
+    let refused = session.send("third").await;
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.to_string().contains("still in flight")),
+        "a turn claimed during the interrupt must still hold the slot: {refused:?}"
+    );
 }
 
 #[tokio::test]

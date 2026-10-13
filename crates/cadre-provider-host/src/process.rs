@@ -349,14 +349,26 @@ impl WorkerProcess {
         session_id: &str,
         sink: EventSink,
     ) -> Result<Self, SpawnError> {
-        let pin = WorkerPin::compute_async(&spec.executable)
-            .await
-            .map_err(|err| {
-                SpawnError::Launch(format!(
-                    "the provider worker {} cannot be read: {err}",
-                    spec.executable.display()
-                ))
-            })?;
+        // **Resolved once, and the resolved path is what is hashed and launched.** A relative
+        // `spec.executable` would otherwise be hashed against the daemon's own directory and
+        // launched against the session's `cwd`, so the pinned file and the running file could be
+        // two different programs. Absolute is unique, so the pin now names the bytes that run.
+        let executable = if spec.executable.is_absolute() {
+            spec.executable.clone()
+        } else {
+            match cwd.filter(|cwd| !cwd.is_empty()) {
+                Some(cwd) => std::path::Path::new(cwd).join(&spec.executable),
+                None => std::env::current_dir()
+                    .map(|dir| dir.join(&spec.executable))
+                    .unwrap_or_else(|_| spec.executable.clone()),
+            }
+        };
+        let pin = WorkerPin::compute_async(&executable).await.map_err(|err| {
+            SpawnError::Launch(format!(
+                "the provider worker {} cannot be read: {err}",
+                executable.display()
+            ))
+        })?;
         if let Some(expected) = expected {
             if expected.sha256 != pin.sha256 {
                 return Err(SpawnError::PinMismatch {
@@ -365,14 +377,44 @@ impl WorkerProcess {
                 });
             }
         }
-        let mut command = tokio::process::Command::new(&spec.executable);
+        #[allow(unused_mut)]
+        let mut command = tokio::process::Command::new(&executable);
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW, as every long-lived child of a GUI-launched daemon.
             command.creation_flags(0x0800_0000);
         }
+        // **The daemon's environment, minus every inherited credential.** `env` was laid over the
+        // whole environment, so starting CADRE from a shell that held an API key handed that key to
+        // every configured worker. `env_clear` is what makes the allowlist below an allowlist --
+        // without it these are the variables the child would have inherited regardless, and every
+        // other one (a key, a token) still reaches the worker. A worker gets what the spec asks for
+        // and what a program needs to start, which is the same split `asset-studio/supervisor.rs`
+        // makes for services through `filtered_service_env`. That helper is not reachable from this
+        // crate (the dependency runs `cadred` -> here), so the list is kept equal to its
+        // `ALLOWED_ENV_NAMES` by hand: change one, change both.
+        let mut command = command;
+        command.args(&spec.args);
+        command.env_clear();
+        for key in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "SystemRoot",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "LANG",
+            "LC_ALL",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         command
-            .args(&spec.args)
             .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
