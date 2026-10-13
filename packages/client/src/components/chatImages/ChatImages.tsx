@@ -16,7 +16,7 @@
  * the reader.
  */
 
-import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import {
   forwardRef,
@@ -292,24 +292,21 @@ export function ImageLightbox({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => (next ? undefined : onIndexChange(undefined))}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/85" />
-        <DialogPrimitive.Content
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/85" />
+        <DialogPrimitive.Popup
           data-image-lightbox=""
           aria-describedby={undefined}
           onKeyDown={onKeyDown}
-          onOpenAutoFocus={(event) => {
+          initialFocus={() => {
             const active = document.activeElement;
             opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
             // Close, not whichever control happens to be first: the first is a different one
             // depending on whether the image has loaded, and Escape/Close is what a viewer is for.
-            event.preventDefault();
-            closeRef.current?.focus();
+            return closeRef.current;
           }}
-          onCloseAutoFocus={(event) => {
+          finalFocus={() => {
             const target = opener.current;
-            if (target === null || !target.isConnected) return;
-            event.preventDefault();
-            target.focus();
+            return target?.isConnected ? target : true;
           }}
           className="fixed inset-0 z-50 flex flex-col text-white outline-none"
         >
@@ -347,11 +344,11 @@ export function ImageLightbox({
                 <PanelRight aria-hidden className="h-4 w-4" />
               </LightboxButton>
             ) : null}
-            <DialogPrimitive.Close asChild>
+            <DialogPrimitive.Close render={
               <LightboxButton ref={closeRef} label={t("session.images.close")}>
                 <X aria-hidden className="h-4 w-4" />
               </LightboxButton>
-            </DialogPrimitive.Close>
+            } />
           </div>
           <div
             data-lightbox-stage=""
@@ -401,7 +398,7 @@ export function ImageLightbox({
               </>
             ) : null}
           </div>
-        </DialogPrimitive.Content>
+        </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );

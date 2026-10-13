@@ -168,17 +168,16 @@ describe("the 1M-context switch on a new chat", () => {
 
   /**
    * A custom id that **is** the 1M variant, with no plain sibling advertised beside it -
-   * `claude-opus-5[1m]` is exactly what the local CLI reports. There is no off state to offer, so the
-   * switch is on and locked, and the id travels verbatim.
+   * `claude-opus-5[1m]` is exactly what the local CLI reports. The model has native 1M context,
+   * so the redundant switch is hidden, and the saved id travels verbatim.
    */
-  it("locks the switch on for an id that is already the 1M variant", async () => {
+  it("preserves a suffixed native-1M id without offering a redundant switch", async () => {
     const user = userEvent.setup();
     const { controller } = setup();
 
     await sendWith(user, "Opus 5 (1M context)");
 
-    expect(toggle().disabled).toBe(true);
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByLabelText("1M context")).toBeNull();
     expect(spawnedModel(controller)).toBe("claude-opus-5[1m]");
   });
 

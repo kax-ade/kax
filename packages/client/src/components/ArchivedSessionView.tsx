@@ -447,6 +447,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       {/* The reader's own setting applies to an archive too: the filter is in the converter, which
           the live path and the decrypted-in-page path share. */}
       <ReadOnlyTranscript
+        responseIdentity={{ vendor: state.window.vendor }}
         events={state.events}
         sessionId={sessionId}
         viewerUserId={server?.userId}

@@ -1,4 +1,5 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
+import { parseQuickSetup, type QuickSetupProgress } from "./quickSetup.js";
 import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
@@ -86,6 +87,7 @@ import {
 } from "./drafts.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
+import { DEFAULT_THEME } from "../theme/builtins/index.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
@@ -268,6 +270,11 @@ export interface RelayUser {
 export const UNCHANGED: unique symbol = Symbol("patchContext.unchanged");
 
 export interface SessionState {
+  quickSetup: QuickSetupProgress;
+  setQuickSetup(progress: QuickSetupProgress): void;
+  /** Window-only modal ownership; never persisted as readiness. */
+  quickSetupActive: boolean;
+  setQuickSetupActive(active: boolean): void;
   daemonUrl: string;
   /**
    * The plugin registry the Store browses, as typed in Settings › Connection.
@@ -1340,6 +1347,7 @@ export interface SessionState {
 const STORAGE_KEY = "cadre.settings";
 
 interface PersistedSettings {
+  quickSetup: QuickSetupProgress;
   daemonUrl: string;
   /** See {@link SessionState.registryUrl}. */
   registryUrl: string;
@@ -1458,6 +1466,7 @@ function isRelayUser(value: unknown): value is RelayUser {
 function defaultSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   return {
+    quickSetup: parseQuickSetup(undefined, true),
     daemonUrl: "ws://127.0.0.1:7878",
     // The official catalog, so a fresh install has something to browse. A self-hosted fork points
     // the *setting* at its own registry; the dev stack's `http://localhost:8792` is that setting's
@@ -1465,7 +1474,7 @@ function defaultSettings(): PersistedSettings {
     registryUrl: DEFAULT_REGISTRY_URL,
     userId,
     name: userId,
-    themeId: "quiet-editorial",
+    themeId: DEFAULT_THEME.id,
     themeMode: "system",
     locale: "system",
     // On out of the box. See {@link SessionState.longContext}.
@@ -1696,7 +1705,7 @@ function parseSettings(raw: string | null | undefined): {
     It has nothing in it to recover, so the moment is written like any upgrade's.
   */
   if (raw.trim() === "") {
-    return { settings: { ...fallback, localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
@@ -1946,6 +1955,7 @@ function parseSettings(raw: string | null | undefined): {
         the default alone, and the trimmed form is what is kept.
       */
       registryUrl: registryUrlOr(persistedFields.registryUrl, fallback.registryUrl),
+      quickSetup: parseQuickSetup(parsed.quickSetup),
       // Assigned after the spread rather than left to it, so an unparseable stored value is
       // *replaced* rather than carried through. A timestamp that cannot be read must read as "never
       // checked", which is what `shouldCheckCatalog` does with `undefined`; a far-future one is
@@ -2028,7 +2038,7 @@ function parseSettings(raw: string | null | undefined): {
     // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
     // folders are kept rather than hidden. Not written, for the reason above.
     return {
-      settings: { ...fallback, localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
       upgraded: false,
       keptBeforeSet: false,
     };
@@ -2287,10 +2297,11 @@ export async function resolveSettings(config: ConfigStore): Promise<ResolvedSett
     }
     return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
+    const cached = typeof localStorage !== "undefined" && localStorage.getItem(STORAGE_KEY) !== null;
     const settings = loadSettings();
     return {
       // A document that could not be read may predate #944: keep its folders (see `localKeptBefore`).
-      settings: { ...settings, localKeptBefore: settings.localKeptBefore ?? new Date().toISOString() },
+      settings: { ...settings, quickSetup: cached ? settings.quickSetup : parseQuickSetup(undefined), localKeptBefore: settings.localKeptBefore ?? new Date().toISOString() },
       external: false,
       migrated: false,
       problem: error instanceof Error ? error.message : String(error),
@@ -2426,6 +2437,7 @@ export function resetCredentialLocationForTests(): void {
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
   return {
+    quickSetup: s.quickSetup,
     daemonUrl: s.daemonUrl,
     registryUrl: s.registryUrl,
     pluginCatalogCheckedAt: s.pluginCatalogCheckedAt,
@@ -2834,6 +2846,13 @@ export function createSessionStore(options: {
 
   return createStore<SessionState>((set, get) => ({
     roundHistoryViews: new Map(),
+    quickSetup: initial.quickSetup ?? parseQuickSetup(undefined),
+    quickSetupActive: false,
+    setQuickSetupActive: (active) => set({ quickSetupActive: active }),
+    setQuickSetup: (progress) => {
+      set({ quickSetup: parseQuickSetup(progress) });
+      saveSettings(currentSettings(get));
+    },
     daemonUrl: initial.daemonUrl,
     registryUrl: initial.registryUrl,
     pluginCatalogCheckedAt: initial.pluginCatalogCheckedAt,

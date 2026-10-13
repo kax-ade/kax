@@ -231,10 +231,13 @@ test.describe("round chrome", () => {
     await gotoScenario(page, "session-round-outcomes");
     const header = rounds(page).first().locator("[data-round-header]");
     await expect(header).toContainText("cooked for");
-    await expect(header).toContainText("tool use");
+    await expect(header).not.toContainText("tool use");
     // `done` followed by a clock reading. The format is `Intl`'s and follows the UI locale, so the
     // assertion is on the shape rather than on a literal time.
-    await expect(header).toHaveText(/done \d{1,2}:\d{2}/);
+    await expect(header).not.toHaveText(/done \d{1,2}:\d{2}/);
+    const footer = rounds(page).first().locator("[data-response-details]");
+    await expect(footer).toContainText("tool use");
+    await expect(footer).toContainText(/done \d{1,2}:\d{2}/);
     const geometry = await header.evaluate((node) => {
       const label = node.querySelector("[data-round-label]")!.getBoundingClientRect();
       const divider = node.querySelector("[data-round-divider]")!.getBoundingClientRect();

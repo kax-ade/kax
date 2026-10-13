@@ -113,7 +113,7 @@ function rowOrder(header: HTMLElement): string[] {
        helper keyed on the tag would have quietly relabelled it "spacer" and let a *missing* anchor
        read as a present one. */
     if (child.getAttribute("aria-hidden") === "true") {
-      return child.getAttribute("aria-haspopup") === "menu" ? "menu anchor" : "spacer";
+      return child.hasAttribute("data-machine-menu-anchor") ? "menu anchor" : "spacer";
     }
     /* The leading access slot is a bare wrapper: no label and no text of its own, because what names
        it is the glyph inside -- and there is often no glyph at all, since `MachineAccessMark` draws

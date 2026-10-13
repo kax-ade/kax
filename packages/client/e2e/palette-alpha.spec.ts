@@ -86,7 +86,15 @@ async function washOverSurface(locator: Locator): Promise<{
       if (/^color\(srgb\b/.test(value)) {
         return [parts[0]! * 255, parts[1]! * 255, parts[2]! * 255, parts.length > 3 ? parts[3]! : 1];
       }
-      throw new Error(`cannot measure computed colour ${value}`);
+      // Let the browser convert Tailwind 4's oklab output into measurable sRGB channels.
+      const probe = document.createElement("span");
+      probe.style.color = `color(from ${value} srgb r g b / alpha)`;
+      document.body.appendChild(probe);
+      const converted = getComputedStyle(probe).color;
+      probe.remove();
+      if (!converted.startsWith("color(srgb ")) throw new Error(`cannot measure computed colour ${value}`);
+      const channels = (converted.match(/[+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?/gi) ?? []).map(Number);
+      return [channels[0]! * 255, channels[1]! * 255, channels[2]! * 255, channels[3] ?? 1];
     };
     /**
      * The opaque colour actually behind the element, compositing **through** translucent ancestors.
@@ -502,10 +510,10 @@ for (const mode of MODES) {
     // Any row that is *not* the open one. `settings-appearance` opens on Appearance, so Engine is
     // unselected — and it is inside the "This machine" group, which is the nesting this rail gained
     // (design 2026-09-06 §3) and which must wash on hover exactly as a top-level row does.
-    const other = nav.getByRole("button", { name: "Engine" });
+    const other = nav.getByRole("button", { name: "Daemon" });
     expect((await paintOf(other)).alpha, "an unselected section paints nothing at rest").toBe(0);
     // The shared rail recipe (`ui/nav.ts`): hover steps towards the window surface, as selection does.
-    await hoverUntil(page, other, "color-mix(in srgb, var(--background) 60%, transparent)");
+    await hoverUntil(page, other, "color-mix(in oklab, var(--background) 60%, transparent)");
     const wash = await washOverSurface(other);
     expect(wash.contrast, `hovered section blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
       MIN_ACCENT_CONTRAST,
@@ -526,7 +534,7 @@ for (const mode of MODES) {
       return { style: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor };
     });
     expect(outline.style).toBe("solid");
-    expect(outline.width).toBe("2px");
+    expect(outline.width).toBe("1px");
     expect(outline.color).not.toBe("rgba(0, 0, 0, 0)");
 
     await page.screenshot({ path: `screenshots/palette-focus-ring-${mode}.png` });
@@ -647,7 +655,7 @@ for (const mode of MODES) {
     expect(parts.length, `background-color was ${paint.background}`).toBe(4);
     expect(paint.alpha).toBeCloseTo(0.1, 2);
     expect(paint.background).toBe(
-      await resolvedColor(page, "color-mix(in srgb, var(--destructive) 10%, transparent)"),
+      await resolvedColor(page, "color-mix(in oklab, var(--destructive) 10%, transparent)"),
     );
 
     // A tint has to be a tint: the same visible-difference floor the destructive badge is held to.

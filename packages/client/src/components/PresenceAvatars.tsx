@@ -176,7 +176,7 @@ function OverflowViewers({ sessionId, relayScoped, viewers, fetchImpl }: {
         align="start"
         aria-label={label}
         // Bounded like the dropdown menus: a long roster scrolls instead of running off the window.
-        className="max-h-[var(--radix-popover-content-available-height)] w-52 overflow-y-auto p-1 scrollbar-monaco"
+        className="max-h-[var(--available-height)] w-52 overflow-y-auto p-1 scrollbar-monaco"
       >
         <ul className="flex flex-col">
           {viewers.map((viewer) => (

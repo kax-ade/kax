@@ -40,6 +40,7 @@ test("the ask button and its disclaimer are on screen and clickable", async ({ p
   await gotoScenario(page, "machine-settings-providers-discover");
 
   const ask = page.getByRole("button", { name: "ask the Alaya proxy endpoint which models it serves" });
+  await ask.scrollIntoViewIfNeeded();
   // Not merely in the DOM: the topmost thing at its own centre. The profile row is a flex line with
   // a radio, a name, a URL and two buttons on it, so "it is laid out" is not the property that
   // matters — a button under the row's own background is unclickable and looks fine in jsdom.

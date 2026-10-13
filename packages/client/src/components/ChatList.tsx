@@ -2,8 +2,10 @@ import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Bot, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
-import type { SessionSummary } from "@cadre/protocol";
+import { Archive, ArchiveRestore, Bot, Folder, Globe, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
+import { redactEndpoint, type SessionSummary } from "@cadre/protocol";
+import { VENDOR_LABELS } from "./machine/sections.js";
+import { SessionProviderIcon } from "./ProviderIcon.js";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -648,10 +650,10 @@ function SessionRowMenu({
           /* Its 20x20 box is a 24x24 target inside the `pr-7` the row already reserves, so nothing
              under it moves.
 
-             `data-[state=open]` keeps it lit while its own menu is up: the pointer has left the row to
+             `data-[popup-open]` keeps it lit while its own menu is up: the pointer has left the row to
              reach the items, so the `group-hover` that revealed it is gone, and a trigger that
              disappears under an open menu leaves the menu belonging to nothing. */
-          className={`rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:text-foreground data-[state=open]:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
+          className={`rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[popup-open]:bg-accent data-[popup-open]:text-foreground data-[popup-open]:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
         >
           <MoreHorizontal className="h-3 w-3" aria-hidden />
         </DropdownMenuTrigger>
@@ -737,6 +739,7 @@ export const SessionRow = memo(function SessionRow({
   const controller = useController();
   const pinned = useSessionState((s) => !!s.pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]);
   const pinDescriptionId = useId();
+  const providerDescriptionId = useId();
   const [draft, setDraft] = useState<string | undefined>();
   // `undefined` rather than 0 so there is one test for "is there a badge", used by both the numeral
   // and the label that replaces the row's sentence.
@@ -826,7 +829,7 @@ export const SessionRow = memo(function SessionRow({
   */
   const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
-  const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const cardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const rowRef = useRef<HTMLLIElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardHadFocus = useRef(false);
@@ -944,7 +947,7 @@ export const SessionRow = memo(function SessionRow({
           after the row's own sentence and does not replace it. Space-joined with the pin note, since
           both can be true at once. Raised by an independent review.
         */
-        aria-describedby={[pinned ? pinDescriptionId : undefined, cardOpen ? cardId : undefined]
+        aria-describedby={[providerDescriptionId, pinned ? pinDescriptionId : undefined, cardOpen ? cardId : undefined]
           .filter(Boolean).join(" ") || undefined}
         /*
           Which conversation the editor is showing, **said** rather than only painted.
@@ -987,15 +990,13 @@ export const SessionRow = memo(function SessionRow({
           }
         }}
       >
-        <StatusDot status={session.status} />
+        <span data-session-provider title={VENDOR_LABELS[session.vendor]} className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
+          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={session.status} /></span>
+          <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
+        </span>
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
         {/* The only elastic cell on the row: everything on either side of it is `shrink-0`, so a
             long title is truncated rather than pushing the time off the end of a narrow sidebar.
-
-            **No vendor mark leads it**, only the dot. Sessions are grouped under the machine that
-            runs them and a machine is one vendor's, so a badge on the row restated its own heading -
-            the same glyph on every row of the group, carrying nothing that told one row from the
-            next. The vendor is still on the session's own header, read once rather than N times.
 
             **An archived row is drawn like any other.** It used to be dimmed and struck through
             (design §3.3), which made sense while `done` sank a row to the bottom of this list. It now
@@ -1070,9 +1071,8 @@ export const SessionRow = memo(function SessionRow({
         */}
         {/* `min-w-12 text-right`: a short time ("2m ago") left less room than the Pin and Archive it
             gives way to, so they overlapped the end of the title. The gutter is now at least theirs. */}
-        <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-          {when}
-        </span>
+        <span id={providerDescriptionId} className="sr-only">{VENDOR_LABELS[session.vendor]}</span>
+        <span data-session-time className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">{when}</span>
       </button>
       {pinned && <span id={pinDescriptionId} className="sr-only">{t("session.chatList.pinned")}</span>}
       {/*
@@ -1275,6 +1275,8 @@ function SessionCard({
   when: string;
 }) {
   const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
+  const t = useT();
+  const endpoint = session.endpoint === undefined ? undefined : redactEndpoint(session.endpoint);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">
       <div className="flex min-w-0 items-center gap-2">
@@ -1284,6 +1286,20 @@ function SessionCard({
         <span data-session-card-title="" className="line-clamp-3 min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{title}</span>
         <span className="shrink-0 self-start tabular-nums text-muted-foreground">{when}</span>
       </div>
+      <p aria-label={t("session.chatList.sessionCardProvider")} className="flex min-w-0 items-start gap-2 text-muted-foreground">
+        <SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} />
+        <span className="shrink-0">{VENDOR_LABELS[session.vendor]}</span>
+        {session.model === undefined ? null : <>
+          <span aria-hidden>·</span>
+          <span className="min-w-0 break-all font-mono text-xs">{session.model}</span>
+        </>}
+      </p>
+      {endpoint === undefined ? null : (
+        <p className="flex min-w-0 items-start gap-2 text-muted-foreground">
+          <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 break-all font-mono text-xs">{endpoint}</span>
+        </p>
+      )}
       <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <MonitorSmartphone className="h-3.5 w-3.5 shrink-0" aria-hidden />
         {/* The id when the roster has no name for it, which is what every other surface falls back

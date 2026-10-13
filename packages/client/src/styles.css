@@ -1,36 +1,41 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss" source(none);
+@config "../tailwind.config.js";
+@source "../index.html";
+@source "./**/*.{ts,tsx}";
+@source not "./**/*.test.{ts,tsx}";
+@custom-variant dark (&:where(.dark, .dark *));
 
-/* Default theme variables for first paint and non-Tauri/browser dev.
-   The theme layer (resolve.ts + apply.ts) overrides these at runtime.
+/* Keep the existing control shadows and type rhythm across the Tailwind upgrade. */
+@theme {
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --default-font-family: var(--font-body);
+  --default-mono-font-family: var(--font-mono);
+}
 
-   `--accent` is the 8% foreground wash `theme/contrast.ts` derives, written out for the default
-   palette (Quiet Editorial) so first paint and the runtime agree. The values here used to be
-   hand-picked one step off the card (#f0f0f3 / #1e1e26) and measured 1.062 / 1.089 against it -
-   under the 1.1 floor that file calibrated against VS Code's own list hover, i.e. fainter than any
-   hover a shipped editor draws.
-
-   `--popover`, `--secondary` and `--muted` are the same wash composited down to one opaque colour -
-   the raised surface - written out for the same reason and measured 1.175 / 1.213 against the card.
-   All three were `--card`'s own value until #462 and #513: a dropdown opened over a card painted
-   that card, so the panel existed only as its shadow, and a chip had no extent at all. Keep them in
-   step with `resolveRaisedSurface` - a stale literal here is a visible flash of the old defect on
-   every cold start, which is exactly the window a first-paint value exists to cover. */
+/* First-paint values match the default Alaya Lab theme and fonts. The theme layer overrides these
+   at runtime for saved preferences. Keep derived washes and raised surfaces in step with
+   resolveTheme; resolve.test.ts guards against a flash of mismatched colours on cold starts. */
 /* Pop surfaces (the Zero theme). A raised surface opts in with `surface-pop`. The class is inert in
    every built-in theme: `--surface-border-width` is 0px and the shadow rule is gated on the
    `data-surface` attribute `theme/apply.ts` writes, so `shadow-sm`/`shadow-md`/`shadow-lg` keep
    painting. The gate is what keeps the default themes pixel-identical: a Tailwind `shadow-*` utility
    sets `--tw-shadow`, and whichever rule is later in the stylesheet wins regardless of class order.
-   `(0,2,0)` beats `.shadow-sm`'s `(0,1,0)` only when the attribute is present. The colour comes from
+   The unlayered theme override takes precedence over Tailwind 4's utility layer only when the
+   attribute is present. The colour comes from
    `* { border-color: var(--border) }` below, so border and shadow always agree with the palette. */
+[data-surface="pop"] .surface-pop {
+  box-shadow: var(--shadow-pop);
+}
+
+[data-occupied-composer]:has([data-occupied-takeover]:hover) [data-occupied-composer-notice] {
+  color: var(--foreground);
+}
+
 @layer components {
   .surface-pop {
     border-style: solid;
-    border-width: var(--surface-border-width);
-  }
-  [data-surface="pop"] .surface-pop {
-    box-shadow: var(--shadow-pop);
+    border-width: min(var(--surface-border-width), 1px);
   }
 
   /*
@@ -80,11 +85,11 @@
   }
 
   /*
-    **The dock's one difference: the round rail.** With any visible round the transcript puts
+    **The dock's one difference: the round rail.** The transcript always reserves
     `RoundNav` (`w-7`, 1.75rem) to the *left* of its scroll box, inside the box its padding is
     measured against - so the text column starts one rail further right, and the right edge does not
-    move. The dock has no rail, so it adds the same lead to its left padding exactly while the
-    transcript beside it has one. Keyed on the rail's own attribute rather than a round count passed
+    move. An empty rail preserves this space while history loads. The dock has no rail, so it adds
+    the same lead to its left padding. Keyed on the rail's own attribute rather than a round count passed
     down, so the two cannot disagree about whether it is there; `e2e/composer-column.spec.ts` runs a
     multi-round scenario, so a rail that changes width fails there rather than drifting.
   */
@@ -119,9 +124,9 @@
 
 @layer base {
   :root {
-    --font-display: ui-sans-serif, system-ui, sans-serif;
-    --font-body: ui-sans-serif, system-ui, sans-serif;
-    --font-mono: ui-monospace, SFMono-Regular, monospace;
+    --font-display: "Geologica", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Geologica", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     --radius: 0.5rem;
     --radius-sm: calc(var(--radius) - 4px);
     --radius-lg: calc(var(--radius) + 4px);
@@ -145,19 +150,19 @@
        here is a flash of light native chrome on every cold start. */
     color-scheme: light;
 
-    --background: #ffffff; --foreground: #17171c;
-    --card: #f7f7f8; --card-foreground: #17171c;
-    --popover: #e5e5e7; --popover-foreground: #17171c;
-    --primary: #4f6bff; --primary-foreground: #ffffff;
-    --secondary: #e5e5e7; --secondary-foreground: #17171c;
-    --muted: #e5e5e7; --muted-foreground: #70707c;
-    --accent: #17171c14; --accent-foreground: #17171c;
-    --destructive: #c0362c; --destructive-foreground: #ffffff;
-    --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
+    --background: #e5ecee; --foreground: #131d20;
+    --card: #f1f5f5; --card-foreground: #131d20;
+    --popover: #d6dbdb; --popover-foreground: #131d20;
+    --primary: #086d83; --primary-foreground: #ffffff;
+    --secondary: #d6dbdb; --secondary-foreground: #131d20;
+    --muted: #d6dbdb; --muted-foreground: #3d5257;
+    --accent: #131d2014; --accent-foreground: #131d20;
+    --destructive: #a12824; --destructive-foreground: #ffffff;
+    --border: #5b747a; --input: #5b747a; --ring: #086d83;
     /* The hairline between a piece of chrome and the content under it. See the note above the
        `.dark` twin. */
-    --divider: #17171c0f;
-    --color-ok: #1a8f5a; --color-warn: #9a6a12;
+    --divider: #131d200f;
+    --color-ok: #00653d; --color-warn: #7a5000;
 
     /* Scrollbar slider colors mirror Monaco's `vs` (light) theme tokens. */
     --scrollbar-size: 14px;
@@ -169,15 +174,15 @@
   .dark {
     color-scheme: dark;
 
-    --background: #0e0e12; --foreground: #ededf3;
-    --card: #16161c; --card-foreground: #ededf3;
-    --popover: #27272d; --popover-foreground: #ededf3;
-    --primary: #6d7cff; --primary-foreground: #ffffff;
-    --secondary: #27272d; --secondary-foreground: #ededf3;
-    --muted: #27272d; --muted-foreground: #8a8a97;
-    --accent: #ededf314; --accent-foreground: #ededf3;
-    --destructive: #ef6a5e; --destructive-foreground: #ffffff;
-    --border: #26262f; --input: #26262f; --ring: #6d7cff;
+    --background: #131d20; --foreground: #d4e2e5;
+    --card: #202e31; --card-foreground: #d4e2e5;
+    --popover: #2e3c3f; --popover-foreground: #d4e2e5;
+    --primary: #80eaff; --primary-foreground: #131d20;
+    --secondary: #2e3c3f; --secondary-foreground: #d4e2e5;
+    --muted: #2e3c3f; --muted-foreground: #a5babe;
+    --accent: #d4e2e514; --accent-foreground: #d4e2e5;
+    --destructive: #ef6a5e; --destructive-foreground: #131d20;
+    --border: #667f85; --input: #667f85; --ring: #80eaff;
     /* Discord's convention, and the reason this is not `--border`: a divider is a *wash of the
        foreground at low alpha*, not a colour of its own. `--border` is opaque and has to stay
        legible as the edge of an input or a card - `theme/builtins` holds it to 1.13-1.28 against
@@ -194,7 +199,7 @@
        1px is the floor - a fractional `0.5px` border rounds up to a whole device pixel at
        dpr 1, which is the Tauri window at 100% scaling - so "thinner" is bought with alpha
        rather than width. */
-    --divider: #ededf30d;
+    --divider: #d4e2e50d;
     --color-ok: #3ecb8a; --color-warn: #e0a84a;
 
     /* Scrollbar slider colors mirror Monaco's `vs-dark` theme tokens. */
@@ -236,17 +241,44 @@
 
   /* Native radios, checkboxes and range sliders are painted by the user agent, and without this
      their checked state is the *operating system's* accent - Windows blue, macOS graphite - not the
-     theme's. Six settings surfaces use them, so the one control on the page that said "selected"
-     was the one colour no palette could reach. `accent-color` is the whole of the reach CSS has
-     into them; it follows `--primary`, which `theme/apply.ts` rewrites per theme. */
+     theme's. `accent-color` follows `--primary`, which `theme/apply.ts` rewrites per theme.
+     Radios get their own ring and dot below, so they also remain consistent in an inactive window. */
   input[type="radio"], input[type="checkbox"], input[type="range"], progress {
     accent-color: var(--primary);
+  }
+  /* Paint radios in CSS so an inactive webview cannot replace the selected ring with a solid dot. */
+  input[type="radio"] {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    border: 1px solid var(--input);
+    border-radius: 50%;
+    background: var(--background);
+    vertical-align: middle;
+  }
+  input[type="radio"]::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--primary);
+    transform: scale(0);
+  }
+  input[type="radio"]:checked { border-color: var(--primary); }
+  input[type="radio"]:checked::before { transform: scale(1); }
+  input[type="radio"]:disabled { opacity: 0.5; cursor: not-allowed; }
+  @media (forced-colors: active) {
+    input[type="radio"] { appearance: auto; }
+    input[type="radio"]::before { content: none; }
   }
   /* And the same keyboard ring as every other control (`FOCUS_RING`), rather than each engine's own:
      the native controls on the settings pages were the one place focus looked different. */
   input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible {
-    outline: 2px var(--ring-style, solid) var(--ring, currentColor);
-    outline-offset: 2px;
+    outline: 1px var(--ring-style, solid) var(--ring, currentColor);
+    outline-offset: 1px;
   }
 
   html, body, #root { height: 100%; }
@@ -949,51 +981,18 @@
   padding-bottom: 0;
 }
 
-/* ---------------------------------------------------------------------------
-   `PathPicker`'s VS Code tree, dressed in this app's palette.
-
-   The widget is `AsyncDataTree` out of `@codingame/monaco-vscode-api` (see
-   `components/pathTree.ts`), and its stylesheets colour themselves entirely from
-   `--vscode-*` custom properties. Those are published by the workbench's theme
-   service, so outside the workbench they are simply **undefined** - measured: the
-   tree renders with correct structure, twisties and indent guides, and no
-   selection highlight at all.
-
-   Defining the handful the tree reads, from the tokens this app already has, is
-   better than waiting for the workbench: the picker opens from machine settings
-   and from the project dropdown, neither of which can promise the workbench has
-   booted, and a dialog that matched VS Code's theme rather than the dialog it is
-   sitting in would look like a transplant. Scoped to the host element so nothing
-   here can leak into the real workbench, which must keep its own theme.
-   --------------------------------------------------------------------------- */
-.cadre-path-tree {
-  /* Layout only. The widget's *colours* are handed to `tree.style()` in `pathTree.ts`,
-     because the list generates its own rules at runtime and reads no CSS variable for
-     them -- see the comment there. */
+/* REUI picker rows keep VS Code's density with CADRE's runtime palette. */
+.cadre-tree-item:hover,
+.cadre-tree-item[data-focus="true"] {
+  background: var(--accent);
+}
+.cadre-tree-item[data-selected="true"] {
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
   color: var(--foreground);
 }
-
-.cadre-path-row {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  font-size: 0.8125rem;
-}
-
-.cadre-path-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A row the current mode cannot return -- now only a folder while a *file* is being
-   chosen, since a directory picker drops files from the listing entirely. Shown,
-   because a folder is how you reach the file, but plainly not a candidate itself. */
-.cadre-path-row--inert {
-  /* Muted, not faded: the folder is still how you reach the file, and at 0.45 opacity it read
-     as disabled. */
-  color: var(--muted-foreground);
+.cadre-tree-item:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
 }
 
 /* Settings can be a narrow workbench pane as well as a dialog. */
@@ -1025,4 +1024,14 @@
   .settings-compact-nav {
     display: flex;
   }
+}
+/* Keep hidden actions in flow and usable on touch devices and keyboard focus. */
+@media (hover: hover) and (pointer: fine) {
+  .message-hover-only { opacity: 0; }
+  .group\/message:hover .message-hover-only,
+  .group\/message:focus-within .message-hover-only,
+  .group\/actions:hover .message-hover-only,
+  .group\/actions:focus-within .message-hover-only,
+  .message-hover-only:hover,
+  .message-hover-only:focus-within { opacity: 1; }
 }

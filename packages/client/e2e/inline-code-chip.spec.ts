@@ -240,12 +240,12 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
     await page.locator("[data-turn='assistant'] blockquote").click();
     await page.keyboard.press("Tab");
     await expect(fence).toBeFocused();
-    // The app's own ring (`FOCUS_RING`: 2px, offset 2px), not the browser's default `auto` outline,
+    // The app's own slim ring, rather than the browser's default `auto` outline,
     // which would pass a "not none" check with the class removed.
     expect(await fence.evaluate((el) => {
       const style = getComputedStyle(el);
       return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset };
-    })).toEqual({ style: "solid", width: "2px", offset: "2px" });
+    })).toEqual({ style: "solid", width: "1px", offset: "1px" });
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("End");
     await expect.poll(() => fence.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);

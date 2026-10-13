@@ -18,7 +18,7 @@ for (const width of [390, 1280]) {
     const visibleNotice = page.locator("[data-occupied-composer-notice]");
     const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
     await notice.hover();
-    expect(await visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
+    await expect.poll(() => visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
     await notice.click();
     await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
   });

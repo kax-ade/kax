@@ -58,7 +58,11 @@ fn classify_line(
     match parsed.get("type").and_then(Value::as_str) {
         Some("turn_context") => {
             let mut metadata = serde_json::Map::new();
-            for (source, target) in [("model", "model"), ("approval_policy", "approvalPolicy")] {
+            for (source, target) in [
+                ("model", "model"),
+                ("approval_policy", "approvalPolicy"),
+                ("effort", "reasoningEffort"),
+            ] {
                 if let Some(value) = payload
                     .and_then(|p| p.get(source))
                     .and_then(Value::as_str)
@@ -159,7 +163,7 @@ fn event_msg(
               had to. The event's text is the human's turns exactly: compared across 60 rollouts, the
               items matched the persisted `response_item` turns (preamble aside) in all 60.
 
-              **Only `UserMessage`.** `Reasoning` and `AgentMessage` items have exact `response_item`
+              `Reasoning` and `AgentMessage` items have exact `response_item`
               twins that are already rendered — 1,082 against 1,082 and 131 against 137 — so claiming
               those here would double every paragraph the agent wrote. Anything else keeps the status
               this arm used to fall through to.
@@ -176,6 +180,17 @@ fn event_msg(
                 // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
                 // is stripped by the same rules rather than by a second copy of them.
                 human_turn(&text, extract_codex_human_input)
+            } else if item_kind == Some("CommandExecution") {
+                match item.and_then(command_item) {
+                    Some(detail) => vec![NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "codex_command_completed", "detail": detail }),
+                    )],
+                    None => vec![NormalizedEvent::new(
+                        EventKind::Status,
+                        json!({ "phase": "item_completed" }),
+                    )],
+                }
             } else {
                 vec![NormalizedEvent::new(
                     EventKind::Status,
@@ -204,6 +219,39 @@ fn event_msg(
         // failed to read.
         None => unclassified_record(SCOPE, line, "event_msg/<no-type>", opts, Some(parsed)),
     }
+}
+
+fn command_item(item: &Value) -> Option<Value> {
+    let id = item.get("id")?.as_str()?;
+    let command = item.get("command")?.as_array()?;
+    if !command.iter().all(Value::is_string) {
+        return None;
+    }
+    let output = item.get("aggregated_output")?.as_str()?;
+    let exit_code = item.get("exit_code").and_then(Value::as_i64);
+    let mut detail = json!({
+        "id": id, "command": command, "output": output,
+        "isError": item.get("status").and_then(Value::as_str) == Some("failed")
+            || exit_code.is_some_and(|code| code != 0),
+    });
+    if let Some(cwd) = item.get("cwd").and_then(Value::as_str) {
+        detail["cwd"] = json!(cwd);
+    }
+    if let Some(code) = exit_code {
+        detail["exitCode"] = json!(code);
+    }
+    if let Some(duration) = item.get("duration") {
+        if let (Some(secs), Some(nanos)) = (
+            duration.get("secs").and_then(Value::as_f64),
+            duration.get("nanos").and_then(Value::as_f64),
+        ) {
+            let ms = secs * 1000.0 + nanos / 1_000_000.0;
+            if ms.is_finite() && ms >= 0.0 {
+                detail["durationMs"] = json!(ms);
+            }
+        }
+    }
+    Some(detail)
 }
 
 /// The end of an image generation, as the result of the `image_generation_call` it finishes.
@@ -610,7 +658,7 @@ mod tests {
         );
     }
 
-    /// **Only `UserMessage`.** `AgentMessage` and `Reasoning` items have exact `response_item` twins
+    /// `AgentMessage` and `Reasoning` items have exact `response_item` twins
     /// that are already rendered (131 against 137, and 1,082 against 1,082), so treating them here
     /// would print every agent paragraph twice.
     #[test]
@@ -763,6 +811,30 @@ mod tests {
     }
 
     #[test]
+    fn completed_commands_keep_their_identity_output_exit_code_and_duration() {
+        let events = normalize(json!({ "type": "event_msg", "payload": {
+            "type": "item_completed", "item": {
+                "type": "CommandExecution", "id": "exec-1",
+                "command": ["/bin/zsh", "-lc", "git status --short"], "cwd": "file:///project",
+                "aggregated_output": " M file.ts\n", "exit_code": 1,
+                "duration": { "secs": 1, "nanos": 250_000_000 }, "status": "completed",
+            }
+        }}));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].data,
+            json!({ "phase": "codex_command_completed", "detail": {
+                "id": "exec-1", "command": ["/bin/zsh", "-lc", "git status --short"], "cwd": "file:///project",
+                "output": " M file.ts\n", "exitCode": 1, "durationMs": 1250.0, "isError": true,
+            }})
+        );
+        let invalid = normalize(json!({ "type": "event_msg", "payload": {
+            "type": "item_completed", "item": { "type": "CommandExecution", "id": "bad", "command": [null], "aggregated_output": "unsafe" }
+        }}));
+        assert_eq!(invalid[0].data, json!({ "phase": "item_completed" }));
+    }
+
+    #[test]
     fn a_lifecycle_event_this_build_has_never_seen_stays_visible_as_a_named_status() {
         let events = normalize(
             json!({ "type": "event_msg", "payload": { "type": "a_new_lifecycle_event" } }),
@@ -880,12 +952,12 @@ mod tests {
     #[test]
     fn mirror_metadata_preserves_the_recorded_codex_model() {
         let events = normalize(
-            json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-sol", "approval_policy": "never" } }),
+            json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-sol", "approval_policy": "never", "effort": "high" } }),
         );
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].data,
-            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "approvalPolicy": "never" })
+            json!({ "phase": "session_metadata", "model": "gpt-5.6-sol", "approvalPolicy": "never", "reasoningEffort": "high" })
         );
     }
 

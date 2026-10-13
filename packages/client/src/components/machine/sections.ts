@@ -60,10 +60,10 @@ export interface MachineSectionDef {
 export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
   { id: "general", labelKey: "machine.settings.general", owner: "daemon" },
   { id: "permissions", labelKey: "machine.settings.permissions", owner: "relay" },
+  { id: "node", labelKey: "machine.settings.node", owner: "daemon" },
   { id: "providers", labelKey: "machine.settings.providers", owner: "daemon" },
   // Beside Providers (#1001): it picks a model this machine's provider sign-in pays for.
   { id: "promptEnhancement", labelKey: "machine.settings.promptEnhancement", owner: "daemon" },
-  { id: "node", labelKey: "machine.settings.node", owner: "daemon" },
   { id: "view", labelKey: "machine.settings.view", owner: "gui" },
 ];
 

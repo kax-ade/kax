@@ -116,7 +116,7 @@ export function SessionGroup({
    * A ref rather than a `key` trick because the rows are the caller's to render: this holds the
    * index to reach for, and the effect below claims it once the row exists.
    */
-  const focusFrom = useRef<number>();
+  const focusFrom = useRef<number | undefined>(undefined);
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => {
     const index = focusFrom.current;
@@ -208,7 +208,7 @@ export function SessionGroup({
   */
   const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
-  const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const cardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardTriggerRef = useRef<HTMLButtonElement>(null);
@@ -424,7 +424,7 @@ export function SessionGroup({
             <DropdownMenuTrigger
               {...CARD_EXEMPT}
               aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
-              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[state=open]:bg-accent data-[state=open]:opacity-100")}
+              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[popup-open]:bg-accent data-[popup-open]:opacity-100")}
             >
               <MoreHorizontal className="h-3 w-3" aria-hidden />
             </DropdownMenuTrigger>

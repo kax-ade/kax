@@ -12,6 +12,6 @@ it("bounds a popover to the available height and scrolls inside it", () => {
     </Popover>,
   );
   const panel = screen.getByLabelText("panel");
-  expect(panel.className).toContain("max-h-[var(--radix-popover-content-available-height)]");
+  expect(panel.className).toContain("max-h-[var(--available-height)]");
   expect(panel.className).toContain("overflow-y-auto");
 });

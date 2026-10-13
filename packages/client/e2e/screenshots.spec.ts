@@ -53,7 +53,7 @@ for (const width of [390, 640]) {
     await gotoScenario(page, "settings-connection-node-runtime");
     await page.getByTestId("node-runtime-status").waitFor();
     await page.screenshot({ path: `screenshots/settings-node-format-${width}.png` });
-    await page.locator('[data-node-source="custom"] input').check();
+    await page.locator('[data-node-source="custom"]').getByRole("radio").check();
     await page.screenshot({ path: `screenshots/settings-node-path-${width}.png` });
   });
 }
@@ -91,6 +91,16 @@ for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
     await settlePluginIcons(page);
+    // CSS masks are outside document.images; wait for their assets before capturing pixels.
+    await page.evaluate(async () => {
+      const urls = new Set([...document.querySelectorAll("[data-provider-icon]")].map((el) => getComputedStyle(el).maskImage.match(/url\("?([^")]+)/)?.[1]).filter((url): url is string => !!url));
+      await Promise.all([...document.querySelectorAll<HTMLImageElement>("img[data-provider-icon]")].map((icon) => icon.decode()));
+      await Promise.all([...urls].map(async (url) => {
+        const icon = new Image();
+        icon.src = url;
+        await icon.decode();
+      }));
+    });
     /*
       The git panel plugin's section, and **the viewport comes first** (it was after the generic
       capture, so `${id}.png` was shot at the inherited 1280px -- below the Summary card's own

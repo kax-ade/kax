@@ -22,18 +22,18 @@
  *
  * # The order
  *
- * The field first, then what the engine reports. A reader here is either editing an address or
- * reading a diagnosis, and the editable line is short against the block's fifteen — under it, it
- * was below the fold on a 560px dialog.
+ * Daemon controls first, followed by process details and connection settings. Setup reveals the
+ * address editor through a secondary button without moving the controls above it.
  */
 
-import { Dot } from "lucide-react";
+import { Dot, Settings2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionState } from "../../react/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { Button } from "../ui/button.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
 
@@ -81,8 +81,8 @@ function RegistryUrlField() {
   const [draft, setDraft] = useState<string>();
   const [problem, setProblem] = useState<RegistryUrlRefusal>();
   /** The last admissible value typed and not yet committed, with the timer that will commit it. */
-  const pending = useRef<string>();
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const pending = useRef<string | undefined>(undefined);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const commit = useCallback(() => {
     if (timer.current !== undefined) clearTimeout(timer.current);
@@ -144,8 +144,9 @@ function RegistryUrlField() {
   );
 }
 
-export function EngineSettings() {
+export function EngineSettings({ setup = false }: { setup?: boolean } = {}) {
   const t = useT();
+  const [showAddress, setShowAddress] = useState(false);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const setDaemonUrl = useSessionState((s) => s.setDaemonUrl);
   const connection = useSessionState((s) => s.connection);
@@ -156,20 +157,22 @@ export function EngineSettings() {
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <p className="text-xs text-muted-foreground">{t("settings.connection.engineLead")}</p>
+      {!setup ? <p className="text-xs text-muted-foreground">{t("settings.connection.engineLead")}</p> : null}
 
-      <div className="flex flex-col gap-1">
-        <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>
-        <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
-        {connection === "connected" ? <span className="text-xs text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
-      </div>
 
-      <RegistryUrlField />
 
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
           offers for a daemon this session started. Renders nothing where there is no local daemon
           to manage (the web build, and any caller that did not mount `LocalDaemonProvider`). */}
-      <LocalDaemonSettings />
+      <LocalDaemonSettings connectionControl={setup ? <Button variant="ghost" size="icon" title={t("settings.quickSetup.engineAddress")} aria-label={t("settings.quickSetup.engineAddress")} aria-expanded={showAddress} onClick={() => setShowAddress((value) => !value)}><Settings2 className="text-muted-foreground" aria-hidden /></Button> : undefined} />
+
+      {!setup || showAddress ? <div className="flex flex-col gap-1">
+        <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>
+        <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
+        {connection === "connected" ? <span className="text-xs text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
+      </div> : null}
+
+      {!setup ? <RegistryUrlField /> : null}
 
       {/*
         §4.3: the switch mutates one specific server, so it renders nothing when there is none
@@ -180,8 +183,8 @@ export function EngineSettings() {
       */}
       <RelayOnlySwitch id="settings-relay-only" />
 
-      <div className="text-xs text-muted-foreground">
-        {t("settings.connection.status")} <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {t("settings.connection.transport")} <span className="text-foreground">{transportLabel}</span>
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>{t("settings.connection.status")} <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {t("settings.connection.transport")} <span className="text-foreground">{transportLabel}</span></span>
       </div>
 
       {/*
@@ -191,13 +194,13 @@ export function EngineSettings() {
         words, including what *does* still reach the relay, because "nothing leaves your machine"
         would be false.
       */}
-      <section aria-labelledby="settings-storage-heading" className="flex flex-col gap-1">
+      {!setup ? <section aria-labelledby="settings-storage-heading" className="flex flex-col gap-1">
         <h3 id="settings-storage-heading" className="text-xs font-medium text-muted-foreground">
           {t("settings.connection.storageHeading")}
         </h3>
         <p className="text-xs text-muted-foreground">{t("settings.connection.storageLocal")}</p>
         <p className="text-xs text-muted-foreground">{t("settings.connection.storageRelay")}</p>
-      </section>
+      </section> : null}
     </div>
   );
 }

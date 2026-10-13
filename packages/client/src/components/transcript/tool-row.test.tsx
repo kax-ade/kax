@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SessionEventMsg } from "@cadre/protocol";
+import { normalizeCodexRollout } from "@cadre/adapter";
 
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
 import { ToolRowExtensionsProvider, type ToolRowExtension } from "./toolRowSlots.js";
@@ -35,8 +36,126 @@ function header(container: HTMLElement, id = "Bash"): HTMLButtonElement {
 }
 
 describe("a tool row", () => {
+  it("uses native executed commands for reversed, unprinted parallel results and separates input from CLI output", () => {
+    const script = 'await Promise.all([tools.exec_command({cmd: "first", workdir: "/one"}), tools.exec_command({cmd: "second", workdir: "/two"})]);';
+    const native = (id: string, cmd: string, cwd: string, output: string, durationMs: number, exitCode: number) => ({
+      type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id,
+        command: ["/bin/zsh", "-lc", cmd], cwd, aggregated_output: output, exit_code: exitCode,
+        duration: { secs: durationMs / 1000, nanos: 0 }, status: "completed" } },
+    });
+    const normalized = [
+      { type: "response_item", payload: { type: "custom_tool_call", call_id: "native-batch", name: "exec", input: script } },
+      native("second-id", "second", "file:///two", "second output", 2300, 1),
+      native("first-id", "first", "file:///one", "first output", 1200, 0),
+      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "native-batch", output: "Script completed\nWall time: 2.4 seconds\nOutput:\n\n" } },
+    ].flatMap((line) => normalizeCodexRollout(JSON.stringify(line)));
+    const { container } = mount(normalized.map((record, index) => evt(index, record.kind, record.data)));
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    expect(group.textContent).toContain("Ran 2 commands");
+    if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
+    const rows = container.querySelectorAll('[data-tool-call="commandExecution"]');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) fireEvent.click(row.querySelector("button")!);
+    expect(rows[0]?.textContent).toContain("Ran command in 2.3s");
+    expect(rows[0]?.querySelector("[data-tool-input]")?.textContent).toContain("Agent input$ secondArguments");
+    expect(rows[0]?.querySelector("[data-tool-input]")?.textContent).toContain("/two");
+    expect(rows[0]?.querySelector("[data-tool-result]")?.textContent).toBe("CLI outputsecond output");
+    expect(rows[0]?.textContent).not.toContain("first output");
+    expect(rows[1]?.querySelector("[data-tool-result]")?.textContent).toBe("CLI outputfirst output");
+    expect(rows[1]?.textContent).not.toContain("second output");
+    expect(rows[0]?.getAttribute("data-tool-state")).toBe("failed");
+    expect(container.querySelector("[data-tool-combined-output]")).toBeNull();
+  });
+  it("groups a lone parallel batch and puts each ordinary Promise result in its own card", () => {
+    const script = 'const results = await Promise.allSettled([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]); results.forEach(text);';
+    const values = [
+      { status: "fulfilled", value: { chunk_id: "a", output: "first output", wall_time_seconds: 1.2, exit_code: 0 } },
+      { status: "fulfilled", value: { chunk_id: "b", output: "second output", wall_time_seconds: 2.3, exit_code: 1 } },
+    ];
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "batch", name: "exec", input: { input: script } }),
+      result(1, "batch", `Script completed\nWall time: 2.4 seconds\nOutput:\n\n${values.map((value) => JSON.stringify(value)).join("\n")}`),
+    ]);
+    const group = container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    expect(group).not.toBeNull();
+    expect(group.textContent).toContain("Ran 2 commands");
+    if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
+    const rows = container.querySelectorAll('[data-tool-call="exec_command"]');
+    expect(rows).toHaveLength(2);
+    rows.forEach((row) => fireEvent.click(row.querySelector("button")!));
+    expect(rows[0]!.textContent).toContain("Ran command in 1.2s");
+    expect(rows[0]!.textContent).toContain("first output");
+    expect(rows[0]!.textContent).not.toContain("second output");
+    expect(rows[1]!.textContent).toContain("Ran command in 2.3s");
+    expect(rows[1]!.textContent).toContain("second output");
+    expect(rows[1]!.textContent).not.toContain("first output");
+    expect(rows[1]!.getAttribute("data-tool-state")).toBe("failed");
+    expect(container.querySelector("[data-codex-execution-details]")).toBeNull();
+  });
+  it("gives every contained operation its own row without hiding the third operation", () => {
+    const script = 'await tools.exec_command({cmd: "pnpm test"}); await tools.exec_command({cmd: "pnpm lint"}); await tools.write_stdin({session_id: 1, chars: ""});';
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "batch", name: "exec", input: { input: script } }),
+      result(1, "batch", "finished"),
+    ]);
+    const batch = container.querySelector("[data-codex-batch]")!;
+    const lines = batch.querySelectorAll("[data-tool-activity-row]");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]?.textContent).toContain("Ranpnpm test");
+    expect(lines[1]?.textContent).toBe("Ranpnpm lint");
+    expect(lines[2]?.textContent).toBe("Checked command output");
+    const commands = batch.querySelectorAll('[data-tool-call="exec_command"]');
+    fireEvent.click(commands[0]!.querySelector("button")!);
+    expect(commands[0]!.querySelector("[data-tool-card]")).not.toBeNull();
+    expect(commands[1]!.querySelector("[data-tool-card]")).toBeNull();
+    expect(commands[0]!.textContent).toContain("Ran command");
+    expect(commands[0]!.querySelector("[data-tool-card]")?.textContent).toContain(script);
+    expect(commands[0]!.querySelector("[data-tool-combined-output]")?.textContent).toContain("finished");
+    expect(batch.querySelector("[data-codex-execution-details]")).toBeNull();
+  });
+  it("renders a real Codex custom-tool record after rollout normalization", () => {
+    const script = 'await tools.apply_patch("*** Update File: src/a.ts"); await tools.exec_command({cmd: "pnpm test"});';
+    const events = normalizeCodexRollout(JSON.stringify({ type: "response_item", payload: {
+      type: "custom_tool_call", call_id: "codex-raw", name: "exec", input: script,
+    } }));
+    expect(events[0]?.data).toMatchObject({ input: { input: script } });
+    const { container } = mount([
+      ...events.map((event, index) => evt(index, event.kind, event.data)),
+      result(events.length, "codex-raw", "Patch and tests passed."),
+    ]);
+    expect(header(container, "exec").title).toBe("Edited src/a.ts");
+    fireEvent.click(header(container, "exec"));
+    expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
+    expect(container.querySelector("[data-tool-combined-output]")?.textContent).toContain("Patch and tests passed.");
+  });
+  it("shows mixed Codex exec activities and preserves the original script and result", () => {
+    const script = 'await tools.apply_patch("*** Update File: src/a.ts");\ntext(await tools.exec_command({cmd: "pnpm test"}));';
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "wrapped", name: "exec", input: script }),
+      result(1, "wrapped", "patch applied; tests passed"),
+    ]);
+    const button = header(container, "exec");
+    expect(button.title).toBe("Edited src/a.ts");
+    expect(button.textContent).not.toContain("Used exec");
+    expect(container.querySelector("[data-codex-batch]")?.querySelectorAll("[data-tool-activity]")).toHaveLength(2);
+    fireEvent.click(button);
+    expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
+    expect(container.querySelector("[data-tool-combined-output]")?.textContent).toContain("patch applied; tests passed");
+    expect(container.querySelector("[data-tool-card] a")).toBeNull();
+  });
+
+  it("keeps a wrapper's raw input even when an extension replaces normal inputs", () => {
+    const script = 'await tools.apply_patch("*** Update File: src/a.ts");';
+    const extension: ToolRowExtension = { id: "replace", matches: () => true, replacesInput: true, Body: () => <p>Extra view</p> };
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "wrapped", name: "exec", input: script }), result(1, "wrapped", "applied"),
+    ], [extension]);
+    fireEvent.click(header(container, "exec"));
+    expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
+    expect(container.querySelector("[data-tool-card]")?.textContent).toContain("Extra view");
+  });
   it("is one line with a verb and the command, opening into a Shell card", () => {
-    const { container } = mount([bash(0, "t1", "cargo test --workspace"), result(1, "t1", "test result: ok")]);
+    const { container } = mount([bash(0, "t1", "cargo test --workspace"), result(1, "t1", "test result: ok", {}, "2026-06-08T10:00:01Z")]);
     const button = header(container);
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(button.textContent).toContain("Ran");
@@ -47,6 +166,8 @@ describe("a tool row", () => {
 
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(button.textContent).toContain("Ran command in 1.0s");
+    expect(button.querySelector("[data-tool-target]")).toBeNull();
     const card = container.querySelector("[data-tool-card]")!;
     expect(button.getAttribute("aria-controls")).toBe(card.id);
     expect(card.textContent).toContain("Shell");
@@ -94,10 +215,10 @@ describe("a tool row", () => {
     const exit = card.querySelector("[data-tool-exit]")!;
     expect(exit.textContent).toBe("Exit code 128");
     expect(exit.className).toContain("text-destructive");
-    // The bookkeeping line is the footer's now, not the output's first line.
+    // The exit verdict stays in the footer, and elapsed time is in the expanded header.
     expect(card.querySelector("[data-tool-output]")?.textContent).toBe("fatal: not a git repository");
     // The two event stamps are two seconds apart, and that is the duration.
-    expect(card.querySelector("[data-tool-footer]")?.textContent).toContain("2.0s");
+    expect(header(container).textContent).toContain("Ran command in 2.0s");
   });
 
   /**
@@ -150,7 +271,7 @@ describe("a tool row", () => {
     expect(row.getAttribute("data-tool-state")).toBe("failed");
     fireEvent.click(header(container, "exec_command"));
     expect(container.querySelector("[data-tool-output]")?.textContent).toBe("Python was not found");
-    expect(container.querySelector("[data-tool-footer]")?.textContent).toContain("300ms");
+    expect(header(container, "exec_command").textContent).toContain("Ran command in 300ms");
   });
 });
 

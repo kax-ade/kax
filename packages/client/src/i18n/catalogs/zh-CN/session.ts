@@ -19,9 +19,6 @@ export const session = {
     send: "发送",
   },
   sessionPanel: {
-    composerResumes:
-      "这是一个已经退出的 {{vendor}} 会话——当前没有任何进程在运行它。你可以在 CADRE 中直接恢复：发送消息会在同一段对话上重新启动 {{vendor}}，从中断处接着进行。不会分叉，也不会丢失任何内容。",
-    resumesAria: "发送即恢复会话",
     composerNoAdoption:
       "{{vendor}} 对话一旦停止，CADRE 就无法重新启动它：{{vendor}} 通过 Agent Client Protocol 驱动，而 CADRE 的 ACP 驱动只能开启新对话，无法重新进入既有对话。请在此文件夹中新建一个 {{vendor}} 会话——它从第一轮起就归 CADRE 管理。",
     composerNotLoaded:
@@ -123,6 +120,7 @@ export const session = {
     projectMenuAria: "{{name}} 的操作",
     projectMenuTitle: "项目操作",
     sessionCardAria: "{{title}} 的详情",
+    sessionCardProvider: "会话提供方与模型",
     loadMore_one: "还有 1 个对话",
     loadMore_other: "还有 {{count}} 个对话",
     loadMoreAria_one: "在 {{name}} 中再显示 1 个对话",
@@ -656,6 +654,8 @@ export const session = {
   tool: {
     verb: {
       ran: "已运行",
+      checkedOutput: "已查看命令输出",
+      sentInput: "已向命令发送输入",
       read: "已读取",
       viewed: "已查看",
       edited: "已编辑",
@@ -669,6 +669,8 @@ export const session = {
     },
     verbRunning: {
       ran: "正在运行",
+      checkedOutput: "正在查看命令输出",
+      sentInput: "正在向命令发送输入",
       read: "正在读取",
       viewed: "正在查看",
       edited: "正在编辑",
@@ -681,6 +683,15 @@ export const session = {
       used: "正在使用",
     },
     shell: "终端",
+    agentInput: "代理输入",
+    arguments: "参数",
+    cliOutput: "命令行输出",
+    runningCommand: "正在运行命令",
+    ranCommand: "已运行命令",
+    ranCommandIn: "已运行命令，耗时 {{duration}}",
+    finished: "已结束",
+    combinedOutput: "此批操作的合并输出",
+    sharedOutput: "此批操作的合并输出显示在第一个操作中。",
     exitCode: "退出码 {{code}}",
     failed: "失败",
     running: "执行中……",
@@ -710,6 +721,10 @@ export const session = {
      * 大小写，因此与 `summary` 完全相同——这不是省略，而是中文本来就只有一种写法。
      */
     summary: {
+      checkedOutput_one: "已查看命令输出 {{count}} 次",
+      checkedOutput_other: "已查看命令输出 {{count}} 次",
+      sentInput_one: "已发送命令输入 {{count}} 次",
+      sentInput_other: "已发送命令输入 {{count}} 次",
       ran_one: "已运行 {{count}} 条命令",
       ran_other: "已运行 {{count}} 条命令",
       read_one: "已读取 {{count}} 个文件",
@@ -734,6 +749,10 @@ export const session = {
       used_other: "已使用 {{count}} 个工具",
     },
     summaryClause: {
+      checkedOutput_one: "已查看命令输出 {{count}} 次",
+      checkedOutput_other: "已查看命令输出 {{count}} 次",
+      sentInput_one: "已发送命令输入 {{count}} 次",
+      sentInput_other: "已发送命令输入 {{count}} 次",
       ran_one: "已运行 {{count}} 条命令",
       ran_other: "已运行 {{count}} 条命令",
       read_one: "已读取 {{count}} 个文件",
@@ -758,6 +777,10 @@ export const session = {
       used_other: "已使用 {{count}} 个工具",
     },
     summaryRunning: {
+      checkedOutput_one: "正在查看命令输出 {{count}} 次",
+      checkedOutput_other: "正在查看命令输出 {{count}} 次",
+      sentInput_one: "正在发送命令输入 {{count}} 次",
+      sentInput_other: "正在发送命令输入 {{count}} 次",
       ran_one: "正在运行 {{count}} 条命令",
       ran_other: "正在运行 {{count}} 条命令",
       read_one: "正在读取 {{count}} 个文件",
@@ -782,6 +805,10 @@ export const session = {
       used_other: "正在使用 {{count}} 个工具",
     },
     summaryRunningClause: {
+      checkedOutput_one: "正在查看命令输出 {{count}} 次",
+      checkedOutput_other: "正在查看命令输出 {{count}} 次",
+      sentInput_one: "正在发送命令输入 {{count}} 次",
+      sentInput_other: "正在发送命令输入 {{count}} 次",
       ran_one: "正在运行 {{count}} 条命令",
       ran_other: "正在运行 {{count}} 条命令",
       read_one: "正在读取 {{count}} 个文件",

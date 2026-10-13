@@ -1,6 +1,7 @@
 import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGroup.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
+import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -53,6 +54,8 @@ import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
 import { LocalHomePage } from "../components/workspacePages/LocalHomePage.js";
+import { QuickSetupHost } from "../components/setup/QuickSetupHost.js";
+import type { QuickSetupTarget } from "../store/quickSetup.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
 import { PluginStorePage } from "../components/workspacePages/PluginStorePage.js";
 import type { MachineSettingsRoute, MachineSettingsSection } from "../components/workspacePages/route.js";
@@ -206,6 +209,8 @@ declare global {
      * `session-rounds-windowed*` scenarios through `installStreamHook`.
      */
     __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
+    /** Release the deferred history index in the lazy-rounds loading scenario. */
+    __cadreLoadRoundIndex?: () => void;
     /** Proof that a start which reported `running` reconnected through the controller. */
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
@@ -441,6 +446,7 @@ interface ScenarioContext {
 }
 
 interface ScenarioOptions {
+  freshQuickSetup?: boolean;
   connection?: ConnectionState;
   themeId?: string;
   themeMode?: "light" | "dark" | "system";
@@ -952,6 +958,7 @@ const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
+  store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
   activeScenarioStore = store;
   const mock = new MockSessionTransport();
   const engine = createEngine();
@@ -2813,6 +2820,11 @@ function WorkbenchBoot({
       // Restore-only: see the header. Everything below the open branches still
       // runs, so the handle exists and the page still settles.
       const restoreOnly = new URLSearchParams(window.location.search).has("restore");
+      // The lazy shell opens the initial session after its own mount. Wait for that
+      // before opening fixtures so a later shell effect cannot replace their tabs.
+      if (!restoreOnly && store.getState().activeSessionId) {
+        if (!(await settleWhen(marker, () => unless(document.querySelector("[data-session-panel]") !== null, "the initial session pane to mount"), alive))) return;
+      }
       // **Before** the file, and that ordering is buddy mode's semantics rather than a
       // detail: activating a session tab makes that session active, and a session
       // switch clears the right group (§2.2). A file opened first would belong to the
@@ -2826,10 +2838,6 @@ function WorkbenchBoot({
         // Nothing to wait for that this boot caused - the layout restore is the
         // subject, and the test's own assertions poll for it.
       } else if (openPath && markdown) {
-        await workbench.openFileEditor(machineId, openPath);
-        // Twice, for the same reason the text-editor branch below does it: `AppShell` opens the
-        // active session's tab from its own effect, which lands *after* this one and pushes the
-        // file into the background. One call leaves the screenshot on the session tab.
         await workbench.openFileEditor(machineId, openPath);
         // The pane resolves its text model asynchronously, so "the tab is open" is not "the
         // document is on screen". Reachable for every scenario that gets here: `markdown` is set
@@ -2914,13 +2922,6 @@ function WorkbenchBoot({
           }
         }
       } else if (openPath) {
-        await workbench.openFileEditor(machineId, openPath);
-        // Re-activate, and do it *before* waiting for tokens. `AppShell` opens
-        // the active session's tab from its own effect, and that lands after this
-        // one (it waits for the editor part to become visible first), so the file
-        // is pushed into the background mid-wait - and a hidden editor does not
-        // finish tokenizing. Waiting first therefore times out and the scenario
-        // settles on an unhighlighted buffer.
         await workbench.openFileEditor(machineId, openPath);
         // Reachable for every scenario that gets here: the plain-editor branch always opens the
         // `sample.ts` fixture, which `seed.ts` keeps "deliberately dense in TextMate scopes".
@@ -3045,7 +3046,7 @@ function WorkbenchBoot({
           // A Radix trigger opens on `pointerdown`, which `click()` never sends. See `AutoOpenMenu`.
           const trigger = document.querySelector<HTMLElement>(`${pane} [data-review-scope]`);
           if (!trigger) throw new Error("openReview: no scope menu trigger");
-          trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+          trigger.click();
           for (let attempts = 0; attempts < 200 && !document.querySelector('[role="menu"]'); attempts += 1) await sleep(25);
           if (!document.querySelector('[role="menu"]')) throw new Error("openReview: the scope menu never opened");
           await sleep(300);
@@ -3657,8 +3658,11 @@ const WORKBENCH_WORKTREES: WorktreeInfo[] = [
  */
 function workbenchScenario(
   options: ScenarioOptions & {
+    setupDaemon?: LocalDaemon;
     openFile?: boolean;
     providerHandover?: boolean;
+    sessionVendor?: "claude" | "codex";
+    occupiedMirror?: boolean;
     /**
      * Put a message naming the fixture file into the conversation, so a path in a transcript can be
      * *clicked* against a real workbench rather than asserted against a fake.
@@ -3938,7 +3942,13 @@ function workbenchScenario(
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
   // store says is awake, and the offline one has to be present to be visibly *not* asked.
-  seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
+  seedMachines(store, options.openSearch ? MACHINES : [{ ...MACHINES[0], ...(options.occupiedMirror ? {
+    models: [
+      { vendor: "claude" as const, id: "claude-sonnet-4", label: "Sonnet 4", source: "vendor" as const },
+      { vendor: "codex" as const, id: "gpt-5", label: "GPT-5", source: "vendor" as const },
+      { vendor: "codex" as const, id: "gpt-5-mini", label: "GPT-5 mini", source: "vendor" as const },
+    ],
+  } : {}) }]);
   if (options.mirroredSessions !== undefined) {
     store.getState().applyEvent({ type: "session.list.result", sessions: options.mirroredSessions });
   }
@@ -4026,6 +4036,14 @@ function workbenchScenario(
                 controller.readSessionHistory(sessionId, before, maxBytes),
               isPluginInstalled: (pluginId: string) => store.getState().installedPlugins?.includes(pluginId) === true,
             }),
+            openRegistration: (request: PluginBridgeCallRequest) => pluginBridgeOpenRegistration(request, {
+              async openReviewDiff(sessionId, target) {
+                const { setReviewTarget } = await import("../diff/reviewTarget.js");
+                const { openReviewEditor } = await import("../workbench/reviewPane.js");
+                setReviewTarget(sessionId, { scope: { kind: "diff", target } });
+                await openReviewEditor(sessionId);
+              },
+            }),
           }
         : {}),
     });
@@ -4052,11 +4070,14 @@ function workbenchScenario(
       // `project.list.result` never carried would be a dangling reference, not a fixture.
       ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
+      ...(options.sessionVendor === undefined ? {} : { vendor: options.sessionVendor, model: options.sessionVendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" }),
       ...(options.codexEdits ? { vendor: "codex" as const } : {}),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
       ...(options.pastedPromptTitle ? { name: LONG_SESSION_TITLE } : {}),
+      ...(options.occupiedMirror ? { state: "occupied" as const, permissionMode: "bypass" as const, model: "claude-sonnet-4",
+        occupant: { kind: "process" as const, pid: 4821, processName: "claude" } } : {}),
     }),
     { active: true },
   );
@@ -4066,7 +4087,7 @@ function workbenchScenario(
     [
       ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
       ...transcriptSample(),
-      ...(options.providerHandover ? [{ kind: "state_update" as const, data: { state: "idle" } }] : []),
+      ...(options.providerHandover && !options.occupiedMirror ? [{ kind: "state_update" as const, data: { state: "idle" } }] : []),
       /*
         The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
         names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
@@ -4170,7 +4191,7 @@ function workbenchScenario(
   if (options.vcs) answerVcs(mock, "session-editor");
   // The session's own `pr` records, for the plugin's history read. Only worth answering when the
   // plugin is on: nothing else in a scenario reads `session.history` for this session.
-  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor");
+  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor", options.sessionVendor);
   if (options.subagents) {
     // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
     // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
@@ -4326,6 +4347,14 @@ function workbenchScenario(
     if (isWorkbenchStarted()) void syncWorkspaceRoots();
   });
   const platform = scenarioPlatform();
+  if (options.freshQuickSetup) { platform.kind = "tauri"; platform.hasLocalDaemon = true; }
+  const setupController: Controller = options.freshQuickSetup ? {
+    ...controller,
+    async readMachineNode() {
+      const node = { path: "/usr/local/bin/node", version: "22.12.0", source: "system" as const };
+      return { resolution: { node, configured: null, system: node, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 }, version: "scenario", installing: false };
+    },
+  } : controller;
   publishScenarioFileDecorations(store);
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
@@ -4350,8 +4379,8 @@ function workbenchScenario(
   return (
     <PlatformProvider value={platform}>
       {withDaemon(
-        { store, controller },
-        null,
+        { store, controller: setupController },
+        options.setupDaemon ?? null,
         <>
           <WorkbenchBoot
             machineId="machine-studio"
@@ -4587,7 +4616,7 @@ function AutoOpenMenu({ label, children }: { label: string; children: ReactNode 
       if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" menu trigger to mount`), alive))) {
         return;
       }
-      trigger()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+      trigger()!.click();
       // Long enough for the menu's open animation to finish, so the shot is not a half-faded
       // panel; markReady only waits two frames. A fixed beat, not a poll with a give-up: it is
       // waiting out an animation of known length rather than testing for an event.
@@ -5983,7 +6012,7 @@ function sidebarFrame(): ReactNode {
 
 function SidebarPanes() {
   return (
-    <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
+    <div data-session-sidebar className="flex w-[308px] shrink-0 flex-col bg-card text-sm">
       <MachineSwitcher />
       {/* Under the switcher, as in `AppShell`. It carries New chat, which starts a chat on the machine
           the switcher names, so a sidebar frame without it would have no way to start one. */}
@@ -6496,6 +6525,7 @@ function scenarioProvider(vendor: Vendor, signedIn: boolean): MachineProvider {
     vendor,
     mode: "cli",
     profiles: [],
+    executable: { path: `/usr/local/bin/${vendor}`, version: vendor === "claude" ? "2.1.12" : vendor === "codex" ? "0.147.0" : "0.30.0", state: "ok", method: "auto", configVersion: "scenario" },
     reference: {
       entries: signedIn ? [{ key: "account.email", value: "dev@example.test" }] : [],
     },
@@ -6544,6 +6574,7 @@ function homeScenario(
     sessions?: SessionSummary[];
     /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
     node?: "located" | "missing";
+    tutorial?: QuickSetupTarget;
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -6580,6 +6611,18 @@ function homeScenario(
     providerVersions: undefined,
     modelDefaults: undefined,
   });
+  const located = { path: "/usr/local/bin/node", version: "22.12.0", source: "system" as const };
+  let runtime: Awaited<ReturnType<Controller["readMachineNode"]>> = {
+    resolution: {
+      node: setup.node === "missing" ? null : located,
+      configured: null,
+      system: setup.node === "missing" ? null : located,
+      systemError: setup.node === "missing" ? "node was not found on PATH" : null,
+      managed: null, managedVersion: "22.12.0", minimumMajor: 22,
+    },
+    version: "scenario", installing: false,
+  };
+  let nodeWrites = 0;
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
@@ -6594,20 +6637,18 @@ function homeScenario(
       return snapshot();
     },
     async readMachineNode() {
-      const located = { path: "/usr/local/bin/node", version: "22.12.0", source: "system" as const };
-      return {
-        resolution: {
-          node: setup.node === "missing" ? null : located,
-          configured: null,
-          system: setup.node === "missing" ? null : located,
-          systemError: setup.node === "missing" ? "node was not found on PATH" : null,
-          managed: null,
-          managedVersion: "22.12.0",
-          minimumMajor: 22,
-        },
-        version: "scenario",
-        installing: false,
-      };
+      return runtime;
+    },
+    async writeMachineNode(machineId, path) {
+      const valid = path === located.path;
+      runtime = { ...runtime, version: `scenario-${++nodeWrites}`, resolution: {
+        ...runtime.resolution,
+        configured: path === null ? null : { path, version: valid ? located.version : null,
+          error: valid ? null : "Node executable was not found at this path." },
+        node: valid ? { ...located, source: "configured" } : runtime.resolution.system,
+      } };
+      store.getState().setMachineNodeRuntime(machineId, runtime.resolution);
+      return runtime;
     },
   };
   const daemon = scenarioDaemon(
@@ -6615,7 +6656,7 @@ function homeScenario(
       ? daemonRunning("app", true)
       : { state: "stopped", url: DAEMON_URL, canStart: true },
   );
-  return renderComponent(store, scenarioController, <LocalHomePage />, daemon);
+  return renderComponent(store, scenarioController, setup.tutorial ? <QuickSetupHost target={setup.tutorial} onExit={async () => {}} /> : <LocalHomePage />, daemon);
 }
 
 function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
@@ -7565,7 +7606,7 @@ interface VcsFixtureOptions {
  * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
  * one row, marked with both sources.
  */
-function answerPluginHistory(mock: MockSessionTransport, sessionId: string): void {
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude"): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -7580,8 +7621,16 @@ function answerPluginHistory(mock: MockSessionTransport, sessionId: string): voi
           seq: 0,
           ts: "2026-10-01T00:00:00Z",
           event: {
-            kind: "pr",
-            data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+            ...(vendor === "codex" ? {
+              kind: "status",
+              data: { phase: "codex_command_completed", detail: {
+                id: "native-pr", command: ["/bin/zsh", "-lc", "gh pr create --title 'Summary card' --body 'Goals, subagents and git'"],
+                output: "https://github.com/AlayaGear/gear-cadre/pull/1061\n", exitCode: 0, isError: false,
+              } },
+            } : {
+              kind: "pr",
+              data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+            }),
           },
         }],
         hasMore: false,
@@ -9223,10 +9272,14 @@ export const SCENARIOS: Scenario[] = [
       });
       const reads: { roundId?: string; cursor?: string }[] = [];
       Object.assign(window, { __cadreRoundReads: reads });
+      const indexReady = new URLSearchParams(window.location.search).has("deferHistory")
+        ? new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; })
+        : Promise.resolve();
       const indexedController: Controller = { ...controller,
         async readSessionRounds(_session, roundId, cursor) {
           reads.push({ roundId, cursor });
           if (roundId === undefined) {
+            await indexReady;
             const start = cursor === undefined ? 0 : Number(cursor);
             return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,
               count: 40, rounds: rounds.slice(start, start + 32), events: [], hasMore: start + 32 < 40,
@@ -9732,6 +9785,26 @@ export const SCENARIOS: Scenario[] = [
         { active: true },
       );
       return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-model-picker-exited",
+    title: "Session - choosing a model after exit",
+    description: "The selected model is saved for the next message without starting an agent.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const vendor = new URLSearchParams(window.location.search).get("vendor") === "codex" ? "codex" : "claude";
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", [
+        ...MACHINE_MODELS_HARVESTED,
+        { vendor: "codex", id: "gpt-5", label: "GPT-5", source: "vendor" },
+        { vendor: "codex", id: "gpt-5-mini", label: "GPT-5 mini", source: "vendor" },
+      ]);
+      seedSession(store, claudeSession(sessionId, "C:/work/cadre", {
+        machineId: "machine-studio", vendor, status: "ended", state: "dead", lastSeq: 4,
+        model: vendor === "codex" ? "gpt-5" : "claude-sonnet-4",
+      }), { active: true });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
   {
@@ -10350,6 +10423,24 @@ export const SCENARIOS: Scenario[] = [
         model: "sonnet",
         runIn: "worktree.new",
         text: "Port the shell subsystem to the Rust daemon and keep the approval routing intact.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-native-1m",
+    title: "New chat - native 1M context",
+    description: "Native extended context needs no modifier, even alongside legacy variants.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: [
+        { vendor: "claude", id: "claude-opus-4-7", label: "Opus 4.7", source: "vendor" },
+        { vendor: "claude", id: "claude-opus-4-6", label: "Opus 4.6", source: "vendor" },
+        { vendor: "claude", id: "claude-opus-4-6[1m]", label: "Opus 4.6 (1M)", source: "vendor" },
+      ] }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path, vendor: "claude", model: "claude-opus-4-7",
+        runIn: "worktree.new", text: "Review the transport retry budget.",
       });
       return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
@@ -11447,6 +11538,57 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ScenarioToolRows sessionId={sessionId} openTargets={["$outDir", "pip install openai", "generate.py"]} />,
       );
+    },
+  },
+  {
+    id: "codex-exec-activities",
+    title: "Codex exec activities",
+    description: "Codex wrapper calls retain file-edit and command labels with their original input and result.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-codex-exec", [
+        { kind: "user_message", data: { text: "Update the file and run tests." } },
+        { kind: "tool_call", data: { toolCallId: "edit", name: "exec", input: { input: 'text(await tools.apply_patch("*** Update File: src/a.ts"));' } } },
+        { kind: "tool_result", data: { toolCallId: "edit", output: "Patch applied." } },
+        { kind: "assistant_text", data: { text: "The file is updated." } },
+        { kind: "tool_call", data: { toolCallId: "run", name: "exec", input: { input: 'text(await tools.exec_command({cmd: "pnpm test"}));' } } },
+        { kind: "tool_result", data: { toolCallId: "run", output: "Tests passed." } },
+        { kind: "assistant_text", data: { text: "Tests passed." } },
+        { kind: "tool_call", data: { toolCallId: "mixed", name: "exec", input: { input: 'await tools.apply_patch("*** Update File: src/b.ts"); text(await tools.exec_command({cmd: "pnpm lint"}));' } } },
+        { kind: "tool_result", data: { toolCallId: "mixed", output: "Patch and lint finished." } },
+        { kind: "assistant_text", data: { text: "Lint finished. Checking the commands in parallel." } },
+        { kind: "tool_call", data: { toolCallId: "batch", name: "exec", input: { input: 'const results = await Promise.allSettled([tools.exec_command({cmd: "pnpm test"}), tools.exec_command({cmd: "pnpm lint"}), tools.exec_command({cmd: "git diff --check"})]); results.forEach(text);' } } },
+        { kind: "tool_result", data: { toolCallId: "batch", output: "Script completed\nWall time: 2.5 seconds\nOutput:\n\n" + [0, 1, 2].map((i) => JSON.stringify({ status: "fulfilled", value: { chunk_id: `cmd-${i}`, output: `Command ${i} output`, wall_time_seconds: [1.2, 2.3, 0.5][i], exit_code: i === 1 ? 1 : 0 } })).join("\n") } },
+        { kind: "assistant_text", data: { text: "Parallel checks completed." } },
+        { kind: "tool_call", data: { toolCallId: "process", name: "exec", input: { input: 'await tools.write_stdin({session_id: 42, chars: ""}); await tools.write_stdin({session_id: 42, chars: "yes\\n"});' } } },
+        { kind: "tool_result", data: { toolCallId: "process", output: "Output received and input sent." } },
+        { kind: "assistant_text", data: { text: "Finished." } },
+        { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+      ], { vendor: "codex", state: "alive" });
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
+    },
+  },
+  {
+    id: "codex-native-command-outputs",
+    title: "Codex native command outputs",
+    description: "Native command items pair reversed parallel completions with distinct input and output sections.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-native-codex-commands", [
+        { kind: "user_message", data: { text: "Check the changes and run tests." } },
+        { kind: "tool_call", data: { toolCallId: "native-parallel", name: "exec", input: { input:
+          'await Promise.all([tools.exec_command({cmd: "git status --short", workdir: "/workspace/project", max_output_tokens: 1500}), tools.exec_command({cmd: "pnpm test", workdir: "/workspace/project"})]);' } } },
+        { kind: "status", data: { phase: "codex_command_completed", detail: {
+          id: "native-tests", command: ["/bin/zsh", "-lc", "pnpm test"], cwd: "file:///workspace/project", output: "Tests passed: 12", exitCode: 0, durationMs: 2300, isError: false,
+        } } },
+        { kind: "status", data: { phase: "codex_command_completed", detail: {
+          id: "native-status", command: ["/bin/zsh", "-lc", "git status --short"], cwd: "file:///workspace/project", output: " M README.md\n M src/main.ts", exitCode: 0, durationMs: 1200, isError: false,
+        } } },
+        { kind: "tool_result", data: { toolCallId: "native-parallel", output: "Script completed\nWall time: 2.5 seconds\nOutput:\n\n" } },
+        { kind: "assistant_text", data: { text: "Checks completed." } },
+        { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+      ], { vendor: "codex", state: "alive" });
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
     },
   },
   {
@@ -14007,18 +14149,31 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       store.getState().setTransportMode({ mode: "direct" });
+      const system = { path: "C:\\Program Files\\nodejs\\node.exe", version: "22.12.0", source: "system" as const };
+      let runtime: Awaited<ReturnType<Controller["readMachineNode"]>> = {
+        resolution: { node: system, configured: null, system, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
+        version: "v1", installing: false,
+      };
       const scenarioController: Controller = {
         ...controller,
         async readMachineName() {
           return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
         },
         async readMachineNode() {
-          const system = { path: "C:\\Program Files\\nodejs\\node.exe", version: "22.12.0", source: "system" as const };
-          return {
-            resolution: { node: system, configured: null, system, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
-            version: "v1",
-            installing: false,
-          };
+          return runtime;
+        },
+        async writeMachineNode(_machine, path) {
+          runtime = { ...runtime, version: "v2", resolution: { ...runtime.resolution, node: system,
+            configured: path === null ? null : { path, version: path === system.path ? system.version : null, error: path === system.path ? null : "Node executable was not found at this path." },
+          } };
+          return runtime;
+        },
+        async installMachineNode() {
+          const managed = { path: "C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe", version: "22.12.0", source: "managed" as const };
+          runtime = { ...runtime, version: "v3", resolution: { ...runtime.resolution, managed,
+            node: { ...managed, source: "configured" }, configured: { path: managed.path, version: managed.version, error: null },
+          } };
+          return runtime;
         },
       };
       return renderComponent(
@@ -14756,6 +14911,14 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-alaya-lab",
+    title: "Alaya Lab theme",
+    description: "The Alaya Lab palette and Geologica type across the real desktop workbench.",
+    render() {
+      return workbenchScenario({ themeId: "alaya-lab", themeMode: "dark", layoutMode: "buddy", fonts: { ...DEFAULT_FONTS, display: "Geologica", body: "Geologica" } });
+    },
+  },
+  {
     id: "provider-fork-workbench",
     title: "Provider fork draft",
     description: "Provider selection exports history; the destination session is created only on Send.",
@@ -14767,6 +14930,12 @@ export const SCENARIOS: Scenario[] = [
     description: "A virtual provider fork remains the active chat editor in buddy mode.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", providerHandover: true }); },
   },
+  ...(["workbench", "buddy"] as const).map((layoutMode) => ({
+    id: `occupied-provider-fork-${layoutMode}`,
+    title: `Occupied provider fork in ${layoutMode}`,
+    description: "Native session settings stay disabled while provider forks remain available; settings cover the composer.",
+    render() { return workbenchScenario({ themeMode: "light", layoutMode, providerHandover: true, occupiedMirror: true }); },
+  })),
   {
     id: "provider-fork-draft-narrow",
     title: "Provider fork in a narrow pane",
@@ -15025,6 +15194,14 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-git-panel-workbench-codex",
+    title: "Plugin - the git panel in a Codex workbench session",
+    description: "The real Git plugin, bridge, and Review tab bound to a Codex session, including native command evidence for its PR.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true, sessionVendor: "codex" });
+    },
+  },
+  {
     id: "buddy-git-commit-review",
     title: "Buddy - a commit's diff in the Review tab",
     description:
@@ -15064,8 +15241,9 @@ export const SCENARIOS: Scenario[] = [
     thing under review.
   */
   ...([
-    ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok" }],
-    ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok" }],
+    ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-codex", "a Codex chat with native command evidence", { sessionCommits: 2, gh: "ok", vendor: "codex" }],
   ] as const).map(([id, what, options]): Scenario => ({
     id,
     title: `Plugin - the git panel, ${what}`,
@@ -15075,15 +15253,15 @@ export const SCENARIOS: Scenario[] = [
       `every value it draws crossed the plugin bridge -- which is the seam that was broken.`,
     render() {
       const { store, controller, mock } = createScenarioContext();
-      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+      const sessionId = seedActiveTranscript(store, `session-${options.vendor}`, summaryCardTranscript(), { vendor: options.vendor, model: options.vendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" });
       answerVcs(mock, sessionId, options);
-      answerPluginHistory(mock, sessionId);
+      answerPluginHistory(mock, sessionId, options.vendor);
       // The plugin must be installed *and* enabled for its section to be offered: the roster marks
       // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
       // only placed for an installed, enabled plugin at the session level.
       enableGitPanel(store);
       installPluginGitData(store, controller);
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
     },
   })),
   {
@@ -16586,14 +16764,17 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "message-actions-at-rest",
-    title: "Message actions - both rows always drawn (#1079)",
+    title: "Message actions - compact response header and hover metadata",
     description:
-      "The reported bug: the Copy and Branch icons under a prompt used to be `opacity-0` until a "
-      + "hover, which left them unfindable and reflowed the message as they appeared. Both rows are "
-      + "now drawn from the first paint and rest at muted-foreground, lifting to foreground on hover.",
+      "Prompt actions and response metadata reveal on hover or focus without changing layout. "
+      + "The response header identifies the provider, recorded model, effort and duration.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const sessionId = seedActiveTranscript(store);
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        { kind: "status", data: { phase: "session_metadata", model: "claude-opus-4-6", reasoningEffort: "high" } },
+        ...transcriptSample(),
+        { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+      ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -17315,14 +17496,76 @@ export const SCENARIOS: Scenario[] = [
     id: "local-home-engine",
     title: "Local Home - the engine is down",
     description:
-      "A fresh install with nothing running. Three steps, and exactly one enabled control: Start "
-      + "the engine. The two behind it say what they are waiting for rather than hiding.",
+      "The local work hub offers one entry to the full-app tutorial while the engine is disconnected.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return homeScenario(store, controller, {
         daemonState: "stopped",
         capabilities: [],
       });
+    },
+  },
+  {
+    id: "quick-setup-engine",
+    title: "Quick setup - Engine",
+    description: "Full-app setup while the local engine is stopped.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return homeScenario(store, controller, { daemonState: "stopped", capabilities: [], tutorial: "full" });
+    },
+  },
+  {
+    id: "quick-setup-runtime",
+    title: "Quick setup - Runtime",
+    description: "One runtime task, with a missing Node.js executable.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return homeScenario(store, controller, { daemonState: "running", capabilities: ["claude"], node: "missing", tutorial: "node" });
+    },
+  },
+  {
+    id: "quick-setup-agent",
+    title: "Quick setup - Agents",
+    description: "The selected installed agent needs account or provider configuration.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      store.getState().setQuickSetup({ version: 1, state: "deferred", lastPage: "agent", vendor: "codex" });
+      return homeScenario(store, controller, { daemonState: "running", capabilities: ["claude", "codex"], providers: [scenarioProvider("claude", false), { ...scenarioProvider("codex", true), probe: { state: "pass", route: "cli", checkedAt: "2026-10-10T00:00:00Z" } }], tutorial: "full" });
+    },
+  },
+  {
+    id: "quick-setup-import",
+    title: "Quick setup - Import sessions",
+    description: "Select local session folders independently of agent sign-in.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return homeScenario(store, controller, { daemonState: "running", capabilities: [], sessions: START_PAGE_SESSIONS("local"), tutorial: "import" });
+    },
+  },
+  {
+    id: "quick-setup-complete",
+    title: "Quick setup - Complete",
+    description: "Existing resources are recognized; review and enter the workspace.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setQuickSetup({ version: 1, state: "completed", lastPage: "import", vendor: "codex" });
+      return homeScenario(store, controller, { daemonState: "running", capabilities: ["codex"], providers: [scenarioProvider("codex", true)], projects: 2, tutorial: "full" });
+    },
+  },
+  {
+    id: "quick-setup-first-run",
+    title: "Quick setup - First desktop launch",
+    description: "The full app automatically opens the tutorial over its empty local Home.",
+    render() {
+      return workbenchScenario({ noSession: true, noProject: true, localInstall: "fresh", freshQuickSetup: true, themeMode: "light", providers: [scenarioProvider("claude", true)], setupDaemon: scenarioDaemon(daemonRunning("app", true)) });
+    },
+  },
+  {
+    id: "quick-setup-recovery-with-work",
+    title: "Quick setup - recovered work keeps normal engine settings",
+    description: "Pending first-run setup yields to a restored chat without suppressing engine recovery.",
+    render() {
+      return workbenchScenario({ freshQuickSetup: true, connection: "error", activeSession: "session-editor", setupDaemon: scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: false }) });
     },
   },
   {

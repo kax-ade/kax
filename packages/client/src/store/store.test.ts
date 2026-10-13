@@ -1608,10 +1608,11 @@ describe("theme slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("defaults to quiet-editorial / system and exposes setters", () => {
+  it("defaults to alaya-lab / system and exposes setters", () => {
     const store = createSessionStore();
-    expect(store.getState().themeId).toBe("quiet-editorial");
+    expect(store.getState().themeId).toBe("alaya-lab");
     expect(store.getState().themeMode).toBe("system");
+    expect(store.getState().fonts).toEqual({ display: "Geologica", body: "Geologica", mono: "JetBrains Mono" });
     // No user themes until the disk answers; the built-ins are not stored here at all.
     expect(store.getState().userThemes).toEqual([]);
 
@@ -1619,7 +1620,7 @@ describe("theme slice", () => {
     store.getState().setThemeId("warm-refined");
     store.getState().setThemeMode("dark");
 
-    expect(store.getState().userThemes).toHaveLength(3);
+    expect(store.getState().userThemes).toHaveLength(BUILTIN_THEMES.length);
     expect(store.getState().themeId).toBe("warm-refined");
     expect(store.getState().themeMode).toBe("dark");
   });

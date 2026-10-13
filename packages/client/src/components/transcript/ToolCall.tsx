@@ -29,6 +29,8 @@ import {
   type ToolKind,
 } from "./tool-kind.js";
 import { outputLines } from "./tool-line.js";
+import { codexExecCalls, codexExecResults } from "./codexExec.js";
+import { codexExecOperations, commandMetadata } from "./codexCommands.js";
 import { useToolRowExtensions, type ToolCallView } from "./toolRowSlots.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 
@@ -72,21 +74,51 @@ import { useAnchoredToggle } from "./useAnchoredToggle.js";
  *   `aria-controls` is set only while its referent exists.
  * - `useAnchoredToggle` holds the header still while a kilobyte of output unfolds beneath it.
  */
-export function TranscriptToolCall({
-  toolName,
-  toolCallId,
-  argsText,
-  result,
-  isError,
-  providerMetadata,
-}: {
+interface ToolCallProps {
   toolName: string;
   toolCallId?: string;
   argsText: string;
   result?: unknown;
   isError?: boolean;
   providerMetadata?: unknown;
-}) {
+}
+
+export function TranscriptToolCall(props: ToolCallProps) {
+  const args = useMemo(() => parseArgs(props.argsText), [props.argsText]);
+  const parsedCalls = useMemo(() => props.toolName === "exec" || props.toolName === "functions.exec"
+    ? codexExecCalls(args) : [], [props.toolName, args]);
+  const calls = useMemo(() => props.toolName === "exec" || props.toolName === "functions.exec"
+    ? codexExecOperations(args, props.providerMetadata) : [], [props.toolName, args, props.providerMetadata]);
+  const results = useMemo(() => parsedCalls.length < 2 ? [] : codexExecResults(props.result, parsedCalls.length,
+    parsedCalls.every((call, index) => call.outputIndex === index)), [props.result, parsedCalls]);
+  if (calls.length < 2 && !calls.some((call) => call.execution)) return <ToolCallRow {...props} />;
+  const rawInput = typeof args === "object" && args !== null && "input" in args ? args.input : args;
+  const fallbackIndex = calls.findIndex((call) => call.execution === undefined && results[call.resultIndex] === undefined);
+  return <div data-tool-call={props.toolName} data-codex-batch className="w-full min-w-0">
+    {calls.map((call, index) => <ToolCallRow key={call.execution?.id ?? index} toolName={call.name}
+      argsText={JSON.stringify(call.input) ?? ""}
+      toolCallId={call.execution?.id}
+      result={call.execution?.output ?? results[call.resultIndex]?.result ?? (props.result === undefined ? undefined : "")}
+      isError={call.execution?.isError ?? results[call.resultIndex]?.isError}
+      providerMetadata={call.execution ? commandMetadata(call.execution) : undefined}
+      sharedOutput={!call.execution && results[call.resultIndex] === undefined && props.result !== undefined}
+      batchInput={index === fallbackIndex ? inputText(rawInput) ?? props.argsText : undefined}
+      batchOutput={index === fallbackIndex && props.result !== undefined
+        ? toolOutcome("other", props.result, props.isError, props.providerMetadata) : undefined} />)}
+  </div>;
+}
+
+function ToolCallRow({
+  toolName,
+  toolCallId,
+  argsText,
+  result,
+  isError,
+  providerMetadata,
+  sharedOutput = false,
+  batchInput,
+  batchOutput,
+}: ToolCallProps & { sharedOutput?: boolean; batchInput?: string; batchOutput?: ReturnType<typeof toolOutcome> }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const bodyId = useId();
@@ -96,8 +128,8 @@ export function TranscriptToolCall({
   const args = useMemo(() => parseArgs(argsText), [argsText]);
   const description = useMemo(() => describeTool(toolName, args), [toolName, args]);
   const outcome = useMemo(
-    () => toolOutcome(description.kind, result, isError, providerMetadata),
-    [description.kind, result, isError, providerMetadata],
+    () => toolOutcome(description.activities ? "other" : description.kind, result, isError, providerMetadata),
+    [description, result, isError, providerMetadata],
   );
   const { running, failed, exitCode, durationMs, output } = outcome;
 
@@ -105,9 +137,9 @@ export function TranscriptToolCall({
     () => ({
       ...(toolCallId ? { toolCallId } : {}),
       toolName,
-      kind: description.kind,
+      kind: description.activities ? "other" : description.kind,
       input: args,
-      ...(description.filePath ? { filePath: description.filePath } : {}),
+      ...(!description.activities && description.filePath ? { filePath: description.filePath } : {}),
       output,
       running,
       failed,
@@ -119,14 +151,16 @@ export function TranscriptToolCall({
   // A link only where the vendor's schema says the value is a path; `trustedFileRef` refuses one it
   // cannot resolve, and then the card names no file rather than linking to a guess.
   const fileRef = useMemo(
-    () => (description.filePath === undefined ? undefined : trustedFileRef(description.filePath)),
-    [description.filePath],
+    () => (description.filePath === undefined || (description.activities?.length ?? 0) > 1 ? undefined : trustedFileRef(description.filePath)),
+    [description],
   );
 
   // The command *is* a shell call's input, drawn as `$ command`; the JSON under it carries only the
   // other parameters (`workdir`, `timeout`, …), so nothing the old block showed is lost.
-  const input = description.command !== undefined ? inputText(shellParameters(args)) : inputText(args);
-  const hidesInput = extensions.some((extension) => extension.Body !== undefined && extension.replacesInput === true);
+  const inputFields = typeof args === "object" && args !== null && !Array.isArray(args) ? args as Record<string, unknown> : undefined;
+  const rawInput = description.activities && inputFields && Object.keys(inputFields).length === 1 && typeof inputFields.input === "string" ? inputFields.input : args;
+  const input = description.command !== undefined ? inputText(shellParameters(args)) : inputText(rawInput);
+  const hidesInput = !description.activities && extensions.some((extension) => extension.Body !== undefined && extension.replacesInput === true);
   const hasBody =
     description.command !== undefined ||
     input !== undefined ||
@@ -135,41 +169,49 @@ export function TranscriptToolCall({
     !running;
   const shown = open || orphan;
 
-  const verb = t(`session.tool.${running ? "verbRunning" : "verb"}.${description.verb}` as MessageKey);
-  const target = headerTarget(description);
+  const activities = description.activities ?? [description];
+  const headerTitle = activities.map((activity) => {
+    const label = t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey);
+    return activity.target === undefined ? label : `${label} ${activity.target}`;
+  }).join(" · ");
+  const boundedHeaderTitle = Array.from(headerTitle).slice(0, 2048).join("");
   const duration = running ? undefined : formatDuration(durationMs);
   const status = running
     ? t("session.transcript.toolRunning")
-    : failed
+    : sharedOutput ? t("session.tool.finished") : failed
       ? t("session.transcript.toolFailed")
       : t("session.transcript.toolOk");
   const failure = failed ? (exitCode !== undefined ? t("session.tool.exitCode", { code: exitCode }) : t("session.tool.failed")) : undefined;
-  const state = running ? "running" : failed ? "failed" : "ok";
+  const state = running ? "running" : sharedOutput ? "finished" : failed ? "failed" : "ok";
 
   const headerActions = extensions.filter((extension) => extension.HeaderActions !== undefined);
 
   const headerContent = (
     <>
-      <KindIcon kind={description.kind} running={running} />
       <span className="sr-only">{`${status}: `}</span>
-      <span className="shrink-0 text-foreground/80">{verb}</span>
-      {target === undefined ? null : (
-        <span data-tool-target className="min-w-0 truncate">
-          {target}
+      {activities.map((activity, index) => (
+        <span key={index} data-tool-activity-row className="flex w-full min-w-0 items-center gap-1.5">
+          <KindIcon kind={activity.kind} running={running && index === 0} />
+          <span data-tool-activity={activity.kind} className="shrink-0 text-foreground/80">
+            {open && activity.verb === "ran"
+              ? t(running ? "session.tool.runningCommand" : duration ? "session.tool.ranCommandIn" : "session.tool.ranCommand", { duration })
+              : t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey)}
+          </span>
+          {headerTarget(activity) === undefined || (open && activity.verb === "ran") ? null : (
+            <span data-tool-target className="min-w-0 truncate">{headerTarget(activity)}</span>
+          )}
+          {index !== 0 ? null : <>
+            {/* Keep the wrapper's verdict outside the truncated target. */}
+            {failure === undefined ? null : (
+              <span aria-hidden data-tool-failed className="shrink-0 text-destructive">{failure}</span>
+            )}
+            {duration === undefined || (open && activity.verb === "ran") ? null : (
+              <span aria-hidden className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
+            )}
+            {!hasBody ? null : <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")} />}
+          </>}
         </span>
-      )}
-      {/* The failure in words, outside the truncated target, so a narrow pane cuts the command first
-          and never leaves the colour as the only sign. `aria-hidden`: the `sr-only` status says it. */}
-      {failure === undefined ? null : (
-        <span aria-hidden data-tool-failed className="shrink-0 text-destructive">
-          {failure}
-        </span>
-      )}
-      {duration === undefined ? null : (
-        <span aria-hidden className="shrink-0 text-2xs tabular-nums opacity-70">
-          {duration}
-        </span>
-      )}
+      ))}
     </>
   );
 
@@ -193,25 +235,19 @@ export function TranscriptToolCall({
               {...(open ? { "aria-controls": bodyId } : {})}
               ref={anchor.ref}
               // The whole line, untruncated, for the pointer. The card has it too, for everyone else.
-              title={description.target === undefined ? verb : `${verb} ${description.target}`}
+              title={boundedHeaderTitle}
+              aria-label={description.activities ? `${status}: ${boundedHeaderTitle}` : undefined}
               onClick={() => anchor.hold(() => setOpen((was) => !was))}
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground",
+                "flex min-w-0 flex-1 flex-col items-start rounded-sm px-1 py-0.5 text-left text-muted-foreground",
                 "hover:bg-accent/60 hover:text-foreground",
                 FOCUS_RING_ROW,
               )}
             >
               {headerContent}
-              {/* Right after the text, as Codex draws it, and the spacer after it keeps the whole line
-                  the click target. */}
-              <ChevronDown
-                aria-hidden
-                className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")}
-              />
-              <span aria-hidden className="flex-1" />
             </button>
           ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-0.5 text-muted-foreground">{headerContent}</div>
+            <div className="flex min-w-0 flex-1 flex-col items-start px-1 py-0.5 text-muted-foreground">{headerContent}</div>
           )}
           {headerActions.length === 0 ? null : (
             <div data-tool-header-actions className="flex shrink-0 items-center gap-0.5">
@@ -230,7 +266,7 @@ export function TranscriptToolCall({
           className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
         >
           <div className="flex min-w-0 items-baseline gap-2 px-3 pt-2 text-2xs text-muted-foreground">
-            <span className="shrink-0 font-medium">{description.kind === "shell" ? t("session.tool.shell") : toolName}</span>
+            <span className="shrink-0 font-medium">{description.kind === "shell" && !description.activities ? t("session.tool.shell") : toolName}</span>
             {fileRef === undefined ? null : (
               <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
                 {/* The tool's own `file_path`, so this is the file the call acted on and not a
@@ -242,23 +278,31 @@ export function TranscriptToolCall({
             )}
           </div>
           <div className="min-w-0 space-y-2 px-3 py-2 font-mono text-xs">
-            {description.command === undefined ? null : (
-              <Wrapped className="text-foreground">{`$ ${description.command}`}</Wrapped>
-            )}
-            {input === undefined || hidesInput ? null : (
-              <CappedBlock text={input} label={t("session.tool.input")} className="text-muted-foreground" />
-            )}
+            {description.command === undefined && (input === undefined || hidesInput) ? null : <section data-tool-input className="space-y-2">
+              <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" ? "session.tool.agentInput" : "session.tool.input")}</h4>
+              {description.command === undefined ? null : <Wrapped className="text-foreground">{`$ ${description.command}`}</Wrapped>}
+              {input === undefined || hidesInput ? null : <>
+                {description.command === undefined ? null : <h5 className="font-sans text-2xs text-muted-foreground">{t("session.tool.arguments")}</h5>}
+                <CappedBlock text={input} label={t("session.tool.input")} className="text-muted-foreground" />
+              </>}
+            </section>}
             {extensions.map((extension) => {
               const Body = extension.Body;
               return Body === undefined ? null : <Body key={extension.id} call={view} />;
             })}
-            {output.length > 0 ? (
-              <CappedBlock text={output} label={t("session.tool.output")} linked className="text-muted-foreground" />
-            ) : running ? null : (
-              <p className="font-sans italic text-muted-foreground">{t("session.tool.noOutput")}</p>
-            )}
+            {batchInput === undefined ? null : <CappedBlock text={batchInput} label={t("session.tool.input")} className="text-muted-foreground" />}
+            {batchOutput === undefined ? null : <div data-tool-combined-output className="space-y-2">
+              <p className="font-sans italic text-muted-foreground">{t("session.tool.combinedOutput")}</p>
+              {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} label={t("session.tool.output")} linked className="text-muted-foreground" />}
+              {batchOutput.failed ? <span className="text-destructive">{t("session.tool.failed")}</span> : null}
+            </div>}
+            {output.length === 0 && (running || batchOutput !== undefined) ? null : <section data-tool-result className="space-y-2 border-t border-border/60 pt-2">
+              <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" ? "session.tool.cliOutput" : "session.tool.output")}</h4>
+              {output.length > 0 ? <CappedBlock text={output} label={t("session.tool.output")} linked className="text-muted-foreground" />
+                : <p className="font-sans italic text-muted-foreground">{t(sharedOutput ? "session.tool.sharedOutput" : "session.tool.noOutput")}</p>}
+            </section>}
           </div>
-          <CardFooter running={running} failure={failure} exitCode={exitCode} duration={duration} />
+          <CardFooter running={running} failure={failure} exitCode={exitCode} duration={description.verb === "ran" ? undefined : duration} />
         </div>
       ) : null}
     </div>

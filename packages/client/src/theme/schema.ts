@@ -18,7 +18,7 @@ const Palette = z.object({
 /**
  * The fonts a theme was designed around. Optional, and a *recommendation*: `store.fonts` is its own
  * persisted preference with its own three controls, so choosing a theme never rewrites it. The one
- * place that applies these is the Plugin Store's explicit "Apply" action (`PluginStorePage.tsx`).
+ * actions that apply these are the Plugin Store's "Apply" and Appearance's "Use theme fonts".
  */
 const FontFamily = z.string().min(1);
 export const ThemeFonts = z.object({

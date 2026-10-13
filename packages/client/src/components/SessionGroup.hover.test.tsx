@@ -276,7 +276,8 @@ describe("the project card", () => {
     const trigger = screen.getByRole("button", { name: "actions for cadre" });
     act(() => trigger.focus());
     fireEvent.keyDown(trigger, { key: "Enter" });
-    advance(0);
+    fireEvent.click(trigger);
+    advance(20);
     const items = screen.getAllByRole("menuitem");
     expect(items.length).toBeGreaterThan(1);
     act(() => items[0]!.focus());

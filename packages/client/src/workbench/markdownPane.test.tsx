@@ -152,7 +152,7 @@ describe("markdown pane body", () => {
     // The inactive buttons are the ones that carry it; the current mode is not a focus target worth
     // ringing differently, but it must not regress to a shadow either.
     const source = container.querySelector("[data-markdown-mode-button=source]")!;
-    expect(source.className).toContain("outline:2px_var(--ring-style,solid)_var(--ring,currentColor)");
+    expect(source.className).toContain("outline:1px_var(--ring-style,solid)_var(--ring,currentColor)");
     for (const button of container.querySelectorAll("[data-markdown-mode-button]")) {
       expect(button.className).not.toMatch(/(^|\s|:)ring-/);
     }

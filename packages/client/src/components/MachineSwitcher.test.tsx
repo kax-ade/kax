@@ -95,7 +95,7 @@ describe("MachineSwitcher list settings", () => {
     await user.keyboard("{Enter}");
 
     expect(store.getState().machineSessionViews["local"]?.window).toBe("all");
-    expect(screen.getByRole("menu")).toBeDefined();
+    expect(await screen.findByRole("menu")).toBeDefined();
     expect(screen.getByRole("menuitemradio", { name: "All time" }).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -110,7 +110,7 @@ describe("MachineSwitcher list settings", () => {
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
-    expect(screen.getByRole("menu")).toBeDefined();
+    expect(await screen.findByRole("menu")).toBeDefined();
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
 
@@ -122,7 +122,7 @@ describe("MachineSwitcher list settings", () => {
 
     await user.click(screen.getByLabelText("Switch machine"));
 
-    expect(screen.getByLabelText("new workspace")).toBeDefined();
+    expect(await screen.findByLabelText("new workspace")).toBeDefined();
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
 });
@@ -152,7 +152,7 @@ describe("MachineSwitcher selection", () => {
     ]);
     mount(store);
     await user.click(screen.getByLabelText("Switch machine"));
-    const machines = screen.getAllByRole("menuitemradio", { name: /^show / });
+    const machines = await screen.findAllByRole("menuitemradio", { name: /^show / });
     expect(machines).toHaveLength(2);
     const checked = machines.filter((item) => item.getAttribute("aria-checked") === "true");
     expect(checked).toHaveLength(1);

@@ -1,6 +1,6 @@
 # Using CADRE
 
-This guide assumes you have installed CADRE and completed the five-step quick start in the
+This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
 how to work with other people, and exactly what leaves your machine and what does not. Read that
 last part before you use CADRE for anything sensitive.
@@ -22,6 +22,51 @@ Set your local display name in **Settings > Account > Local workspace > Display 
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
 
+### Quick setups
+
+Fresh desktop installations open a tutorial across the app with one task per page:
+**Appearance > Daemon > Node runtime > Agents > Import sessions**. Choose language, mode and theme
+first. The System language option shows the detected language name in parentheses, such as
+**System (English)**. Mode choices are ordered System, Light, Dark. Other appearance
+preferences remain in Settings. It recognizes what is already
+configured. Continue advances; Back lets you revisit a task. Closing or pressing Escape
+keeps applied changes and defers the remaining setup.
+The tutorial title and steps share one row across the top, with generous margins around the page.
+Appearance, Daemon, Node runtime and Agents reuse the configuration panels from Settings,
+with the same typography and controls; Appearance shows only the three setup preferences,
+and the tutorial keeps its daemon address behind a
+small connection settings button.
+Daemon, Node runtime and Agents show their information first, followed by source choices and
+other settings. Borderless Item rows keep the same height when selected, and the runtime details
+reserve the same space for errors and download feedback; the bundled runtime's Download or Update
+button sits on the right. Selected Path rows show **version · path** with a bordered editable path
+and a hint beside the Path label;
+press Enter to apply a typed path. These layouts are
+shared with the original Settings sections.
+The agent list shows installation status and version, with a tick only after an authentication test
+passes. Installation and update links are in the selected agent's panel. CADRE recommends Claude
+Code **2.1.287+** (the CLI paired with Claude Agent SDK 0.3.287), Codex **0.160.0+** (the recorded
+app-server contract), and Gemini **0.55.1+** (the tested ACP implementation). Older known versions
+show an update recommendation; this does not block configuration or force an update.
+
+Use the setup button in **Settings > This machine > General** to resume the full tutorial.
+General opens first and shows the machine name followed by a setup button. Folder management
+belongs to the workspace's machine settings.
+Select a task within the tutorial to revisit it. Import does not require agent sign-in. Setup sets
+up the machine running the desktop app. From a shared workspace, setup temporarily shows
+This machine and restores your workspace on exit; running sessions continue. A sent operation
+finishes before the workspace is restored. Browser clients direct you to the desktop app.
+
+Finishing the full tutorial records completion. Reopening rechecks the actual machine;
+it does not reinstall resources or create duplicate projects. A configured agent whose test
+fails keeps its warning, and remains unavailable for New chat until the test succeeds.
+
+Daemon shows state, version, process and storage details; its small connection
+settings button opens the WebSocket address. Node runtime shows status, version and executable.
+Agents selection and connection settings share
+one page, with installed versions beside each agent. The final page lets you select local
+session folders to import. Import is optional, and setup does not ask you to create a project.
+
 Either way, **the agent is still the agent**. Claude Code and Codex send your prompts, and the
 files they read, to Anthropic or OpenAI, exactly as they do when you run them in a terminal.
 CADRE's encryption protects what travels between CADRE peers and through the relay. It does not
@@ -39,6 +84,15 @@ A relay is either the official one or one somebody hosts themselves
 workspaces and the org model, and `cadre-relay` for machine and session registration, presence,
 and forwarding encrypted frames.
 
+### Appearance
+
+**Alaya Lab** is the default for new settings; existing saved theme and font choices are retained.
+Choose it in **Settings > Appearance > Theme** for charcoal-teal surfaces and cyan
+accents in dark mode, or a cool-gray canvas, brighter panels and teal accents in light mode. The theme follows the
+Alaya Lab site's design system, with slim borders, 8px corners and comfortable controls.
+**Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
+monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
+
 ## 2. Sessions
 
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
@@ -51,21 +105,43 @@ Session activity, including session summaries and compaction notices, uses the s
 rows as tool calls. Open a row to read its details. Warnings and errors keep visible severity
 labels; **Settings > Appearance > Transcript detail** controls which activity levels are shown.
 
+Codex calls containing several operations appear under a summary such as **Ran 3 commands**,
+with independently expandable cards for each operation. An expanded command's header says
+**Ran command in ...**. **Agent input** shows the command and its arguments; **CLI output** shows
+what the command returned. Current Codex sessions use native execution items to keep each output,
+exit code, and duration attached to its actual command, even when parallel commands finish out of
+order or their wrapper does not print the results. When individual results
+cannot be identified, the first operation retains the original batch input and clearly labelled
+combined output.
+**Checked command output** polls an already running command; **Sent input to command**
+sends text or a control character to that command. These do not count as new commands.
+Open the row to inspect the original tool input and output.
+
 ### Configuring Node.js
 
-Open **Settings > This machine > Node.js**, or **Node.js** in a remote machine's settings,
+Open **Settings > This machine > Node runtime**, or **Node runtime** in a remote machine's settings,
 to choose the runtime used by plugin services. Its **Executable / CLI** section follows the
 provider settings format: choose **Auto-detect**, **Path**, or **Bundled**, then check the resolved
-runtime below the choices. **Path** opens the path field and browser; use the path to apply it.
-**Bundled** offers a download or update when needed. A rejected custom path can leave the daemon
-using the system runtime, so the resolved runtime and the selected source can differ.
+runtime above the choices. Auto-detect shows the discovered executable's path and version.
+Selecting **Path** shows a bordered path field inside its option, prefilled from auto-detect when no custom path is
+saved. Browse for a file or type a path, then apply it with Enter. The details
+follow the draft path, showing **Not checked** until applied and **Unavailable** with the daemon's
+reason if it cannot run. Node runtime appears before Agents in Settings. Provider executable choices
+use the same layout, with the selected executable's path and version visible beside the choice.
+**Bundled** offers a download or update when needed. Each source has a hint beside its label.
+A rejected custom path shows its diagnosis without adding a separate fallback-runtime sentence.
+The invalid path remains saved. In setup, a red **Node.js error** replaces Continue until the
+selected runtime is valid, even if the daemon can run a fallback Node.js. Correct the path or
+select another runtime to continue.
+The runtime details show its status, version and executable. A warning appears when the
+active Node.js version is below the machine's minimum.
 
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
 ### Restarting Codex's app-server daemon
 
-Open **Settings > This machine > Providers > Codex** and choose **Restart Codex app-server
+Open **Settings > This machine > Agents > Codex** and choose **Restart Codex app-server
 daemon**, then confirm. For a remote machine, use its **Providers > Codex** settings; only its
 owner can restart the daemon. CADRE runs the selected Codex executable's managed-daemon restart
 command. Connected Codex apps disconnect briefly and active work on that daemon may be interrupted;
@@ -88,7 +164,7 @@ To start one inside a project instead, press the **+** on that project's heading
 
 The provider has to be installed on the machine you are starting the session **on**. If it is not,
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
-finds each CLI, and the home checklist's Agent step tells you whether it is installed, signed in,
+finds each CLI, and the setup tutorial tells you whether it is installed, configured,
 and answering a test message.
 
 ### Enhancing a prompt before you send it
@@ -130,11 +206,16 @@ and a failed one says so in red, with its exit code when the tool reported one. 
 press Enter on it) to see the full command, its output and how long it took. Long output wraps to
 the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
+Codex calls wrapped in `exec` show the contained activities, such as file edits and commands,
+with the original script and result available when expanded.
+Hovering a session row replaces its status dot with the provider's logo. The logo animates
+while that session works; moving away restores the status dot.
 When the agent explained its thinking between those calls, that line shows its latest thought
 instead, for both Claude and Codex.
 
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
+Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 Opening a session loads an index of its rounds and their final replies. The rail includes rounds
 outside the initial replay window, even when a single round contains thousands of tool calls.
 Expanding a round fetches its original messages and tool output; **Load earlier work** fetches
@@ -192,6 +273,13 @@ a chat never contacts that site on its own.
 
 ### Branching a chat into a new one
 
+Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
+Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
+remain visible, with tool-use count and completion time revealed on hover or focus.
+The compact response header shows the provider, recorded model and reasoning effort when available,
+and how long the response took. Provider icons animate while the agent works (unless reduced motion
+is enabled). Response-header icons also animate while their session is working.
+
 To try another direction without losing the one you are on, branch the chat. Under the agent's
 answer, press the **Branch in new chat** icon (next to **Copy**). To branch from the latest
 message, use **Branch from here** in the chat header's **⋯** menu. Under one of your own prompts,
@@ -213,7 +301,8 @@ the controls tells you what will happen:
 The new chat's header says **Branched from** and names the chat it came from; click it to go back.
 
 You can also choose another provider in the chat composer's provider menu once its current turn
-has settled (or the session has ended). Confirming the fork
+has settled (or the session has ended). This menu is also available while another program runs
+a mirrored session, including during its response. Confirming the fork
 opens a saved **fork draft** with the source history. No destination agent or provider session
 starts until you send the first message. History is frozen when you select the provider; later
 activity in the original chat does not enter the fork. The new provider starts in the same folder
@@ -295,7 +384,9 @@ A mirrored session appears in the list with a line over a disabled composer:
 ### Taking over a mirrored session
 
 The locked composer keeps the reported provider, model, context window and approval mode visible
-in its toolbar. These settings are read-only while another program owns the conversation. The
+in its toolbar. Model, context window and approval controls are visibly disabled while another
+program owns the conversation. The provider menu remains available to fork into a separate chat,
+where you can choose its model before sending. The
 model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
 are shown when recorded, including while the relay is unreachable.
 An unfamiliar native mode is labeled unknown rather than mapped to a different approval policy. The
@@ -319,14 +410,20 @@ Each chat has a **Summary** card at the top right, under the chat's header. It o
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is installed (it
-comes with CADRE), the card has a **Git** section:
+comes with CADRE), the card has a **Git** section.
+The plugin uses the same native controls and theme as the rest of the task panel. It has one
+collapsible Git header, a branch summary, and flat labels for commits, changes, and pull requests. Click a
+commit or changed file to open its diff in Review. The Git refresh button updates the data,
+and pull requests open their web page. These actions work in both Claude and Codex sessions.
 
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.
 - **Pull requests** - each one says where it came from: open on this branch (from the GitHub CLI,
   `gh`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
   section says the open ones could not be checked rather than claiming there are none. A pull
-  request's address is shown as text you can copy.
+  request row opens its page in your browser. Claude's PR-link records and successful
+  `gh pr create` command results—including Codex's native execution items—identify PRs
+  opened by the chat. A URL merely mentioned in a message is not counted.
 - **Commits by this chat** - the commits this chat made, newest first. "Made by this chat" is read
   off the chat's own record: a command the agent ran that wrote a commit (`git commit`,
   `cherry-pick`, `revert`) and printed it. A commit made by hand in another terminal, by your editor,
@@ -358,9 +455,19 @@ choice for each of the two cases, on this computer, for every chat.
 
 ### Sessions that have exited
 
-When the agent process behind a session exits, the session stays in the list with its transcript.
+Hover a session row to see its provider, recorded model and endpoint (when available), machine,
+folder and timing. Endpoints are shown without URL credentials.
+
+When the agent process behind a session exits, the session stays in the list with its transcript
+and normal composer.
 Sending a message starts the agent again on the same conversation, and it carries on from where it
 left off. Gemini is the exception: see [known limitations](./known-limitations.md#vendors).
+You can choose a model in an exited Claude or Codex session before sending. The choice is saved
+without starting the agent, and the next message resumes the conversation with that model.
+
+Claude's newer models use 1M context by default, so they have no separate context switch in CADRE.
+For older models such as Opus 4.6 and Sonnet 4.6, CADRE shows the switch when the machine advertises
+a `[1m]` variant. See [Claude Code's context configuration](https://code.claude.com/docs/en/model-config#extended-context).
 
 ### Archiving a session
 
@@ -428,6 +535,11 @@ not typing in a text field. You can rebind the key under **Settings › Keybindi
 closes the view: the agent keeps running, the chat stays in the sidebar, and clicking it opens it
 again. If another chat is open in a tab, that one is shown instead of the start page. Cmd+W never
 closes the window: on macOS, **Window › Close Window** is **Cmd+Shift+W**.
+
+File and folder pickers use a compact tree. Click a row to select it, and use its chevron
+to expand a folder. Arrow keys move through the tree; Enter confirms the selection.
+You can also type a path in the bar and press Enter to reveal it, including a hidden folder.
+The picker browses the selected machine, so it works for remote machines too.
 
 To change a project, choose **Edit project** from its **⋯** menu or from the card that opens when
 you point at its heading. The **Edit project** panel opens in the editor area. Its **General** page
@@ -703,7 +815,7 @@ A direct peer-to-peer connection is faster, but it reveals your IP address to th
 That matters when the people watching a session are not all trusted with each other's network
 details.
 
-**Settings → This machine → Engine → Relay-only (hide IP from peers)** forces every connection
+**Settings → This machine → Daemon → Relay-only (hide IP from peers)** forces every connection
 through the relay's TURN server, so no peer learns your address. Turning it on offers to reconnect
 immediately. The CLI has the same thing per command: `cadre spawn --relay-only` and
 `cadre attach --relay-only`.
@@ -774,7 +886,7 @@ cannot exclude, is DESIGN.md §10.
 | To | Go to |
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
-| Restart the engine | **Settings → This machine → Engine → Restart engine**. The app tells you how many sessions that will stop. |
+| Restart the engine | **Settings → This machine → Daemon → Restart engine**. The app tells you how many sessions that will stop. |
 | Check the version | **Settings → About**, or `cadre --version` on the CLI |
 
 ## 9. When something goes wrong

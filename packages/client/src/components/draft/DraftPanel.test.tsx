@@ -83,9 +83,9 @@ function stubController(over: Partial<Controller> = {}): Controller {
 const CADRE_SIX: SlashCommand[] = ["goal", "loop", "model", "diff", "review", "mcp"]
   .map((name) => ({ name, source: "cadre" as const }));
 
-function setup(options: { projects?: ProjectInfo[]; controller?: Controller } = {}) {
+function setup(options: { projects?: ProjectInfo[]; controller?: Controller; machine?: MachineInfo } = {}) {
   const store = createSessionStore();
-  store.getState().setMachines([STUDIO]);
+  store.getState().setMachines([options.machine ?? STUDIO]);
   store.getState().applyEvent({ type: "project.list.result", projects: options.projects ?? [PROJECT] });
   const controller = options.controller ?? stubController();
   render(
@@ -105,7 +105,7 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller } = 
  * what the reader does.
  */
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
-  await user.click(screen.getByLabelText(control));
+  await user.click(screen.getByRole("combobox", { name: control }));
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
@@ -113,6 +113,25 @@ const send = () => screen.getByLabelText("start chat") as HTMLButtonElement;
 const message = () => screen.getByLabelText("message") as HTMLTextAreaElement;
 
 beforeEach(() => localStorage.clear());
+
+it("does not add a context switch or suffix when starting a native-1M model", async () => {
+  const user = userEvent.setup();
+  const { store, controller } = setup({ machine: { ...STUDIO, models: [
+    { vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" },
+    { vendor: "claude", id: "claude-opus-4-6", label: "Opus 4.6", source: "vendor" },
+    { vendor: "claude", id: "claude-opus-4-6[1m]", label: "Opus 4.6 (1M)", source: "vendor" },
+  ] } });
+  act(() => store.getState().setLongContext(true));
+  await choose(user, /provider/i, "claude");
+  await choose(user, /model/i, "Opus 5.5");
+  expect(screen.queryByLabelText("1M context")).toBeNull();
+  await user.type(message(), "continue");
+  await user.click(send());
+  expect(controller.spawnTo).toHaveBeenCalledWith(
+    { kind: "worktree.new", projectId: "p-1", base: "main" },
+    "claude", { model: "claude-opus-5-5" }, "m-1", { text: "continue" },
+  );
+});
 
 describe("the strip gates Send", () => {
   /*
@@ -598,7 +617,7 @@ describe("a folder on another machine", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByLabelText(/folder/i));
+    await user.click(screen.getByRole("combobox", { name: /folder/i }));
 
     expect(await screen.findByRole("option", { name: "C:/work/cadre" })).toBeDefined();
     expect(screen.queryByRole("option", { name: "D:/laptop/notes" })).toBeNull();

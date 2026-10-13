@@ -22,7 +22,7 @@ import { toolItem } from "./items.js";
  * records whose payload is an opaque encrypted blob.
  *
  *   session_meta                       -> dropped (locate handles it)
- *   turn_context                       -> status: the recorded model for read-only viewers
+ *   turn_context                       -> status: model and reasoning effort
  *   world_state                        -> dropped: a re-dump of AGENTS.md and
  *                                        friends back into the model's prompt
  *   inter_agent_communication_metadata -> dropped: `{ trigger_turn }` and nothing else
@@ -56,14 +56,12 @@ function classifyLine(parsed: any, line: string, opts: TranscriptNormalizeOption
     case "inter_agent_communication_metadata":
       return [];
     case "turn_context": {
-      const model = parsed.payload?.model;
-      const approvalPolicy = parsed.payload?.approval_policy;
-      const metadata = {
-        ...(typeof model === "string" && model.trim() ? { model } : {}),
-        ...(typeof approvalPolicy === "string" && approvalPolicy.trim() ? { approvalPolicy } : {}),
-      };
-      return Object.keys(metadata).length > 0
-        ? [{ kind: "status", data: { phase: "session_metadata", ...metadata } }] : [];
+      const data: Record<string, string> = { phase: "session_metadata" };
+      for (const [source, target] of [["model", "model"], ["effort", "reasoningEffort"], ["approval_policy", "approvalPolicy"]] as const) {
+        const value = parsed.payload?.[source];
+        if (typeof value === "string" && value.trim()) data[target] = value;
+      }
+      return Object.keys(data).length > 1 ? [{ kind: "status", data }] : [];
     }
     case "inter_agent_communication": {
       // Codex's multi-agent mode: a sub-agent reporting back to its parent. The
@@ -130,7 +128,7 @@ function eventMsg(
         itself while the live view of the same session showed both sides.
 
         Measured over the 1,159 rollouts on the machine this was found on: no rollout emits both
-        forms, so the two paths cannot double-count and neither needs state. Only `UserMessage` —
+        forms, so the two paths cannot double-count and neither needs state.
         `Reasoning` and `AgentMessage` items have exact `response_item` twins that are already
         rendered, so claiming those here would print every agent paragraph twice.
       */

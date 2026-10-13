@@ -93,9 +93,10 @@ it("asks for a machine and directory and restores keyboard focus on cancel", asy
   const button = screen.getByRole("button", { name: "Open 2D Asset Studio" });
   await userEvent.click(button);
   expect(screen.getByRole("dialog")).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
   expect(open).not.toHaveBeenCalled();
   await userEvent.keyboard("{Escape}");
-  expect(document.activeElement).toBe(button);
+  await waitFor(() => expect(document.activeElement).toBe(button));
   await userEvent.click(button);
   await userEvent.click(screen.getByRole("button", { name: "PC /pc/game" }));
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/pc/game" }), "m2", "2D Asset Studio");

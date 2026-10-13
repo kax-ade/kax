@@ -345,6 +345,7 @@ describe("App mount", () => {
    */
   it("opens settings once on a launch it cannot fix, and not again after it is closed", async () => {
     const store = createSessionStore();
+    store.getState().setQuickSetup({ version: 1, state: "legacy" });
     store.getState().setConnection("error");
     render(
       <AppProvider value={{ store, controller: noopController() }}>
@@ -388,6 +389,7 @@ describe("App mount", () => {
    */
   it("opens settings straight on Connection, with no frame of another section", async () => {
     const store = createSessionStore();
+    store.getState().setQuickSetup({ version: 1, state: "legacy" });
     store.getState().setConnection("error");
     sectionsMounted.length = 0;
 

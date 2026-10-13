@@ -10,16 +10,20 @@ import { AccountSettings } from "./settings/AccountSettings.js";
 import { ExperimentsSettings } from "./settings/ExperimentsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { MachineSectionBody } from "./machine/MachineSectionBody.js";
+import { GeneralSection } from "./machine/GeneralSection.js";
 import { DAEMON_SECTIONS, EXPERIMENTAL_VENDORS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
+import { MachineProviderIcon } from "./ProviderIcon.js";
 import { ExperimentalBadge } from "./ExperimentalBadge.js";
 import { Button } from "./ui/button.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { useLocalMachineId } from "../store/localMachine.js";
+import { usePlatform } from "../platform/context.js";
 import { EYEBROW } from "./ui/typography.js";
 import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
+import { QuickSetupButton } from "./settings/QuickSetupButton.js";
 import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
 
 /**
@@ -96,13 +100,14 @@ const row = (here: boolean, indent: "none" | "group" | "nested") =>
 export function SettingsModal({
   open,
   onClose,
-  initialSection = "engine",
+  initialSection = "machine",
 }: {
   open: boolean;
   onClose: () => void;
   initialSection?: SettingsSection;
 }) {
   const t = useT();
+  const platform = usePlatform();
   const [page, setPage] = useState<SettingsPage>(normalizeSection(initialSection).page);
   /**
    * Which of this machine's sections is open, and which agent's page under Providers.
@@ -190,8 +195,7 @@ export function SettingsModal({
             machine page's Providers group is: the parent has nothing of its own to show, so the
             children carry `aria-current`.
 
-            First, and for the reason Connection was first before it: it is where a fresh install has
-            something to do, and where every "why does this not work" route lands.
+            General leads the list. Engine recovery routes still open Engine directly.
 
             Indented rather than badged, exactly as the machine page's Providers group is: the rail
             stays well short of scrolling at `w-44`, so the structure can be spatial rather than a
@@ -206,13 +210,21 @@ export function SettingsModal({
           <div role="group" aria-labelledby="settings-this-machine-group" className="flex flex-col gap-0.5">
             <button
               type="button"
+              aria-current={onMachine && machineSection === "general" ? "page" : undefined}
+              className={row(onMachine && machineSection === "general", "group")}
+              onClick={() => openMachine("general")}
+            >
+              {t("machine.settings.general")}
+            </button>
+            <button
+              type="button"
               aria-current={page === "engine" ? "page" : undefined}
               className={row(page === "engine", "group")}
               onClick={() => setPage("engine")}
             >
               {t("settings.modal.engine")}
             </button>
-            {DAEMON_SECTIONS.map((s) =>
+            {DAEMON_SECTIONS.filter((s) => s.id !== "general").map((s) =>
               s.id === "providers" ? (
                 <div key={s.id} className="pt-1">
                   <div
@@ -232,7 +244,7 @@ export function SettingsModal({
                           className={cn(row(here, "nested"), "flex items-center gap-1.5")}
                           onClick={() => openMachine("providers", candidate)}
                         >
-                          {VENDOR_LABELS[candidate]}
+                          <MachineProviderIcon machineId={localMachineId ?? ""} vendor={candidate} />{VENDOR_LABELS[candidate]}
                           {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
                           {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                         </button>
@@ -279,13 +291,14 @@ export function SettingsModal({
             {/* A breadcrumb on the grouped pages, because "Engine" or "General" alone would not say
                 which of the three settings scopes this is. The machine page's Providers header does
                 the same. */}
-            <span className="settings-breadcrumb min-w-0 truncate text-sm font-medium">{crumb}</span>
+            <span className="settings-breadcrumb flex min-w-0 items-center gap-1.5 text-sm font-medium">{onProviders ? <MachineProviderIcon machineId={localMachineId ?? ""} vendor={vendor} /> : null}<span className="truncate">{crumb}</span></span>
             <SettingsSectionPicker
               value={onMachine ? onProviders ? `providers:${vendor}` : `machine:${machineSection}` : page}
               label={t("settings.modal.navAria")}
               choices={[
+                { value: "machine:general", label: t("settings.modal.thisMachineCrumb", { page: t("machine.settings.general") }), onSelect: () => openMachine("general") },
                 { value: "engine", label: t("settings.modal.thisMachineCrumb", { page: t(LABELS.engine) }), onSelect: () => setPage("engine") },
-                ...DAEMON_SECTIONS.flatMap((s) => s.id === "providers"
+                ...DAEMON_SECTIONS.filter((s) => s.id !== "general").flatMap((s) => s.id === "providers"
                   ? PROVIDER_VENDORS.map((candidate) => ({ value: `providers:${candidate}`, label: t("settings.modal.thisMachineProviderCrumb", { vendor: VENDOR_LABELS[candidate] }), onSelect: () => openMachine("providers", candidate) }))
                   : [{ value: `machine:${s.id}`, label: t("settings.modal.thisMachineCrumb", { page: t(s.labelKey) }), onSelect: () => openMachine(s.id) }]),
                 ...SECTIONS.map((s) => ({ value: s.id, label: t(s.labelKey), onSelect: () => setPage(s.id) })),
@@ -305,6 +318,8 @@ export function SettingsModal({
             {onMachine ? (
               localMachineId === undefined ? (
                 <p className="text-sm text-muted-foreground">{t("settings.modal.noLocalMachine")}</p>
+              ) : machineSection === "general" ? (
+                <GeneralSection machineId={localMachineId} machineName={localMachineName ?? localMachineId} />
               ) : (
                 <MachineSectionBody
                   machineId={localMachineId}
@@ -314,6 +329,7 @@ export function SettingsModal({
                 />
               )
             ) : null}
+            {onMachine && machineSection === "general" && platform.hasLocalDaemon ? <div className="mt-6 border-t pt-4"><QuickSetupButton /></div> : null}
             {page === "appearance" ? <AppearanceSettings /> : null}
             {page === "notifications" ? <NotificationSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}

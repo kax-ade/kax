@@ -106,20 +106,20 @@ export const machine = {
      * vendor is authenticated* plus *which models that gets you*, and the second half is a property
      * of the first. A page called Models could not say that.
      */
-    providers: "Providers",
+    providers: "Agents",
     /**
      * The heading over one agent's page, because "Claude" on its own would not say which of the
      * three settings scopes this dialog is. The rail says *which* machine; this says which agent on
      * it, and the group it belongs to.
      */
-    providerCrumb: "Providers · {{vendor}}",
+    providerCrumb: "Agents · {{vendor}}",
     permissions: "Permissions",
     /**
      * Which Node.js the machine's daemon runs plugin services with -- a page for every machine, this
      * box included (design 2026-09-07 §D2). The product name, spelled as the App Settings rail
      * spelled it when the page lived there alone.
      */
-    node: "Node.js",
+    node: "Node runtime",
     /** The rail entry for prompt enhancement's per-machine settings (#1001), beside Providers. */
     promptEnhancement: "Prompt enhancement",
     /**
@@ -428,6 +428,9 @@ export const machine = {
       saveFailed: "Progress summaries could not be changed: {{message}}",
     },
     executable: {
+      update: "Update {{vendor}}",
+      recommended: "Recommended CLI: {{version}} or newer",
+      updateRecommended: "{{vendor}} {{current}} is older than the recommended {{version}}. Update to {{version}} or newer for compatibility with CADRE.",
       /** Not "Command": the section chooses a *program*, and names the path of the one it found. */
       heading: "Executable / CLI",
       /** No path resolved. The daemon's `detail` beside this names what was looked for. */

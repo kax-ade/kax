@@ -80,7 +80,7 @@ export interface LocalImport {
   folders: DiscoveredFolder[];
   busy: boolean;
   result: ImportLocalResult | undefined;
-  run(): Promise<void>;
+  run(selected?: readonly DiscoveredFolder[]): Promise<void>;
 }
 
 /**
@@ -100,14 +100,14 @@ export function useLocalImport(): LocalImport {
   const [result, setResult] = useState<ImportLocalResult | undefined>();
   const running = useRef(false);
 
-  async function run(): Promise<void> {
+  async function run(selected: readonly DiscoveredFolder[] = folders): Promise<void> {
     // A second press while the first is still walking the list would send every folder twice.
     if (running.current) return;
     running.current = true;
     setBusy(true);
     setResult(undefined);
     try {
-      setResult(await importLocalFolders(folders, { projects, org }, controller));
+      setResult(await importLocalFolders(selected, { projects, org }, controller));
     } finally {
       running.current = false;
       setBusy(false);
