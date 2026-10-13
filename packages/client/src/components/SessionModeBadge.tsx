@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { TFunction } from "i18next";
-import type { SessionSummary } from "@cadre/protocol";
+import { providerLabel, type SessionSummary } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -15,7 +15,6 @@ import { terminalAvailability, type TerminalAvailability } from "./SpawnModeChoi
  * in every language. (`SessionPanel` and `SpawnModeChoice` each hold an identical copy and each say
  * so; deduplicating the three is a separate change, and this one deliberately leaves them alone.)
  */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * **Why this conversation has no terminal**, in the one sentence that fits the reason it actually
@@ -257,9 +256,9 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
   const isPty = session.mode === "pty";
   const terminal = terminalAvailability(machine, session.vendor);
   const modeName = t(isPty ? "spawn.spawnModeChoice.optionTerminal" : "spawn.spawnModeChoice.optionChat");
-  // `VENDOR_LABELS` stays untranslated; only the anonymous fallback, which is a description rather
+  // The provider label stays untranslated; only the anonymous fallback, which is a description rather
   // than a name, goes through a key.
-  const vendorName = VENDOR_LABELS[session.vendor] ?? session.vendor ?? t("session.sessionPanel.vendorFallback");
+  const vendorName = providerLabel(session.vendor) ?? session.vendor ?? t("session.sessionPanel.vendorFallback");
   const why = isPty || terminal.supported ? undefined : terminalUnavailableSentence(t, terminal, vendorName);
 
   /**

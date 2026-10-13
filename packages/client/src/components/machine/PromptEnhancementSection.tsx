@@ -13,7 +13,7 @@
  * new-chat picker offers (`useAvailableModels`), plus a free-text id for anything it does not list.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { PromptEnhancementSettingsMsg, Vendor } from "@cadre/protocol";
+import { PROVIDER_IDS, providerCan, type PromptEnhancementSettingsMsg, type Vendor } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
@@ -28,7 +28,7 @@ import { Textarea } from "../ui/textarea.js";
 import { VENDOR_LABELS } from "./sections.js";
 
 /** The providers an enhancement can run on: the daemon refuses any other (`prompt_enhance::supported`). */
-export const ENHANCEMENT_VENDORS: readonly Vendor[] = ["claude", "codex"];
+export const ENHANCEMENT_VENDORS: readonly Vendor[] = PROVIDER_IDS.filter((vendor) => providerCan(vendor, "promptEnhancement"));
 
 /** Radix `Select` refuses an empty value, so "no model id" and "custom" need sentinels. */
 const DEFAULT_MODEL = "__provider-default__";

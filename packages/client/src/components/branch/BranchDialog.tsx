@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Bot, Cpu, FolderOpen, Monitor } from "lucide-react";
-import type { BranchPoint, SessionSummary, Vendor } from "@cadre/protocol";
+import { providerCan, type BranchPoint, type SessionSummary, type Vendor } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
@@ -119,7 +119,7 @@ export function BranchDialog({
     setCwd(next === source.machineId ? source.cwd : "");
   }
 
-  const native = sameMachine && vendor === source.vendor && (vendor !== "claude" || cwd === source.cwd);
+  const native = sameMachine && vendor === source.vendor && (!providerCan(vendor, "forkNeedsSameFolder") || cwd === source.cwd);
   const method = native
     ? t("session.branch.methodFork", { vendor })
     : sameMachine

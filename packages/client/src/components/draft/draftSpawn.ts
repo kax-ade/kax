@@ -6,6 +6,7 @@ import type {
   Vendor,
   WorktreeInfo,
 } from "@cadre/protocol";
+import { PROVIDERS, PROVIDER_IDS } from "@cadre/protocol";
 import type { FirstIntent, FirstMessage } from "../../store/controller.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
@@ -29,7 +30,7 @@ import type { SpawnPathOption } from "../session-list.js";
  * adapter launches it, and the strip is not the place to discover that. Widening this is a product
  * change with a driver behind it, not a list edit.
  */
-export const DRAFT_VENDORS: readonly Vendor[] = ["claude", "codex"];
+export const DRAFT_VENDORS: readonly Vendor[] = PROVIDER_IDS.filter((vendor) => PROVIDERS[vendor].newChat);
 
 /**
  * Why Send is dead, in the order the reasons override each other.

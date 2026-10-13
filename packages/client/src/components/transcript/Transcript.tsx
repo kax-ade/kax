@@ -26,7 +26,7 @@ import {
 import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@assistant-ui/react";
 import type { StoreApi } from "zustand";
 import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
-import type { SessionEventMsg, Vendor } from "@cadre/protocol";
+import { providerCan, type SessionEventMsg, type Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
@@ -1613,7 +1613,7 @@ function TranscriptSeam({ vendor }: TranscriptSeamState) {
         from the sentence above it. Two claims separated by a `gap-x-2` read as one sentence with an
         odd space in it, and the second is a warning - it has to be legible as a separate statement.
       */}
-      {vendor === "claude" ? (
+      {providerCan(vendor, "rewindCaveat") ? (
         <span data-seam-rewind-caveat className="w-full">{tr("session.transcript.seamRewindCaveat")}</span>
       ) : null}
     </div>

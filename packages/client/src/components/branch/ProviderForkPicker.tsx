@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Bot } from "lucide-react";
-import type { BranchSeed, SessionEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
+import { providerCan, type BranchSeed, type SessionEventMsg, type SessionSummary, type Vendor } from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
@@ -30,7 +30,7 @@ export function ProviderForkPicker({ sessionId, writable = true }: { sessionId: 
   const [error, setError] = useState<string>();
   const prepared = useRef<{ contextId: string; source: SessionSummary; events: readonly SessionEventMsg[];
     result: Promise<{ seed: BranchSeed } | { error: string }> }>();
-  const available = writable && source !== undefined && source.vendor !== "gemini" && machine?.online !== false
+  const available = writable && source !== undefined && providerCan(source.vendor, "branching") && machine?.online !== false
     && (source.state === "dead" || (live !== undefined && lifecycleKnown(live) && sessionActivity(live).kind === "idle"))
     && (access === undefined || access === "write");
 

@@ -2,6 +2,7 @@ import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import {
   PERMISSION_MODES,
   permissionModeSupported,
+  providerLabel,
   type PermissionMode,
   type Vendor,
 } from "@cadre/protocol";
@@ -138,7 +139,7 @@ export function PermissionModePicker({
               description={
                 <span className="block text-xs text-muted-foreground">
                   {unsupported && vendor !== undefined
-                    ? t("session.permissions.planUnsupported", { vendor: VENDOR_LABELS[vendor] })
+                    ? t("session.permissions.planUnsupported", { vendor: providerLabel(vendor) })
                     : detail(value)}
                 </span>
               }
@@ -170,8 +171,4 @@ export function PermissionModePicker({
   );
 }
 
-/**
- * The vendor as a person writes it. The same map `ProvidersSection` keeps, and untranslated for the
- * same reason: these are product names.
- */
-const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+
