@@ -102,6 +102,11 @@ impl Driver for Echo {
             "resume {}",
             params.in_flight_turn.as_deref().unwrap_or("-")
         ));
+        // `ECHO_WORKER_CRASH_ON_RESUME` dies inside the resume request, before answering it.
+        if std::env::var_os("ECHO_WORKER_CRASH_ON_RESUME").is_some() {
+            eprintln!("echo-worker: crashing during resume");
+            std::process::exit(103);
+        }
         *self
             .events
             .lock()
@@ -137,12 +142,34 @@ impl Driver for Echo {
             }
             _ => {}
         }
+        // `env:<NAME>` reports what this worker was *given* for an environment variable, so an
+        // integration test can see the spawn's environment from the child's side. Absent is
+        // reported as a literal marker rather than an empty string, which a variable set to "" would
+        // be indistinguishable from.
+        if let Some(name) = text.strip_prefix("env:") {
+            let value = std::env::var(name).unwrap_or_else(|_| "<unset>".into());
+            let _ = events
+                .emit(EventKind::AssistantText, json!({ "text": value }))
+                .await;
+            let _ = events
+                .emit(EventKind::Status, json!({ "phase": "result" }))
+                .await;
+            return Ok(());
+        }
         tokio::spawn(async move {
             if let Some(n) = text.strip_prefix("oversize:") {
                 let n: usize = n.parse().unwrap_or(0);
                 let _ = events
                     .emit(EventKind::AssistantText, json!({ "text": "x".repeat(n) }))
                     .await;
+                return;
+            }
+            // Acknowledged (the ack is written when `send` returns) and then never settled: the turn
+            // stays in flight with no result and no timeout, which is the state a test needs to hold
+            // the slot open on purpose. `hang` cannot serve -- it never acks, so it trips the request
+            // deadline and fails the whole connection instead.
+            if text == "never-settles" {
+                std::future::pending::<()>().await;
                 return;
             }
             if text == "crash-mid-turn" {
@@ -174,6 +201,15 @@ impl Driver for Echo {
     }
 
     async fn interrupt(&self) -> Result<InterruptResult, RpcError> {
+        // `ECHO_WORKER_INTERRUPT_DELAY_MS` holds the answer back, so a test can land a turn in
+        // between the request and its reply. The reply is *about* the turn in flight when the
+        // request arrived, which is what makes that window observable.
+        if let Some(ms) = std::env::var("ECHO_WORKER_INTERRUPT_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         Ok(InterruptResult {
             outcome: InterruptOutcome::AlreadyIdle,
         })

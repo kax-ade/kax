@@ -382,16 +382,26 @@ impl WorkerSession {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
                 if let Some(handle) = &handle {
-                    wrecks
+                    let mut wrecks = wrecks
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(
-                            handle.encode(),
-                            Wreck {
-                                pin: pin.clone(),
-                                turn_in_flight: in_flight.as_ref().map(|t| t.turn_id.clone()),
-                            },
-                        );
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // A recovery starts with an empty turn slot, so a worker that dies *during*
+                    // `session/resume` knows of no turn -- but the wreck it is recovering from does,
+                    // and that turn's fate is still unresolved. Overwriting it with `None` would let
+                    // the next recovery forget the accepted turn ever existed.
+                    let turn_in_flight =
+                        in_flight.as_ref().map(|t| t.turn_id.clone()).or_else(|| {
+                            wrecks
+                                .get(&handle.encode())
+                                .and_then(|w| w.turn_in_flight.clone())
+                        });
+                    wrecks.insert(
+                        handle.encode(),
+                        Wreck {
+                            pin: pin.clone(),
+                            turn_in_flight,
+                        },
+                    );
                 }
                 sink.emit(
                     EventKind::Error,
@@ -706,6 +716,18 @@ impl AgentSession for SessionHandle {
         let s = &self.0;
         s.refuse_unsupported(&s.caps().interrupt, "interrupt")?;
         s.ensure_live()?;
+        // The turn this interrupt is *about*, captured before the request goes out. The worker
+        // answers about the turn that was in flight when it received the request, and a send can
+        // claim the slot while this one is outstanding -- so clearing the slot by value, not
+        // unconditionally, is what keeps a newer turn's tracking from being wiped. Without this an
+        // `alreadyIdle` for turn N erased turn N+1, whose crash then reported no in-flight turn and
+        // let another send enter.
+        let interrupted = s
+            .turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|turn| turn.turn_id.clone());
         let result: p::InterruptResult = s
             .process
             .request(method::INTERRUPT, &s.session_params())
@@ -714,9 +736,13 @@ impl AgentSession for SessionHandle {
         Ok(match result.outcome {
             p::InterruptOutcome::Confirmed => InterruptOutcome::Confirmed,
             p::InterruptOutcome::AlreadyIdle => {
-                *s.turn
+                let mut turn = s
+                    .turn
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if turn.as_ref().map(|current| &current.turn_id) == interrupted.as_ref() {
+                    *turn = None;
+                }
                 InterruptOutcome::AlreadyIdle
             }
         })
