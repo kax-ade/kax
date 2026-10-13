@@ -35,6 +35,7 @@ const PLAN: MachineProviderCliPlanMsg = {
     { pid: 4101, executable: "/usr/local/bin/claude" },
   ],
   sessions: 2,
+  sessionIds: ["s-1", "s-2"],
 };
 
 function snapshot(vendor: "claude" | "gemini"): MachineProvidersSnapshot {

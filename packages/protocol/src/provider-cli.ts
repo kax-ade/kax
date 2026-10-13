@@ -31,7 +31,8 @@ export const ProviderCliProcess = z.object({
   /**
    * When the OS says the process started, as an opaque token. A pid alone can be reused between the
    * plan and the update; the daemon signals a process only while its pid, executable and this token
-   * all still match. Absent where the OS will not say, and such a process is matched on the other two.
+   * all still match. Absent where the OS will not say -- and such a process cannot be verified, so it
+   * is listed but never closed.
    */
   startToken: z.string().optional(),
 });
@@ -48,6 +49,8 @@ export const MachineProviderCliPlan = z.object({
   processes: z.array(ProviderCliProcess),
   /** How many of CADRE's own sessions on this machine will be stopped first. */
   sessions: z.number().int().nonnegative(),
+  /** Which ones: the update stops these and no others, so a chat started later is not stopped unseen. */
+  sessionIds: z.array(z.string()),
 });
 export type MachineProviderCliPlanMsg = z.infer<typeof MachineProviderCliPlan>;
 
@@ -64,6 +67,7 @@ export const MachineProviderCliUpdateCmd = z.object({
   vendor: Vendor,
   command: z.array(z.string()),
   processes: z.array(ProviderCliProcess),
+  sessionIds: z.array(z.string()),
 });
 export type MachineProviderCliUpdateCmdMsg = z.infer<typeof MachineProviderCliUpdateCmd>;
 

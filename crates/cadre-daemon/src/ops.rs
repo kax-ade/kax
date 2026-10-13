@@ -4407,14 +4407,17 @@ impl SessionManager {
         })
     }
 
-    /// Stop every session this daemon executes for `vendor`, through the same teardown a person's
-    /// Stop takes, so each one ends recorded rather than as a crashed agent. Returns how many.
-    pub async fn stop_vendor(&self, vendor: Vendor) -> usize {
-        let ids = self.executing_for(vendor);
-        for id in &ids {
+    /// Stop those of `ids` this daemon is still executing for `vendor`, through the same teardown a
+    /// person's Stop takes, so each ends recorded rather than as a crashed agent. A session started
+    /// since `ids` was read is not among them and keeps running. Returns how many were stopped.
+    pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> usize {
+        let current = self.executing_for(vendor);
+        let mut stopped = 0;
+        for id in current.iter().filter(|id| ids.contains(id)) {
             self.stop(id).await;
+            stopped += 1;
         }
-        ids.len()
+        stopped
     }
 
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued

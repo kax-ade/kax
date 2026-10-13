@@ -273,7 +273,7 @@ describe("MultiMachineTransport", () => {
       { type: "machine.codexDaemon.restart", machineId: "b", requestId: "r-7b" },
       // A CLI update closes processes on one machine and replaces its binary: never a broadcast.
       { type: "machine.providerCli.plan", machineId: "b", vendor: "codex", requestId: "r-7c" },
-      { type: "machine.providerCli.update", machineId: "b", vendor: "codex", command: ["codex", "update"], processes: [], requestId: "r-7d" },
+      { type: "machine.providerCli.update", machineId: "b", vendor: "codex", command: ["codex", "update"], processes: [], sessionIds: [], requestId: "r-7d" },
       // A draft's `/` menu, read from the named machine's disk: a broadcast would answer with
       // several lists nobody could attribute to the folder the draft chose.
       { type: "commands.list", machineId: "b", vendor: "claude", cwd: "/repo", requestId: "r-10" },

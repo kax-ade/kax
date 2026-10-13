@@ -12695,6 +12695,7 @@ export const SCENARIOS: Scenario[] = [
               { pid: 5230, executable: "/home/ada/.local/share/claude/versions/2.1.251" },
             ],
             sessions: 2,
+            sessionIds: ["s-1", "s-2"],
           }),
           updateProviderCli: async (machineId, { vendor }) => ({
             type: "machine.providerCli.updated" as const,

@@ -23,7 +23,7 @@ function harness() {
 const PLAN: MachineProviderCliPlanMsg = {
   type: "machine.providerCli.planned", machineId: "m-2", requestId: "r-plan", vendor: "claude",
   command: ["/usr/local/bin/claude", "update"],
-  processes: [{ pid: 9, executable: "/usr/local/bin/claude", startToken: "1.000001" }], sessions: 0,
+  processes: [{ pid: 9, executable: "/usr/local/bin/claude", startToken: "1.000001" }], sessions: 1, sessionIds: ["s-9"],
 };
 
 describe("controller provider CLI update", () => {
@@ -37,7 +37,7 @@ describe("controller provider CLI update", () => {
     expect(command).toMatchObject({ machineId: "m-2", vendor: "codex" });
     const plan: Omit<MachineProviderCliPlanMsg, "machineId"> = { type: "machine.providerCli.planned",
       requestId: command.requestId, vendor: "codex", command: ["codex", "update"],
-      processes: [{ pid: 7, executable: "/bin/codex" }], sessions: 1 };
+      processes: [{ pid: 7, executable: "/bin/codex" }], sessions: 1, sessionIds: ["s-7"] };
     emit({ ...plan, machineId: "m-other" });
     // An update's answer with the plan's request id is not the plan's answer.
     emit({ type: "machine.providerCli.updated", machineId: "m-2", requestId: command.requestId, vendor: "codex",
@@ -53,7 +53,7 @@ describe("controller provider CLI update", () => {
     const result = controller.updateProviderCli("m-2", PLAN);
     const command = send.mock.calls[0]![0];
     if (command.type !== "machine.providerCli.update") throw new Error(`sent ${command.type}`);
-    expect(command).toMatchObject({ machineId: "m-2", vendor: "claude", command: PLAN.command, processes: PLAN.processes });
+    expect(command).toMatchObject({ machineId: "m-2", vendor: "claude", command: PLAN.command, processes: PLAN.processes, sessionIds: PLAN.sessionIds });
     emit({ type: "machine.providerCli.updated", machineId: "m-2", requestId: command.requestId, vendor: "claude",
       sessions: 1, ended: 3, survivors: [], unconfirmed: [], output: "updated" });
     await expect(result).resolves.toMatchObject({ ended: 3, output: "updated" });

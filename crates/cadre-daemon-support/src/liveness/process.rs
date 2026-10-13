@@ -294,6 +294,15 @@ pub fn running_executables() -> Vec<(i64, String)> {
         .collect()
 }
 
+/// The executable the OS names for `pid` right now, or `None` when it will not say.
+#[must_use]
+pub fn executable_of(pid: i64) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    platform::executable_of(pid)
+}
+
 /// Whether `pid` is still running (or exists and belongs to somebody else).
 ///
 /// A **zombie** is not running: it has exited and is waiting for its parent to read its status, so
@@ -879,8 +888,17 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Still unreaped at this point: the zombie is what was just judged.
-        assert!(child.try_wait().expect("try_wait").is_some());
+        // And it really has exited. Not asserted on one `try_wait`: the kernel drops the task info
+        // a moment before `waitpid` reports the exit, so "not running" can be read a few
+        // microseconds before the status is there to collect.
+        let reported = Instant::now() + Duration::from_secs(2);
+        while child.try_wait().expect("try_wait").is_none() {
+            assert!(
+                Instant::now() < reported,
+                "judged not running, but it never exited"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -889,6 +907,9 @@ mod tests {
         let own = i64::from(std::process::id());
         let first = super::start_token(own).expect("this process's start");
         assert_eq!(super::start_token(own).as_deref(), Some(first.as_str()));
+        // Past the coarsest tick any platform reports (Linux counts 10ms clock ticks), so the child
+        // cannot share this process's start time by starting in the same tick.
+        std::thread::sleep(Duration::from_millis(30));
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
             .args(if cfg!(windows) {
                 vec!["/C", "ping -n 5 127.0.0.1 >NUL"]

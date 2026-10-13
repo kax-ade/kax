@@ -98,6 +98,7 @@ impl ProviderCliUpdater {
             Ok(target) => target,
             Err(why) => return crate::models::refusal(&why, request_id, &*self.now),
         };
+        let sessions = self.manager.executing_for(cmd.vendor);
         DaemonEvent::MachineProviderCliPlan(MachineProviderCliPlan {
             r#type: MachineProviderCliPlan::TYPE.to_string(),
             machine_id: cmd.machine_id.clone(),
@@ -105,7 +106,8 @@ impl ProviderCliUpdater {
             vendor: cmd.vendor,
             command: target.argv(),
             processes: self.cli_processes(cmd.vendor, &target.executable),
-            sessions: self.manager.executing_for(cmd.vendor).len() as i64,
+            sessions: sessions.len() as i64,
+            session_ids: sessions,
         })
     }
 
@@ -129,7 +131,12 @@ impl ProviderCliUpdater {
                 "an update of {label} is already running on this machine"
             ));
         };
-        let sessions = self.manager.stop_vendor(cmd.vendor).await;
+        // The confirmed chats only: one started after the plan was never shown, so it keeps running
+        // (its process then appears below as unconfirmed rather than being closed).
+        let sessions = self
+            .manager
+            .stop_sessions(cmd.vendor, &cmd.session_ids)
+            .await;
         // Read again *after* CADRE's own sessions have stopped: what is still running now is what
         // has to be closed. Each confirmed process is matched on pid, executable and start time.
         let now_running = self.cli_processes(cmd.vendor, &target.executable);
@@ -260,23 +267,24 @@ fn refuse_while_updating(vendor: Vendor) -> Result<(), String> {
 /// Whether `now` is the process `seen` described: same pid and executable, and the same start time
 /// wherever both readings have one. A pid alone can have been handed to another program.
 fn same_process(seen: &ProviderCliProcess, now: &ProviderCliProcess) -> bool {
+    // Both start times are required: without one the pid cannot be told apart from a later process
+    // given the same pid, and an identity that cannot be verified is never one that gets closed.
     seen.pid == now.pid
         && seen.executable == now.executable
-        && match (&seen.start_token, &now.start_token) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
+        && seen.start_token.is_some()
+        && seen.start_token == now.start_token
 }
 
 /// Whether `process` is still that process: running, under the same executable and start time.
 /// Asked before every signal, so the pid of one that exited in between is never signalled.
 fn still_the_same(process: &ProviderCliProcess) -> bool {
-    use cadre_daemon_support::liveness::{is_running, start_token};
+    use cadre_daemon_support::liveness::{executable_of, is_running, start_token};
+    // The executable too, re-read each time: an `exec` keeps both the pid and the start time, so a
+    // confirmed process that has since become another program must not be signalled as itself.
     is_running(process.pid)
-        && match &process.start_token {
-            Some(token) => start_token(process.pid).as_deref() == Some(token.as_str()),
-            None => true,
-        }
+        && process.start_token.is_some()
+        && start_token(process.pid) == process.start_token
+        && executable_of(process.pid).as_deref() == Some(process.executable.as_str())
 }
 
 struct Target {
@@ -703,6 +711,7 @@ mod tests {
                         vendor: Vendor::Claude,
                         command: plan.command.clone(),
                         processes: plan.processes.clone(),
+                        session_ids: plan.session_ids.clone(),
                     },
                     may_write,
                 )
@@ -759,7 +768,13 @@ mod tests {
             (1, 0, 0)
         );
         assert_eq!(done.output, "updated via update");
-        assert!(exited.is_finished(), "the CLI was ended");
+        // Bounded rather than immediate: the kernel stops reporting the process a moment before the
+        // reaper thread's `wait` returns.
+        let reaped = std::time::Instant::now() + Duration::from_secs(2);
+        while !exited.is_finished() {
+            assert!(std::time::Instant::now() < reaped, "the CLI was not ended");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(
             fixture.ran_after().as_deref(),
             Some("free"),
@@ -810,6 +825,27 @@ mod tests {
         assert!(
             !exited.is_finished(),
             "a mismatched start time is a different process"
+        );
+        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+    }
+
+    /// A confirmed entry without a start time cannot be verified against pid reuse, so it is not
+    /// closed even though its pid and executable match.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_confirmed_process_without_a_start_time_is_not_closed() {
+        let _serial = SERIAL.lock().await;
+        let fixture = Fixture::new();
+        let (pid, exited) = fixture.spawn().await;
+        let mut plan = fixture.confirmed();
+        plan.processes[0].start_token = None;
+        let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
+            panic!("an update");
+        };
+        assert_eq!(done.ended, 0);
+        assert!(
+            !exited.is_finished(),
+            "an unverifiable identity is never closed"
         );
         let _ = cadre_daemon_support::liveness::terminate(pid, true);
     }
@@ -916,6 +952,32 @@ mod tests {
         );
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// Before each signal the process must still be what was confirmed -- its start time *and* its
+    /// executable re-read now, since an `exec` keeps the pid and the start time.
+    #[test]
+    fn a_process_is_the_same_only_with_its_start_time_and_executable() {
+        use cadre_daemon_support::liveness::{executable_of, start_token};
+        let pid = i64::from(std::process::id());
+        let me = ProviderCliProcess {
+            pid,
+            executable: executable_of(pid).expect("this process's executable"),
+            start_token: start_token(pid),
+        };
+        assert!(still_the_same(&me));
+        assert!(!still_the_same(&ProviderCliProcess {
+            executable: "/bin/other".into(),
+            ..me.clone()
+        }));
+        assert!(!still_the_same(&ProviderCliProcess {
+            start_token: Some("0".into()),
+            ..me.clone()
+        }));
+        assert!(!still_the_same(&ProviderCliProcess {
+            start_token: None,
+            ..me
+        }));
     }
 
     #[test]
