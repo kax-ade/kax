@@ -79,6 +79,13 @@ impl EventQueue {
         }
     }
 
+    /// A failure that carries a structured record, as a provider worker's does.
+    pub fn push_error_with_data(&self, message: &str, data: serde_json::Value) {
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(Err(AgentError::with_data(message, data)));
+        }
+    }
+
     /// Closing the queue is what makes an agent "exit": once the buffered events are drained the
     /// pump's stream ends and the manager records the session as ended.
     pub fn close(&self) {

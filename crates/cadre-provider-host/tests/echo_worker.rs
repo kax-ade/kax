@@ -140,6 +140,8 @@ async fn a_handshake_and_a_turn_produce_ordered_events_and_a_stop_ends_cleanly()
 async fn a_worker_inherits_no_credential_but_keeps_what_it_needs_to_start() {
     const SECRET: &str = "CADRE_TEST_INHERITED_SECRET";
     std::env::set_var(SECRET, "s3cr3t-from-the-daemons-own-environment");
+    std::env::set_var("XDG_CONFIG_HOME", "/tmp/cadre-test-xdg");
+    std::env::set_var("LC_CADRE_PROBE", "C");
     let adapter = adapter();
     let (session, mut events) = adapter
         .start(opts(&[("CADRE_TEST_SPECIFIED", "from-the-spec")]))
@@ -176,6 +178,20 @@ async fn a_worker_inherits_no_credential_but_keeps_what_it_needs_to_start() {
         vec!["<unset>"],
         "PATH must survive the allowlist"
     );
+
+    // The runtime context an agent worker needs is not a secret and survives: where its
+    // configuration lives, and its locale (`LC_*` by prefix).
+    for (name, value) in [
+        ("XDG_CONFIG_HOME", "/tmp/cadre-test-xdg"),
+        ("LC_CADRE_PROBE", "C"),
+    ] {
+        session
+            .send(&format!("env:{name}"))
+            .await
+            .expect("accepted");
+        let turn = until(&mut events, |e| phase(e) == Some("result")).await;
+        assert_eq!(texts(&turn), vec![value], "{name} must reach the worker");
+    }
 
     session.stop().await.expect("stopped");
     std::env::remove_var(SECRET);

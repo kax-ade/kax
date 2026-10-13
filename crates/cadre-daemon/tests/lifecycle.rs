@@ -123,6 +123,34 @@ async fn the_first_event_is_the_spawned_status() {
     assert_eq!(status.event.data.unwrap(), json!({ "phase": "spawned" }));
 }
 
+/// A stream failure that carries a structured record reaches clients whole on the `error` event,
+/// not as its sentence alone: a provider worker's `workerFailure` names the turn in flight and how
+/// to resume, which is what a client needs to offer recovery.
+#[tokio::test]
+async fn a_stream_failure_carries_its_structured_record_onto_the_error_event() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let record = json!({ "turnInFlight": { "turnId": "s/turn-1", "acknowledged": true }, "recovery": "resume" });
+    h.adapter
+        .last_session()
+        .unwrap()
+        .queue()
+        .push_error_with_data("the worker failed", json!({ "workerFailure": record }));
+    h.settle().await;
+    let error = h
+        .out
+        .session_events(EventKind::Error)
+        .pop()
+        .expect("an error event");
+    assert_eq!(
+        error.event.data.unwrap(),
+        json!({ "message": "the worker failed", "workerFailure": record })
+    );
+}
+
 #[tokio::test]
 async fn refuses_a_spawn_for_a_vendor_with_no_adapter() {
     let h = Harness::build(HarnessOptions::default());
