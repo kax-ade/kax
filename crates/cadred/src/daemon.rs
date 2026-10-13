@@ -1121,6 +1121,26 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .await;
         });
     }
+    /*
+      **Each provider endpoint's models: the last list first, then a fresh one.**
+
+      The persisted list goes in synchronously, before the port answers, so the first client to
+      connect already sees the endpoint's ids even if the endpoint is down. The fetch is detached and
+      replaces it on success; on failure the persisted list stands. Only the endpoint half of a
+      refresh runs — one HTTP request per vendor, never a vendor session.
+    */
+    crate::models::restore_endpoint_models(&providers, &cadre_adapter::models::model_catalog());
+    {
+        let providers = Arc::clone(&providers);
+        tokio::spawn(async move {
+            crate::models::fetch_endpoint_models_at_start(
+                &providers,
+                crate::discovery::shared_transport(),
+                &cadre_adapter::models::model_catalog(),
+            )
+            .await;
+        });
+    }
 
     let server = Arc::new(TransportServer::new(
         Arc::clone(&host) as Arc<dyn cadre_transport::SessionHost>,
