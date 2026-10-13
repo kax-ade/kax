@@ -75,10 +75,12 @@ fn contents(
             owner_recovery_public_key: None,
             org_recovery_public_key: None,
             parent_session_id: None,
+            projection_revision: None,
         },
         chunks,
         unwraps,
         url_ttl_seconds: 60.0,
+        projection: None,
     }
 }
 

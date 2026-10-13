@@ -462,6 +462,7 @@ impl SessionManager {
                 transcript: Arc::new(FsTranscriptSource),
                 now: Arc::new(|| chrono::Utc::now().timestamp_millis()),
                 trusted_recovery_keys,
+                projection: self.inner.deps.portable_history.clone(),
             },
         );
         self.inner.with_state(|state| {

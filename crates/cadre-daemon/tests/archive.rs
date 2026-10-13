@@ -53,6 +53,15 @@ struct Built {
 
 /// A manager wired for archiving, with an adapter registered under the id `resolve` defaults to.
 fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
+    build_with(with_archive, workspace_known, transcript, None)
+}
+
+fn build_with(
+    with_archive: bool,
+    workspace_known: bool,
+    transcript: bool,
+    portable_history: Option<Arc<dyn cadre_archive::ProjectionSource>>,
+) -> Built {
     let dir = TempDir::new("cadre-archive-manager");
     let path = dir.write("session.jsonl", b"");
     let adapter = FakeAdapter::new(FakeAdapterOptions {
@@ -79,6 +88,7 @@ fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
     // One attempt: the retry window exists for Codex's late thread id, and waiting it out here
     // would make every "no transcript" test take three seconds.
     deps.archive_locate_attempts = 1;
+    deps.portable_history = portable_history;
     let mut env = None;
     if with_archive {
         let wired = if workspace_known {
@@ -471,4 +481,96 @@ async fn shutdown_stops_archivers_without_finalizing_them() {
         "a daemon going down does not get to wait for the relay"
     );
     assert!(b.keys.get("s-1").is_none());
+}
+
+/// The portable-transcript builder the composition root hands the manager.
+struct FixedProjection {
+    asked: std::sync::Mutex<
+        Vec<(
+            std::path::PathBuf,
+            cadre_protocol::generated::ArchiveVendorSchema,
+            String,
+            i64,
+        )>,
+    >,
+}
+
+const PROJECTION: &[u8] = br#"{"format":"cadre.portable-transcript","version":1}"#;
+
+#[async_trait::async_trait]
+impl cadre_archive::ProjectionSource for FixedProjection {
+    async fn build(
+        &self,
+        transcript_path: &std::path::Path,
+        vendor: cadre_protocol::generated::ArchiveVendorSchema,
+        session_id: &str,
+        revision: i64,
+    ) -> cadre_archive::Result<Option<Vec<u8>>> {
+        self.asked.lock().unwrap().push((
+            transcript_path.to_path_buf(),
+            vendor,
+            session_id.to_string(),
+            revision,
+        ));
+        Ok(Some(PROJECTION.to_vec()))
+    }
+}
+
+/// **Stopping a session seals its portable transcript into the archive**, under the session's own
+/// key, before the archive is marked complete — and the relay only ever sees ciphertext.
+#[tokio::test]
+async fn finalizing_seals_the_portable_transcript_under_the_session_key() {
+    let source = Arc::new(FixedProjection {
+        asked: std::sync::Mutex::new(Vec::new()),
+    });
+    let b = build_with(true, true, true, Some(Arc::clone(&source) as Arc<_>));
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
+    b.manager.await_archiver_start("s-1").await;
+    let key = b
+        .keys
+        .get("s-1")
+        .expect("the session key, before stop drops it");
+
+    b.manager.stop("s-1").await;
+
+    let asked = source.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "one projection per finalize");
+    assert_eq!(asked[0].0, b._dir.join("session.jsonl"));
+    assert_eq!(
+        asked[0].1,
+        cadre_protocol::generated::ArchiveVendorSchema::Claude
+    );
+    assert_eq!((asked[0].2.as_str(), asked[0].3), ("s-1", 1));
+
+    let projections = b.client.projections();
+    assert_eq!(projections.len(), 1);
+    let (session, revision, ciphertext, confirm) = &projections[0];
+    assert_eq!((session.as_str(), *revision), ("s-1", 1));
+    assert!(
+        !ciphertext
+            .windows(PROJECTION.len())
+            .any(|w| w == PROJECTION),
+        "the relay never receives the projection in the clear"
+    );
+    let opened = cadre_crypto::secretbox_open(
+        &cadre_crypto::Sealed {
+            nonce: confirm.nonce.clone(),
+            ciphertext: cadre_crypto::b64_encode(ciphertext),
+        },
+        &key,
+    )
+    .expect("sealed with the session key");
+    assert_eq!(cadre_crypto::b64_decode(&opened).expect("b64"), PROJECTION);
+    assert_eq!(confirm.size, i64::try_from(PROJECTION.len()).unwrap());
+    // Sealed before completion, so a complete archive's projection describes its chunks.
+    assert_eq!(
+        b.client.status_patches(),
+        vec![(
+            "s-1".to_string(),
+            cadre_protocol::generated::ArchiveStatusSchema::Complete
+        )]
+    );
+    b.manager.stop_all().await;
 }

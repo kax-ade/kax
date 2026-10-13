@@ -36,6 +36,7 @@ use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
     ArchiveRotateKeyResponse, ArchiveStatusPatch, ArchiveStatusSchema, ArchiveVendorSchema,
     BindingSpec, ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse,
+    ProjectionConfirmRequest, ProjectionRegisterRequest, ProjectionRegisterResponse,
     SessionForkEvent, SessionMode, Vendor, WriterLease,
 };
 
@@ -90,6 +91,10 @@ struct ClientLog {
     key_wraps: Vec<(String, ArchiveKeyWrapPostRequest)>,
     status: Vec<(String, ArchiveStatusSchema)>,
     rotations: Vec<String>,
+    /// Portable-transcript uploads: `(sessionId, revision, ciphertext, confirm body)`.
+    projections: Vec<(String, i64, Vec<u8>, ProjectionConfirmRequest)>,
+    /// The ciphertext PUT to a projection URL, held until its confirm arrives.
+    projection_put: Option<Vec<u8>>,
 }
 
 /// The owner recovery root the fake relay names **and** the test environment pins, so archiving
@@ -145,6 +150,12 @@ impl RecordingArchiveClient {
         self.log.lock().unwrap().rotations.clone()
     }
 
+    /// Every portable transcript confirmed, in order.
+    #[must_use]
+    pub fn projections(&self) -> Vec<(String, i64, Vec<u8>, ProjectionConfirmRequest)> {
+        self.log.lock().unwrap().projections.clone()
+    }
+
     fn info(&self, session_id: &str, vendor: ArchiveVendorSchema) -> ArchiveInfo {
         ArchiveInfo {
             chunk_count: 0.0,
@@ -162,6 +173,7 @@ impl RecordingArchiveClient {
             updated_at: 0.0,
             vendor,
             workspace_id: "w-1".to_string(),
+            projection_revision: None,
         }
     }
 }
@@ -251,8 +263,47 @@ impl ArchiveClientLike for RecordingArchiveClient {
         Ok(ArchiveRotateKeyResponse { new_key_id })
     }
 
-    async fn put_object(&self, _put_url: &str, _ciphertext: &[u8]) -> ArchiveResult<()> {
-        panic!("put_object was called with no scripted response");
+    async fn put_object(&self, put_url: &str, ciphertext: &[u8]) -> ArchiveResult<()> {
+        // The one object an empty transcript legitimately uploads is its portable projection.
+        assert!(
+            put_url.starts_with("https://objects.test/projection/"),
+            "put_object was called with no scripted response: {put_url}"
+        );
+        self.log.lock().unwrap().projection_put = Some(ciphertext.to_vec());
+        Ok(())
+    }
+
+    async fn register_projection(
+        &self,
+        _session_id: &str,
+        body: ProjectionRegisterRequest,
+    ) -> ArchiveResult<ProjectionRegisterResponse> {
+        #[allow(clippy::cast_precision_loss)]
+        let revision = body.revision as f64;
+        Ok(ProjectionRegisterResponse {
+            revision,
+            object_key: format!("projection/{}", body.revision),
+            #[allow(clippy::cast_precision_loss)]
+            key_id: body.expected_key_id.unwrap_or(0) as f64,
+            put_url: format!("https://objects.test/projection/{}", body.revision),
+            ttl_seconds: 300.0,
+        })
+    }
+
+    async fn confirm_projection(
+        &self,
+        session_id: &str,
+        revision: i64,
+        body: ProjectionConfirmRequest,
+    ) -> ArchiveResult<()> {
+        let mut log = self.log.lock().unwrap();
+        let ciphertext = log
+            .projection_put
+            .take()
+            .expect("a projection is confirmed after its PUT");
+        log.projections
+            .push((session_id.to_string(), revision, ciphertext, body));
+        Ok(())
     }
 }
 
