@@ -357,9 +357,14 @@ impl dm::AgentAdapter for BridgedAdapter {
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
-            // `error`-kind event instead. So every item is `Ok`, and that is a faithful mapping
-            // rather than a swallowed error: there is no `Err` on the input side to lose.
+            // `error`-kind event instead. So every item is `Ok` — with one exception: a supervised
+            // provider worker's failure (`cadre_provider_host::worker_failure_message`, which only
+            // the supervisor can produce) becomes the stream's `Err`, so the daemon finishes that
+            // session as `error`. A worker that died is never a session that completed.
             events: Box::pin(events.into_stream().map(|event| {
+                if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
+                    return Err(dm::AgentError::new(message));
+                }
                 Ok(dm::NormalizedEvent {
                     kind: event.kind,
                     data: event.data,
@@ -683,7 +688,52 @@ pub fn create_adapter_registry_with(
     if let Some(fake) = fake_adapter_registration() {
         registry.register(Arc::new(with_providers(fake, providers)));
     }
+    if let Some(worker) = provider_worker_registration() {
+        registry.register(Arc::new(worker));
+    }
     registry
+}
+
+/// The supervised native provider worker, when `CADRE_PROVIDER_WORKER` names one.
+///
+/// # Why it is registered beside the built-in drivers and never in their place
+///
+/// A worker borrows a wire vendor (`CADRE_PROVIDER_WORKER_VENDOR`) because the wire `Vendor` enum is
+/// closed, but it takes its **own** adapter id, and `cadre_provider_host` refuses the built-in ones.
+/// So a spawn naming no adapter still resolves to the vendor's real driver, and the worker is reached
+/// only by a spawn that names its id (`adapterId`). Registering nothing without the variable is what
+/// keeps every existing machine exactly as it was.
+///
+/// # Why it gets no provider store
+///
+/// [`BridgedAdapter::with_providers`] injects the borrowed vendor's **credentials** into the child's
+/// environment. A worker is third-party code that merely borrows the vendor's name; handing it the
+/// machine owner's Anthropic or OpenAI token would be exactly the leak the spec's "credentials are
+/// passed only to the selected driver" rule forbids.
+///
+/// `false` for `can_set_model`: whether a worker can is known only after its handshake, per session,
+/// and `false` is the safe direction (see the module docs).
+///
+/// A misconfiguration is printed and the worker skipped — the real drivers must still come up.
+#[must_use]
+pub fn provider_worker_registration() -> Option<BridgedAdapter> {
+    match cadre_provider_host::config::from_env() {
+        Ok(None) => None,
+        Ok(Some(worker)) => {
+            eprintln!(
+                "cadred: registering the provider worker {} as adapter {:?} (vendor {:?}). It runs \
+                 with this user's authority and is reached only by a spawn naming that adapter id.",
+                worker.spec().executable.display(),
+                ad::AgentAdapter::id(&worker),
+                ad::AgentAdapter::vendor(&worker),
+            );
+            Some(BridgedAdapter::new(Arc::new(worker), false))
+        }
+        Err(why) => {
+            eprintln!("cadred: the provider worker was not registered: {why}");
+            None
+        }
+    }
 }
 
 /// `adapter.with_providers(store)` when there is a store, and the adapter untouched when there is
@@ -1776,5 +1826,71 @@ mod tests {
         assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
         assert_eq!(registry.modes_for(Vendor::Claude), vec![SessionMode::Sdk]);
         assert_eq!(registry.modes_for(Vendor::Gemini), vec![SessionMode::Acp]);
+    }
+
+    /// A driver whose session emits one ordinary event and then a supervisor-produced worker
+    /// failure — the shape `cadre_provider_host` gives a crashed provider worker.
+    #[derive(Debug)]
+    struct CrashingWorker;
+
+    #[async_trait::async_trait]
+    impl ad::AgentAdapter for CrashingWorker {
+        fn id(&self) -> &'static str {
+            "crashing-worker"
+        }
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+        fn capabilities(&self) -> ad::AdapterCapabilities {
+            ad::AdapterCapabilities {
+                interactive_approvals: false,
+                mode: None,
+            }
+        }
+        async fn start(
+            &self,
+            _opts: ad::SpawnOptions,
+        ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
+            let (sink, events) = ad::queue::channel();
+            sink.emit(
+                cadre_protocol::generated::EventKind::AssistantText,
+                serde_json::json!({ "text": "partial" }),
+            );
+            sink.emit(
+                cadre_protocol::generated::EventKind::Error,
+                serde_json::json!({
+                    "message": "The provider worker failed: the worker exited with status 101.",
+                    cadre_provider_host::WORKER_FAILURE_KEY: { "cause": "exited" },
+                }),
+            );
+            sink.close();
+            Ok((Box::new(RecordingSession::default()), events))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_worker_failure_ends_the_stream_as_an_error_not_a_completion() {
+        let bridged = BridgedAdapter::new(Arc::new(CrashingWorker), false);
+        let started = dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default())
+            .await
+            .expect("started");
+        let items: Vec<_> = started.events.collect().await;
+        assert_eq!(items.len(), 2);
+        assert!(items[0].is_ok(), "ordinary events still pass as events");
+        let Err(err) = &items[1] else {
+            panic!("the failure must be the stream's error, not an event");
+        };
+        assert!(err.to_string().contains("exited with status 101"), "{err}");
+    }
+
+    #[test]
+    fn no_provider_worker_is_registered_without_the_variable() {
+        assert!(
+            std::env::var_os(cadre_provider_host::config::WORKER_ENV).is_none(),
+            "this test asserts the *unset* behaviour and the variable is set"
+        );
+        assert!(provider_worker_registration().is_none());
+        let ids: Vec<&str> = registrations().iter().map(|a| a.inner.id()).collect();
+        assert_eq!(ids, vec!["claude", "codex-app-server", "gemini-acp"]);
     }
 }
