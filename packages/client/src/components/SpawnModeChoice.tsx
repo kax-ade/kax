@@ -1,6 +1,6 @@
 import {
   advertisesMode,
-  providerDescriptor,
+  PROVIDERS,
   TERMINAL_CAPABLE_VENDORS,
   type MachineCapability,
   type Vendor,
@@ -338,20 +338,31 @@ export function spawnModeArgs(
 }
 
 /**
- * The vendor's product name and the CLI it launches, read off the provider descriptor
- * (`@cadre/protocol`'s `PROVIDERS`) — the label is a proper noun, never a catalog entry, and the
- * executable and its `CADRE_*_PATH` variable are the facts the daemon's resolvers own. The
- * `cli-missing` sentence uses these only as the fallback for machines that send no `unavailable` of
- * their own; the daemon's own message is better in every way when it exists.
+ * The vendor as this note names it — a proper noun, read off the provider descriptor
+ * (`@cadre/protocol`'s `PROVIDERS`) so the map cannot drift. Untranslated for that reason.
+ *
+ * `gemini` is deliberately **absent**, exactly as it always was: the note prints the raw vendor id
+ * for a provider this map does not cover, and widening it changes what a reader sees.
  */
-function vendorNameOf(vendor: Vendor): string {
-  return providerDescriptor(vendor)?.label ?? vendor;
-}
+const VENDOR_LABELS: Record<string, string> = {
+  claude: PROVIDERS.claude.label,
+  codex: PROVIDERS.codex.label,
+};
 
-function vendorCliOf(vendor: Vendor): { exe: string; env: string } | undefined {
-  const executable = providerDescriptor(vendor)?.executable;
-  return executable === undefined ? undefined : { exe: executable.command, env: executable.envVar };
-}
+/**
+ * The CLI the `cli-missing` sentence falls back to, for the machines that send no `unavailable` of
+ * their own — the two native vendors whose resolvers this note was written against. Read from the
+ * descriptors so the executable and its variable cannot drift from the daemon's.
+ *
+ * The daemon's own message is better than this in every way when it exists (it knows the platform's
+ * executable name and the exact search it did), so this is only ever the relay case's answer.
+ * `gemini` is absent here too, and for the same reason as above: adding it changes the printed
+ * variable, which is a change of its own.
+ */
+const VENDOR_CLI: Partial<Record<string, { exe: string; env: string }>> = {
+  claude: { exe: PROVIDERS.claude.executable.command, env: PROVIDERS.claude.executable.envVar },
+  codex: { exe: PROVIDERS.codex.executable.command, env: PROVIDERS.codex.executable.envVar },
+};
 
 /**
  * Which sentence a refusal gets, said once for the screen reader and once for the eye.
@@ -500,8 +511,8 @@ export function SpawnModeChoice({
   const supported = availability.supported;
   const selected = value === "terminal" && supported;
   const t = useT();
-  const vendorName = vendorNameOf(vendor);
-  const cli = vendorCliOf(vendor);
+  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
+  const cli = VENDOR_CLI[vendor];
   return (
     <div className="flex flex-col gap-1">
       <RadioRow
@@ -733,8 +744,8 @@ export function VendorUnavailableNote({
    */
   reasonShownAbove?: boolean;
 }) {
-  const vendorName = vendorNameOf(vendor);
-  const cli = vendorCliOf(vendor);
+  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
+  const cli = VENDOR_CLI[vendor];
   return (
     <p
       id={SPAWN_UNAVAILABLE_NOTE_ID}
