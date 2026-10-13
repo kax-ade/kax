@@ -85,6 +85,20 @@ pub fn build_portable_transcript(
 }
 
 /// The bounding and evidence half, separated from the file read so it can be tested on events.
+///
+/// # The bound is on the **document**, not on the events
+///
+/// An earlier version reserved a fixed eighth of the budget for the envelope and the evidence list and
+/// bounded only the events. It was wrong, and the review that found it was right about the mechanism:
+/// execution evidence is *derived* from the kept events and can be worth a large fraction of them —
+/// every tool call is a record, and its `executionId` is repeated in the events — so nothing bounded
+/// what the reserve was spent on, and the serialized document could cross [`PORTABLE_MAX_BYTES`] and
+/// with it the browser reader's ceiling.
+///
+/// So the loop measures the real thing. It starts from an events-only estimate, serializes the whole
+/// document, and trims more history while it does not fit. One pass in the ordinary case, and the
+/// shrink factor bounds the rest at a handful of serializations on a session long enough to need one
+/// — at finalize, once.
 fn assemble(
     events: Vec<PortableTranscriptEvent>,
     provider: &str,
@@ -92,26 +106,54 @@ fn assemble(
     req: &PortableRequest<'_>,
 ) -> PortableTranscript {
     let max = req.max_bytes.unwrap_or(PORTABLE_MAX_BYTES);
-    // Each event's serialized weight, measured once. The envelope is small and fixed; the
-    // evidence list is bounded by the events, so reserving a share of the budget for both keeps
-    // the arithmetic one pass rather than a serialize-and-retry loop.
     let weights: Vec<usize> = events
         .iter()
         .map(|event| serde_json::to_vec(event).map_or(0, |bytes| bytes.len() + 1))
         .collect();
-    let budget = max.saturating_sub(max / 8);
-    let mut kept_from = events.len();
-    let mut used = 0usize;
-    while kept_from > 0 {
-        let weight = weights[kept_from - 1];
-        if used + weight > budget {
-            break;
+    // The events-only estimate starts slightly under the ceiling, so a document that only just fits
+    // is not one that fits by nothing. Each unsatisfied pass **shrinks the estimate** and recomputes
+    // the cut from it, which is what converges: keeping fewer events cannot grow the evidence
+    // derived from them, so the measurement is monotone in `budget` and the loop terminates.
+    let mut budget = max.saturating_sub(max / 64);
+    let mut shrinks = 0usize;
+    loop {
+        let mut used = 0usize;
+        let mut from = events.len();
+        while from > 0 {
+            let weight = weights[from - 1];
+            if used + weight > budget {
+                break;
+            }
+            used += weight;
+            from -= 1;
         }
-        used += weight;
-        kept_from -= 1;
+        let document = document(events[from..].to_vec(), provider, source_bytes, from, req);
+        let measured = serde_json::to_vec(&document).map_or(usize::MAX, |bytes| bytes.len());
+        // `from == 0` ends the loop whatever the measurement says: nothing is left to give up, and a
+        // document whose envelope alone exceeds the ceiling is the one case this cannot satisfy.
+        // `finalize` does not care — the raw transcript is the archive either way.
+        if measured <= max || from == 0 {
+            return document;
+        }
+        budget -= (budget / 8).max(1);
+        shrinks += 1;
+        // A leash rather than a proof: the sequence is strictly decreasing and bounded below by 0, so
+        // it converges on its own, and 256 halvings from any usable ceiling is a document holding
+        // nothing but its envelope.
+        if shrinks > 256 {
+            return document;
+        }
     }
-    let omitted = kept_from;
-    let events: Vec<PortableTranscriptEvent> = events.into_iter().skip(omitted).collect();
+}
+
+/// The document as it is serialized, given the events that were kept.
+fn document(
+    events: Vec<PortableTranscriptEvent>,
+    provider: &str,
+    source_bytes: i64,
+    omitted: usize,
+    req: &PortableRequest<'_>,
+) -> PortableTranscript {
     let evidence = execution_evidence(&events);
     PortableTranscript {
         format: PortableTranscript::FORMAT.to_owned(),
@@ -440,6 +482,59 @@ mod tests {
             "the newest event is kept"
         );
         assert!(serde_json::to_vec(&doc).expect("json").len() <= 8 * 1024);
+    }
+
+    /// **The bound is on the serialized document, evidence included.**
+    ///
+    /// Execution evidence is derived from the kept events and is not free: every tool call becomes a
+    /// record carrying the same `toolCallId` again. The first version bounded the events alone and
+    /// reserved a fixed eighth for everything else, and this case is what falsifies it — 400 tool
+    /// calls with long ids and results, whose evidence alone is several times the reserve.
+    #[test]
+    fn execution_evidence_is_inside_the_size_bound() {
+        let events: Vec<PortableTranscriptEvent> = (0..400)
+            .map(|i| PortableTranscriptEvent {
+                seq: i * 10,
+                ts: "2026-10-01T00:00:00.000Z".to_owned(),
+                event: PortableTranscriptEventEvent {
+                    // Alternating call and result, so every pair becomes one evidence record that
+                    // repeats the id and carries a verdict.
+                    kind: if i % 2 == 0 {
+                        "tool_call"
+                    } else {
+                        "tool_result"
+                    }
+                    .to_owned(),
+                    data: Some(json!({
+                        "toolCallId": format!("call-{i:0>64}"),
+                        "output": "x".repeat(2048),
+                    })),
+                },
+                source_id: None,
+            })
+            .collect();
+        let mut small = req(1);
+        small.max_bytes = Some(32 * 1024);
+        let doc = assemble(events, "claude", 999, &small);
+
+        let measured = serde_json::to_vec(&doc).expect("json").len();
+        assert!(
+            measured <= 32 * 1024,
+            "the document measured {measured} bytes against a 32 KiB bound, with {} events and \
+             {} evidence records",
+            doc.events.len(),
+            doc.evidence.len()
+        );
+        assert!(!doc.coverage.complete, "a bounded document dropped history");
+        assert!(
+            !doc.evidence.is_empty(),
+            "the case is vacuous unless evidence was actually produced"
+        );
+        assert_eq!(
+            doc.events.last().expect("newest").seq,
+            3990,
+            "the newest event is kept"
+        );
     }
 
     /// Gemini has no transcript reader in this crate, so it gets no projection rather than one

@@ -55,6 +55,8 @@ struct StubProjection {
     asked: std::sync::Mutex<Vec<i64>>,
     /// `false` models a vendor with no history reader.
     available: bool,
+    /// What the builder reports as the raw history it covers.
+    covers_bytes: i64,
 }
 
 impl StubProjection {
@@ -62,6 +64,7 @@ impl StubProjection {
         Arc::new(Self {
             asked: std::sync::Mutex::new(Vec::new()),
             available,
+            covers_bytes: 4096,
         })
     }
 
@@ -83,39 +86,62 @@ impl cadre_archive::ProjectionSource for StubProjection {
         _vendor: ArchiveVendorSchema,
         _session_id: &str,
         revision: i64,
-    ) -> cadre_archive::Result<Option<Vec<u8>>> {
+    ) -> cadre_archive::Result<Option<cadre_archive::BuiltProjection>> {
         self.asked.lock().expect("asked").push(revision);
-        Ok(self.available.then(|| Self::document(revision)))
+        Ok(self.available.then(|| cadre_archive::BuiltProjection {
+            document: Self::document(revision),
+            covers_bytes: self.covers_bytes,
+        }))
     }
 }
 
 /// Finalize seals the portable transcript **beside** the raw chunks: register, PUT, confirm, under
-/// the archive's epoch, sealed with the very key the chunks use — and before `complete`.
+/// the archive's epoch, sealed with the very key the chunks use — and **after** the last raw chunk
+/// and **before** `complete`.
+///
+/// The transcript is not empty, deliberately. With an empty one this test passed while the projection
+/// was sealed before the final raw flush — the ordering it exists to prove was untested, which an
+/// independent review caught. A pending delta makes "the raw chunk is confirmed first" a real claim.
 #[tokio::test]
 async fn finalize_seals_the_portable_transcript_with_the_session_key_before_completing() {
     let client = MockClient::new();
     let source = StubProjection::new(true);
+    let transcript = FakeTranscript::new();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
             .always_ok(archive_info(Some(OWNER.public_key.clone())));
         s.post_key_wrap.always_ok(());
+        s.register_chunk.always_ok(support::register_response(0, 0));
+        s.put_object.always_ok(());
+        s.confirm_chunk.always_ok(());
         s.register_projection
             .always_ok(projection_register_response(1, 0));
-        s.put_object.always_ok(());
         s.confirm_projection.always_ok(());
         s.patch_status.always_ok(archive_info(None));
     });
-    let archiver = SessionArchiver::new(init(), deps(client.clone(), source.clone()));
+    let archiver = SessionArchiver::new(
+        init(),
+        ArchiverDeps {
+            transcript: transcript.clone(),
+            ..deps(client.clone(), source.clone())
+        },
+    );
     archiver.start().await.expect("start");
+    // Raw history the flush inside `finalize` still has to seal.
+    transcript.set(vec![b'x'; 4096]);
     archiver.finalize().await;
 
     assert_eq!(source.asked(), vec![1]);
     let Call::RegisterProjection(_, register) = &client.calls_named("registerProjection")[0] else {
         unreachable!()
     };
-    assert_eq!(*register, json!({ "revision": 1, "expectedKeyId": 0 }));
-    let Call::PutObject(url, ciphertext) = &client.calls_named("putObject")[0] else {
+    assert_eq!(
+        *register,
+        json!({ "revision": 1, "coversBytes": 4096, "expectedKeyId": 0 })
+    );
+    // The projection's PUT is the *second* one: the raw chunk went first.
+    let Call::PutObject(url, ciphertext) = &client.calls_named("putObject")[1] else {
         unreachable!()
     };
     assert_eq!(url, "https://objects.test/projection/1");
@@ -144,9 +170,27 @@ async fn finalize_seals_the_portable_transcript_with_the_session_key_before_comp
     .expect("opens with the session key");
     assert_eq!(b64_decode(&opened).expect("b64"), document);
 
-    assert!(client.order_of("registerProjection") < client.order_of("putObject"));
-    assert!(client.order_of("putObject") < client.order_of("confirmProjection"));
-    assert!(client.order_of("confirmProjection") < client.order_of("patchStatus"));
+    // Sealed for the epoch this archiver holds, and **after** the raw history it renders: the raw
+    // chunk is registered, uploaded and confirmed first, then the projection, then `complete`.
+    //
+    // The positions are read off the whole call log rather than through `order_of`, because there are
+    // two `putObject` calls now and `order_of` answers with the first — which is the raw chunk's.
+    let names: Vec<&str> = client.calls().iter().map(Call::name).collect();
+    assert_eq!(
+        names,
+        vec![
+            "findArchive",
+            "createArchive",
+            "postKeyWrap",
+            "registerChunk",
+            "putObject",
+            "confirmChunk",
+            "registerProjection",
+            "putObject",
+            "confirmProjection",
+            "patchStatus",
+        ]
+    );
     assert_eq!(
         archiver.state().map(|s| s.status),
         Some(ArchiverStatus::Complete)
@@ -179,7 +223,10 @@ async fn a_resumed_archive_seals_the_next_projection_revision() {
     let Call::RegisterProjection(_, register) = &client.calls_named("registerProjection")[0] else {
         unreachable!()
     };
-    assert_eq!(*register, json!({ "revision": 3, "expectedKeyId": 1 }));
+    assert_eq!(
+        *register,
+        json!({ "revision": 3, "coversBytes": 4096, "expectedKeyId": 1 })
+    );
 }
 
 /// A relay that predates portable history has no projection routes and answers 404. The archive

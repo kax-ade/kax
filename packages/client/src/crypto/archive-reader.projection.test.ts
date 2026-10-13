@@ -61,6 +61,8 @@ function build(options: {
   /** Seal the projection under a key nobody holds a wrap for. */
   projectionKeyId?: number;
   projectionSize?: number;
+  /** What the manifest claims the revision was built from; omitted entirely when absent. */
+  coversBytes?: number;
 }): Built {
   const recovery = generateSigningKeyPair();
   const sessionKey = generateSymmetricKey();
@@ -103,6 +105,7 @@ function build(options: {
       keyId: options.projectionKeyId ?? 0,
       nonce: sealed.nonce,
       size: options.projectionSize ?? bytes.byteLength,
+      ...(options.coversBytes === undefined ? {} : { coversBytes: options.coversBytes }),
       getUrl: PROJECTION_URL,
     };
   }
@@ -113,9 +116,28 @@ function fetchFrom(objects: Record<string, Uint8Array>, asked: string[] = []): t
   return (async (url: string) => {
     asked.push(url);
     const bytes = objects[url];
-    if (bytes === undefined) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) } as Response;
+    if (bytes === undefined) return response(404, new ArrayBuffer(0));
     const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    return { ok: true, status: 200, arrayBuffer: async () => copy } as Response;
+    return response(200, copy);
+  }) as unknown as typeof fetch;
+}
+
+/**
+ * A `Response`-shaped object a real one's reader can be handed, `headers` included: a real `Response`
+ * always carries them, and a double without them makes the reader's own `content-length` check throw
+ * rather than pass, which is a test artefact rather than a product behaviour.
+ */
+function response(status: number, body: ArrayBuffer, headers: Record<string, string> = {}): Response {
+  return { ok: status < 400, status, headers: new Headers(headers), arrayBuffer: async () => body } as unknown as Response;
+}
+
+/** A fetch that serves the projection body with a `content-length` larger than it really is. */
+function buildOversizedFetch(objects: Record<string, Uint8Array>, declared: number): typeof fetch {
+  return (async (url: string) => {
+    const bytes = objects[url];
+    if (bytes === undefined) return response(404, new ArrayBuffer(0));
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    return response(200, copy, { "content-length": String(declared) });
   }) as unknown as typeof fetch;
 }
 
@@ -186,6 +208,24 @@ describe("an archive with a portable transcript", () => {
     expect(texts(read.events)).toEqual(["fine"]);
   });
 
+  it("ignores a projection that no longer covers the archive, and reads the raw history", async () => {
+    // A resumed session appended raw chunks after revision 2 was sealed, and the resume's own
+    // projection failed -- so the manifest still hands back the older revision. Rendering it would
+    // hide every turn the resume added.
+    const built = build({ vendor: "claude", projection: projection(), coversBytes: 10 });
+    const result = await readArchive(built.contents, { uskB64: built.usk, fetchImpl: fetchFrom(built.objects) });
+    expect(result.source).toBe("raw");
+    expect(texts(result.events)).toEqual(["from the raw transcript"]);
+  });
+
+  it("prefers a projection whose coverage is unknown or exact", async () => {
+    for (const coversBytes of [undefined, 4096]) {
+      const built = build({ vendor: "claude", projection: projection(), coversBytes });
+      const result = await readArchive(built.contents, { uskB64: built.usk, fetchImpl: fetchFrom(built.objects) });
+      expect(result.source).toBe("projection");
+    }
+  });
+
   it("reports a partial projection as partial", async () => {
     const built = build({
       vendor: "claude",
@@ -236,6 +276,25 @@ describe("falling back to the raw reader", () => {
     const result = await readArchive(built.contents, { uskB64: built.usk, maxBytes: 5_000, fetchImpl: fetchFrom(built.objects, asked) });
     expect(result.source).toBe("raw");
     expect(asked).not.toContain(PROJECTION_URL);
+  });
+
+  it("refuses a body whose declared content-length is over the ceiling", async () => {
+    // The manifest says the revision is small; the server says otherwise. The claim that decides is
+    // the one that cannot be written by the party being checked.
+    const built = build({ vendor: "claude", projection: projection() });
+    const oversized = buildOversizedFetch(built.objects, 10_000);
+    const result = await readArchive(built.contents, { uskB64: built.usk, maxBytes: 5_000, fetchImpl: oversized });
+    expect(result.source).toBe("raw");
+  });
+
+  it("refuses plaintext larger than the ceiling even when the manifest under-reports it", async () => {
+    // `size` is the relay's claim; the decrypted length is the truth. A 100 KB document declared as
+    // 1 byte must not be parsed.
+    const built = build({ vendor: "claude", projection: projection({}, Array.from({ length: 400 }, (_, i) => ({
+      seq: i, ts: "2026-10-01T00:00:01.000Z", event: { kind: "assistant_text", data: { text: "y".repeat(250) } },
+    }))), projectionSize: 1 });
+    const result = await readArchive(built.contents, { uskB64: built.usk, maxBytes: 8_000, fetchImpl: fetchFrom(built.objects) });
+    expect(result.source).toBe("raw");
   });
 });
 

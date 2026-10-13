@@ -91,8 +91,8 @@ pub mod key_store;
 pub mod paths;
 
 pub use archiver::{
-    ArchiveClientLike, ArchiverDeps, ArchiverInit, ArchiverState, ArchiverStatus, ContentsQuery,
-    FsTranscriptSource, KeyRotationSink, NowFn, ProjectionSource, SessionArchiver,
+    ArchiveClientLike, ArchiverDeps, ArchiverInit, ArchiverState, ArchiverStatus, BuiltProjection,
+    ContentsQuery, FsTranscriptSource, KeyRotationSink, NowFn, ProjectionSource, SessionArchiver,
     TranscriptSource, TrustedRecoveryKeys, FLUSH_PERIOD_MS, FLUSH_SIZE_THRESHOLD,
     MAX_CONSECUTIVE_FAILURES,
 };
