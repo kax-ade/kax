@@ -553,17 +553,29 @@ const ITEM_TOOLS = new Set(["apply_patch", "exec_command", "view_image"]);
  * **Decided per cell, from the cell alone**, never by which items arrive near it. A command's item
  * is written when the *command* ends, which is often after its cell's output or inside a later cell
  * (a long build started in one and polled with `write_stdin` from the next) — measured over a real
- * rollout, so timing cannot say which cell an item belongs to. Instead a cell is hidden when both:
+ * rollout, so timing cannot say which cell an item belongs to. Instead a cell is hidden only when
+ * all of these hold, and a cell that misses any of them stays drawn — it may be the only trace:
  *
- * - **every tool its script calls leaves a row** ({@link ITEM_TOOLS}). A cell that polls
- *   (`write_stdin`), sleeps or calls anything else is the only place that call is drawn, so it stays;
- * - **it says it completed.** A cell that failed (a patch that did not verify, a thrown error) or
- *   yielded (`Script running with cell ID …`) is the only place that is said, so it stays too — even
- *   when some of its tools did run and were drawn.
+ * - **every tool its script calls leaves a row** ({@link ITEM_TOOLS}), read as `tools.<name>(`
+ *   calls. A script that names `tools` any other way (`const t = tools`) could call anything through
+ *   the alias, so it is never hidden. A cell that polls (`write_stdin`), sleeps or calls anything
+ *   else is the only place that call is drawn;
+ * - **it says it completed.** A failed cell (a patch that did not verify, a thrown error) or a
+ *   yielded one (`Script running with cell ID …`) is the only place that is said;
+ * - **every command it started is shown to have exited**: one `"exit_code"` in its output per
+ *   `exec_command` call, and no `"session_id"` (a command it returned from while still running). A
+ *   command's own row arrives only when it ends, and never for one that is killed, so a cell that
+ *   printed just `.output` cannot show the command finished and is kept.
+ *
+ * Measured over 8,796 real cells on 2026-10-13: 4,487 hidden, and every kept one is a cell this rule
+ * cannot vouch for. Results pair with calls **earliest-unanswered-first**, as the transcript pairs them, so a reused
+ * id cannot hide the wrong cell.
  */
 function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
   const drawn = new Set<number>();
-  const cells = new Map<string, number>();
+  // Every call under each id, in order; `undefined` for one that is not an eligible cell, so a result
+  // still consumes its turn in the queue.
+  const queues = new Map<string, ({ index: number; commands: number } | undefined)[]>();
   events.forEach((event, index) => {
     const kind = event.event.kind;
     if (kind !== "tool_call" && kind !== "tool_result") return;
@@ -571,33 +583,42 @@ function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
     const id = rawToolCallId(data);
     if (id === undefined) return;
     if (kind === "tool_call") {
-      if (data.name === "exec" && cellCallsOnlyItemTools(data.input)) cells.set(id, index);
+      const tools = data.name === "exec" ? itemToolCalls(data.input) : undefined;
+      const entry = tools === undefined ? undefined : { index, commands: tools.filter((tool) => tool === "exec_command").length };
+      const queue = queues.get(id);
+      if (queue) queue.push(entry);
+      else queues.set(id, [entry]);
       return;
     }
-    const cell = cells.get(id);
+    const cell = queues.get(id)?.shift();
     if (cell === undefined) return;
-    cells.delete(id);
-    if (typeof data.output === "string" && /^Script completed\r?\n/u.test(data.output) && !LEFT_RUNNING.test(data.output)) {
-      drawn.add(cell);
-    }
+    if (typeof data.output !== "string" || !/^Script completed\r?\n/u.test(data.output)) return;
+    if (LEFT_RUNNING.test(data.output)) return;
+    if ((data.output.match(EXITED) ?? []).length < cell.commands) return;
+    drawn.add(cell.index);
   });
   return drawn;
 }
 
-/**
- * A command the cell started and returned from while it was still running: its sub-result carries
- * the process's `session_id` rather than an `exit_code`. The command's own row only arrives when it
- * ends — and never, for one that is killed — so until then the cell's output is the only trace of it.
- * 1,853 of 17,538 `exec_command` sub-results in a real sample were this shape.
- */
+/** A command the cell returned from while it was still running. 1,853 of 17,538 in a real sample. */
 const LEFT_RUNNING = /"session_id"\s*:/u;
+/** A command's sub-result saying it exited. */
+const EXITED = /"exit_code"\s*:/gu;
 
-/** Whether a cell's script calls at least one tool, and only tools in {@link ITEM_TOOLS}. */
-function cellCallsOnlyItemTools(input: unknown): boolean {
+/**
+ * The tools a cell's script calls, when every one is in {@link ITEM_TOOLS} and there is at least one;
+ * otherwise `undefined`. A bare `tools` (an alias, a spread, `Object.keys(tools)`) disqualifies it.
+ */
+function itemToolCalls(input: unknown): string[] | undefined {
   const body = typeof input === "object" && input !== null ? (input as { input?: unknown }).input : undefined;
-  if (typeof body !== "string") return false;
-  const tools = [...body.matchAll(/\btools\.([A-Za-z_][\w]*)/gu)].map((match) => match[1]!);
-  return tools.length > 0 && tools.every((tool) => ITEM_TOOLS.has(tool));
+  if (typeof body !== "string") return undefined;
+  if (/\btools\b(?!\s*\.)/u.test(body)) return undefined;
+  const named = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)/gu)].map((match) => match[1]!);
+  const called = [...body.matchAll(/\btools\s*\.\s*([A-Za-z_]\w*)\s*\(/gu)].map((match) => match[1]!);
+  // A tool named but not called (`tools.write_stdin.bind(…)`, a reference passed on) is not provably
+  // one of ours, so it counts against the cell too.
+  if (called.length === 0 || named.length !== called.length) return undefined;
+  return called.every((tool) => ITEM_TOOLS.has(tool)) ? called : undefined;
 }
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {

@@ -1577,8 +1577,17 @@ describe("eventsToMessages - tool call/result pairing", () => {
         evt(11, "tool_result", { toolCallId: "call_4", output: completed }),
         // Kept: the cell returned while its command was still running — the command's row comes
         // only when it ends, so until then this is the only place it is drawn.
-        cell(12, "call_5", "text((await tools.exec_command({cmd: 'cargo build'})).output)"),
+        cell(12, "call_5", "text(await tools.exec_command({cmd: 'cargo build'}))"),
         evt(13, "tool_result", { toolCallId: "call_5", output: `${completed}{"session_id":11766,"output":"Compiling…"}` }),
+        // Kept: it printed only `.output`, so nothing shows the command exited.
+        cell(14, "call_6", "text((await tools.exec_command({cmd: 'cargo build'})).output)"),
+        evt(15, "tool_result", { toolCallId: "call_6", output: `${completed}Compiling…` }),
+        // Kept: `tools` aliased, so the script could call anything through `t`.
+        cell(16, "call_7", "const t = tools; await tools.apply_patch(p); text(await t.write_stdin({}))"),
+        evt(17, "tool_result", { toolCallId: "call_7", output: completed }),
+        // Kept: the name in a string is not a call.
+        cell(18, "call_8", "text('tools.apply_patch')"),
+        evt(19, "tool_result", { toolCallId: "call_8", output: completed }),
       ],
       SESSION,
     );
@@ -1589,7 +1598,28 @@ describe("eventsToMessages - tool call/result pairing", () => {
       ["call_3", "exec"],
       ["call_4", "exec"],
       ["call_5", "exec"],
+      ["call_6", "exec"],
+      ["call_7", "exec"],
+      ["call_8", "exec"],
     ]);
+  });
+
+  it("pairs a reused cell id earliest-first, so a later failure is not what gets hidden", () => {
+    const script = "text(await tools.apply_patch(…))";
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "call_x", name: "exec", input: { input: script } }),
+        evt(1, "tool_call", { toolCallId: "call_x", name: "exec", input: { input: script } }),
+        evt(2, "tool_result", { toolCallId: "call_x", output: "Script completed\nWall time 0.1 seconds\nOutput:\n" }),
+        evt(3, "tool_result", { toolCallId: "call_x", output: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error: boom" }),
+      ],
+      SESSION,
+    );
+    // The first completed and is hidden; the second failed and stays, carrying its own result.
+    const [thread] = toThreadMessages(messages);
+    const calls = (thread.content as readonly { type: string; result?: unknown }[]).filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(1);
+    expect(String((calls[0] as { result?: unknown }).result)).toContain("Script error: boom");
   });
 
   it("answers a Codex web search whose result is written one line before its call", () => {
