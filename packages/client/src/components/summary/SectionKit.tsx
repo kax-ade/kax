@@ -115,10 +115,12 @@ export function Section({
 export function SectionGroup({
   id,
   title,
+  aside,
   children,
 }: {
   id: SummarySectionId;
   title: string;
+  aside?: ReactNode;
   children: ReactNode;
 }) {
   const { folded, toggle } = useSectionFold(id);
@@ -151,6 +153,7 @@ export function SectionGroup({
           )}
           <span className="truncate">{title}</span>
         </button>
+        {aside}
       </h3>
       {folded ? null : <div id={bodyId}>{children}</div>}
     </section>
@@ -202,7 +205,7 @@ export function Row({
   onOpen?: (() => void) | undefined;
   children: ReactNode;
 }) {
-  const body = "flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left";
+  const body = "flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left text-xs";
   const attrs = Object.fromEntries(Object.entries(data ?? {}).map(([key, value]) => [`data-${key}`, value]));
   if (onOpen === undefined) {
     return (

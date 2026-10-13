@@ -229,14 +229,10 @@ export const PluginContributionPanelSection = z.object({
   /** A `frame/<id>.html` document, exactly as an editor's. */
   entry: PluginEntry,
   /*
-    **`frame` was removed from this arm (`#1115`).** A section is always a plain sandboxed iframe in
-    host chrome: `frameKindOf` (`workbench/pluginPane.tsx`) is consulted only on the pane path an
-    editor and a `panelView` share, and `PluginSectionFrame` never reads this field. A manifest that
-    declared `{"kind":"panelSection","frame":"native"}` therefore validated and then rendered an
-    iframe with no signal that the request had been ignored -- a field a host silently drops being
-    worse than one that does not exist. See "A panel section is always a plain iframe…" under
-    **Plugins** in `docs/known-limitations.md`, which is where a plugin author is told the same
-    thing in the reader's own terms.
+    **`frame` was removed from this arm (`#1115`).** Every section keeps a sandboxed iframe
+    controller; the manifest does not select its presentation. A controller may publish validated
+    native content with `CadreBridge.renderPanel`, which reuses the host's task-panel components.
+    Without a native document, its HTML frame remains visible. See `docs/plugin-panel-api.md`.
   */
 });
 export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributionPanelSection>;

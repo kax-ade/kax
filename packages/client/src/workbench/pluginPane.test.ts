@@ -8,6 +8,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
+import { PLUGIN_PANEL_RENDER, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
   PLUGIN_FRAME_REBUILD_BUDGET,
@@ -284,7 +285,7 @@ describe("PluginFrameController", () => {
   }
 
   /** A controller wired to a detached host, plus the rejections it asked for. */
-  function mount(): {
+  function mount(panel?: { render(document: PluginPanelDocumentMsg | undefined): void }): {
     controller: PluginFrameController;
     host: HTMLElement;
     rejected: PluginFrameTarget[];
@@ -295,6 +296,7 @@ describe("PluginFrameController", () => {
     const rejected: PluginFrameTarget[] = [];
     const shown: (PluginTabState | "hidden")[] = [];
     const controller = new PluginFrameController((target) => rejected.push(target), {
+      panel,
       placeholder: { show: (state) => shown.push(state), hide: () => shown.push("hidden") },
     });
     const host = document.createElement("div");
@@ -443,13 +445,13 @@ describe("PluginFrameController", () => {
    * `undefined` for silence, which is a real answer here rather than a flake: a disposed bridge has
    * closed its end, and "no reply" is exactly what the frame of a torn-down tab observes.
    */
-  async function call(frame: LoadedFrame, nonce: string, method = "generate"): Promise<unknown> {
+  async function call(frame: LoadedFrame, nonce: string, method = "generate", params?: unknown): Promise<unknown> {
     const reply = new Promise<unknown>((resolve) => {
       frame.port.onmessage = (event) => resolve(event.data);
       setTimeout(() => resolve(undefined), 20);
     });
     // `init` spread first, so its own `type` cannot survive into the call it is lending identity to.
-    frame.port.postMessage({ ...frame.init, type: "cadre-plugin-bridge.call", nonce, ts: Date.now(), method });
+    frame.port.postMessage({ ...frame.init, type: "cadre-plugin-bridge.call", nonce, ts: Date.now(), method, params });
     return reply;
   }
 
@@ -1110,6 +1112,42 @@ describe("PluginFrameController", () => {
     expect(controller.frame).toBe(last);
     expect(last.dataset.cadrePluginDocument).toBe("revoked");
     expect(host.childElementCount).toBe(1);
+    controller.dispose();
+  });
+
+  it("withdraws native content even when a revoked frame exhausts its rebuild budget", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    installRuntime(() => true);
+    const render = vi.fn();
+    const { controller, host } = mount({ render });
+    document.body.appendChild(host);
+    controller.setTarget(TARGET);
+    await settle();
+    for (let index = 0; index <= PLUGIN_FRAME_REBUILD_BUDGET; index += 1) {
+      const iframe = controller.frame!;
+      const loaded = await loadFrame(iframe);
+      const native = { version: 1, blocks: [{ kind: "section", id: "data", title: "Data" }] };
+      expect(await call(loaded, `native-${index}`, PLUGIN_PANEL_RENDER, native)).toMatchObject({ type: "cadre-plugin-bridge.result" });
+      expect(render.mock.calls.at(-1)?.[0]).toEqual(native);
+      iframe.dispatchEvent(new Event("load"));
+      expect(render.mock.calls.at(-1)?.[0]).toBeUndefined();
+    }
+    controller.dispose();
+  });
+
+  it("withdraws native content before showing a blocked-frame notice", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const render = vi.fn();
+    const { controller, host } = mount({ render });
+    document.body.appendChild(host);
+    controller.setTarget(TARGET);
+    await settle();
+    const iframe = controller.frame!;
+    await documentHandedTo(iframe);
+    render.mockClear();
+    loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE, error: "failed" });
+    expect(render).toHaveBeenCalledWith(undefined);
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
     controller.dispose();
   });
 

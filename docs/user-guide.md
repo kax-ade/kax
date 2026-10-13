@@ -319,14 +319,19 @@ Each chat has a **Summary** card at the top right, under the chat's header. It o
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is installed (it
-comes with CADRE), the card has a **Git** section:
+comes with CADRE), the card has a **Git** section. It uses the same controls and theme as the rest
+of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
+pull requests. Click a commit or changed file to open its diff in Review; the refresh button beside
+the header updates the data. These work the same in Claude and Codex chats.
 
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.
 - **Pull requests** - each one says where it came from: open on this branch (from the GitHub CLI,
   `gh`), opened by this chat (from the chat's own record), or both. Without a signed-in `gh` the
-  section says the open ones could not be checked rather than claiming there are none. A pull
-  request's address is shown as text you can copy.
+  section says the open ones could not be checked rather than claiming there are none. Clicking a
+  pull request opens its page in your browser. A PR counts as opened by this chat when the chat's
+  record has Claude's PR link, or a successful `gh pr create` whose output names it (Codex chats
+  included). A URL merely mentioned in a message is not counted.
 - **Commits by this chat** - the commits this chat made, newest first. "Made by this chat" is read
   off the chat's own record: a command the agent ran that wrote a commit (`git commit`,
   `cherry-pick`, `revert`) and printed it. A commit made by hand in another terminal, by your editor,

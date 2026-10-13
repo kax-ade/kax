@@ -129,7 +129,7 @@ function eventMsg(
         itself while the live view of the same session showed both sides.
 
         Measured over the 1,159 rollouts on the machine this was found on: no rollout emits both
-        forms, so the two paths cannot double-count and neither needs state. Only `UserMessage` —
+        forms, so the two paths cannot double-count and neither needs state. `UserMessage` and `CommandExecution` only —
         `Reasoning` and `AgentMessage` items have exact `response_item` twins that are already
         rendered, so claiming those here would print every agent paragraph twice.
       */
@@ -138,6 +138,20 @@ function eventMsg(
         // Through `humanTurn` like the event above it, so an `<agents-instructions>` wrapper is
         // stripped by the same rules rather than by a second copy of them.
         return humanTurn(textOfContent((item as { content?: unknown }).content), extractCodexHumanInput);
+      }
+      // A completed command's own output and verdict: the evidence commit/PR attribution reads.
+      // Twin of the Rust `command_item`.
+      const command = item as { type?: unknown; id?: unknown; command?: unknown; aggregated_output?: unknown; cwd?: unknown; exit_code?: unknown; status?: unknown } | undefined;
+      if (command && typeof command === "object" && command.type === "CommandExecution" && typeof command.id === "string"
+        && Array.isArray(command.command) && command.command.every((part: unknown) => typeof part === "string")
+        && typeof command.aggregated_output === "string") {
+        const exitCode = Number.isInteger(command.exit_code) ? command.exit_code as number : undefined;
+        return [{ kind: "status", data: { phase: "codex_command_completed", detail: {
+          id: command.id, command: command.command, output: command.aggregated_output,
+          isError: command.status === "failed" || (exitCode !== undefined && exitCode !== 0),
+          ...(typeof command.cwd === "string" ? { cwd: command.cwd } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        } } }];
       }
       return [{ kind: "status", data: { phase: "item_completed" } }];
     }

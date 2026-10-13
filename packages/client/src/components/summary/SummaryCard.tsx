@@ -433,7 +433,7 @@ function SummaryBody({
   const sections = withPluginSections(builtinSections, pluginSections);
 
   return (
-    <div className="relative py-1.5 text-sm">
+    <div className="relative py-1.5 text-xs">
       <button
         type="button"
         data-testid="summary-close"

@@ -1,6 +1,7 @@
 import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGroup.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
+import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -3659,6 +3660,7 @@ function workbenchScenario(
   options: ScenarioOptions & {
     openFile?: boolean;
     providerHandover?: boolean;
+    sessionVendor?: "claude" | "codex";
     /**
      * Put a message naming the fixture file into the conversation, so a path in a transcript can be
      * *clicked* against a real workbench rather than asserted against a fake.
@@ -4024,6 +4026,14 @@ function workbenchScenario(
                 controller.readSessionHistory(sessionId, before, maxBytes),
               isPluginInstalled: (pluginId: string) => store.getState().installedPlugins?.includes(pluginId) === true,
             }),
+            openRegistration: (request: PluginBridgeCallRequest) => pluginBridgeOpenRegistration(request, {
+              async openReviewDiff(sessionId, target) {
+                const { setReviewTarget } = await import("../diff/reviewTarget.js");
+                const { openReviewEditor } = await import("../workbench/reviewPane.js");
+                setReviewTarget(sessionId, { scope: { kind: "diff", target } });
+                await openReviewEditor(sessionId);
+              },
+            }),
           }
         : {}),
     });
@@ -4050,6 +4060,7 @@ function workbenchScenario(
       // `project.list.result` never carried would be a dangling reference, not a fixture.
       ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
+      ...(options.sessionVendor === undefined ? {} : { vendor: options.sessionVendor, model: options.sessionVendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
@@ -4166,7 +4177,7 @@ function workbenchScenario(
   if (options.vcs) answerVcs(mock, "session-editor");
   // The session's own `pr` records, for the plugin's history read. Only worth answering when the
   // plugin is on: nothing else in a scenario reads `session.history` for this session.
-  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor");
+  if (options.gitPanelEnabled) answerPluginHistory(mock, "session-editor", options.sessionVendor);
   if (options.subagents) {
     // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
     // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
@@ -7561,7 +7572,7 @@ interface VcsFixtureOptions {
  * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
  * one row, marked with both sources.
  */
-function answerPluginHistory(mock: MockSessionTransport, sessionId: string): void {
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude"): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -7576,8 +7587,16 @@ function answerPluginHistory(mock: MockSessionTransport, sessionId: string): voi
           seq: 0,
           ts: "2026-10-01T00:00:00Z",
           event: {
-            kind: "pr",
-            data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+            ...(vendor === "codex" ? {
+              kind: "status",
+              data: { phase: "codex_command_completed", detail: {
+                id: "native-pr", command: ["/bin/zsh", "-lc", "gh pr create --title 'Summary card' --body 'Goals, subagents and git'"],
+                output: "https://github.com/AlayaGear/gear-cadre/pull/1061\n", exitCode: 0, isError: false,
+              } },
+            } : {
+              kind: "pr",
+              data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+            }),
           },
         }],
         hasMore: false,
@@ -15021,6 +15040,14 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-git-panel-workbench-codex",
+    title: "Plugin - the git panel in a Codex workbench session",
+    description: "The real Git plugin, bridge, and Review tab bound to a Codex session, including native command evidence for its PR.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true, sessionVendor: "codex" });
+    },
+  },
+  {
     id: "buddy-git-commit-review",
     title: "Buddy - a commit's diff in the Review tab",
     description:
@@ -15060,8 +15087,9 @@ export const SCENARIOS: Scenario[] = [
     thing under review.
   */
   ...([
-    ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok" }],
-    ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok" }],
+    ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-codex", "a Codex chat with native command evidence", { sessionCommits: 2, gh: "ok", vendor: "codex" }],
   ] as const).map(([id, what, options]): Scenario => ({
     id,
     title: `Plugin - the git panel, ${what}`,
@@ -15071,15 +15099,15 @@ export const SCENARIOS: Scenario[] = [
       `every value it draws crossed the plugin bridge -- which is the seam that was broken.`,
     render() {
       const { store, controller, mock } = createScenarioContext();
-      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript());
+      const sessionId = seedActiveTranscript(store, `session-${options.vendor}`, summaryCardTranscript(), { vendor: options.vendor, model: options.vendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" });
       answerVcs(mock, sessionId, options);
-      answerPluginHistory(mock, sessionId);
+      answerPluginHistory(mock, sessionId, options.vendor);
       // The plugin must be installed *and* enabled for its section to be offered: the roster marks
       // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
       // only placed for an installed, enabled plugin at the session level.
       enableGitPanel(store);
       installPluginGitData(store, controller);
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
     },
   })),
   {

@@ -135,6 +135,9 @@ const DEBUG_PHASES: ReadonlySet<string> = new Set([
   "hook_response",
   "thinking_tokens",
   "item_completed",
+  // A Codex command's own output and verdict (`codex_tail::normalize`), carried as evidence for
+  // session commit/PR attribution. The command's tool row already shows it to a reader.
+  "codex_command_completed",
   "turn/started",
   "thread/started",
   "subagent_start",
