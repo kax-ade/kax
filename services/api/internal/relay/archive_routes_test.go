@@ -48,6 +48,7 @@ type memoryArchives struct {
 	recovery   map[string]string
 	archives   map[string]SessionArchive // by session id
 	chunks     map[string]map[int]ArchiveChunk
+	projs      map[string]map[int]ArchiveProjection
 	wraps      map[string]ArchiveKeyWrap
 	grants     map[string][]KeyGrant
 	nextID     int
@@ -62,6 +63,7 @@ func newMemoryArchives() *memoryArchives {
 		recovery:   map[string]string{},
 		archives:   map[string]SessionArchive{},
 		chunks:     map[string]map[int]ArchiveChunk{},
+		projs:      map[string]map[int]ArchiveProjection{},
 		wraps:      map[string]ArchiveKeyWrap{},
 		grants:     map[string][]KeyGrant{},
 	}
@@ -216,6 +218,65 @@ func (m *memoryArchives) ListArchiveChunks(_ context.Context, archiveID string) 
 		return chunks[i].Index < chunks[j].Index
 	})
 	return chunks, nil
+}
+
+func (m *memoryArchives) RegisterArchiveProjection(_ context.Context, input RegisterProjectionInput) (ArchiveProjection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if input.ExpectedKeyID != nil {
+		current, ok := m.currentKeyLocked(input.ArchiveID)
+		if !ok || current != *input.ExpectedKeyID {
+			return ArchiveProjection{}, ErrArchiveKeyEpochChanged
+		}
+	}
+	slots, ok := m.projs[input.ArchiveID]
+	if !ok {
+		slots = map[int]ArchiveProjection{}
+		m.projs[input.ArchiveID] = slots
+	}
+	if existing, ok := slots[input.Revision]; ok {
+		if existing.Confirmed {
+			return existing, nil
+		}
+		existing.KeyID = input.KeyID
+		existing.ObjectKey = input.ObjectKey
+		slots[input.Revision] = existing
+		return existing, nil
+	}
+	projection := ArchiveProjection{
+		ArchiveID: input.ArchiveID, Revision: input.Revision,
+		KeyID: input.KeyID, ObjectKey: input.ObjectKey,
+	}
+	slots[input.Revision] = projection
+	return projection, nil
+}
+
+func (m *memoryArchives) ConfirmArchiveProjection(_ context.Context, input ConfirmProjectionInput) (ArchiveProjection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	slots := m.projs[input.ArchiveID]
+	projection, ok := slots[input.Revision]
+	if !ok {
+		return ArchiveProjection{}, fmt.Errorf("%w: projection %d", ErrNotFound, input.Revision)
+	}
+	if !projection.Confirmed && (input.ExpectedKeyID == nil || projection.KeyID == *input.ExpectedKeyID) {
+		projection.Nonce = input.Nonce
+		projection.Size = input.Size
+		projection.Confirmed = true
+		slots[input.Revision] = projection
+	}
+	return projection, nil
+}
+
+func (m *memoryArchives) ListArchiveProjections(_ context.Context, archiveID string) ([]ArchiveProjection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	projections := []ArchiveProjection{}
+	for _, projection := range m.projs[archiveID] {
+		projections = append(projections, projection)
+	}
+	sort.Slice(projections, func(i, j int) bool { return projections[i].Revision < projections[j].Revision })
+	return projections, nil
 }
 
 func wrapKey(archiveID string, recipient ArchiveKeyWrapRecipient, keyID int) string {

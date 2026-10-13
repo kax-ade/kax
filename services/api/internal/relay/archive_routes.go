@@ -27,6 +27,8 @@ import (
 //	PUT    /archives/{sessionId}/chunks/{index} confirm a chunk
 //	POST   /archives/{sessionId}/keywraps       deposit a boxed session key
 //	GET    /archives/{sessionId}/contents       read it back -> presigned GETs + unwrap material
+//	POST   /archives/{sessionId}/projections    register a portable-transcript revision -> presigned PUT
+//	PUT    /archives/{sessionId}/projections/{revision} confirm one
 //
 // Anything else under `/archives` is 404 from the mux, as it was before this file existed.
 //
@@ -78,6 +80,7 @@ var (
 	archiveIdentityFence = errorBody{Error: "identity fenced", Code: "identity_fenced"}
 	archiveNoLease       = errorBody{Error: "writer lease not established", Code: "lease_not_established"}
 	archiveChunkSealed   = errorBody{Error: "chunk already confirmed", Code: "chunk_already_confirmed"}
+	archiveProjSealed    = errorBody{Error: "projection already confirmed", Code: "projection_already_confirmed"}
 	archiveNoRecovery    = errorBody{Error: "session owner has no recovery key"}
 	archiveNoStorage     = errorBody{Error: "archive storage not configured"}
 	archiveForkCollision = errorBody{Error: "newSessionId already in use"}
@@ -111,6 +114,10 @@ type archiveInfo struct {
 	UpdatedAt              int64   `json:"updatedAt"`
 	OwnerRecoveryPublicKey *string `json:"ownerRecoveryPublicKey"`
 	OrgRecoveryPublicKey   *string `json:"orgRecoveryPublicKey"`
+	// ProjectionRevision is the newest confirmed portable-transcript revision, omitted when there is
+	// none -- which is also what an older relay sends, so a reader cannot tell the two apart and
+	// does not need to.
+	ProjectionRevision *int `json:"projectionRevision,omitempty"`
 }
 
 type chunkRegisterResponse struct {
@@ -144,6 +151,36 @@ type archiveContentsResponse struct {
 	Chunks        []archiveChunkEntry `json:"chunks"`
 	Unwraps       []archiveUnwrap     `json:"unwraps"`
 	URLTTLSeconds int                 `json:"urlTtlSeconds"`
+	// Projection is the newest confirmed portable transcript; omitted, not null, when there is none,
+	// because the schema makes it `.optional()` and a null there is a different document.
+	Projection *archiveProjectionEntry `json:"projection,omitempty"`
+}
+
+// archiveProjectionEntry is `ArchiveProjectionEntry`.
+type archiveProjectionEntry struct {
+	Revision int    `json:"revision"`
+	KeyID    int    `json:"keyId"`
+	Nonce    string `json:"nonce"`
+	Size     int    `json:"size"`
+	GetURL   string `json:"getUrl"`
+}
+
+// projectionRegisterResponse is `ProjectionRegisterResponse`.
+type projectionRegisterResponse struct {
+	Revision   int    `json:"revision"`
+	ObjectKey  string `json:"objectKey"`
+	KeyID      int    `json:"keyId"`
+	PutURL     string `json:"putUrl"`
+	TTLSeconds int    `json:"ttlSeconds"`
+}
+
+// projectionInfo is the confirm route's answer, `ChunkInfo`'s shape with a revision for an index.
+type projectionInfo struct {
+	Revision  int    `json:"revision"`
+	KeyID     int    `json:"keyId"`
+	Nonce     string `json:"nonce"`
+	Size      int    `json:"size"`
+	Confirmed bool   `json:"confirmed"`
 }
 
 type sessionForkEvent struct {
@@ -244,7 +281,7 @@ func NewArchiveRoutes(config ArchiveConfig) (*ArchiveRoutes, error) {
 	}}, nil
 }
 
-// register mounts the nine routes on a mux.
+// register mounts the eleven routes on a mux.
 //
 // Method-and-wildcard patterns (Go 1.22's `ServeMux`), so a GET to a POST-only path answers 405
 // rather than falling through to a handler that would have to check. `{sessionId}` never matches a
@@ -273,6 +310,8 @@ func (a *ArchiveRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /archives/{sessionId}/contents", a.requireStorage(gate(a.readContents)))
 	mux.Handle("POST /archives/{sessionId}/chunks", a.requireStorage(gate(a.registerChunk)))
 	mux.Handle("PUT /archives/{sessionId}/chunks/{index}", gate(a.confirmChunk))
+	mux.Handle("POST /archives/{sessionId}/projections", a.requireStorage(gate(a.registerProjection)))
+	mux.Handle("PUT /archives/{sessionId}/projections/{revision}", gate(a.confirmProjection))
 }
 
 // requireStorage answers 409 when this deployment has no object store.
@@ -904,6 +943,29 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	}
 
 	keyIDs := distinctKeyIDs(chunks)
+
+	// The newest confirmed portable transcript, presigned from its stored key like a chunk. Its
+	// epoch joins the set the unwraps are gathered for, or a projection sealed after a rotation
+	// whose chunks all predate it would be handed out with no key that opens it.
+	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "list an archive's projections")
+		return
+	}
+	var projection *archiveProjectionEntry
+	if latest, ok := latestConfirmedProjection(projections); ok {
+		getURL, err := a.deps.Storage.PresignGet(latest.ObjectKey)
+		if err != nil {
+			a.storeFailure(w, err, "presign a projection download")
+			return
+		}
+		projection = &archiveProjectionEntry{
+			Revision: latest.Revision, KeyID: latest.KeyID, Nonce: latest.Nonce,
+			Size: latest.Size, GetURL: getURL,
+		}
+		keyIDs = withKeyID(keyIDs, latest.KeyID)
+	}
+
 	unwraps := []archiveUnwrap{}
 	if grantMachineID != "" && grantSessionID != "" {
 		grants, err := a.deps.Archives.ListKeyGrants(ctx, grantMachineID, principal.ID)
@@ -980,8 +1042,149 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	}
 	writeArchiveJSON(w, http.StatusOK, archiveContentsResponse{
 		Archive: info, Chunks: presigned, Unwraps: unwraps,
-		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(),
+		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(), Projection: projection,
 	})
+}
+
+// ---- POST /archives/{sessionId}/projections ----
+
+// registerProjection claims a portable-transcript revision's slot and mints its upload URL.
+//
+// registerChunk's route, decision for decision -- the same ownership, the same strict lease, the
+// same fast `expectedKeyId` rejection in front of the transactional one -- because the projection
+// is sealed under the same session key and the epoch invariant applies to it unchanged: the key
+// that sealed it must be the key wrapped at `(archiveId, keyId, recipient)`.
+func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	revision, expectedKeyID, lease, ok := decodeProjectionRegister(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	admitted, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict)
+	if !ok {
+		return
+	}
+
+	keyID := row.CurrentKeyID
+	if expectedKeyID != nil && *expectedKeyID != keyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
+		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
+		KeyID: keyID, Index: revision, FenceEpoch: admitted.FenceEpoch, Projection: true,
+	})
+	projection, err := a.deps.Archives.RegisterArchiveProjection(ctx, RegisterProjectionInput{
+		ArchiveID: row.ID, Revision: revision, KeyID: keyID, ObjectKey: objectKey, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrArchiveKeyEpochChanged) {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "register a projection")
+		return
+	}
+	// A confirmed revision is immutable: its ciphertext is what readers already render.
+	if projection.Confirmed {
+		writeArchiveJSON(w, http.StatusConflict, archiveProjSealed)
+		return
+	}
+	putURL, err := a.deps.Storage.PresignPut(projection.ObjectKey)
+	if err != nil {
+		a.storeFailure(w, err, "presign a projection upload")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, projectionRegisterResponse{
+		Revision: projection.Revision, ObjectKey: projection.ObjectKey, KeyID: projection.KeyID,
+		PutURL: putURL, TTLSeconds: a.deps.Storage.URLTTLSeconds(),
+	})
+}
+
+// ---- PUT /archives/{sessionId}/projections/{revision} ----
+
+func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	revision, err := strconv.Atoi(r.PathValue("revision"))
+	if err != nil || revision < 1 {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	// `ProjectionConfirmRequest` is `ChunkConfirmRequest`'s shape exactly.
+	nonce, size, expectedKeyID, lease, ok := decodeChunkConfirm(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict); !ok {
+		return
+	}
+	projection, err := a.deps.Archives.ConfirmArchiveProjection(ctx, ConfirmProjectionInput{
+		ArchiveID: row.ID, Revision: revision, Nonce: nonce, Size: size, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "confirm a projection")
+		return
+	}
+	if expectedKeyID != nil && projection.KeyID != *expectedKeyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, projectionInfo{
+		Revision: projection.Revision, KeyID: projection.KeyID, Nonce: projection.Nonce,
+		Size: projection.Size, Confirmed: projection.Confirmed,
+	})
+}
+
+// withKeyID adds one epoch to an ascending set, keeping it ascending and distinct.
+func withKeyID(keyIDs []int, keyID int) []int {
+	for _, existing := range keyIDs {
+		if existing == keyID {
+			return keyIDs
+		}
+	}
+	keyIDs = append(keyIDs, keyID)
+	sort.Ints(keyIDs)
+	return keyIDs
 }
 
 // ---- shared handler helpers ----
@@ -1079,7 +1282,18 @@ func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) (archi
 	if err != nil {
 		return archiveInfo{}, err
 	}
-	return toArchiveInfo(row, ownerKey, orgKey), nil
+	info := toArchiveInfo(row, ownerKey, orgKey)
+	// A resuming daemon seals the revision after this one, so the read routes have to say which
+	// is newest. An error is an error rather than "none": answering "none" would have the daemon
+	// register a revision that is already confirmed.
+	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
+	if err != nil {
+		return archiveInfo{}, err
+	}
+	if latest, ok := latestConfirmedProjection(projections); ok {
+		info.ProjectionRevision = pointer(latest.Revision)
+	}
+	return info, nil
 }
 
 // storeFailure answers 500 and records what failed.

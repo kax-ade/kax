@@ -607,6 +607,149 @@ func (s *PostgresArchiveStore) ListArchiveChunks(ctx context.Context, archiveID 
 	return chunks, nil
 }
 
+// ---- portable-transcript revisions (migration 00022) ----
+
+// projectionColumns is the row shape every ArchiveProjection read scans.
+const projectionColumns = `"archiveId", "revision", "keyId", "objectKey", "nonce", "size", "confirmed", "createdAt"`
+
+func scanProjection(row rowScanner) (ArchiveProjection, error) {
+	var projection ArchiveProjection
+	var createdAt time.Time
+	if err := row.Scan(&projection.ArchiveID, &projection.Revision, &projection.KeyID,
+		&projection.ObjectKey, &projection.Nonce, &projection.Size, &projection.Confirmed,
+		&createdAt); err != nil {
+		return ArchiveProjection{}, err
+	}
+	projection.CreatedAt = createdAt.UTC().UnixMilli()
+	return projection, nil
+}
+
+// claimProjectionSlot is claimChunkSlot for a revision: one upsert whose CASE leaves a confirmed
+// row untouched and re-stamps an abandoned one. See claimChunkSlot for why each arm is what it is.
+func claimProjectionSlot(ctx context.Context, runner sqlRunner, input RegisterProjectionInput) (ArchiveProjection, error) {
+	return scanProjection(runner.queryRow(ctx,
+		`INSERT INTO public."ArchiveProjection" ("archiveId", "revision", "keyId", "objectKey")
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT ("archiveId", "revision") DO UPDATE SET
+		   "keyId" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."keyId"
+		                  ELSE EXCLUDED."keyId" END,
+		   "objectKey" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."objectKey"
+		                      ELSE EXCLUDED."objectKey" END,
+		   "createdAt" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."createdAt"
+		                      ELSE now() END
+		 RETURNING `+projectionColumns,
+		input.ArchiveID, input.Revision, input.KeyID, input.ObjectKey))
+}
+
+// RegisterArchiveProjection claims a revision's slot, comparing the archive's epoch inside the same
+// SERIALIZABLE transaction as the write -- RegisterArchiveChunk's argument applies word for word,
+// because the projection is sealed with the same session key a rotation replaces.
+func (s *PostgresArchiveStore) RegisterArchiveProjection(ctx context.Context, input RegisterProjectionInput) (ArchiveProjection, error) {
+	if input.ExpectedKeyID == nil {
+		projection, err := claimProjectionSlot(ctx, s.writer, input)
+		if err != nil {
+			return ArchiveProjection{}, fmt.Errorf("relay: registering projection %d: %w", input.Revision, err)
+		}
+		return projection, nil
+	}
+	tx, err := s.writer.begin(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: registering projection %d: %w", input.Revision, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentKeyID int
+	err = tx.QueryRowContext(ctx,
+		`SELECT "currentKeyId" FROM public."SessionArchive" WHERE "id" = $1`, input.ArchiveID).Scan(&currentKeyID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && currentKeyID != *input.ExpectedKeyID) {
+		return ArchiveProjection{}, ErrArchiveKeyEpochChanged
+	}
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: registering projection %d: %w", input.Revision, err)
+	}
+	projection, err := claimProjectionSlot(ctx, txRunner{tx}, input)
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: registering projection %d: %w", input.Revision, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: registering projection %d: %w", input.Revision, err)
+	}
+	return projection, nil
+}
+
+// ConfirmArchiveProjection marks a revision uploaded.
+//
+// Fires once (`"confirmed" = false` in the predicate) and only for the epoch the caller registered
+// under, as ConfirmArchiveChunk does. A confirmation moves the archive's `updatedAt` -- it is a
+// write, and the retention sweep must not take an archive that is being written to -- but not its
+// chunk counters, which count the raw transcript and nothing else.
+func (s *PostgresArchiveStore) ConfirmArchiveProjection(ctx context.Context, input ConfirmProjectionInput) (ArchiveProjection, error) {
+	tx, err := s.writer.begin(ctx, nil)
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	result, err := tx.ExecContext(ctx,
+		`UPDATE public."ArchiveProjection"
+		    SET "nonce" = $3, "size" = $4, "confirmed" = true, "confirmedAt" = $5
+		  WHERE "archiveId" = $1 AND "revision" = $2 AND "confirmed" = false
+		    AND ($6::int IS NULL OR "keyId" = $6)`,
+		input.ArchiveID, input.Revision, input.Nonce, input.Size, now, nullInt(input.ExpectedKeyID))
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+	}
+	if affected > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE public."SessionArchive" SET "updatedAt" = $2 WHERE "id" = $1`,
+			input.ArchiveID, now); err != nil {
+			return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+		}
+	}
+	projection, err := scanProjection(tx.QueryRowContext(ctx,
+		`SELECT `+projectionColumns+` FROM public."ArchiveProjection" WHERE "archiveId" = $1 AND "revision" = $2`,
+		input.ArchiveID, input.Revision))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ArchiveProjection{}, fmt.Errorf("%w: projection %d of archive %q", ErrNotFound, input.Revision, input.ArchiveID)
+	}
+	if err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
+	}
+	return projection, nil
+}
+
+// ListArchiveProjections reads every revision of an archive, ascending.
+func (s *PostgresArchiveStore) ListArchiveProjections(ctx context.Context, archiveID string) ([]ArchiveProjection, error) {
+	rows, err := s.writer.query(ctx,
+		`SELECT `+projectionColumns+` FROM public."ArchiveProjection"
+		  WHERE "archiveId" = $1 ORDER BY "revision" ASC`, archiveID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the projections of archive %q: %w", archiveID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	projections := []ArchiveProjection{}
+	for rows.Next() {
+		projection, err := scanProjection(rows)
+		if err != nil {
+			return nil, fmt.Errorf("relay: listing the projections of archive %q: %w", archiveID, err)
+		}
+		projections = append(projections, projection)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the projections of archive %q: %w", archiveID, err)
+	}
+	return projections, nil
+}
+
 // ---- the GC sweeps' reads and deletes (archive_gc.go) ----
 //
 // These four are the first *destructive* statements this store has ever carried, and every one of
@@ -705,7 +848,11 @@ func (s *PostgresArchiveStore) ListUnconfirmedChunksOlderThan(ctx context.Contex
 // none is added -- an index maintained on every chunk write to speed up a hand-run audit would be
 // paid on the hot path to save on the cold one.
 func (s *PostgresArchiveStore) EachReferencedObjectKey(ctx context.Context, visit func(key string)) error {
-	rows, err := s.reader.query(ctx, `SELECT DISTINCT "objectKey" FROM public."ArchiveChunk"`)
+	// Both families of object, in one statement and therefore one snapshot: a projection object no
+	// chunk row names is referenced all the same, and a second statement would be a second snapshot.
+	rows, err := s.reader.query(ctx,
+		`SELECT "objectKey" FROM public."ArchiveChunk"
+		 UNION SELECT "objectKey" FROM public."ArchiveProjection"`)
 	if err != nil {
 		return fmt.Errorf("relay: reading the object keys chunk rows name: %w", err)
 	}

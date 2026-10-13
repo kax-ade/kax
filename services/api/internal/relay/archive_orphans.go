@@ -159,8 +159,9 @@ const ArchiveObjectPrefix = "ws/"
 //
 // Both shapes: `{keyId}-e{epoch}-{index}.bin` and the pre-F1 `{keyId}-{index}.bin`, which archives
 // written before the fence epoch existed still use and which chunkObjectKey still emits when no
-// fence resolves. A key that does not match is not this build's and is never named.
-var chunkObjectKeyPattern = regexp.MustCompile(`^ws/[^/]+/sess/[^/]+/[0-9]+-(e[0-9]+-)?[0-9]+\.bin$`)
+// fence resolves -- each optionally `p`-prefixed, which is a portable-transcript revision rather
+// than a chunk (migration 00022). A key that does not match is not this build's and is never named.
+var chunkObjectKeyPattern = regexp.MustCompile(`^ws/[^/]+/sess/[^/]+/p?[0-9]+-(e[0-9]+-)?[0-9]+\.bin$`)
 
 // isChunkObjectKey reports whether a key is one chunkObjectKey could have produced.
 func isChunkObjectKey(key string) bool { return chunkObjectKeyPattern.MatchString(key) }
