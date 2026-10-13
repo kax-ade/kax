@@ -477,8 +477,20 @@ impl ModelCatalog {
         let mut out: Vec<MachineModel> = Vec::new();
         for path in paths {
             for model in self.get(vendor, &path) {
-                if !out.iter().any(|seen| seen.id == model.id) {
-                    out.push(model);
+                match out.iter_mut().find(|seen| seen.id == model.id) {
+                    None => out.push(model),
+                    // **The command line's entry wins an id both sides listed**, whichever key
+                    // sorted first. It carries the vendor's display name, and `origin: cli` is what
+                    // tells a client the CLI offers it. Not left to the sort: `endpoint:` sorts
+                    // before `~/bin/claude` and after `f:\claude.exe`, so key order alone would
+                    // tag the same overlap differently on two machines.
+                    Some(seen)
+                        if seen.origin == Some(ModelOrigin::Endpoint)
+                            && model.origin == Some(ModelOrigin::Cli) =>
+                    {
+                        *seen = model;
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -946,13 +958,20 @@ mod tests {
     }
 
     /// A refresh files the CLI's list and the endpoint's under separate keys; an id both listed is
-    /// one entry, and it is the command line's — its label, and `origin: cli`.
-    ///
-    /// That holds because the first key wins and an executable — an absolute path, or a bare name
-    /// like `claude` — sorts before `endpoint:` (`cadred`'s key for the endpoint's list). Rename
-    /// either key and this says so before an overlapping id starts reading as the endpoint's.
+    /// one entry, and it is the command line's — its label, and `origin: cli` — **whichever key
+    /// sorts first**. Checked with an executable on each side of `endpoint:` in key order.
     #[test]
     fn an_id_both_sides_listed_keeps_the_command_lines_entry() {
+        for executable in [
+            "/usr/local/bin/claude",
+            "~/bin/claude",
+            r"f:\tools\claude.exe",
+        ] {
+            an_id_both_sides_listed_keeps_the_command_lines_entry_at(executable);
+        }
+    }
+
+    fn an_id_both_sides_listed_keeps_the_command_lines_entry_at(executable: &str) {
         let catalog = ModelCatalog::with_stamp(|_| None);
         let mut cli = model("claude-opus-5-5");
         cli.label = "Opus 5.5".to_string();
@@ -967,7 +986,7 @@ mod tests {
             None,
             vec![endpoint, only_endpoint],
         );
-        catalog.record_list(Vendor::Claude, "/usr/local/bin/claude", None, vec![cli]);
+        catalog.record_list(Vendor::Claude, executable, None, vec![cli]);
         let listed = catalog.for_vendor(Vendor::Claude);
         assert_eq!(listed.len(), 2);
         let both = listed
