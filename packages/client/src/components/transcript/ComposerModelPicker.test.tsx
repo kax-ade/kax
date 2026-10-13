@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, SessionSummary, SessionEventMsg } from "@cadre/protocol";
@@ -223,6 +223,37 @@ describe("composer model picker", () => {
     await user.click(screen.getByLabelText(PICKER));
     const option = await screen.findByRole("option", { name: /Default/ });
     expect(option.textContent).toContain("Whatever the CLI is configured for");
+  });
+
+  // A row is at most two lines: the name with its id beside it, then a description only if one exists.
+  it("puts the id on the name's line and adds no second line without a description", async () => {
+    const user = userEvent.setup();
+    const models = MACHINE.models!.map((model) =>
+      model.id === "claude-sonnet-5" ? { ...model, description: "Fast and capable" } : model);
+    setup({ machine: { ...MACHINE, models } });
+
+    await user.click(screen.getByLabelText(PICKER));
+    const opus = await screen.findByRole("option", { name: /Opus 5/ });
+    const id = within(opus).getByTestId("model-id");
+    expect(id.textContent).toBe("claude-opus-5");
+    // The id shares a line with the label: both live in the same first-line row.
+    expect(id.closest("[data-testid='model-id-line']")!.parentElement!.parentElement).toBe(
+      within(opus).getByText("Opus 5").parentElement,
+    );
+    // No description, no second line: the column holds the first line only.
+    expect(within(opus).getByText("Opus 5").parentElement!.parentElement!.childElementCount).toBe(1);
+
+    const sonnet = screen.getByRole("option", { name: /Sonnet 5/ });
+    const description = within(sonnet).getByText("Fast and capable");
+    expect(description.className).toContain("line-clamp-1");
+    expect(within(sonnet).getByText("Sonnet 5").parentElement!.parentElement!.childElementCount).toBe(2);
+
+    // The id and the description are the option's accessible description, not just hover text.
+    const describedBy = (option: HTMLElement) =>
+      (option.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent).join(" | ");
+    expect(describedBy(opus)).toBe("claude-opus-5");
+    expect(describedBy(sonnet)).toBe("claude-sonnet-5 | Fast and capable");
   });
 
   it("switches the live session's model in place when one is picked", async () => {
