@@ -335,6 +335,11 @@ pub struct Deps {
     /// Rebuilds a forked session's transcript. See [`crate::archive::ArchiveForkRestorer`] for why
     /// there is no default.
     pub restore_fork_transcript: Option<Arc<dyn ForkRestorer>>,
+    /// Builds the portable CADRE transcript each archive seals at finalize, beside the raw one.
+    /// Absent seals the raw transcript only — what every archive before portable history holds.
+    /// The builder is the vendor history readers, which this crate does not link; the composition
+    /// root (`cadred`) supplies it.
+    pub portable_history: Option<Arc<dyn cadre_archive::ProjectionSource>>,
     /// Attempts to locate a transcript before giving up. Codex names its rollout after a thread id
     /// it mints only once the thread starts, so the first read is usually empty.
     pub archive_locate_attempts: usize,
@@ -451,6 +456,7 @@ impl Deps {
             conversations: None,
             resolve_target: None,
             archive: None,
+            portable_history: None,
             session_key_store: Arc::new(SessionKeyStore::new()),
             on_session_key_rotated: None,
             restore_fork_transcript: None,

@@ -20,7 +20,8 @@ use async_trait::async_trait;
 use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
     ArchiveRotateKeyRequest, ArchiveRotateKeyResponse, ArchiveStatusPatch, ChunkConfirmRequest,
-    ChunkRegisterRequest, ChunkRegisterResponse, WriterLease,
+    ChunkRegisterRequest, ChunkRegisterResponse, ProjectionConfirmRequest,
+    ProjectionRegisterRequest, ProjectionRegisterResponse, WriterLease,
 };
 use tokio::sync::Mutex;
 
@@ -331,6 +332,49 @@ impl ArchiveClientLike for ArchiveClient {
             return Err(http_error(&r));
         }
         parse_json(&r)
+    }
+
+    async fn register_projection(
+        &self,
+        session_id: &str,
+        body: ProjectionRegisterRequest,
+    ) -> Result<ProjectionRegisterResponse> {
+        let r = self
+            .relay_fetch(
+                "POST",
+                self.url(&format!(
+                    "/archives/{}/projections",
+                    encode_uri_component(session_id)
+                )),
+                Some(json_body(&body)?),
+            )
+            .await?;
+        if !r.ok() {
+            return Err(http_error(&r));
+        }
+        parse_json(&r)
+    }
+
+    async fn confirm_projection(
+        &self,
+        session_id: &str,
+        revision: i64,
+        body: ProjectionConfirmRequest,
+    ) -> Result<()> {
+        let r = self
+            .relay_fetch(
+                "PUT",
+                self.url(&format!(
+                    "/archives/{}/projections/{revision}",
+                    encode_uri_component(session_id)
+                )),
+                Some(json_body(&body)?),
+            )
+            .await?;
+        if !r.ok() {
+            return Err(http_error(&r));
+        }
+        Ok(())
     }
 
     async fn put_object(&self, put_url: &str, ciphertext: &[u8]) -> Result<()> {

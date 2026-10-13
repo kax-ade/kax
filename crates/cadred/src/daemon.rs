@@ -459,6 +459,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     ));
     deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
     deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    // The portable CADRE transcript every archive seals beside the raw one at finalize. Wired
+    // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
+    // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
+    deps.portable_history = Some(Arc::new(crate::portable_history::PortableHistory));
     // `archive` stays `None`, which `cadre-daemon` documents as a *supported* configuration rather
     // than a degraded one: grants release at epoch 0 and everything else is unchanged. It is not
     // wired because `archiveDepsFor` needs a relay-authenticated `ArchiveClient` — a signed

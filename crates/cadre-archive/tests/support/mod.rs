@@ -35,7 +35,8 @@ use cadre_archive::http::{HttpRequest, HttpResponse, HttpTransport};
 use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
     ArchiveRotateKeyResponse, ArchiveStatusPatch, ArchiveStatusSchema, ArchiveVendorSchema,
-    ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse, WriterLease,
+    ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse, ProjectionConfirmRequest,
+    ProjectionRegisterRequest, ProjectionRegisterResponse, WriterLease,
 };
 
 // ── scripted outcomes ────────────────────────────────────────────────────────────────────
@@ -212,6 +213,8 @@ pub enum Call {
     PostKeyWrap(String, serde_json::Value),
     RotateKeyEpoch(String, Option<String>, Option<WriterLease>),
     PutObject(String, Vec<u8>),
+    RegisterProjection(String, serde_json::Value),
+    ConfirmProjection(String, i64, serde_json::Value),
 }
 
 impl Call {
@@ -226,6 +229,8 @@ impl Call {
             Self::PostKeyWrap(..) => "postKeyWrap",
             Self::RotateKeyEpoch(..) => "rotateKeyEpoch",
             Self::PutObject(..) => "putObject",
+            Self::RegisterProjection(..) => "registerProjection",
+            Self::ConfirmProjection(..) => "confirmProjection",
         }
     }
 }
@@ -240,6 +245,8 @@ pub struct MockClientScripts {
     pub post_key_wrap: Script<()>,
     pub rotate_key_epoch: Script<ArchiveRotateKeyResponse>,
     pub put_object: Script<()>,
+    pub register_projection: Script<ProjectionRegisterResponse>,
+    pub confirm_projection: Script<()>,
 }
 
 /// The `makeClientMock()` equivalent.
@@ -272,6 +279,8 @@ impl MockClient {
                 post_key_wrap: Script::new("postKeyWrap"),
                 rotate_key_epoch: Script::new("rotateKeyEpoch"),
                 put_object: Script::new("putObject"),
+                register_projection: Script::new("registerProjection"),
+                confirm_projection: Script::new("confirmProjection"),
             }),
             gates: Mutex::new(MockGates::default()),
         })
@@ -427,6 +436,32 @@ impl ArchiveClientLike for MockClient {
             gate.pass().await?;
         }
         self.take(|s| &mut s.put_object)
+    }
+
+    async fn register_projection(
+        &self,
+        session_id: &str,
+        body: ProjectionRegisterRequest,
+    ) -> Result<ProjectionRegisterResponse> {
+        self.record(Call::RegisterProjection(
+            session_id.to_owned(),
+            to_value(&body),
+        ));
+        self.take(|s| &mut s.register_projection)
+    }
+
+    async fn confirm_projection(
+        &self,
+        session_id: &str,
+        revision: i64,
+        body: ProjectionConfirmRequest,
+    ) -> Result<()> {
+        self.record(Call::ConfirmProjection(
+            session_id.to_owned(),
+            revision,
+            to_value(&body),
+        ));
+        self.take(|s| &mut s.confirm_projection)
     }
 }
 
@@ -612,6 +647,18 @@ pub fn archive_info(owner_public_key: Option<String>) -> ArchiveInfo {
         owner_recovery_public_key: owner_public_key,
         org_recovery_public_key: None,
         parent_session_id: None,
+        projection_revision: None,
+    }
+}
+
+/// `registerProjection` response for `revision`, stamped with `key_id`.
+pub fn projection_register_response(revision: i64, key_id: i64) -> ProjectionRegisterResponse {
+    ProjectionRegisterResponse {
+        revision: revision as f64,
+        object_key: format!("ws/W/sess/S/projection/{revision}.bin"),
+        key_id: key_id as f64,
+        put_url: format!("https://objects.test/projection/{revision}"),
+        ttl_seconds: 300.0,
     }
 }
 
