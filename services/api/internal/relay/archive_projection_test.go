@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -150,6 +151,138 @@ func TestAProjectionIsWithheldFromACallerMissingAnEarlierEpoch(t *testing.T) {
 	}
 	if chunks, _ := contents["chunks"].([]any); len(chunks) != 1 {
 		t.Fatalf("the chunks must still be listed: %v", contents["chunks"])
+	}
+}
+
+// **Org wraps do not count toward the projection gate.** A workspace manager is handed the org wraps
+// for every epoch (Mechanism C), but opening one needs the org secret, which only a quorum ceremony
+// reconstructs. A manager who is also a *grantee* keyed from a later epoch holds the projection's key
+// through that grant -- so if the org wraps were allowed to satisfy the coverage check, that manager
+// would read every earlier epoch's messages through the projection without the ceremony that
+// break-glass recovery exists to require. Withholding it costs a real break-glass reader nothing they
+// cannot get: the raw chunks are still listed, with the org wraps that open them.
+//
+// Mutation check: count org unwraps in `unwrapsCoverChunks` and this goes red.
+func TestOrgWrapsDoNotLetAManagerSkipBreakGlassThroughTheProjection(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{0: {
+		ArchiveID: archiveID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0-0.bin",
+		Nonce: "n", Size: 9, Confirmed: true,
+	}}
+	row := harness.archives.archives[testSession]
+	row.CurrentKeyID = 1
+	harness.archives.archives[testSession] = row
+	// The workspace has org recovery: an org wrap for both epochs.
+	for _, keyID := range []int{0, 1} {
+		if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", testAdmin,
+			map[string]any{"keyId": keyID, "recipient": "org", "boxed": "org-boxed", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+			t.Fatalf("depositing the org wrap at epoch %d = %d %v", keyID, status, body)
+		}
+	}
+	// The manager was shared onto the session after the rotation: a grant for epoch 1 only.
+	session := testSession
+	epoch := 1
+	harness.archives.grants[testMachine+"\x00"+testAdmin] = []KeyGrant{{
+		Scope: "session", MachineID: testMachine, SessionID: &session, GranteeUserID: testAdmin,
+		BoxedKey: "grant-boxed-1", Nonce: "n", SenderPubKey: "p", KeyID: &epoch,
+	}}
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+
+	status, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testAdmin, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET contents = %d %v", status, contents)
+	}
+	// The premise, asserted so a fixture change cannot make this pass vacuously: the manager really
+	// does hold a grant for the projection's epoch and org material for the earlier one.
+	kinds := map[string]bool{}
+	for _, raw := range contents["unwraps"].([]any) {
+		entry, _ := raw.(map[string]any)
+		kinds[fmt.Sprintf("%v@%v", entry["kind"], entry["keyId"])] = true
+	}
+	if !kinds["grant@1"] || !kinds["org@0"] || kinds["grant@0"] {
+		t.Fatalf("unexpected unwrap material %v: the case needs grant@1 and org@0 and no grant@0", kinds)
+	}
+	if _, present := contents["projection"]; present {
+		t.Fatalf("a manager without the epoch-0 grant was handed the projection on the strength of an "+
+			"org wrap it cannot open without the ceremony: %v", contents["projection"])
+	}
+	if chunks, _ := contents["chunks"].([]any); len(chunks) != 1 {
+		t.Fatalf("the chunks must still be listed for the break-glass path: %v", contents["chunks"])
+	}
+}
+
+// The coverage rule, case by case. Pure break-glass keeps the projection -- with no personal material,
+// the only key for its epoch is an org wrap, so reading it already needs the ceremony -- and so does
+// complete personal material. Mixed material does not.
+func TestTheProjectionGateScoresPersonalAndOrgMaterialSeparately(t *testing.T) {
+	chunks := []ArchiveChunk{{KeyID: 0}, {KeyID: 1}}
+	wrap := func(kind string, keyID int) archiveUnwrap { return archiveUnwrap{Kind: kind, KeyID: keyID} }
+	for _, tc := range []struct {
+		name    string
+		unwraps []archiveUnwrap
+		want    bool
+	}{
+		{"owner wraps for every epoch", []archiveUnwrap{wrap("owner", 0), wrap("owner", 1)}, true},
+		{"grants for every epoch", []archiveUnwrap{wrap("grant", 0), wrap("grant", 1)}, true},
+		{"owner wraps for every epoch beside org wraps", []archiveUnwrap{wrap("owner", 0), wrap("owner", 1), wrap("org", 0), wrap("org", 1)}, true},
+		{"org wraps alone, for every epoch", []archiveUnwrap{wrap("org", 0), wrap("org", 1)}, true},
+		{"a later grant beside earlier org wraps", []archiveUnwrap{wrap("grant", 1), wrap("org", 0), wrap("org", 1)}, false},
+		{"a later grant alone", []archiveUnwrap{wrap("grant", 1)}, false},
+		{"org wraps that miss an epoch", []archiveUnwrap{wrap("org", 1)}, false},
+		{"nothing at all", nil, false},
+	} {
+		if got := unwrapsCoverChunks(tc.unwraps, chunks); got != tc.want {
+			t.Errorf("%s: unwrapsCoverChunks = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if !unwrapsCoverChunks(nil, nil) {
+		t.Error("an archive with no confirmed chunks has nothing a projection could leak")
+	}
+}
+
+// The other half: a manager who is the archive's *owner* keeps the projection, because the owner wraps
+// cover every epoch on their own -- the org material beside them is not what satisfies the gate.
+func TestAnOwnerWhoIsAlsoAManagerKeepsTheProjection(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	created := harness.createArchive(t, pointer(testMachine))
+	archiveID, _ := created["id"].(string)
+	harness.archives.chunks[archiveID] = map[int]ArchiveChunk{0: {
+		ArchiveID: archiveID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0-0.bin",
+		Nonce: "n", Size: 9, Confirmed: true,
+	}}
+	row := harness.archives.archives[testSession]
+	row.CurrentKeyID = 1
+	harness.archives.archives[testSession] = row
+	for _, keyID := range []int{0, 1} {
+		for _, recipient := range []string{"owner", "org"} {
+			caller := testOwner
+			if recipient == "org" {
+				caller = testAdmin
+			}
+			if status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/keywraps", caller,
+				map[string]any{"keyId": keyID, "recipient": recipient, "boxed": recipient, "nonce": "n", "senderPublicKey": "p"}); status != http.StatusOK {
+				t.Fatalf("depositing the %s wrap at epoch %d = %d %v", recipient, keyID, status, body)
+			}
+		}
+	}
+	if status, body := registerProjection(t, harness, map[string]any{"revision": 1, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("registering = %d %v", status, body)
+	}
+	if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+		map[string]any{"nonce": "pn", "size": 42, "expectedKeyId": 1}); status != http.StatusOK {
+		t.Fatalf("confirming = %d %v", status, body)
+	}
+	_, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+	if _, present := contents["projection"]; !present {
+		t.Fatalf("an owner whose owner wraps open every epoch lost the projection: %v", contents)
 	}
 }
 

@@ -1449,16 +1449,40 @@ func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (m
 	return members, true
 }
 
-// unwrapsCoverChunks reports whether the material handed back opens every confirmed chunk's epoch.
+// unwrapsCoverChunks reports whether the material handed back opens every confirmed chunk's epoch
+// **with one kind of secret** -- which is the question, because the projection is sealed under a
+// single epoch's key and anyone who opens that key reads every epoch the projection holds.
+//
+// Owner and grant wraps are one class: the caller opens them with a key they already hold. Org wraps
+// are another: they open only with the org secret a quorum ceremony reconstructs. Pooling the two
+// let a manager who is also a later-epoch grantee pass the check on org wraps for the earlier epochs
+// -- then open the projection with their *grant* key and read those epochs without the ceremony.
+//
+// So the projection goes to a caller whose personal material alone covers every chunk, or to a
+// caller who holds **no** personal material and whose org material covers every chunk: there the
+// only key that opens the projection's epoch is an org wrap, so reading it already needs the
+// ceremony the earlier epochs need. A caller with partial personal material and org wraps for the
+// rest is refused the projection and keeps the raw chunks, each behind the secret its own wrap needs.
 func unwrapsCoverChunks(unwraps []archiveUnwrap, chunks []ArchiveChunk) bool {
-	held := make(map[int]bool, len(unwraps))
+	personal := map[int]bool{}
+	org := map[int]bool{}
 	for _, unwrap := range unwraps {
-		held[unwrap.KeyID] = true
-	}
-	for _, chunk := range chunks {
-		if !held[chunk.KeyID] {
-			return false
+		if unwrap.Kind == "org" {
+			org[unwrap.KeyID] = true
+		} else {
+			personal[unwrap.KeyID] = true
 		}
 	}
-	return true
+	covers := func(held map[int]bool) bool {
+		for _, chunk := range chunks {
+			if !held[chunk.KeyID] {
+				return false
+			}
+		}
+		return true
+	}
+	if covers(personal) {
+		return true
+	}
+	return len(personal) == 0 && covers(org)
 }
