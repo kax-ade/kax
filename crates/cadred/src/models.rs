@@ -103,6 +103,7 @@ impl ModelsStore {
                     label: name.unwrap_or(id).to_string(),
                     description: None,
                     source: ModelSource::Custom,
+                    origin: None,
                 });
             }
         }
@@ -367,6 +368,8 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
             label: model.label.clone().unwrap_or_else(|| model.id.clone()),
             description: None,
             source: ModelSource::Vendor,
+            // The provider endpoint answered `GET /v1/models`, not the local command line.
+            origin: Some(cadre_protocol::generated::ModelOrigin::Endpoint),
         });
     }
     out
@@ -1245,6 +1248,7 @@ mod tests {
             label: format!("{id} (vendor)"),
             description: None,
             source: ModelSource::Vendor,
+            origin: None,
         }
     }
 
@@ -2007,6 +2011,7 @@ mod tests {
                 "Use the default model (currently Opus 4.8 (1M context))".to_string(),
             ),
             source: ModelSource::Vendor,
+            origin: None,
         };
 
         // Nothing configured: the vendor's own sentence stands rather than being replaced by a guess.
@@ -2030,6 +2035,7 @@ mod tests {
                     label: "Default".to_string(),
                     description: Some("codex's own".to_string()),
                     source: ModelSource::Vendor,
+                    origin: None,
                 },
             ],
         );
@@ -2947,6 +2953,7 @@ mod tests {
                     label: "Sonnet 5".into(),
                     description: None,
                     source: ModelSource::Vendor,
+                    origin: None,
                 },
                 MachineModel {
                     vendor: Vendor::Claude,
@@ -2954,6 +2961,7 @@ mod tests {
                     label: "Opus 5 (1M context)".into(),
                     description: None,
                     source: ModelSource::Vendor,
+                    origin: None,
                 },
             ],
         );
@@ -3037,6 +3045,7 @@ mod tests {
                     label: "Sonnet 5".into(),
                     description: None,
                     source: ModelSource::Vendor,
+                    origin: None,
                 }],
             );
             Some(ModelHarvestOutcome::Ok)
@@ -3136,6 +3145,30 @@ mod tests {
                 "{vendor:?} duplicated the sentinel: {models:?}"
             );
         }
+    }
+
+    /// An endpoint's ids say they came from the endpoint, so a client can tell them from the ids
+    /// the command line reported in the same refresh. The prepended `default` is CADRE's own row
+    /// and claims neither side.
+    #[test]
+    fn an_endpoint_answer_is_marked_as_the_endpoints() {
+        let served = crate::discovery::Discovered {
+            endpoint: "https://gw.example/v1/models".to_string(),
+            models: vec![crate::discovery::DiscoveredModel {
+                id: "claude-fable-5-1".to_string(),
+                label: None,
+            }],
+            reported: 1,
+        };
+        let models = endpoint_models(Vendor::Claude, &served);
+        assert_eq!(models.len(), 2, "{models:?}");
+        assert_eq!(models[0].id, crate::paths::DEFAULT_MODEL_SENTINEL);
+        assert_eq!(models[0].origin, None);
+        assert_eq!(models[1].id, "claude-fable-5-1");
+        assert_eq!(
+            models[1].origin,
+            Some(cadre_protocol::generated::ModelOrigin::Endpoint)
+        );
     }
 
     /// A composed detail longer than the wire allows is **truncated, not dropped**.

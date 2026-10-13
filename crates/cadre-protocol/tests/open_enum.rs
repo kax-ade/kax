@@ -243,5 +243,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // closed enum meeting a newer daemon's category would fail `MachinePluginBroken`, then the
     // `broken` array, then the whole `machine.plugins.result` -- every plugin on the machine gone
     // from the Store over one word, which is the defect the per-entry roster read exists to undo.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 30);
+    //
+    // 31 with `ModelOrigin`: which side of the vendor listed a model in a refresh. One row on a
+    // machine's hello, and a closed enum meeting a newer daemon's third source would fail the hello
+    // and drop the machine's whole row; open, an unknown origin is a word with no tag.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 31);
 }

@@ -121,9 +121,14 @@ export interface ModelRow {
   advertisedIds: string[];
   /** In `BUILTIN_MODELS`, and the vendor has not superseded the floor. Derived, never a wire flag. */
   builtin: boolean;
-  /** The vendor named it. */
+  /** The vendor's own command line named it — or a daemon too old to say which side did. */
   harvested: boolean;
-  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the two above. */
+  /**
+   * The provider endpoint listed it when the machine refreshed (`origin: "endpoint"`). Drawn as
+   * Upstream, beside the ids the profile's "Ask the endpoint" listed: it is the same endpoint.
+   */
+  probed: boolean;
+  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the three above. */
   custom: boolean;
   /** The vendor offered a `[1m]` sibling of this model, so a 1M-context variant exists. */
   longContext: boolean;
@@ -154,6 +159,16 @@ export interface ModelRow {
  * The one condition: `merge_builtin_floor` drops the floor entirely for a vendor whose last harvest
  * was `ok`, so under `ok` every non-custom row really is the vendor's own and marking one "built
  * in" would be a guess about a table that is no longer in play.
+ *
+ * # When the daemon says which side listed it
+ *
+ * A current daemon stamps `origin` on what the vendor reported — `cli` for the command line's own
+ * list, `endpoint` for what the provider endpoint listed in a refresh — and **that answer wins over
+ * every guess above**: a row the endpoint listed is the endpoint's even after a later refresh fails
+ * and the floor heuristic would call it built in. On such a daemon a `vendor` row with no origin is
+ * CADRE's own (the floor, or the `default` an endpoint harvest prepends), and one whose origin this
+ * build does not know gets no source tag rather than a borrowed one. A daemon that stamps nothing
+ * is an older one, whose list was only ever the command line's, and is read exactly as before.
  */
 export function modelRows(
   models: readonly MachineModel[],
@@ -161,6 +176,7 @@ export function modelRows(
   harvest: readonly MachineModelHarvest[] | undefined,
 ): { offered: ModelRow[]; custom: ModelRow[] } {
   const spoke = harvest?.some((entry) => entry.vendor === vendor && entry.outcome === "ok") ?? false;
+  const stamped = models.some((model) => model.vendor === vendor && model.source !== "custom" && model.origin !== undefined);
   const floorIds = new Set(BUILTIN_MODELS[vendor].map((model) => model.id));
   const offered: ModelRow[] = [];
   const custom: ModelRow[] = [];
@@ -186,6 +202,7 @@ export function modelRows(
         advertisedIds: [model.id],
         builtin: false,
         harvested: false,
+        probed: false,
         custom: true,
         longContext: false,
       });
@@ -194,7 +211,10 @@ export function modelRows(
     const { identity, longContext } = modelIdentity(vendor, model.id);
     // Built-in-ness is a property of the *advertised* string, because that is what the floor table
     // holds: `claude-sonnet-5` is in it and `sonnet` is not, and folding them must not lose that.
-    const builtin = !spoke && floorIds.has(model.id);
+    // Which side listed it, when the daemon says (see the header). Otherwise the floor heuristic.
+    const builtin = model.origin === undefined && (stamped || (!spoke && floorIds.has(model.id)));
+    const probed = model.origin === "endpoint";
+    const named = model.origin === "cli" || (!stamped && !builtin);
     const existing = byIdentity.get(identity);
     if (existing === undefined) {
       const row: ModelRow = {
@@ -203,7 +223,8 @@ export function modelRows(
         ...(model.description === undefined ? {} : { description: model.description }),
         advertisedIds: [model.id],
         builtin,
-        harvested: !builtin,
+        harvested: named,
+        probed,
         custom: false,
         longContext,
       };
@@ -215,7 +236,8 @@ export function modelRows(
     if (!longContext && labelledByVariant.delete(identity)) existing.label = model.label;
     existing.advertisedIds.push(model.id);
     existing.builtin ||= builtin;
-    existing.harvested ||= !builtin;
+    existing.harvested ||= named;
+    existing.probed ||= probed;
     // Any advertised sibling carrying the modifier makes the model a 1M one. Read off the vendor's
     // own answer rather than guessed: the CLI offered `[1m]` for opus and sonnet and **not** for
     // haiku, and `claude-haiku-4-5[1m]` would be an id nobody has ever served.
@@ -368,6 +390,7 @@ export function modelEntries(
       customIds: [],
     };
     if (row.harvested) tag(entry, "cli");
+    if (row.probed) tag(entry, "upstream");
     if (row.builtin) tag(entry, "builtin");
     entries.push(entry);
     byKey.set(row.id, { entry, names: [{ label: row.label }, ...row.advertisedIds.flatMap(tableName)] });
@@ -2487,7 +2510,8 @@ function ModelsGroup({
    * added. Kept across a Refresh, because the reader chose it and the list underneath is the same.
    */
   const [hiddenTags, setHiddenTags] = useState<ReadonlySet<ModelSourceTag>>(() => new Set());
-  const shown = entries.filter((entry) => entry.tags.some((tag) => !hiddenTags.has(tag)));
+  // A row with no tag (an origin this build cannot name) has no chip to hide it by, so it stays.
+  const shown = entries.filter((entry) => entry.tags.length === 0 || entry.tags.some((tag) => !hiddenTags.has(tag)));
   const tagTitle = (tag: ModelSourceTag): string => {
     if (tag === "upstream") {
       return endpoint.endpoint === undefined

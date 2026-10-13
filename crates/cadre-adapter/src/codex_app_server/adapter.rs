@@ -2538,6 +2538,7 @@ mod tests {
                 label: "Known".to_string(),
                 description: None,
                 source: cadre_protocol::generated::ModelSource::Vendor,
+                origin: Some(cadre_protocol::generated::ModelOrigin::Cli),
             }],
         );
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))

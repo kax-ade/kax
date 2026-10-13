@@ -3822,6 +3822,9 @@
         },
         "source": {
           "$ref": "#/$defs/ModelSource"
+        },
+        "origin": {
+          "$ref": "#/$defs/ModelOrigin"
         }
       },
       "required": [
@@ -5495,6 +5498,14 @@
         "timed-out",
         "vendor-error",
         "unsupported"
+      ]
+    },
+    "ModelOrigin": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "cli",
+        "endpoint"
       ]
     },
     "ModelSource": {

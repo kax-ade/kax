@@ -630,6 +630,16 @@ func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error
 					model.Description = &description
 				}
 			}
+			// Optional and open (`ModelOrigin.optional()`), so any string is kept as sent -- a
+			// newer daemon's origin must reach clients that understand it -- and anything that is
+			// not a non-empty string is dropped rather than failing the hello: it is a hint about
+			// one row, and a client reads its absence as "the daemon did not say".
+			if raw, present := fields["origin"]; present {
+				var origin string
+				if err := json.Unmarshal(raw, &origin); err == nil && origin != "" {
+					model.Origin = &origin
+				}
+			}
 			message.Models = append(message.Models, model)
 		}
 	}
@@ -882,6 +892,10 @@ type MachineModel struct {
 	Label       string      `json:"label"`
 	Description *string     `json:"description,omitempty"`
 	Source      ModelSource `json:"source"`
+	// Origin is `ModelOrigin` (binding.ts), an open enum: which side of the vendor listed the
+	// model, "cli" or "endpoint". Carried verbatim, including a value this build has never heard
+	// of, because the relay forwards it rather than reading it.
+	Origin *string `json:"origin,omitempty"`
 }
 
 // The registry events, as they go on the wire. Each is the payload of an envelope whose `type` is
