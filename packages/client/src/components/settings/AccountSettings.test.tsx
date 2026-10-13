@@ -354,8 +354,16 @@ describe("deleting the account", () => {
     expect(await screen.findByRole("button", { name: "Delete account..." })).toBeTruthy();
   });
 
-  /** Renders a signed-in membership and deletes it through the form, labelled in `labels`' language. */
-  async function deleteThroughTheForm(labels: { open: string; password: string; confirm: string }) {
+  /**
+   * Renders a signed-in membership and deletes it through the form, labelled in `labels`' language,
+   * and returns the notice that says so.
+   *
+   * Found **by its text**, then checked to be the status region. `findByRole("status")` alone raced
+   * `DeviceApprovals`, which renders a status of its own ("Could not list this account's machines")
+   * once its request to the test server fails — whichever landed first was the one returned, and
+   * the macOS nightly caught it (#1240).
+   */
+  async function deleteThroughTheForm(labels: { open: string; password: string; confirm: string; notice: string }) {
     const store = createSessionStore();
     const joined = server();
     store.getState().addServer(joined);
@@ -375,16 +383,18 @@ describe("deleting the account", () => {
     fireEvent.click(await screen.findByRole("button", { name: labels.open }));
     fireEvent.change(screen.getByLabelText(labels.password), { target: { value: "pw-pw-pw-pw" } });
     fireEvent.click(screen.getByRole("button", { name: labels.confirm }));
-    return { notice: await screen.findByRole("status"), store };
+    const notice = await screen.findByText(labels.notice);
+    expect(notice.getAttribute("role")).toBe("status");
+    return { notice, store };
   }
 
   it("says the account was deleted after its row has gone", async () => {
-    const { notice, store } = await deleteThroughTheForm({
+    const { store } = await deleteThroughTheForm({
       open: "Delete account...",
       password: "Your account password",
       confirm: "Delete account permanently",
+      notice: "Your account on relay.test was deleted.",
     });
-    expect(notice.textContent).toBe("Your account on relay.test was deleted.");
     expect(store.getState().servers).toHaveLength(0);
   });
 
@@ -392,12 +402,12 @@ describe("deleting the account", () => {
   it("says so in Chinese too", async () => {
     await changeLocale("zh-CN");
     try {
-      const { notice } = await deleteThroughTheForm({
+      await deleteThroughTheForm({
         open: "删除账户...",
         password: "你的账户密码",
         confirm: "永久删除账户",
+        notice: "你在 relay.test 上的账户已删除。",
       });
-      expect(notice.textContent).toBe("你在 relay.test 上的账户已删除。");
     } finally {
       await act(async () => {
         await changeLocale(DEFAULT_LOCALE);
