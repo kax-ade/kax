@@ -371,6 +371,8 @@ pub enum ArchiveKeyWrapRecipientSchema {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveProjectionEntry {
+    #[serde(rename = "coversBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub covers_bytes: Option<i64>,
     /// `format: uri` in the artifact — asserted by nobody.
     #[serde(rename = "getUrl")]
     pub get_url: String,
@@ -7208,6 +7210,8 @@ pub struct ProjectionConfirmRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionRegisterRequest {
+    #[serde(rename = "coversBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub covers_bytes: Option<i64>,
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

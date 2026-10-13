@@ -240,12 +240,13 @@ func (m *memoryArchives) RegisterArchiveProjection(_ context.Context, input Regi
 		}
 		existing.KeyID = input.KeyID
 		existing.ObjectKey = input.ObjectKey
+		existing.CoversBytes = input.CoversBytes
 		slots[input.Revision] = existing
 		return existing, nil
 	}
 	projection := ArchiveProjection{
 		ArchiveID: input.ArchiveID, Revision: input.Revision,
-		KeyID: input.KeyID, ObjectKey: input.ObjectKey,
+		KeyID: input.KeyID, ObjectKey: input.ObjectKey, CoversBytes: input.CoversBytes,
 	}
 	slots[input.Revision] = projection
 	return projection, nil

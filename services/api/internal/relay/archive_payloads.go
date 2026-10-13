@@ -184,20 +184,30 @@ func decodeChunkConfirm(members map[string]json.RawMessage) (nonce string, size 
 //
 // `revision` is `.int().positive().max(2147483647)` and required: zero is refused, because revision
 // numbering starts at one and an absent `projectionRevision` means "none", not "revision 0".
-func decodeProjectionRegister(members map[string]json.RawMessage) (revision int, expectedKeyID *int, lease presentedLease, ok bool) {
+//
+// `coversBytes` is optional and additive. A daemon that does not send it registers a projection
+// whose coverage is unknown, which the contents route reports as absent rather than as zero.
+func decodeProjectionRegister(members map[string]json.RawMessage) (revision int, coversBytes *int, expectedKeyID *int, lease presentedLease, ok bool) {
 	parsed, ok := optionalBoundedInt(members, "revision", 1, 2147483647)
 	if !ok || parsed == nil {
-		return 0, nil, presentedLease{}, false
+		return 0, nil, nil, presentedLease{}, false
+	}
+	// A non-negative int with no upper bound in the schema, so it is read through the same helper
+	// `expectedKeyId` uses and is *not* given a ceiling: a transcript larger than 2 GiB is a real
+	// file, and refusing its coverage would refuse the projection.
+	coversBytes, ok = optionalNonNegativeInt(members, "coversBytes")
+	if !ok {
+		return 0, nil, nil, presentedLease{}, false
 	}
 	expectedKeyID, ok = optionalNonNegativeInt(members, "expectedKeyId")
 	if !ok {
-		return 0, nil, presentedLease{}, false
+		return 0, nil, nil, presentedLease{}, false
 	}
 	lease, ok = writerLeaseFields(members)
 	if !ok {
-		return 0, nil, presentedLease{}, false
+		return 0, nil, nil, presentedLease{}, false
 	}
-	return *parsed, expectedKeyID, lease, true
+	return *parsed, coversBytes, expectedKeyID, lease, true
 }
 
 // decodeKeyWrap decodes `ArchiveKeyWrapPostRequest`.

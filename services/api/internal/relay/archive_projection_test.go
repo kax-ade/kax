@@ -193,6 +193,110 @@ func TestAnArchiveWithoutAProjectionOmitsTheMember(t *testing.T) {
 	}
 }
 
+// `coversBytes` survives the round trip, and an unknown coverage stays **unknown** rather than
+// becoming zero -- reporting zero would tell a browser the projection covers nothing and send it to
+// the raw reader for an archive that is perfectly current.
+func TestProjectionCoverageIsReportedOrOmittedButNeverZero(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		register map[string]any
+		want     any
+	}{
+		{"a reported coverage is carried", map[string]any{"revision": 1, "coversBytes": 4096}, float64(4096)},
+		{"an absent coverage is omitted", map[string]any{"revision": 1}, nil},
+		{"an explicit zero is omitted too", map[string]any{"revision": 1, "coversBytes": 0}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := newArchiveHarness(t, true)
+			harness.createArchive(t, pointer(testMachine))
+			if status, body := registerProjection(t, harness, tc.register); status != http.StatusOK {
+				t.Fatalf("register = %d %v", status, body)
+			}
+			if status, body := harness.call(t, http.MethodPut, "/archives/"+testSession+"/projections/1", testOwner,
+				map[string]any{"nonce": "n", "size": 8}); status != http.StatusOK {
+				t.Fatalf("confirm = %d %v", status, body)
+			}
+			_, contents := harness.call(t, http.MethodGet, "/archives/"+testSession+"/contents", testOwner, nil)
+			projection, _ := contents["projection"].(map[string]any)
+			if projection == nil {
+				t.Fatalf("no projection in %v", contents)
+			}
+			got, present := projection["coversBytes"]
+			if tc.want == nil {
+				if present {
+					t.Fatalf("coversBytes = %v, want the member omitted", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("coversBytes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A negative or fractional coverage is a bad request, as every other bounded counter is.
+func TestAProjectionCoverageThatIsNotACountIsRefused(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	harness.createArchive(t, pointer(testMachine))
+	for _, covers := range []any{-1, 1.5, "4096", nil} {
+		status, _ := registerProjection(t, harness, map[string]any{"revision": 1, "coversBytes": covers})
+		if status != http.StatusBadRequest {
+			t.Errorf("coversBytes %#v = %d, want 400", covers, status)
+		}
+	}
+}
+
+// An abandoned projection slot is swept by the **unconfirmed** sweep, not left to the archive's
+// expiry: a register whose confirm never landed leaves an object no reader is ever handed and no
+// other sweep can address, so on a workspace with retention disabled it would leak forever.
+func TestTheUnconfirmedSweepCollectsAbandonedProjections(t *testing.T) {
+	store := newMemoryGCStore()
+	store.addArchive(SessionArchive{ID: "a-1", WorkspaceID: "ws-1", UpdatedAt: gcNow.UnixMilli()})
+	store.projections["a-1"] = []ArchiveProjection{
+		{ArchiveID: "a-1", Revision: 1, ObjectKey: "ws/ws-1/sess/s/p0-1.bin", CreatedAt: ageMillis(72 * time.Hour)},
+		{ArchiveID: "a-1", Revision: 2, ObjectKey: "ws/ws-1/sess/s/p0-2.bin", CreatedAt: ageMillis(time.Minute)},
+		{ArchiveID: "a-1", Revision: 3, ObjectKey: "ws/ws-1/sess/s/p0-3.bin", CreatedAt: ageMillis(72 * time.Hour), Confirmed: true},
+	}
+	objects := newMemoryObjects()
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour, Archives: store, Storage: objects,
+	})
+	gc.Sweep(context.Background())
+
+	if got := strings.Join(objects.deletedKeys(), ","); got != "ws/ws-1/sess/s/p0-1.bin" {
+		t.Fatalf("deleted %q, want exactly the abandoned revision's object", got)
+	}
+	left := store.projections["a-1"]
+	if len(left) != 2 {
+		t.Fatalf("revisions left = %v, want the fresh one and the confirmed one", left)
+	}
+	for _, projection := range left {
+		if projection.Revision == 1 {
+			t.Fatalf("the abandoned revision's row survived: %v", left)
+		}
+	}
+}
+
+// A slot confirmed between the listing and the delete keeps its row -- the compare-and-delete the
+// SQL performs, which is archive_pgstore_test.go's subject against a real server. Here the store has
+// already excluded the confirmed row from the listing, so what this pins is the *listing* half: a
+// confirmed revision is never a candidate, however old it is.
+func TestTheUnconfirmedProjectionScanSkipsConfirmedRevisions(t *testing.T) {
+	store := newMemoryGCStore()
+	store.projections["a-1"] = []ArchiveProjection{{
+		ArchiveID: "a-1", Revision: 1, ObjectKey: "ws/ws-1/sess/s/p0-1.bin",
+		CreatedAt: ageMillis(72 * time.Hour), Confirmed: true,
+	}}
+	stale, err := store.ListUnconfirmedProjectionsOlderThan(context.Background(), gcNow.Add(-24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("ListUnconfirmedProjectionsOlderThan: %v", err)
+	}
+	if len(stale) != 0 {
+		t.Fatalf("a confirmed revision was listed as abandoned: %v", stale)
+	}
+}
+
 // The retention sweep deletes an archive's projection objects with its chunks, before the row
 // whose cascade would leave them unaddressable.
 //

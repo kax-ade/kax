@@ -610,14 +610,15 @@ func (s *PostgresArchiveStore) ListArchiveChunks(ctx context.Context, archiveID 
 // ---- portable-transcript revisions (migration 00022) ----
 
 // projectionColumns is the row shape every ArchiveProjection read scans.
-const projectionColumns = `"archiveId", "revision", "keyId", "objectKey", "nonce", "size", "confirmed", "createdAt"`
+const projectionColumns = `"archiveId", "revision", "keyId", "objectKey", "nonce", "size", ` +
+	`"coversBytes", "confirmed", "createdAt"`
 
 func scanProjection(row rowScanner) (ArchiveProjection, error) {
 	var projection ArchiveProjection
 	var createdAt time.Time
 	if err := row.Scan(&projection.ArchiveID, &projection.Revision, &projection.KeyID,
-		&projection.ObjectKey, &projection.Nonce, &projection.Size, &projection.Confirmed,
-		&createdAt); err != nil {
+		&projection.ObjectKey, &projection.Nonce, &projection.Size, &projection.CoversBytes,
+		&projection.Confirmed, &createdAt); err != nil {
 		return ArchiveProjection{}, err
 	}
 	projection.CreatedAt = createdAt.UTC().UnixMilli()
@@ -628,17 +629,19 @@ func scanProjection(row rowScanner) (ArchiveProjection, error) {
 // row untouched and re-stamps an abandoned one. See claimChunkSlot for why each arm is what it is.
 func claimProjectionSlot(ctx context.Context, runner sqlRunner, input RegisterProjectionInput) (ArchiveProjection, error) {
 	return scanProjection(runner.queryRow(ctx,
-		`INSERT INTO public."ArchiveProjection" ("archiveId", "revision", "keyId", "objectKey")
-		 VALUES ($1, $2, $3, $4)
+		`INSERT INTO public."ArchiveProjection" ("archiveId", "revision", "keyId", "objectKey", "coversBytes")
+		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT ("archiveId", "revision") DO UPDATE SET
 		   "keyId" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."keyId"
 		                  ELSE EXCLUDED."keyId" END,
 		   "objectKey" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."objectKey"
 		                      ELSE EXCLUDED."objectKey" END,
+		   "coversBytes" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."coversBytes"
+		                        ELSE EXCLUDED."coversBytes" END,
 		   "createdAt" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."createdAt"
 		                      ELSE now() END
 		 RETURNING `+projectionColumns,
-		input.ArchiveID, input.Revision, input.KeyID, input.ObjectKey))
+		input.ArchiveID, input.Revision, input.KeyID, input.ObjectKey, input.CoversBytes))
 }
 
 // RegisterArchiveProjection claims a revision's slot, comparing the archive's epoch inside the same
@@ -820,8 +823,57 @@ func (s *PostgresArchiveStore) ListUnconfirmedChunksOlderThan(ctx context.Contex
 	return chunks, nil
 }
 
-// EachReferencedObjectKey visits every object key a chunk row names. The row half of
-// AuditArchiveOrphans; archive_orphans.go has what the other half is and why the two run in that
+// ListUnconfirmedProjectionsOlderThan reads abandoned projection slots, oldest first.
+//
+// The twin of ListUnconfirmedChunksOlderThan, with the same `LIMIT` and for the same reason. A
+// projection slot is abandoned the same way a chunk slot is: the object store never gets the
+// confirmation. Without this sweep its object is referenced by a row no reader will ever use, so it
+// survives until the whole archive expires -- which on a workspace with retention disabled is never.
+func (s *PostgresArchiveStore) ListUnconfirmedProjectionsOlderThan(ctx context.Context, cutoff time.Time, limit int) ([]ArchiveProjection, error) {
+	if limit <= 0 {
+		limit = archiveGCUnconfirmedScanLimit
+	}
+	rows, err := s.writer.query(ctx,
+		`SELECT `+projectionColumns+` FROM public."ArchiveProjection"
+		  WHERE "confirmed" = false AND "createdAt" < $1
+		  ORDER BY "createdAt" ASC LIMIT $2`, cutoff.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing unconfirmed archive projections: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	projections := []ArchiveProjection{}
+	for rows.Next() {
+		projection, err := scanProjection(rows)
+		if err != nil {
+			return nil, fmt.Errorf("relay: listing unconfirmed archive projections: %w", err)
+		}
+		projections = append(projections, projection)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing unconfirmed archive projections: %w", err)
+	}
+	return projections, nil
+}
+
+// DeleteUnconfirmedArchiveProjection deletes one abandoned revision, and only if it is still that
+// slot. DeleteUnconfirmedArchiveChunk's predicate and argument, per revision rather than per index.
+func (s *PostgresArchiveStore) DeleteUnconfirmedArchiveProjection(ctx context.Context, archiveID string, revision int, objectKey string) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."ArchiveProjection"
+		  WHERE "archiveId" = $1 AND "revision" = $2 AND "confirmed" = false AND "objectKey" = $3`,
+		archiveID, revision, objectKey)
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting abandoned projection %d of archive %q: %w", revision, archiveID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting abandoned projection %d of archive %q: %w", revision, archiveID, err)
+	}
+	return affected > 0, nil
+}
+
+// EachReferencedObjectKey visits every object key a chunk row names. The row half of// AuditArchiveOrphans; archive_orphans.go has what the other half is and why the two run in that
 // order.
 //
 // # Read-only, on the read-only handle

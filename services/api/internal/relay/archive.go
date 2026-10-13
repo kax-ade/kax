@@ -108,8 +108,13 @@ type ArchiveProjection struct {
 	ObjectKey string
 	Nonce     string
 	Size      int
-	Confirmed bool
-	CreatedAt int64
+	// CoversBytes is how much of the vendor transcript the daemon had archived when it built this
+	// revision. Migration 00022 explains why it is stored: it is what lets a reader tell a **stale**
+	// projection -- a resumed session whose own seal failed -- from a current one, and fall back to
+	// the raw transcript rather than hiding the turns the resume added.
+	CoversBytes int64
+	Confirmed   bool
+	CreatedAt   int64
 }
 
 // RegisterProjectionInput claims one revision's slot.
@@ -118,6 +123,8 @@ type RegisterProjectionInput struct {
 	Revision  int
 	KeyID     int
 	ObjectKey string
+	// CoversBytes is the raw transcript the projection was built from, as the daemon reported it.
+	CoversBytes int64
 	// ExpectedKeyID makes the claim conditional on the archive's epoch, transactionally, as
 	// RegisterChunkInput's does.
 	ExpectedKeyID *int
