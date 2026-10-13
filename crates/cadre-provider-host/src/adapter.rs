@@ -53,8 +53,18 @@ use crate::process::{
     WORKER_FAILURE_KEY,
 };
 
-/// Ids the built-in drivers register under; a worker may not take one of them.
-pub const RESERVED_IDS: &[&str] = &["claude", "claude-pty", "codex-app-server", "gemini-acp"];
+/// Whether `id` belongs to a built-in driver — any driver, session or mirror, enabled or gated, of
+/// any built-in provider descriptor (`cadre_protocol::providers`). Read from the descriptors rather
+/// than listed here, so a driver added there is reserved here without an edit.
+#[must_use]
+pub fn is_reserved_id(id: &str) -> bool {
+    cadre_protocol::binding::VENDORS.iter().any(|vendor| {
+        cadre_protocol::providers::descriptor(*vendor)
+            .drivers
+            .iter()
+            .any(|driver| driver.id == id)
+    })
+}
 
 /// A failed session this adapter remembers, keyed by its encoded resume handle.
 #[derive(Clone, Debug)]
@@ -75,14 +85,14 @@ pub struct WorkerAdapter {
 }
 
 impl WorkerAdapter {
-    /// `id` must not be one of [`RESERVED_IDS`]; `vendor` is the wire vendor this worker's sessions
+    /// `id` must not be a built-in driver's ([`is_reserved_id`]); `vendor` is the wire vendor this worker's sessions
     /// are recorded under (the wire `Vendor` enum is closed — see the crate README).
     ///
     /// # Errors
     ///
     /// A reserved or empty id.
     pub fn new(id: &'static str, vendor: Vendor, spec: WorkerSpec) -> Result<Self, String> {
-        if id.is_empty() || RESERVED_IDS.contains(&id) {
+        if id.is_empty() || is_reserved_id(id) {
             return Err(format!(
                 "{id:?} cannot name a provider worker: it is empty or a built-in adapter's id"
             ));
