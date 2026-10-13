@@ -2137,6 +2137,8 @@ mod tests {
                 description: None,
                 source: ModelSource::Vendor,
                 origin: None,
+                efforts: None,
+                default_effort: None,
             }]));
         let adapter = FakeAdapter::new(FakeAdapterOptions {
             id: "claude".to_string(),

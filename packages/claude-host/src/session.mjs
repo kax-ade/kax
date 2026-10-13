@@ -60,6 +60,7 @@ const SUBTYPES = {
   setModel: "set_model",
   interrupt: "interrupt",
   setPermissionMode: "set_permission_mode",
+  setEffort: "apply_flag_settings",
 };
 
 /** The refusal the SDK throws for exactly `subtype`, and nothing else. */
@@ -379,7 +380,7 @@ export class Session {
   }
 
   /**
-   * `setModel` / `interrupt` / `setPermissionMode`, forwarded verbatim.
+   * `setModel` / `interrupt` / `setPermissionMode` / `setEffort`, forwarded verbatim.
    *
    * **A vendor rejection is classified, not passed through.** The CLI answers a control it does not
    * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
@@ -408,6 +409,14 @@ export class Session {
           return { ok: true };
         case "setPermissionMode":
           await this.#started.setPermissionMode(value);
+          return { ok: true };
+        case "setEffort":
+          /*
+            The session-scoped flag layer, as `/effort` sets it: it holds for every later request and
+            is never written to a settings file. `default` clears it, which hands the level back to
+            the model's own default and the user's settings.
+          */
+          await this.#started.applyFlagSettings({ effortLevel: value === "default" ? null : value });
           return { ok: true };
         default:
           /*

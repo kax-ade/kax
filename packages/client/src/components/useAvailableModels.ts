@@ -38,6 +38,10 @@ export interface ModelOption {
    * cannot name, which the filter never hides. See `modelSources.ts`.
    */
   sourceTag?: ModelSourceTag;
+  /** The reasoning-effort levels the machine says this model takes. See `effort.ts`. */
+  efforts?: readonly string[];
+  /** The level the vendor uses for it when none is chosen, where the machine says. */
+  defaultEffort?: string;
 }
 
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
@@ -104,6 +108,8 @@ export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor)
         ...(longContextId === undefined ? {} : { longContextId }),
         ...(longContextId === model.id ? { longContextOnly: true as const } : {}),
         ...(sourceTag === undefined ? {} : { sourceTag }),
+        ...(model.efforts === undefined ? {} : { efforts: model.efforts }),
+        ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }),
       };
     });
 }

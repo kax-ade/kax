@@ -138,6 +138,7 @@ import {
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
+import { effortForMessage } from "../components/effort.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -2013,6 +2014,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // synchronous on a direct daemon connection, so the error event can be dispatched before
     // `engine.send` has returned.
     rememberSentText(sessionId, clientMsgId, text, pluginOrigin);
+    // The level the composer's effort picker chose, on every message: the daemon applies it only when
+    // it changes, and a session rebuilt since starts at the vendor's level until a message says so.
+    const resolved = effortForMessage(store.getState(), sessionId);
+    // A level inherited from the vendor's preference becomes this chat's own the moment it is sent,
+    // so changing what new chats start at later does not change what this one shows — or leave it
+    // showing Default while the agent keeps the level it was given.
+    if (resolved !== undefined && store.getState().sessionEfforts[sessionId] === undefined) {
+      store.getState().pinSessionEffort(sessionId, resolved.choice);
+    }
+    const effort = resolved?.send;
     send(
       {
         type: "session.input",
@@ -2031,6 +2042,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          */
         queueWhenBusy: fork === undefined,
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
+        ...(effort === undefined ? {} : { effort }),
       },
       { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
     );

@@ -507,6 +507,18 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Set the reasoning effort for the next turn and the ones after it, without restarting.
+    ///
+    /// `effort` is the vendor's own word (`low`, `high`, `max`, …), passed through untouched, or
+    /// `default` to hand the level back to the vendor. `Err` when this session cannot, for
+    /// [`AgentSession::set_model`]'s reason: the daemon reports it rather than pretending the level
+    /// changed.
+    async fn set_effort(&self, _effort: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot change its reasoning effort".into(),
+        ))
+    }
+
     /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
     /// `stop()` already interrupts on its way out, so a T1 rebind never needs this; a T0 does.
     async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {

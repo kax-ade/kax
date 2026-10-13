@@ -73,6 +73,7 @@ fn input(text: &str) -> ClientCommand {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     })
 }
 

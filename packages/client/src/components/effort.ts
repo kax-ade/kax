@@ -1,0 +1,118 @@
+import { Vendor } from "@cadre/protocol";
+
+/**
+ * Reasoning effort: the levels a picker offers, how a chosen one is stored, and what is sent.
+ *
+ * The level travels on each `session.input` (`SessionInput.effort`), and the daemon hands it to the
+ * vendor just before that message's turn — so it is a "next message" setting like the model pill
+ * beside it. What is stored here is a person's *choice*: per chat, and per vendor as the default a
+ * new chat starts from.
+ */
+
+/** Handing the level back to the vendor: its model default and the user's own settings. */
+export const DEFAULT_EFFORT = "default";
+
+/**
+ * The levels offered when the machine has not said which ones a model takes — a model list from a
+ * daemon that predates `MachineModel.efforts`, or a custom id. Each vendor's usual set in its own
+ * order; a level a model does not take is refused by the vendor at the turn, not here.
+ */
+const FALLBACK_EFFORTS: Readonly<Record<Vendor, readonly string[]>> = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh"],
+  gemini: [],
+};
+
+/** What the model row says about effort, as `MachineModel` carries it. */
+export interface EffortSource {
+  efforts?: readonly string[];
+  defaultEffort?: string;
+}
+
+/**
+ * The levels to offer for `model`, without `default` (which every picker lists first). Empty when
+ * the model takes no effort at all, which hides the picker.
+ */
+export function effortLevelsFor(vendor: Vendor | undefined, model: EffortSource | undefined): readonly string[] {
+  if (vendor === undefined) return [];
+  return model?.efforts ?? FALLBACK_EFFORTS[vendor] ?? [];
+}
+
+/** `ModelEffort`'s shape on the wire. */
+export function isEffortWord(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+}
+
+/** The per-vendor choice a new chat starts from. Persisted with the rest of the settings. */
+export type EffortByVendor = Partial<Record<Vendor, string>>;
+
+/** A stored map, entry by entry: an unknown vendor or a word that is not a level costs that entry alone. */
+export function loadEffortByVendor(raw: unknown): EffortByVendor {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const out: EffortByVendor = {};
+  for (const vendor of Vendor.options) {
+    const value = (raw as Record<string, unknown>)[vendor];
+    if (isEffortWord(value)) out[vendor] = value;
+  }
+  return out;
+}
+
+/**
+ * What a message carries, from what was chosen.
+ *
+ * `default` is sent as itself for claude, whose SDK clears its flag on it. Codex has no "clear":
+ * a level an earlier turn set stays on the thread, so `default` there is sent as the level the model
+ * reports as its own default — and as `default` only when it reports none, which then changes nothing.
+ */
+export function effortToSend(choice: string | undefined, vendor: Vendor | undefined, model: EffortSource | undefined): string | undefined {
+  if (choice === undefined) return undefined;
+  const codexDefault = vendor === "codex" ? model?.defaultEffort : undefined;
+  if (choice === DEFAULT_EFFORT) return codexDefault ?? choice;
+  /*
+    A level this model does not take (picked for another model) is not sent: the vendor would refuse
+    the turn. Claude lowers an unsupported level itself when the model changes; a codex thread keeps
+    an override, so it is put back at this model's own default where the machine says what that is.
+  */
+  if (model?.efforts !== undefined && !model.efforts.includes(choice)) return codexDefault;
+  return choice;
+}
+
+/** Whether `model` takes `level`. A model the machine has said nothing about is taken to. */
+export function effortOffered(level: string, model: EffortSource | undefined): boolean {
+  return level === DEFAULT_EFFORT || model?.efforts === undefined || model.efforts.includes(level);
+}
+
+/** The parts of the store {@link effortForMessage} reads, so it can be tested without one. */
+export interface EffortState {
+  sessions: ReadonlyMap<string, { vendor?: Vendor; model?: string; machineId?: string }>;
+  machines: ReadonlyMap<string, { models?: readonly (EffortSource & { vendor: Vendor; id: string })[] }>;
+  sessionEfforts: Readonly<Record<string, string>>;
+  effortByVendor: EffortByVendor;
+}
+
+/**
+ * What a message to `sessionId` carries: the chat's own pick, else its vendor's, resolved against
+ * the model the session runs. `undefined` when nobody picked one, so the vendor keeps its own.
+ */
+export function effortForMessage(state: EffortState, sessionId: string): { choice: string; send: string | undefined } | undefined {
+  const summary = state.sessions.get(sessionId);
+  const vendor = summary?.vendor;
+  const choice = state.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : state.effortByVendor[vendor]);
+  if (choice === undefined) return undefined;
+  const running = summary?.model;
+  const models = summary?.machineId === undefined ? undefined : state.machines.get(summary.machineId)?.models;
+  // The 1M form runs the same model, so its row answers for it.
+  const base = running?.replace(/\[1m\]$/i, "");
+  const model = models?.find((row) => row.vendor === vendor && (row.id === running || row.id === base));
+  return { choice, send: effortToSend(choice, vendor, model) };
+}
+
+/** The levels either vendor ships today, which have names of their own in each language. */
+const NAMED_LEVELS = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+type NamedLevel = (typeof NAMED_LEVELS)[number];
+
+/** A level's name for a picker. A level this build has no name for is the vendor's word, capitalised. */
+export function effortLabel(level: string, t: (key: `spawn.effort.levels.${NamedLevel}`) => string): string {
+  if ((NAMED_LEVELS as readonly string[]).includes(level)) return t(`spawn.effort.levels.${level as NamedLevel}`);
+  return level.charAt(0).toUpperCase() + level.slice(1);
+}

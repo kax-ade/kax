@@ -277,6 +277,7 @@ fn session_input(session_id: &str, text: &str) -> ClientCommand {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     })
 }
 

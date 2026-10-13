@@ -1745,6 +1745,7 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &h.ctx,
         )
@@ -1991,6 +1992,7 @@ async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &caller,
         )

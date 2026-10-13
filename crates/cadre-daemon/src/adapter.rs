@@ -324,6 +324,14 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Set the reasoning effort for the next turn and those after it. See
+    /// `cadre_adapter::AgentSession::set_effort`, which this seam mirrors.
+    async fn set_effort(&self, _effort: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "this session cannot change its reasoning effort",
+        ))
+    }
+
     /// Stop the turn in flight, leaving the session usable. Refuse unsupported interruption.
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
         Err(AgentError::new(

@@ -445,7 +445,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             roster: session_roster,
             session_mcp,
             sink,
-            effort: opts.arg_str("reasoningEffort").map(str::to_string),
+            effort: Mutex::new(opts.arg_str("reasoningEffort").map(|effort| json!(effort))),
         };
         /*
           **A failed or hung handshake closes the server it started.** The process and its read pump
@@ -714,11 +714,12 @@ pub struct CodexAppServerSession {
     /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
     session_mcp: Arc<BTreeSet<String>>,
     sink: crate::queue::EventSink,
-    /// `turn/start`'s `effort`, from the internal `reasoningEffort` arg. `None` — every ordinary
-    /// session — sends the byte-identical request that shipped before, so the thread uses the
-    /// user's own `model_reasoning_effort`. Prompt enhancement (#1001) sets it, because a one-shot
-    /// rewrite must not inherit a `high` effort someone configured for real work.
-    effort: Option<String>,
+    /// `turn/start`'s `effort`, from the internal `reasoningEffort` arg or a later
+    /// [`AgentSession::set_effort`]. `None` — a session nobody chose a level for — sends the
+    /// byte-identical request that shipped before, so the thread uses the user's own
+    /// `model_reasoning_effort`. Prompt enhancement (#1001) sets it, because a one-shot rewrite must
+    /// not inherit a `high` effort someone configured for real work.
+    effort: Mutex<Option<Value>>,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -1027,6 +1028,21 @@ impl CodexAppServerSession {
 
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
+    /// Codex takes the level per turn (`turn/start`'s `effort`, which also holds for the turns
+    /// after it), so this only records what the next `send` carries.
+    ///
+    /// `default` stops sending one. That does **not** undo a level an earlier turn set — the thread
+    /// keeps it, and `turn/start` has no "clear" — so a client that wants the model's default back
+    /// sends the level the model reports as its default (`MachineModel.defaultEffort`) instead.
+    async fn set_effort(&self, effort: &str) -> Result<(), AdapterError> {
+        *self
+            .effort
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (effort != "default").then(|| json!(effort));
+        Ok(())
+    }
+
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let _operation = self.turn_operation.lock().await;
         let thread_id = self
@@ -1047,8 +1063,13 @@ impl AgentSession for CodexAppServerSession {
             "threadId": thread_id,
             "input": [{ "type": "text", "text": text, "text_elements": [] }],
         });
-        if let Some(effort) = &self.effort {
-            params["effort"] = json!(effort);
+        let effort = self
+            .effort
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(effort) = effort {
+            params["effort"] = effort;
         }
         let response = self
             .client
@@ -2054,6 +2075,24 @@ mod tests {
         as a per-thread `config` override in `config.toml`'s own vocabulary, which is what
         `codex-cli 0.149.1` was measured to start servers from.
     */
+
+    #[tokio::test]
+    async fn a_chosen_effort_rides_the_next_turn_and_default_stops_sending_one() {
+        let (transport, session, _events) =
+            started(SpawnOptions::new("/repo"), "set-effort-thread").await;
+        let bound = std::time::Duration::from_millis(500);
+        session.set_effort("xhigh").await.expect("set_effort");
+        let _ = tokio::time::timeout(bound, session.send("first")).await;
+        session.set_effort("default").await.expect("set_effort");
+        let _ = tokio::time::timeout(bound, session.send("second")).await;
+        let turns: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|frame| frame["method"] == "turn/start")
+            .collect();
+        assert_eq!(turns[0]["params"].get("effort"), Some(&json!("xhigh")));
+        assert_eq!(turns[1]["params"].get("effort"), None);
+    }
     #[tokio::test]
     async fn the_mcp_servers_ride_thread_start_as_a_config_override() {
         let opts = with_mcp(json!({
@@ -2539,6 +2578,8 @@ mod tests {
                 description: None,
                 source: cadre_protocol::generated::ModelSource::Vendor,
                 origin: Some(cadre_protocol::generated::ModelOrigin::Cli),
+                efforts: None,
+                default_effort: None,
             }],
         );
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))

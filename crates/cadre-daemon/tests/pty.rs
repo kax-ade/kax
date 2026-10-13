@@ -247,6 +247,7 @@ fn session_input(user: &str, text: &str) -> ClientCommand {
         mentions: vec![],
         queue_when_busy: false,
         plugin_origin: None,
+        effort: None,
     })
 }
 
@@ -802,6 +803,7 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &bob,
         )
@@ -856,6 +858,7 @@ async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &anon,
         )
@@ -901,6 +904,7 @@ async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
             mentions: vec![],
             queue_when_busy: false,
             plugin_origin: None,
+            effort: None,
         })
     };
     // Alice takes the lease by typing.
@@ -1443,6 +1447,7 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
                 mentions: vec![],
                 queue_when_busy: false,
                 plugin_origin: None,
+                effort: None,
             }),
             &h.ctx_for("a", "alice"),
         )
