@@ -338,6 +338,7 @@ fn model(vendor: Vendor, id: &str) -> MachineModel {
         label: id.to_string(),
         description: None,
         source: ModelSource::Vendor,
+        origin: None,
     }
 }
 

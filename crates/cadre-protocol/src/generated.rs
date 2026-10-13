@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -3779,6 +3779,8 @@ pub struct MachineModel {
     pub description: Option<String>,
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub origin: Option<ModelOrigin>,
     pub source: ModelSource,
     pub vendor: Vendor,
 }
@@ -5168,6 +5170,90 @@ impl serde::Serialize for ModelHarvestOutcome {
 }
 
 impl<'de> serde::Deserialize<'de> for ModelHarvestOutcome {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/ModelOrigin`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModelOrigin {
+    /// `cli`
+    Cli,
+    /// `endpoint`
+    Endpoint,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ModelOrigin {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["cli", "endpoint"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Cli => "cli",
+            Self::Endpoint => "endpoint",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ModelOrigin {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "cli" => Self::Cli,
+            "endpoint" => Self::Endpoint,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ModelOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ModelOrigin {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ModelOrigin {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable

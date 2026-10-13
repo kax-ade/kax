@@ -183,6 +183,8 @@ pub fn builtin_models(vendor: Vendor) -> Vec<MachineModel> {
                     label: row.label.to_string(),
                     description: row.description.map(str::to_string),
                     source: ModelSource::Vendor,
+                    // CADRE's own table: neither side of the vendor listed it.
+                    origin: None,
                 })
                 .collect()
         })

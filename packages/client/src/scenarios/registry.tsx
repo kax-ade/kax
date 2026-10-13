@@ -13173,6 +13173,44 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-providers-model-refresh",
+    title: "Machine Settings — models after a refresh, by which side listed them",
+    description:
+      "A refresh asked the claude CLI (its aliases) and the provider endpoint (its complete ids). "
+      + "The CLI's own list is tagged CLI; what the endpoint listed is tagged Upstream.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const cli = (id: string, label: string) =>
+        ({ vendor: "claude" as const, id, label, source: "vendor" as const, origin: "cli" as const });
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE,
+            models: [
+              cli("default", "Default"),
+              cli("sonnet", "Sonnet"),
+              cli("opus", "Opus"),
+              cli("haiku", "Haiku"),
+              endpoint("claude-sonnet-5"),
+              endpoint("claude-fable-5-1"),
+              endpoint("claude-opus-5-5"),
+            ],
+            harvest: [{ vendor: "claude" as const, outcome: "ok" as const, detail: "3 from https://gateway.example/v1/models, plus the local CLI's own list" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="The ids Studio Workstation can start Claude with." />,
+      );
+    },
+  },
+  {
     id: "machine-settings-providers-codex-file",
     title: "Machine Settings — Codex's two files",
     description:

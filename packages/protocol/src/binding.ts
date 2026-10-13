@@ -177,6 +177,25 @@ export const ModelSource = z.enum(["vendor", "custom"]);
 export type ModelSource = z.infer<typeof ModelSource>;
 
 /**
+ * **Which of the vendor's two sides listed a `vendor`-sourced model.** A refresh asks both, and they
+ * answer different questions:
+ *
+ * - `cli` — the agent's own command line, in its handshake: Claude's `initialize` `models[]`, codex's
+ *   `model/list`. Aliases (`sonnet`), the `default` sentinel, the `[1m]` variants and display names.
+ * - `endpoint` — the provider endpoint the machine's active profile points at, asked over HTTP
+ *   (`GET /v1/models`) during the same refresh. The complete ids that endpoint will actually serve.
+ *
+ * A field beside {@link ModelSource} rather than a third value of it: `source` is a closed enum the
+ * relay validates member by member, so a new value there would make a newer daemon's whole hello
+ * unparseable to an older relay. This is **optional and open** instead — absent means the daemon did
+ * not say (an older one, the built-in floor, a custom id), and a value this build does not know is
+ * carried through rather than refused.
+ */
+export const MODEL_ORIGINS = ["cli", "endpoint"] as const;
+export const ModelOrigin = openEnum(MODEL_ORIGINS);
+export type ModelOrigin = OpenEnum<(typeof MODEL_ORIGINS)[number]>;
+
+/**
  * One model a machine can start a vendor with.
  *
  * **This is data, not a capability gate, and the difference is why it is allowed to exist at all.**
@@ -205,6 +224,8 @@ export const MachineModel = z.object({
   /** The vendor's one-line description, where it offers one. */
   description: z.string().optional(),
   source: ModelSource,
+  /** Which side of the vendor listed it, for a `vendor` entry. See {@link ModelOrigin}. */
+  origin: ModelOrigin.optional(),
 });
 export type MachineModel = z.infer<typeof MachineModel>;
 
