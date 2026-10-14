@@ -485,6 +485,18 @@ left off. Gemini is the exception: see [known limitations](./known-limitations.m
 You can choose a model in an exited Claude or Codex session before sending. The choice is saved
 without starting the agent, and the next message resumes the conversation with that model.
 
+### Which models a menu offers
+
+The model menus list what each agent's own CLI reports, read when CADRE starts and whenever you
+press **Refresh** on a machine's **Models** list, plus what your provider endpoint lists and any
+model ids you add. CADRE keeps no list of its own, so a new model appears as soon as the installed
+CLI offers it. **Default** is always offered: it starts the agent with whatever model it is
+configured for.
+
+A CLI alias such as `opus` is shown as the model the CLI says it runs, so an endpoint listing that
+model does not add a second row. Each model is tagged **CLI**, **Upstream** (your endpoint) or
+**User**, and the **Show** filter hides a model only when none of its sources is shown.
+
 Claude's newer models use 1M context by default, so they have no separate context switch in CADRE.
 For older models such as Opus 4.6 and Sonnet 4.6, CADRE shows the switch when the machine advertises
 a `[1m]` variant. See [Claude Code's context configuration](https://code.claude.com/docs/en/model-config#extended-context).

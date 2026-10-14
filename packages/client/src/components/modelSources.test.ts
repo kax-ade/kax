@@ -6,7 +6,7 @@ import { loadHiddenModelSources } from "./modelSources.js";
 
 const models: MachineModel[] = [
   { vendor: "claude", id: "default", label: "Default", source: "vendor" },
-  { vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor", origin: "cli" },
+  { vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor", origin: "cli", resolvedModel: "claude-sonnet-5" },
   { vendor: "claude", id: "claude-fable-5-1", label: "claude-fable-5-1", source: "vendor", origin: "endpoint" },
   { vendor: "claude", id: "claude-opus-5-5", label: "claude-opus-5-5", source: "vendor", origin: "endpoint" },
   { vendor: "claude", id: "mine", label: "Mine", source: "custom" },
@@ -40,17 +40,34 @@ describe("the Models list's Show filter in a model menu", () => {
   });
 
   it("keeps a CLI model the endpoint also serves while Upstream is shown, by identity", () => {
-    // The endpoint lists `claude-sonnet-5`, which is what the CLI's `sonnet` names.
+    // The endpoint lists `claude-sonnet-5`, which the CLI says its `sonnet` runs.
     expect(ids(shownModelOptions(options, ["cli"], undefined, ["claude-sonnet-5"], "claude"))).toContain("sonnet");
     expect(ids(shownModelOptions(options, ["cli", "upstream"], undefined, ["claude-sonnet-5"], "claude"))).not.toContain("sonnet");
   });
 
-  it("reads an older daemon's built-in table rows as Built-in, as the Models page does", () => {
+  it("reads an older daemon's whole list as the CLI's, as the Models page does", () => {
     const unstamped = modelOptionsFor([
       { vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor" },
       { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
     ], "claude");
-    expect(unstamped.map((option) => option.sourceTag)).toEqual(["cli", "builtin"]);
+    expect(unstamped.map((option) => option.sourceTag)).toEqual(["cli", "cli"]);
+  });
+
+  it("does not read a vendor with only CADRE's default row as one whose CLI answered", () => {
+    // Gemini reports no list: its `default` row and a person's id are all there is.
+    const gemini = modelOptionsFor([
+      { vendor: "gemini", id: "default", label: "Default", source: "vendor" },
+      { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
+    ], "gemini");
+    expect(gemini.map((option) => option.sourceTag)).toEqual([undefined, "custom"]);
+  });
+
+  it("gives the default row CADRE adds no source, so no filter hides it", () => {
+    const stamped = modelOptionsFor([
+      { vendor: "codex", id: "default", label: "Default", source: "vendor" },
+      { vendor: "codex", id: "gpt-6.1-sol", label: "GPT-6.1 Sol", source: "vendor", origin: "cli" },
+    ], "codex");
+    expect(stamped.map((option) => option.sourceTag)).toEqual([undefined, "cli"]);
   });
 
   it("shows everything when nothing is hidden", () => {

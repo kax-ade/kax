@@ -342,111 +342,21 @@ export interface BuiltinModel {
 }
 
 /**
- * The models CADRE offers when nothing has been harvested — a **floor, not a catalogue**.
+ * **Only the `default` row — CADRE keeps no model catalogue of its own.**
  *
- * # Why the list is local, and not served
+ * Every model a picker offers comes from the vendor: its CLI's own list (claude's `initialize`
+ * reply, codex's `model/list`, read when the daemon starts and on every Refresh), the provider
+ * endpoint's `GET /v1/models`, or an id a person added. A table here went stale with every release —
+ * it still said Opus 4.8 while the installed CLI ran Opus 5.5 — and a stale row is worse than none.
  *
- * **CADRE runs with no relay at all**, and local-only is a first-class mode rather than a
- * degraded one (DESIGN.md §1). A server-sourced model list would therefore leave exactly the
- * users who never sign in with an empty picker, and a desktop app that cannot name a model
- * offline is broken in its simplest configuration. So the table ships in the binary.
- *
- * It lives in `@cadre/protocol` rather than in the client because the *daemon* is what merges
- * it into an advertisement (`crates/cadred/src/daemon.rs`) and the CLI reads the same
- * advertisement. Three drifting copies of a stale list is worse than one.
- *
- * # Why it is a floor and not a replacement
- *
- * The harvest is still the authority, and **a successful one retires this table for that vendor
- * entirely** — not merely the ids it happens to repeat. `crates/cadred/src/models.rs`
- * (`merge_builtin_floor`) skips any vendor whose last harvest outcome is `ok`, because a vendor that
- * has spoken has said what its list *is*, omissions included. Suppressing only exact-id collisions
- * was the first version of this and an independent review was right to call it a defect: it left
- * every builtin id the vendor had retired standing for as long as CADRE shipped the table, which is
- * a second unaccountable catalogue rather than a floor.
- *
- * Below `ok`, the order is harvest, then the user's own `config.json` ids, then this — so a floor
- * entry only ever fills a gap nobody else claimed. That is what makes fixing the harvest an additive
- * change rather than a rewrite.
- *
- * # How a stale entry degrades
- *
- * To **a wrong-but-overridable default, never to a crash or an empty picker**, and that is the
- * only property this table has to keep. A retired id is one row in a menu whose selection
- * produces the vendor-side error the user would have got by typing it — measured on claude
- * 2.1.218, `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn
- * fails (`crates/cadre-claude-sdk/src/session.rs`, deleted in #1182). The three escapes are all
- * already built: one session of that vendor replaces the row with the harvested truth, the
- * `models` section of `~/.cadre/config.json` adds any id this table has never heard of, and
- * claude's `default` row below is spawnable whatever else has been retired.
- *
- * # This table needs a review cadence, and that is a real cost
- *
- * Not a hypothetical one: **two of the eleven ids first written here were already dying**, and both
- * were caught by review rather than by anything automatic. `gpt-5.4` leaves Codex for
- * ChatGPT-signed-in users on 2026-08-31 — six days after it was added — and `gemini-3-pro` named a
- * model shut down on 2026-03-09 under a spelling (`gemini-3-pro-preview`) it never had. A retiring
- * id in the *floor* inverts the feature: this list is what is supposed to work when the harvest
- * cannot, so a user who picks a dead row was failed by the fallback itself.
- *
- * Nothing in this repo can detect that. The ids are opaque strings to every test here; the byte
- * fences prove the three copies agree, not that any of them is true. **So this table has to be read
- * against the vendors' own model lists on a cadence** — at minimum whenever a vendor ships a
- * generation, which in 2026 has been roughly quarterly. The reference implementation this seed came
- * from shows exactly that churn in its changelog, and the honest position is that CADRE has
- * inherited it rather than avoided it.
- *
- * # What is in it, and how sure
- *
- * Confidence is uneven and is recorded rather than smoothed over:
- *
- * - **claude** — corroborated twice (the reference implementation and the model catalogue bundled
- *   with this repo's tooling). Bare aliases rather than dated suffixes, which is what the vendor
- *   accepts.
- * - **codex** — `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna` are the flagship/workhorse/budget
- *   tiers of the GPT-5.6 family (GA 2026-07-09), all three confirmed. `gpt-5.5` (2026-04-23) is
- *   confirmed, superseded, still selectable, and on no announced retirement list.
- * - **gemini** — verified verbatim against Google's published model list, which matters more here
- *   than anywhere else in this table: **CADRE cannot harvest gemini at all**, so these rows are not
- *   a floor under a harvest but the only list there will ever be until the SDK regains the field.
- *   `agent-client-protocol` 2.0.0 dropped `availableModels`, so serde discards gemini's list before
- *   `crates/cadre-acp` can read one entry (`ModelsSection`'s `NEVER_HARVESTED` set exists for that
- *   reason). A wrong id here is permanently wrong.
+ * `default` is not a model: it is "whatever the agent is configured for", the one spawn that pins
+ * nothing, so it is offered for every vendor whether or not anything has answered. Gemini, whose
+ * SDK no longer reports a list, therefore offers `default` and the ids a person adds.
  */
 export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
-  claude: [
-    DEFAULT_BUILTIN_MODEL,
-    { id: "claude-opus-5-5", label: "Opus 5.5" },
-    { id: "claude-sonnet-5", label: "Sonnet 5" },
-    { id: "claude-fable-5-1", label: "Fable 5.1" },
-    { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
-    { id: "claude-haiku-4-5", label: "Haiku 4.5" },
-  ],
-  codex: [
-    DEFAULT_BUILTIN_MODEL,
-    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
-    { id: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
-    { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
-    // A generation behind and kept deliberately: superseded by 5.6 but still selectable in Codex,
-    // and not on any announced retirement list. `gpt-5.4` was here and is **gone** — it leaves
-    // Codex for ChatGPT-signed-in users on 2026-08-31, and OpenAI's own migration points at
-    // `gpt-5.6-terra`, which is already above. See the retirement note in the module docs.
-    { id: "gpt-5.5", label: "GPT-5.5" },
-  ],
-  gemini: [
-    DEFAULT_BUILTIN_MODEL,
-    // **Verified verbatim against Google's own model list, because nothing else can verify them.**
-    // `gemini-3-pro` was here and was wrong twice over: the id Google published was
-    // `gemini-3-pro-preview` (so the spelling never existed) and that model was **shut down on
-    // 2026-03-09**. On a vendor whose list can never be harvested, that row would have been
-    // permanently wrong rather than wrong until the next session.
-    //
-    // One stable id and one preview id, on purpose: `-preview` entries are deprecated with as
-    // little as two weeks' notice, so a gemini floor made only of them has a short and unattended
-    // half-life.
-    { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },
-    { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)" },
-  ],
+  claude: [DEFAULT_BUILTIN_MODEL],
+  codex: [DEFAULT_BUILTIN_MODEL],
+  gemini: [DEFAULT_BUILTIN_MODEL],
 };
 
 /**

@@ -1,16 +1,17 @@
-import { BUILTIN_MODELS, type MachineModel, type Vendor } from "@cadre/protocol";
+import type { MachineModel, Vendor } from "@cadre/protocol";
 
 /**
  * Where CADRE learned about a model. A row carries every tag that applies, because one id can be
- * reported by the CLI, listed by the endpoint, shipped in the built-in table and added by hand.
+ * reported by the CLI, listed by the endpoint and added by hand. CADRE keeps no table of its own,
+ * so there is no fourth source.
  *
  * Here rather than in `ProvidersSection` because the composers filter by it too: the Models list's
  * "Show" chips are a per-vendor preference, and the menus a chat is started from honour it.
  */
-export type ModelSourceTag = "cli" | "upstream" | "custom" | "builtin";
+export type ModelSourceTag = "cli" | "upstream" | "custom";
 
-/** The order tags are drawn and filtered in: the CLI's own word first, CADRE's fallback last. */
-export const MODEL_SOURCE_TAGS: readonly ModelSourceTag[] = ["cli", "upstream", "custom", "builtin"];
+/** The order tags are drawn and filtered in: the CLI's own word first. */
+export const MODEL_SOURCE_TAGS: readonly ModelSourceTag[] = ["cli", "upstream", "custom"];
 
 export function isModelSourceTag(value: unknown): value is ModelSourceTag {
   return typeof value === "string" && (MODEL_SOURCE_TAGS as readonly string[]).includes(value);
@@ -37,18 +38,18 @@ export function loadHiddenModelSources(raw: unknown): HiddenModelSources {
  *
  * The Models page folds several advertised strings into one row and so can carry several tags; a
  * menu entry is one string, so it has one. Mirrors `modelRows`' rule: a daemon's stamped `origin`
- * decides, an origin-less row on a stamping daemon is CADRE's own, and an older daemon's list is the
- * command line's. An origin this build cannot name has no tag, and is never hidden for it.
+ * decides, and an older daemon's list is the command line's. A row with no source to name — the
+ * `default` row CADRE adds, or an origin this build does not know — has no tag, and is never hidden.
  */
 export function modelSourceTagOf(model: MachineModel, stamped: boolean): ModelSourceTag | undefined {
   if (model.source === "custom") return "custom";
   if (model.origin === "endpoint") return "upstream";
   if (model.origin === "cli") return "cli";
-  if (model.origin !== undefined) return undefined;
-  if (stamped) return "builtin";
-  // A daemon that stamps nothing: an id from CADRE's own table is the floor, as `modelRows` reads
-  // it before any harvest, and anything else is what the command line reported.
-  return BUILTIN_MODELS[model.vendor].some((row) => row.id === model.id) ? "builtin" : "cli";
+  // `default` names no source when nothing says one listed it: it is the row CADRE adds for every
+  // vendor, and a vendor with nothing else (gemini) must not read as one whose CLI answered.
+  if (model.origin !== undefined || stamped || model.id === "default") return undefined;
+  // A daemon that stamps nothing: its list was only ever the command line's.
+  return "cli";
 }
 
 /** Whether a daemon stamps origins on this vendor's list at all. See {@link modelSourceTagOf}. */

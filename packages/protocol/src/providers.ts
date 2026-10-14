@@ -243,8 +243,9 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       promptEnhancement: true,
     },
     models: {
-      aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5", haiku: "claude-haiku-4-5" },
-      longContext: ["claude-opus-5-5", "claude-sonnet-5"],
+      // None: what an alias runs is the CLI's answer (`MachineModel.resolvedModel`), never a table.
+      aliases: {},
+      longContext: [],
     },
     cliVersion: { minimum: "2.1.218" },
     cliUpdate: ["update"],

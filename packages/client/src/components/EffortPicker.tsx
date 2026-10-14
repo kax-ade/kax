@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "./ui/select.js
 export function EffortPicker({
   vendor,
   model,
+  cliLevels,
   value,
   disabled,
   disabledWhy,
@@ -25,6 +26,8 @@ export function EffortPicker({
   vendor: Vendor | undefined;
   /** The chosen model's row, for which levels it takes. */
   model: EffortSource | undefined;
+  /** The levels the CLI reported for its default model, for a model it did not list. */
+  cliLevels?: readonly string[] | undefined;
   /** The level chosen, or `undefined` for none (the vendor's own). */
   value: string | undefined;
   disabled?: boolean;
@@ -33,11 +36,14 @@ export function EffortPicker({
   onChange: (effort: string) => void;
 }) {
   const t = useT();
-  const levels = effortLevelsFor(vendor, model);
-  if (levels.length === 0) return null;
+  const levels = effortLevelsFor(vendor, model, cliLevels);
+  const current = value ?? DEFAULT_EFFORT;
+  // Hidden only when there is nothing to offer *and* nothing to take back: a level picked earlier
+  // (for another model, or before the machine stopped reporting levels) keeps the pill, so its
+  // Default is still there to clear it.
+  if (levels.length === 0 && current === DEFAULT_EFFORT) return null;
   // A level this model does not list (picked for another model) is still shown, so the pill never
   // claims a level other than the one the next message will carry.
-  const current = value ?? DEFAULT_EFFORT;
   const options = [DEFAULT_EFFORT, ...levels, ...(current === DEFAULT_EFFORT || levels.includes(current) ? [] : [current])];
   /*
     What Default is, said as precisely as the machine allows. Claude clears its flag, so the agent's

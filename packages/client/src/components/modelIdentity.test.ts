@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasNativeLongContext, longContextIdFor, modelIdentity, nameModel, splitModifier } from "./modelIdentity.js";
+import { hasNativeLongContext, longContextIdFor, modelIdentity, modelIdentityOf, nameModel, splitModifier } from "./modelIdentity.js";
 
 /**
  * The `[1m]` rules, tested where they are **authored** rather than where they are rendered.
@@ -101,9 +101,11 @@ describe("longContextIdFor", () => {
 
 describe("splitModifier and modelIdentity", () => {
   /** Unchanged behaviour, pinned here because the new rules read through both. */
-  it("splits the modifier off and resolves the alias", () => {
+  it("splits the modifier off, and resolves an alias only by what the CLI says it runs", () => {
     expect(splitModifier("sonnet[1m]")).toEqual({ base: "sonnet", longContext: true });
-    expect(modelIdentity("claude", "sonnet[1m]").identity).toBe("claude-sonnet-5");
+    // No table: an alias with nothing from the CLI is the string it is.
+    expect(modelIdentity("claude", "sonnet[1m]").identity).toBe("sonnet");
+    expect(modelIdentityOf("claude", { id: "sonnet[1m]", resolvedModel: "claude-sonnet-5[1m]" }).identity).toBe("claude-sonnet-5");
   });
 });
 
@@ -144,12 +146,14 @@ describe("nameModel", () => {
   });
 
   /** Rung 3: the table may *propose* a complete id, and only the endpoint may confirm one. */
-  it("resolves an alias only when the endpoint lists what the table points at", () => {
-    expect(nameModel("claude", "sonnet", ["claude-sonnet-5"])).toEqual({
+  it("spells an alias out only when the endpoint lists what the CLI says it runs", () => {
+    expect(nameModel("claude", "sonnet", ["claude-sonnet-5"], "claude-sonnet-5")).toEqual({
       id: "sonnet",
       confirmed: "claude-sonnet-5",
     });
-    expect(nameModel("claude", "opus", SERVED)).toEqual({ id: "opus", unlisted: true });
+    // Without the CLI's word there is nothing to propose: CADRE keeps no alias table.
+    expect(nameModel("claude", "sonnet", ["claude-sonnet-5"])).toEqual({ id: "sonnet", unlisted: true });
+    expect(nameModel("claude", "opus", SERVED, "claude-opus-5-5")).toEqual({ id: "opus", unlisted: true });
   });
 
   /** The disagreement this exists to surface: an advertised id no endpoint list names. */

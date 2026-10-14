@@ -16,6 +16,7 @@ import { splitModifier } from "../modelIdentity.js";
 import { modelIdToSend, modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { EffortPicker } from "../EffortPicker.js";
+import { cliEffortLevels } from "../effort.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -364,6 +365,7 @@ export function ComposerModelPicker({
         <EffortPicker
           vendor={vendor}
           model={option}
+          cliLevels={cliEffortLevels(models)}
           value={effort}
           disabled={!writable}
           {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
