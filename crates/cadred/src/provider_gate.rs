@@ -185,10 +185,10 @@ mod tests {
 
     /// The whole path, as the daemon composes it: a `machine.plugins.setEnabled` turning the Claude
     /// plugin off makes the gated Claude adapter unavailable with the sentence and refuses a start;
-    /// turning it back on restores both. Nothing restarts in between.
+    /// turning it back on lifts the gate. Nothing restarts in between. (Whether a start then
+    /// succeeds is a question about a real `claude`, which no unit test has.)
     #[tokio::test]
     async fn turning_the_plugin_off_turns_the_adapter_off() {
-        use cadre_daemon::AgentAdapter as _;
         use cadre_protocol::generated::{ClientCommand, MachinePluginsSetEnabledCmd};
         use std::sync::Arc;
 
@@ -201,11 +201,13 @@ mod tests {
             manager,
         )
         .with_provider_gate(Arc::clone(&gate));
-        let claude = crate::adapters::registrations()
-            .into_iter()
-            .find(|adapter| adapter.vendor() == Vendor::Claude)
-            .expect("a Claude driver")
-            .with_gate(Arc::clone(&gate));
+        // The adapter a spawn naming no driver resolves to, out of the registry the daemon builds --
+        // so the gate's attachment in `create_adapter_registry_with` is what is under test, not a
+        // `.with_gate` fitted here by hand.
+        let claude =
+            crate::adapters::create_adapter_registry_with(None, None, Some(Arc::clone(&gate)))
+                .resolve(Vendor::Claude, None)
+                .expect("a Claude driver");
         assert_eq!(gate.turned_off(Vendor::Claude), None, "on by default");
 
         let set = |enabled: bool| {
@@ -244,6 +246,28 @@ mod tests {
             claude.probe(),
             Some(cadre_daemon::AdapterAvailability::Unavailable(ref why)) if why.contains("turned off")
         ));
+    }
+
+    /// A `plugins.json` the migration could not write to -- here an invalid one, which every write
+    /// refuses -- leaves the providers missing from the enabled set; the gate keeps them on anyway,
+    /// because nobody turned them off.
+    #[test]
+    fn a_migration_that_could_not_land_leaves_every_provider_on() {
+        use std::sync::Arc;
+        let state = tempfile::tempdir().expect("tempdir");
+        std::fs::write(state.path().join("plugins.json"), "{ not json").expect("corrupt");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let gate = Arc::new(ProviderGate::new());
+        let _shared = crate::plugins::PluginsShared::with_roots(
+            crate::plugins::packages::PackageRoots::discover_for_tests(state.path()),
+            manager,
+        )
+        .with_provider_gate(Arc::clone(&gate));
+        assert!(!crate::paths::provider_split_recorded(state.path()));
+        for vendor in cadre_protocol::binding::VENDORS {
+            assert_eq!(gate.turned_off(vendor), None, "{vendor:?}");
+        }
     }
 
     #[test]

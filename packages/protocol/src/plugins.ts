@@ -583,8 +583,9 @@ const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
  * way, so a manifest one side accepts the others cannot refuse.
  */
 const contractRangeAdmits = (range: string, version: string): boolean => {
+  // No trim here: only the whole range is trimmed, so `^ 1.0.0` is refused, as the daemon refuses it.
   const parse = (text: string): [number, number, number] | undefined => {
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text.trim());
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text);
     return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
   };
   const compare = (a: [number, number, number], b: [number, number, number]) =>

@@ -927,7 +927,15 @@ impl PluginsShared {
             return;
         }
         let roster = self.roster();
-        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let mut enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        // **Fail open until the migration is on record.** If its write never landed -- an
+        // unwritable or invalid `plugins.json` -- the providers are missing from the set because
+        // of a disk problem, not because somebody turned them off, and that must not stop Claude.
+        if !crate::paths::provider_split_recorded(&self.roots.state_dir) {
+            for (id, _) in builtin_providers::MANIFESTS {
+                enabled.insert(id.to_string());
+            }
+        }
         let blocked = extensions::blocked_reasons(&roster, &enabled);
         gate.set(crate::provider_gate::compute(&roster, &enabled, &blocked));
     }
