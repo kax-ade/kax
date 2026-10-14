@@ -489,7 +489,7 @@ describe("composer model picker", () => {
  *
  * The reported defect is one word long: the menu said `Opus`, and did not say which. The mechanism
  * that would have said is `MODEL_ALIASES`, and on this machine's endpoint it is wrong — it points
- * `opus` at `claude-opus-4-8`, which `GET {ANTHROPIC_BASE_URL}/v1/models` does not serve and a live
+ * `opus` at `claude-opus-5-5`, which `GET {ANTHROPIC_BASE_URL}/v1/models` does not serve and a live
  * spawn refused as "may not exist or you may not have access". So these cases are about **evidence**,
  * not about spelling: which source a row is allowed to be named from, and what it says when the two
  * lists it can see disagree.
@@ -512,7 +512,7 @@ describe("what the picker calls a model", () => {
     models: [
       { vendor: "claude", id: "default", label: "Default", source: "vendor" },
       { vendor: "claude", id: "opus", label: "Opus", source: "vendor" },
-      { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
+      { vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" },
     ],
   };
 
@@ -529,13 +529,13 @@ describe("what the picker calls a model", () => {
   });
 
   /**
-   * Rung 4 refused. With no endpoint list, `claude-opus-4-8` is the alias table's guess and this row
+   * Rung 4 refused. With no endpoint list, `claude-opus-5-5` is the alias table's guess and this row
    * must not wear it — that id is precisely the one the endpoint refuses.
    */
   it("never spells an alias out on the table's word alone", async () => {
     const user = userEvent.setup();
     setup({ machine: ALIASES, summary: { model: "opus" } });
-    expect((await open(user)).join("|")).not.toContain("Opusclaude-opus-4-8");
+    expect((await open(user)).join("|")).not.toContain("Opusclaude-opus-5-5");
   });
 
   /**
@@ -548,10 +548,10 @@ describe("what the picker calls a model", () => {
     setup({
       machine: ALIASES,
       summary: { model: "opus" },
-      providers: servingProfile(["claude-opus-4-8", "claude-fable-5"]),
+      providers: servingProfile(["claude-opus-5-5", "claude-fable-5"]),
     });
     await vi.waitFor(async () =>
-      expect(await open(user)).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus"),
+      expect(await open(user)).toContain("Opusclaude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
     );
   });
 
@@ -564,7 +564,7 @@ describe("what the picker calls a model", () => {
     const user = userEvent.setup();
     setup({ machine: ALIASES, summary: { model: "opus" }, providers: servingProfile(["claude-opus-5"]) });
     await vi.waitFor(async () =>
-      expect(await open(user)).toContain("Opus 4.8claude-opus-4-8 · https://api.example.ai/v1 did not list this id"),
+      expect(await open(user)).toContain("Opus 5.5claude-opus-5-5 · https://api.example.ai/v1 did not list this id"),
     );
   });
 
@@ -577,7 +577,7 @@ describe("what the picker calls a model", () => {
 
   /**
    * **The wire is untouched.** Everything above is a display, and the one thing #409 settled is that
-   * a spawn sends the advertised string. Picking the row that now *reads* `claude-opus-4-8` must
+   * a spawn sends the advertised string. Picking the row that now *reads* `claude-opus-5-5` must
    * still send `opus`.
    */
   it("sends the advertised string however the row is named", async () => {
@@ -585,10 +585,10 @@ describe("what the picker calls a model", () => {
     const { controller } = setup({
       machine: ALIASES,
       summary: { model: "default" },
-      providers: servingProfile(["claude-opus-4-8"]),
+      providers: servingProfile(["claude-opus-5-5"]),
     });
     await vi.waitFor(async () =>
-      expect(await open(user)).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus"),
+      expect(await open(user)).toContain("Opusclaude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
     );
     await user.click(await screen.findByRole("option", { name: "Opus" }));
     expect(controller.setModel).toHaveBeenCalledWith("s-1", "opus");
@@ -632,7 +632,7 @@ describe("what the picker calls a model", () => {
    */
   it("ignores a profile the machine is not authenticating with", async () => {
     const user = userEvent.setup();
-    const cliMode = servingProfile(["claude-opus-4-8"]);
+    const cliMode = servingProfile(["claude-opus-5-5"]);
     setup({
       machine: ALIASES,
       summary: { model: "opus" },
@@ -661,12 +661,12 @@ describe("what the picker calls a model", () => {
     expect(before).not.toContain("listed by");
 
     act(() => {
-      rememberEndpointModels("local", servingProfile(["claude-opus-4-8"]));
+      rememberEndpointModels("local", servingProfile(["claude-opus-5-5"]));
     });
 
     await vi.waitFor(() => {
       const after = screen.getAllByRole("option").map((o) => o.textContent ?? "").join("|");
-      expect(after).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus");
+      expect(after).toContain("Opusclaude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus");
     });
   });
 
@@ -682,7 +682,7 @@ describe("what the picker calls a model", () => {
     const { controller } = setup({
       machine: ALIASES,
       summary: { model: "opus" },
-      providers: servingProfile(["claude-opus-4-8"]),
+      providers: servingProfile(["claude-opus-5-5"]),
       panes: 2,
     });
     await vi.waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalled());

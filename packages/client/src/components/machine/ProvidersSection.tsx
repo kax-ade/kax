@@ -25,7 +25,7 @@ import { Trans } from "react-i18next";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
-import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
+import { DEFAULT_MODEL_ID, modelIdentity, modelIdentityOf, nameModel, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
 import { Button } from "../ui/button.js";
@@ -206,7 +206,7 @@ export function modelRows(
       });
       continue;
     }
-    const { identity, longContext } = modelIdentity(vendor, model.id);
+    const { identity, longContext } = modelIdentityOf(vendor, model);
     // Built-in-ness is a property of the *advertised* string, because that is what the floor table
     // holds: `claude-sonnet-5` is in it and `sonnet` is not, and folding them must not lose that.
     // Which side listed it, when the daemon says (see the header). Otherwise the floor heuristic.

@@ -119,9 +119,9 @@ pub const BUILTIN_MODELS: &[(&str, &[BuiltinModel])] = &[
         "claude",
         &[
             DEFAULT_MODEL,
-            model("claude-opus-4-8", "Opus 4.8"),
+            model("claude-opus-5-5", "Opus 5.5"),
             model("claude-sonnet-5", "Sonnet 5"),
-            model("claude-fable-5", "Fable 5"),
+            model("claude-fable-5-1", "Fable 5.1"),
             model("claude-sonnet-4-6", "Sonnet 4.6"),
             model("claude-haiku-4-5", "Haiku 4.5"),
         ],
@@ -187,6 +187,7 @@ pub fn builtin_models(vendor: Vendor) -> Vec<MachineModel> {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 })
                 .collect()
         })

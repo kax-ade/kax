@@ -341,6 +341,7 @@ fn model(vendor: Vendor, id: &str) -> MachineModel {
         origin: None,
         efforts: None,
         default_effort: None,
+        resolved_model: None,
     }
 }
 

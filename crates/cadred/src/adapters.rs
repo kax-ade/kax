@@ -1883,6 +1883,7 @@ mod tests {
                 origin: None,
                 efforts: None,
                 default_effort: None,
+                resolved_model: None,
             }],
         );
         let forwarded = dm::AgentAdapter::models(&bridged);

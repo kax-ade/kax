@@ -53,13 +53,39 @@ describe("modelEntries", () => {
     expect(find(list, "claude-fable-5-1")?.tags).toEqual(["upstream"]);
     // `sonnet` resolves to `claude-sonnet-5`, so the CLI's alias and the endpoint's id are one row.
     expect(find(list, "claude-sonnet-5")?.tags).toEqual(["cli", "upstream"]);
-    expect(find(list, "claude-opus-4-8")?.tags).toEqual(["cli"]);
+    expect(find(list, "claude-opus-5-5")?.tags).toEqual(["cli"]);
+  });
+
+  /**
+   * **The CLI's own word for what an alias runs beats CADRE's table.** A live claude 2.1.280 reports
+   * `opus[1m]` as `claude-opus-5-5[1m]`; the table once said `claude-opus-4-8`, which filed the CLI's
+   * Opus under a stale "Opus 4.8" row and left the endpoint's `claude-opus-5-5` an Upstream-only row
+   * that switching Upstream off removed. A model the table has never heard of proves it is the
+   * vendor's answer being used, not a refreshed table.
+   */
+  it("groups a CLI alias with the endpoint's id by what the CLI says the alias runs", () => {
+    const refreshed: MachineModel[] = [
+      model({ vendor: "claude", id: "default", label: "Default", origin: "cli" }),
+      model({ vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", origin: "cli", resolvedModel: "claude-opus-7[1m]" }),
+      model({ vendor: "claude", id: "haiku", label: "Haiku", origin: "cli", resolvedModel: "claude-haiku-4-5-20251001" }),
+      model({ vendor: "claude", id: "claude-opus-7", origin: "endpoint" }),
+      model({ vendor: "claude", id: "claude-haiku-4-5", origin: "endpoint" }),
+    ];
+    const list = modelEntries("claude", modelRows(refreshed, "claude", OK), {});
+    expect(list.filter((entry) => entry.key === "claude-opus-7")).toHaveLength(1);
+    expect(find(list, "claude-opus-7")?.tags).toEqual(["cli", "upstream"]);
+    // A snapshot date is not a different model.
+    expect(find(list, "claude-haiku-4-5")?.tags).toEqual(["cli", "upstream"]);
+    // A resolved default would be folded here too; the harvest never sends one (see `models.rs`),
+    // and the grouping refuses it as well.
+    expect(modelEntries("claude", modelRows([model({ vendor: "claude", id: "default", origin: "cli", resolvedModel: "claude-opus-7" })], "claude", OK), {})
+      .map((entry) => entry.key)).toContain("default");
   });
 
   /** An older daemon stamps no origin at all, and its list was only ever the command line's. */
   it("reads an older daemon's vendor list as the CLI's, as before", () => {
     const list = modelEntries("claude", modelRows([model({ vendor: "claude", id: "opus", label: "Opus" })], "claude", OK), {});
-    expect(find(list, "claude-opus-4-8")?.tags).toEqual(["cli"]);
+    expect(find(list, "claude-opus-5-5")?.tags).toEqual(["cli"]);
   });
 
   /** Raised by review: once a daemon says which side listed a row, nothing else may relabel it. */
@@ -125,7 +151,7 @@ describe("modelEntries", () => {
     // A name a person gave wins over everything a source reported.
     expect(find(entries(), "my-proxy-model")?.label).toBe("My proxy");
     // An endpoint-only id the table does not know is called by its id.
-    expect(find(entries(["claude-fable-5-1"]), "claude-fable-5-1")?.label).toBe("claude-fable-5-1");
+    expect(find(entries(["claude-fable-6"]), "claude-fable-6")?.label).toBe("claude-fable-6");
   });
 });
 

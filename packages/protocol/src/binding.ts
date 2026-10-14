@@ -244,6 +244,13 @@ export const MachineModel = z.object({
   efforts: z.array(ModelEffort).max(16).optional(),
   /** The level the vendor uses when none is chosen (codex's `defaultReasoningEffort`), where it says. */
   defaultEffort: ModelEffort.optional(),
+  /**
+   * The complete model this id runs today, as the vendor's own CLI resolved it (claude's
+   * `resolvedModel`: `opus[1m]` → `claude-opus-5-5[1m]`). What a picker groups an alias by, rather
+   * than a table that goes stale with every release. Absent where the vendor does not say, and for
+   * `default`, whose target is a setting rather than a model.
+   */
+  resolvedModel: z.string().min(1).max(256).optional(),
 });
 export type MachineModel = z.infer<typeof MachineModel>;
 
@@ -409,9 +416,9 @@ export interface BuiltinModel {
 export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
   claude: [
     DEFAULT_BUILTIN_MODEL,
-    { id: "claude-opus-4-8", label: "Opus 4.8" },
+    { id: "claude-opus-5-5", label: "Opus 5.5" },
     { id: "claude-sonnet-5", label: "Sonnet 5" },
-    { id: "claude-fable-5", label: "Fable 5" },
+    { id: "claude-fable-5-1", label: "Fable 5.1" },
     { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
     { id: "claude-haiku-4-5", label: "Haiku 4.5" },
   ],
