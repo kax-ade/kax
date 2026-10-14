@@ -69,7 +69,11 @@ export function ModelIdLine({
   const resolved = option.resolvedModel?.replace(/-\d{8}(?=\[|$)/, "");
   const runs = naming.confirmed ?? resolved;
   const target = runs !== undefined && runs !== naming.id && runs !== splitModifier(naming.id).base ? runs : undefined;
-  const shown = target === undefined ? naming.id : `${naming.id} → ${target}`;
+  // The alias a person knows the model by, without the 1M modifier: the row's switch says 1M.
+  const alias = splitModifier(naming.id).base;
+  const shown = alias;
+  // The exact id a spawn sends, and what the CLI says it runs, for whoever hovers.
+  const full = target === undefined ? naming.id : `${naming.id} → ${target}`;
   const note =
     naming.confirmed === undefined
       ? naming.unlisted === true
@@ -91,12 +95,11 @@ export function ModelIdLine({
     for a screen reader, its text — rather than a third line.
   */
   return (
-    <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line" title={note}>
+    <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line" title={note === undefined ? full : `${full} · ${note}`}>
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
           copies into a config file, and a sentence around it makes that harder for no gain. */}
-      <span data-testid="model-id">{naming.id}</span>
-      {target === undefined ? null : <span>{` → ${target}`}</span>}
-      {note === undefined ? null : <span className="sr-only">{` · ${note}`}</span>}
+      <span data-testid="model-id">{alias}</span>
+      <span className="sr-only">{`${alias === full ? "" : ` · ${full}`}${note === undefined ? "" : ` · ${note}`}`}</span>
     </span>
   );
 }

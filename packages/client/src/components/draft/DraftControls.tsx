@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Cpu, FolderOpen, GitBranch } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { ProviderLabel } from "../ProviderIcon.js";
@@ -14,13 +14,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select.js";
-import { shownModelOptions, type ModelOption } from "../useAvailableModels.js";
+import { modelOptionFor, shownModelOptions, type ModelOption } from "../useAvailableModels.js";
 import { type MachineAdvertisement } from "../SpawnModeChoice.js";
 import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
-import { ModelIdLine } from "../ModelIdLine.js";
+import { longContextKeys, ModelRowAside } from "../ModelRowAside.js";
 import { useEndpointModels, useProbedProviders } from "../useEndpointModels.js";
 import { MachineAccessMark } from "../MachineSharingToggle.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
@@ -146,7 +146,15 @@ export function DraftControls({
   const thisMachineId = useThisMachineId();
   const project = folder?.project;
   const showWorktree = folderHasIsolation(folder);
-  const selectedModel = models.find((option) => option.id === model);
+  // The row the stored id belongs to — itself, or the row whose 1M variant it is.
+  const selectedModel = modelOptionFor(models, model);
+  const atLongContext = model !== undefined && selectedModel?.longContextId === model;
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  /** Pick `row` with or without 1M and close the menu. */
+  const pickRow = (row: ModelOption, on: boolean) => {
+    setModelMenuOpen(false);
+    onPatch({ model: on ? (row.longContextId ?? row.id) : row.id });
+  };
   /*
     Hidden entirely for a vendor with no 1M model anywhere in its list, rather than drawn dead.
 
@@ -361,7 +369,9 @@ export function DraftControls({
         dropUp
         // The resolved id, so a model this provider does not offer reads as *unset* rather than as a
         // trigger showing a placeholder over a value Send would have passed on. See the props.
-        value={model ?? ""}
+        value={selectedModel?.id ?? ""}
+        open={modelMenuOpen}
+        onOpenChange={setModelMenuOpen}
         onValueChange={(next) => onPatch({ model: next })}
         // `models.length === 0` is not "no models exist": a provider that has not been chosen has
         // nothing to list, and a dead trigger says that better than an empty menu the reader has to
@@ -370,7 +380,9 @@ export function DraftControls({
       >
         <SelectTrigger aria-label={t("spawn.draft.modelAria")} className={TRIGGER}>
           <Cpu className={COMPOSER_PILL_ICON} aria-hidden />
-          <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
+          {selectedModel === undefined
+            ? <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
+            : <span className="truncate">{atLongContext ? t("session.transcript.longContextPill", { model: selectedModel.label }) : selectedModel.label}</span>}
         </SelectTrigger>
         <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
           {menu.map((model) => (
@@ -411,7 +423,19 @@ export function DraftControls({
                 it — the machine's own resolution text, alone.
               */
               className="py-1.5 text-xs"
-              aside={draft.vendor === undefined ? null : <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />}
+              aside={draft.vendor === undefined ? null : (
+                <ModelRowAside
+                  vendor={draft.vendor}
+                  option={model}
+                  endpoint={endpoint}
+                  on={atLongContext && model.id === selectedModel?.id}
+                  onLongContext={(on) => pickRow(model, on)}
+                />
+              )}
+              onKeyDown={longContextKeys(model, (on) => pickRow(model, on))}
+              // Selecting the row that is already chosen raises no change, so a click on it is read
+              // here: picking the model's row means the model without 1M.
+              onClick={() => { if (atLongContext && model.id === selectedModel?.id && !model.longContextOnly) pickRow(model, false); }}
               description={
                 model.description === undefined ? undefined : (
                   <span className="line-clamp-1 text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80" title={model.description}>
