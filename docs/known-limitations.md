@@ -159,6 +159,14 @@ UI Studio, Asset Studio and the 3D previewer) are bundled but start off, because
 the maintainers' own studio work and are not part of the supported alpha. An install that already
 had any of them keeps them.
 
+**Agents are plugins, but only the three built in can run.** Claude, Codex and Gemini are listed in
+the Store as plugins and can be turned off there. A plugin package describing any other agent is
+refused when it loads (it appears under *Not loaded*) and cannot be published to the registry,
+because this release has no way to run a driver that is not compiled into CADRE. Turning an agent
+off takes effect at once on the machine you are using; on a remote machine the new-chat pickers keep
+offering it until that machine next connects, and choosing it there is refused with the reason. An
+older desktop app connected to a newer machine lists the three under plugins made for a newer CADRE.
+
 Installing third-party code is the largest thing on this page, so the limits that remain are worth
 reading in full rather than skimming:
 

@@ -101,6 +101,7 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
   service: "workspace.pluginStore.kindService",
   extensionPoint: "workspace.pluginStore.kindExtensionPoint",
   extension: "workspace.pluginStore.kindExtension",
+  agentProvider: "workspace.pluginStore.kindAgentProvider",
 };
 
 /** Why the Store could not open a plugin, in the reader's words. */
@@ -152,6 +153,8 @@ function unreadableKey(reason: PluginUnreadableReasonMsg): MessageKey {
 
 function contributionName(contribution: Contribution): string {
   if (contribution.kind === "extensionPoint" || contribution.kind === "extension") return contribution.title ?? contribution.id;
+  // The agent's own product name -- "Gemini CLI", the program a person would recognise.
+  if (contribution.kind === "agentProvider") return contribution.provider.productName;
   return "title" in contribution ? contribution.title : contribution.name;
 }
 
@@ -439,7 +442,7 @@ function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: strin
   </label>;
 }
 
-const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "panelView", "panelSection", "widget", "theme", "service"];
+const KIND_ORDER: readonly Contribution["kind"][] = ["agentProvider", "editor", "panelView", "panelSection", "widget", "theme", "service"];
 
 /**
  * How many unreadable entries "Not loaded" draws before it counts the rest instead (#1118). Well

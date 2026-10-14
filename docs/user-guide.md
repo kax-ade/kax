@@ -147,6 +147,17 @@ active Node.js version is below the machine's minimum.
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
+### Turning an agent off
+
+Claude, Codex and Gemini are plugins: open the **Plugin Store** and choose the **Agent** filter to
+see them. Each is built into CADRE and turned on for every machine, and each can be turned off with
+**Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
+or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
+in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
+Chats already running keep running, history stays readable, and sessions started in a terminal are
+still listed. Turn the plugin back on with **Enable**; nothing needs restarting. These three cannot be
+installed over from a file or the registry, because they update with CADRE itself.
+
 ### Updating Claude or Codex
 
 Open **Settings > This machine > Agents**, choose Claude or Codex, and press **Update Claude** or

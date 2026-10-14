@@ -1,6 +1,7 @@
 import { ZodSchema } from "zod";
 import { BUILTIN_MODELS } from "../src/binding.js";
 import { PROVIDERS, PROVIDER_IDS } from "../src/providers.js";
+import { builtinProviderManifest } from "../src/provider-plugins.js";
 import { collectSchemas, emit, type Artifact, type Variant } from "./emit.js";
 import { canonicalAliases, hoistDeepRefs } from "./hoist.js";
 
@@ -75,3 +76,14 @@ export const PROVIDERS_ARTIFACT = "providers.json";
 /** The committed bytes of {@link PROVIDERS_ARTIFACT}. */
 export const serialiseProviders = (): string =>
   `${JSON.stringify({ providers: PROVIDER_IDS.map((id) => PROVIDERS[id]) }, null, 2)}\n`;
+
+/**
+ * The built-in provider plugins' manifests, one file per vendor under this directory, which the
+ * daemon embeds (`crates/cadred/src/plugins/builtin_providers.rs`). Generated from `PROVIDERS` by
+ * `builtinProviderManifest`; see `src/provider-plugins.ts` for why they are not hand-written.
+ */
+export const PROVIDER_PLUGINS_DIR = "provider-plugins";
+
+/** Each built-in provider plugin's file name and committed bytes, in `PROVIDER_IDS` order. */
+export const serialiseProviderPlugins = (): Array<[file: string, bytes: string]> =>
+  PROVIDER_IDS.map((vendor) => [`${vendor}.json`, `${JSON.stringify(builtinProviderManifest(vendor), null, 2)}\n`]);

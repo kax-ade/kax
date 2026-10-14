@@ -35,6 +35,7 @@ use cadre_protocol::generated::{
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod builtin_providers;
 pub mod extensions;
 pub mod install;
 pub mod node_service;
@@ -123,7 +124,7 @@ impl PluginsStore {
     /// migration on the state dir first, as every constructor path does.
     #[must_use]
     pub fn with_roots(roots: PackageRoots) -> Self {
-        migrate_state_dir(&roots.state_dir);
+        migrate_roots(&roots);
         Self::already_migrated(roots)
     }
 
@@ -408,6 +409,20 @@ fn migrate_state_dir(state_dir: &Path) {
         eprintln!(
             "[cadre] the GitHub plugin migration failed; original settings retained: {error}"
         );
+    }
+}
+
+/// [`migrate_state_dir`], plus turning the built-in providers on once where these roots carry them
+/// (`PackageRoots::builtin`). Conditional because a store over roots without them -- a test's --
+/// would otherwise record three enabled ids for packages it never loads.
+fn migrate_roots(roots: &PackageRoots) {
+    migrate_state_dir(&roots.state_dir);
+    if roots.builtin.is_some() {
+        if let Err(error) = crate::paths::migrate_provider_split(&roots.state_dir) {
+            eprintln!(
+                "[cadre] the provider plugin migration failed; original settings retained: {error}"
+            );
+        }
     }
 }
 
@@ -848,6 +863,9 @@ pub struct PluginsShared {
     /// Where a write's uncorrelated copy goes, so every *local* window updates; relay viewers hear
     /// through the same broadcast, which the forwarders subscribe to.
     manager: cadre_daemon::SessionManager,
+    /// Which providers the plugins have turned off, pushed to the adapter registry whenever the
+    /// services settle (`crate::provider_gate`). Unset everywhere but the daemon's own composition.
+    provider_gate: std::sync::OnceLock<Arc<crate::provider_gate::ProviderGate>>,
 }
 
 impl std::fmt::Debug for PluginsShared {
@@ -876,7 +894,7 @@ impl PluginsShared {
     /// built for every later ask has nothing to write.
     #[must_use]
     pub fn with_roots(roots: PackageRoots, manager: cadre_daemon::SessionManager) -> Self {
-        migrate_state_dir(&roots.state_dir);
+        migrate_roots(&roots);
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -886,7 +904,32 @@ impl PluginsShared {
             node: std::sync::OnceLock::new(),
             install_deps: std::sync::OnceLock::new(),
             manager,
+            provider_gate: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Drive `gate` from this machine's plugins, starting now. See [`crate::provider_gate`].
+    #[must_use]
+    pub fn with_provider_gate(self, gate: Arc<crate::provider_gate::ProviderGate>) -> Self {
+        let _ = self.provider_gate.set(gate);
+        self.settle_provider_gate();
+        self
+    }
+
+    /// Recompute which providers are turned off. Only where the roots carry the built-in provider
+    /// packages: over roots without them every provider would read as missing, which is a fact
+    /// about the roots a test chose, not about the machine.
+    fn settle_provider_gate(&self) {
+        let Some(gate) = self.provider_gate.get() else {
+            return;
+        };
+        if self.roots.builtin.is_none() {
+            return;
+        }
+        let roster = self.roster();
+        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let blocked = extensions::blocked_reasons(&roster, &enabled);
+        gate.set(crate::provider_gate::compute(&roster, &enabled, &blocked));
     }
 
     /// A store over this half's roots, stamping bundled entries with this half's start. A pure
@@ -1228,6 +1271,9 @@ impl PluginsShared {
         for (plugin_id, service) in services {
             service.set_enabled(self.plugin_enabled(&plugin_id));
         }
+        // Providers are not services, but they settle on the same occasions: an enable, a disable,
+        // an install. One call site rather than a second list of them to keep in step.
+        self.settle_provider_gate();
     }
 
     /// Answer one `machine.plugins.*` command under `may_write`, or `None` when it is not one.
@@ -2031,7 +2077,8 @@ pub(crate) mod test_support {
                     }
                     PluginContribution::PluginContributionTheme(_)
                     | PluginContribution::PluginContributionExtensionPoint(_)
-                    | PluginContribution::PluginContributionExtension(_) => None,
+                    | PluginContribution::PluginContributionExtension(_)
+                    | PluginContribution::PluginContributionAgentProvider(_) => None,
                 };
                 if let Some(entry) = entry {
                     let path = entry
@@ -2048,6 +2095,7 @@ pub(crate) mod test_support {
         (
             state.clone(),
             PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: state,
             },

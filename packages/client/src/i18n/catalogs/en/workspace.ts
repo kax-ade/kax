@@ -481,6 +481,8 @@ export const workspace = {
     kindPanelView: "Panel view",
     kindExtensionPoint: "Extension point",
     kindExtension: "Extension",
+    /** Claude, Codex, Gemini: a plugin that adds an agent chats can be started with. */
+    kindAgentProvider: "Agent",
     /** On a card whose requirements are not met: the daemon's own sentences follow. */
     blocked: "Cannot run here",
     /** Beside a theme contribution in the drawer: make it this window's theme (and take its fonts). */

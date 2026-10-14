@@ -238,6 +238,14 @@ pub fn descriptor(vendor: Vendor) -> &'static BuiltinProvider {
     }
 }
 
+/// The built-in vendor a provider id names, or `None` for any id this build has no driver for.
+#[must_use]
+pub fn builtin_vendor(provider_id: &str) -> Option<Vendor> {
+    crate::binding::VENDORS
+        .into_iter()
+        .find(|vendor| crate::binding::vendor_wire_name(*vendor) == provider_id)
+}
+
 impl BuiltinProvider {
     /// The modes this provider's **enabled** session drivers execute in, in driver order.
     #[must_use]
