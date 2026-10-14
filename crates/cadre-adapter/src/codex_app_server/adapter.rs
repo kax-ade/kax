@@ -177,6 +177,103 @@ impl AgentAdapter for CodexAppServerAdapter {
         self.catalog().harvest_of(Vendor::Codex)
     }
 
+    /// Start a `codex app-server` for its `model/list` alone, file the answer, and stop it.
+    ///
+    /// The same harvest a session runs after its handshake ([`harvest_codex_models`]), without a
+    /// thread: `initialize`, `initialized`, `model/list`, close. Measured at 0.13s against
+    /// codex-cli 0.162.1, locally and with no credential, so the daemon can ask at start and on every
+    /// Refresh instead of waiting for the first session to — CADRE keeps no model table of its own.
+    ///
+    /// The stamp is taken **before** the spawn, for the reason the claude adapter gives: a list from
+    /// an old build filed under a new build's identity would read as current for ever.
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        use cadre_protocol::generated::ModelHarvestOutcome;
+
+        let catalog = self.catalog();
+        // Resolved and stamped **before** the spawn, by the same resolver `spawn_app_server` uses, so
+        // the key is the string a session would file under and the stamp is of the binary that is
+        // about to answer.
+        let executable = match &self.connect {
+            Connect::Scripted(_) => self.version_of.clone(),
+            Connect::Spawn => self.version_of.clone().or_else(|| {
+                crate::codex::executable::resolve_codex_app_server_command(&PathSearchDeps::host())
+                    .ok()
+                    .map(|resolved| resolved.command)
+            }),
+        }
+        .unwrap_or_else(|| "codex".to_string());
+        let stamp = catalog.stamp_of(&executable);
+        let transport: Arc<dyn Transport> = match &self.connect {
+            Connect::Scripted(scripted) => Arc::clone(scripted) as Arc<dyn Transport>,
+            Connect::Spawn => match spawn_app_server(&SpawnOptions::new(".")) {
+                Ok((transport, _command)) => transport,
+                Err(err) => {
+                    catalog.record_outcome(
+                        Vendor::Codex,
+                        ModelHarvestOutcome::VendorError,
+                        Some(format!("CADRE cannot start codex on this machine: {err}")),
+                    );
+                    return ModelHarvestOutcome::VendorError;
+                }
+            },
+        };
+        let client = JsonRpcClient::new(transport);
+        // Nothing but the replies matters here: no thread is started, so nothing is asked of us.
+        client.start(ClientHandlers {
+            on_notification: Box::new(|_, _| {}),
+            on_server_request: Box::new(|_, _, _| {}),
+        });
+        let asked = tokio::time::timeout(MODEL_HARVEST_TIMEOUT, async {
+            client
+                .request(
+                    "initialize",
+                    json!({
+                        "clientInfo": { "name": "cadre", "title": null, "version": "0.0.0" },
+                        "capabilities": null,
+                    }),
+                )
+                .await
+                .map_err(|e| format!("codex did not complete its handshake: {e}"))?;
+            client.notify("initialized", Value::Null);
+            harvest_codex_models(&client).await
+        })
+        .await;
+        client.close();
+        match asked {
+            Ok(Ok(models)) if models.is_empty() => {
+                catalog.record_outcome(
+                    Vendor::Codex,
+                    ModelHarvestOutcome::Empty,
+                    Some("codex's model/list named no models".to_string()),
+                );
+                ModelHarvestOutcome::Empty
+            }
+            Ok(Ok(models)) => {
+                catalog.record(Vendor::Codex, &executable, stamp, models);
+                ModelHarvestOutcome::Ok
+            }
+            Ok(Err(reason)) => {
+                catalog.record_outcome(
+                    Vendor::Codex,
+                    ModelHarvestOutcome::VendorError,
+                    Some(reason),
+                );
+                ModelHarvestOutcome::VendorError
+            }
+            Err(_) => {
+                catalog.record_outcome(
+                    Vendor::Codex,
+                    ModelHarvestOutcome::TimedOut,
+                    Some(format!(
+                        "codex did not answer model/list within {}s",
+                        MODEL_HARVEST_TIMEOUT.as_secs()
+                    )),
+                );
+                ModelHarvestOutcome::TimedOut
+            }
+        }
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -2543,6 +2640,85 @@ mod tests {
                 .is_some_and(|d| d.contains("model/list")),
             "the reason must name what was asked: {:?}",
             harvest.detail
+        );
+    }
+
+    /// **Refresh reads codex's list without a session**: `initialize`, `initialized`, `model/list`,
+    /// and no `thread/start` — so the daemon can ask at start and on every Refresh, and CADRE needs
+    /// no model table of its own.
+    #[tokio::test]
+    async fn a_refresh_reads_the_model_list_without_starting_a_thread() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await, "initialize was never sent");
+            let id = feeding.sent()[0]["id"].clone();
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            // `initialized` (a notification), then `model/list`.
+            assert!(feeding.wrote(3).await, "model/list was never sent");
+            let list = feeding.sent()[2].clone();
+            assert_eq!(list["method"], "model/list");
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": list["id"],
+                "result": { "data": [
+                    { "id": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol", "isDefault": true,
+                      "supportedReasoningEfforts": [{ "reasoningEffort": "ultra", "description": "" }],
+                      "defaultReasoningEffort": "medium" },
+                ] },
+            }));
+        });
+        let outcome = adapter.refresh_models().await;
+        driver.await.unwrap();
+
+        assert_eq!(outcome, cadre_protocol::generated::ModelHarvestOutcome::Ok);
+        let models = adapter.models();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["gpt-6.1-sol"]
+        );
+        assert_eq!(
+            models[0].efforts.as_deref(),
+            Some(&["ultra".to_string()][..])
+        );
+        let methods: Vec<String> = transport
+            .sent()
+            .iter()
+            .filter_map(|frame| frame["method"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["initialize", "initialized", "model/list"],
+            "a refresh must not start a thread"
+        );
+        assert!(
+            transport.was_closed(),
+            "the app-server a refresh started must be stopped"
+        );
+    }
+
+    /// A codex that never answers is reported as such rather than hanging the refresh.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_gets_no_answer_times_out_and_says_so() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let outcome = adapter.refresh_models().await;
+        assert_eq!(
+            outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut
+        );
+        assert!(
+            transport.was_closed(),
+            "a refresh that timed out must still stop its app-server"
+        );
+        assert_eq!(
+            adapter.harvest().map(|h| h.outcome),
+            Some(cadre_protocol::generated::ModelHarvestOutcome::TimedOut)
         );
     }
 

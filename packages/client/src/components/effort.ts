@@ -12,17 +12,6 @@ import { Vendor } from "@cadre/protocol";
 /** Handing the level back to the vendor: its model default and the user's own settings. */
 export const DEFAULT_EFFORT = "default";
 
-/**
- * The levels offered when the machine has not said which ones a model takes — a model list from a
- * daemon that predates `MachineModel.efforts`, or a custom id. Each vendor's usual set in its own
- * order; a level a model does not take is refused by the vendor at the turn, not here.
- */
-const FALLBACK_EFFORTS: Readonly<Record<Vendor, readonly string[]>> = {
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh"],
-  gemini: [],
-};
-
 /** What the model row says about effort, as `MachineModel` carries it. */
 export interface EffortSource {
   efforts?: readonly string[];
@@ -31,11 +20,28 @@ export interface EffortSource {
 
 /**
  * The levels to offer for `model`, without `default` (which every picker lists first). Empty when
- * the model takes no effort at all, which hides the picker.
+ * the model takes no effort, or when nothing has said which levels it takes — which hides the picker.
+ *
+ * Only ever the CLI's own word: CADRE ships no list of levels. A model the CLI did not list (one
+ * only the endpoint named, or a custom id) is offered `cliLevels` — the levels the same CLI reported
+ * for its default model — which is the vendor's answer for the model a turn would otherwise run.
  */
-export function effortLevelsFor(vendor: Vendor | undefined, model: EffortSource | undefined): readonly string[] {
+export function effortLevelsFor(
+  vendor: Vendor | undefined,
+  model: EffortSource | undefined,
+  cliLevels?: readonly string[],
+): readonly string[] {
   if (vendor === undefined) return [];
-  return model?.efforts ?? FALLBACK_EFFORTS[vendor] ?? [];
+  return model?.efforts ?? cliLevels ?? [];
+}
+
+/**
+ * The levels the CLI reported for its default model, for {@link effortLevelsFor}'s `cliLevels`: the
+ * `default` row's, else the first row the CLI gave levels for (codex lists no `default` row).
+ */
+export function cliEffortLevels(options: readonly (EffortSource & { source?: string })[]): readonly string[] | undefined {
+  return options.find((option) => option.source === "default" && option.efforts !== undefined)?.efforts
+    ?? options.find((option) => option.efforts !== undefined && option.efforts.length > 0)?.efforts;
 }
 
 /** `ModelEffort`'s shape on the wire. */

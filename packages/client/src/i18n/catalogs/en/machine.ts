@@ -782,10 +782,6 @@ export const machine = {
       /** Somebody added it to this machine's config. */
       tagCustom: "User",
       tagCustomTitle: "You added this id to this machine.",
-      /** From the table CADRE ships. Derived from the id, never sent as one. */
-      tagBuiltin: "Built-in",
-      tagBuiltinTitle: "Ships with CADRE, and stands only until {{vendor}} reports its own list here.",
-      floorLead: "A row tagged “Built-in” ships with CADRE and stands only until {{vendor}} reports its own list here.",
       listEmpty: "No models known for {{vendor}} yet.",
       filterEmpty: "No model comes from the sources selected above.",
       /**

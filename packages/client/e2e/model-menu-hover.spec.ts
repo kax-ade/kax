@@ -13,13 +13,13 @@ test("a hovered model row has no focus ring, and a keyboard-highlighted one does
   await page.keyboard.press("Escape");
   await page.getByTestId("composer-model").click();
 
-  const hovered = page.getByRole("option", { name: /Haiku 4.5/ });
+  const hovered = page.getByRole("option", { name: /^Haiku/ });
   await hovered.hover();
   await expect(hovered).toHaveAttribute("data-highlighted", "");
   expect(await hovered.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
 
   await page.keyboard.press("ArrowUp");
-  const keyed = page.getByRole("option", { name: /Fable 5/ });
+  const keyed = page.getByRole("option", { name: /^Sonnet/ });
   await expect(keyed).toHaveAttribute("data-highlighted", "");
   await expect(keyed).toBeFocused();
   expect(await keyed.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");

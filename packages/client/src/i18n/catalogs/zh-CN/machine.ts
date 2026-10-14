@@ -352,9 +352,6 @@ export const machine: Catalog["machine"] = {
       tagUpstreamTitleBare: "询问这个配置的端点时，它列出了这个模型。",
       tagCustom: "用户",
       tagCustomTitle: "这是你添加到这台机器上的 id。",
-      tagBuiltin: "内置",
-      tagBuiltinTitle: "随 CADRE 一起发布，只在 {{vendor}} 还没有在这里报告自己的列表之前有效。",
-      floorLead: "标为“内置”的条目随 CADRE 一起发布，只在 {{vendor}} 还没有在这里报告自己的列表之前有效。",
       listEmpty: "还不知道 {{vendor}} 有哪些模型。",
       filterEmpty: "没有模型来自上面选中的来源。",
       // `[1m]` 是修饰符而不是模型：CLI 为 sonnet 提供了 `sonnet[1m]`，却没有 `haiku[1m]`。

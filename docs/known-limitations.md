@@ -65,6 +65,8 @@ show an update-required message before creating a fork.
 - the setup tutorial never reports it as signed in, because CADRE reads none of Gemini's own
   configuration;
 - a Gemini session cannot be restarted once it has stopped;
+- its model menu offers only **Default** and the model ids you add yourself, because the Gemini
+  CLI no longer reports its models;
 - it gets less testing than the other two.
 
 The desktop setup tutorial links to vendor installation instructions and reuses the provider

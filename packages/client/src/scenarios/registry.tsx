@@ -5303,28 +5303,22 @@ function seedMachineSettings(store: StoreApi<SessionState>): void {
 /**
  * A machine that has run claude, so `machine.providers.read` has a vendor list to answer with.
  *
- * **These are the ids the live vendor really returns**, measured on `claude 2.1.218` on 2026-08-25:
- * CLI aliases, not API-form ids. That matters for what the shot proves -- beside them sit two rows
- * from `BUILTIN_MODELS` (`claude-sonnet-5`, `claude-opus-4-8`), which name the same models and never
- * collide as strings. A fixture of invented ids would photograph a blind union looking perfectly
- * fine, which is the exact defect the grouping rule exists to prevent.
+ * **These are the ids the live vendor really returns**, measured on `claude 2.1.280` on 2026-10-14:
+ * CLI aliases, each with what the CLI says it runs (`resolvedModel`), which is how the page files
+ * `opus[1m]` under `claude-opus-5-5`. CADRE adds no rows of its own. A fixture of invented ids would
+ * photograph a blind union looking perfectly fine, which is the exact defect the grouping rule
+ * exists to prevent.
  *
  * Codex is absent from the answer entirely, which the page must read as "not harvested yet" rather
  * than "runs nothing".
  */
 const MACHINE_MODELS_HARVESTED: MachineModel[] = [
-  { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor" },
-  { vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", source: "vendor" },
-  { vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced", source: "vendor" },
-  { vendor: "claude", id: "sonnet[1m]", label: "Sonnet (1M context)", source: "vendor" },
-  { vendor: "claude", id: "haiku", label: "Haiku", source: "vendor" },
-  { vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M context)", source: "vendor" },
-  // The daemon's floor, merged in because the last harvest did not succeed. Eleven strings in all,
-  // for six models — which is the number the page has to get down to.
-  { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
-  { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
-  { vendor: "claude", id: "claude-fable-5", label: "Fable 5", source: "vendor" },
-  { vendor: "claude", id: "claude-haiku-4-5", label: "Haiku 4.5", source: "vendor" },
+  { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor", origin: "cli", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", source: "vendor", origin: "cli", resolvedModel: "claude-opus-5-5[1m]", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { vendor: "claude", id: "claude-fable-5-1", label: "Fable", source: "vendor", origin: "cli", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced", source: "vendor", origin: "cli", resolvedModel: "claude-sonnet-5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { vendor: "claude", id: "sonnet[1m]", label: "Sonnet (1M context)", source: "vendor", origin: "cli", resolvedModel: "claude-sonnet-5[1m]", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { vendor: "claude", id: "haiku", label: "Haiku", source: "vendor", origin: "cli", resolvedModel: "claude-haiku-4-5-20251001" },
   { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
 ];
 
@@ -13194,7 +13188,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Machine Settings — models from every source, tagged",
     description:
       "One list of claude models where each row is tagged by every source that names it — CLI, "
-      + "Upstream, User, Built-in — with a filter over the tags above it, all on by default.",
+      + "Upstream, User — with a filter over the tags above it, all on by default.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);

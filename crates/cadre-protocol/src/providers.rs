@@ -145,12 +145,8 @@ const CLAUDE: BuiltinProvider = BuiltinProvider {
         app_server_restart: false,
         prompt_enhancement: true,
     },
-    model_aliases: &[
-        ("opus", "claude-opus-5-5"),
-        ("sonnet", "claude-sonnet-5"),
-        ("haiku", "claude-haiku-4-5"),
-    ],
-    long_context: &["claude-opus-5-5", "claude-sonnet-5"],
+    model_aliases: &[],
+    long_context: &[],
     cli_minimum: Some("2.1.218"),
     cli_update: &["update"],
 };
