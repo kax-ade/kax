@@ -491,8 +491,8 @@ a `[1m]` variant. See [Claude Code's context configuration](https://code.claude.
 
 ### Reasoning effort
 
-The **Effort** pill beside the model sets how much the agent thinks before it answers, for Claude
-and Codex. It offers the levels the machine reports for the chosen model (for example **Low** to
+The **Effort** pill, immediately right of the model in a chat's message box, sets how much the
+agent thinks before it answers, for Claude and Codex. It offers the levels the machine reports for the chosen model (for example **Low** to
 **Max**), and hides itself for a model that takes none. The level travels with your next message:
 a message you type while the agent is busy waits, and so does its level. It then stays until you
 change it.
@@ -501,8 +501,8 @@ change it.
 conversation cannot drop a level once one was set, so there **Default** sets the model's own default
 level, which the menu names.
 
-The level you pick in a chat also becomes what that provider's next new chat starts at, and the
-pill on the new-chat card sets it directly. CADRE remembers it on this computer.
+The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
+remembers it on this computer.
 
 ### Archiving a session
 
