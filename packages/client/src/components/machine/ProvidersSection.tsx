@@ -1202,10 +1202,10 @@ function ExecutableSection({
   return (
     <section className="flex flex-col gap-2">
       {executable ? <ExecutableStatus vendor={vendor} executable={executable} /> : null}
-      <p className="text-xs text-muted-foreground">{t("machine.providers.executable.recommended", { version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p>
-      {recommendsCliUpdate(vendor, executable?.version) ? <p role="status" className="text-xs text-warn">{t("machine.providers.executable.updateRecommended", { vendor: label, current: executable?.version ?? "", version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p> : null}
+      {/* The update control on the recommendation's line, above the warning that prompts it: the
+          warning reads as the reason, and the action sits where the eye already is. */}
       <div className="flex items-center justify-between gap-3">
-        <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
+        <p className="min-w-0 text-xs text-muted-foreground">{t("machine.providers.executable.recommended", { version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p>
         {/*
           With a CLI found and an update command to run, the vendor updates itself in place, after a
           confirmation listing everything it will close. Otherwise -- nothing installed, no update
@@ -1220,6 +1220,8 @@ function ExecutableSection({
           }}><ExternalLink aria-hidden />{t(executable?.path ? "machine.providers.executable.update" : "workspace.home.install", { vendor: label })}</Button>
         )}
       </div>
+      {recommendsCliUpdate(vendor, executable?.version) ? <p role="status" className="text-xs text-warn">{t("machine.providers.executable.updateRecommended", { vendor: label, current: executable?.version ?? "", version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p> : null}
+      <h4 className={SECTION_LABEL}>{t("machine.providers.executable.heading")}</h4>
 
       {!supportsChoices ? null : (
         <ItemGroup

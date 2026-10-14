@@ -12684,24 +12684,34 @@ export const SCENARIOS: Scenario[] = [
             vendor,
             command: ["/home/ada/.local/bin/claude", "update"],
             processes: [
-              { pid: 2008, executable: "/home/ada/.local/share/claude/versions/2.1.280" },
-              { pid: 4117, executable: "/home/ada/.local/share/claude/versions/2.1.280" },
+              { pid: 2008, executable: "/home/ada/.local/share/claude/versions/2.1.280", cwd: "/home/ada/src/atlas" },
+              { pid: 4117, executable: "/home/ada/.local/share/claude/versions/2.1.280", cwd: "/home/ada/work/clients/northwind/infrastructure/terraform-modules" },
               { pid: 5230, executable: "/home/ada/.local/share/claude/versions/2.1.251" },
+              // A long file name: the row still fits on one line, the name truncating.
+              { pid: 6114, executable: "/opt/tools/claude-code-enterprise-managed-launcher-with-a-very-long-name", cwd: "/home/ada" },
             ],
             sessions: 2,
             sessionIds: ["s-1", "s-2"],
           }),
-          updateProviderCli: async (machineId, { vendor }) => ({
-            type: "machine.providerCli.updated" as const,
-            machineId,
-            requestId: "scenario",
-            vendor,
-            sessions: 2,
-            ended: 3,
-            survivors: [],
-            unconfirmed: [],
-            output: "Successfully updated from 2.1.280 to version 2.1.290",
-          }),
+          updateProviderCli: async (machineId, { vendor }, onOutput) => {
+            // Streamed a line at a time, as the daemon forwards the CLI's own output.
+            const lines = ["Checking for updates to latest version...\n", "Successfully updated from 2.1.280 to version 2.1.290\n"];
+            for (const line of lines) {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+              onOutput?.(line);
+            }
+            return {
+              type: "machine.providerCli.updated" as const,
+              machineId,
+              requestId: "scenario",
+              vendor,
+              sessions: 2,
+              ended: 4,
+              survivors: [],
+              unconfirmed: [],
+              output: lines.join(""),
+            };
+          },
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );

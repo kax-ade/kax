@@ -845,7 +845,12 @@ export interface Controller {
    * start time still match), and runs the plan's command; it refuses if the command has changed
    * since. Resolves once the update has finished; rejects with why it failed.
    */
-  updateProviderCli(machineId: string, plan: MachineProviderCliPlanMsg): Promise<MachineProviderCliUpdatedMsg>;
+  updateProviderCli(
+    machineId: string,
+    plan: MachineProviderCliPlanMsg,
+    /** Each chunk of the update command's output as it arrives, in order, before the promise settles. */
+    onOutput?: (text: string) => void,
+  ): Promise<MachineProviderCliUpdatedMsg>;
   /**
    * Read one machine's prompt-enhancement settings (#1001) and whether it can run one now. Also
    * records the answer on the machine row, which is what the composer's Enhance action reads.
@@ -3578,6 +3583,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const pendingCodexDaemon = new Map<string, Pending<void>>();
   const pendingCliPlan = new Map<string, Pending<MachineProviderCliPlanMsg>>();
   const pendingCliUpdate = new Map<string, Pending<MachineProviderCliUpdatedMsg>>();
+  /** Where an in-flight update's streamed output goes, by request; dropped when the update settles. */
+  const cliOutputSinks = new Map<string, (text: string) => void>();
   function failCli(requestId: string, reason: string): boolean {
     for (const pending of [pendingCliPlan, pendingCliUpdate] as Map<string, Pending<unknown>>[]) {
       const entry = pending.get(requestId);
@@ -4567,6 +4574,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "prompt.enhance.result") {
       settleEnhance(event);
+    }
+    if (event.type === "machine.providerCli.output") {
+      // Only for an update this controller is still waiting on, from the machine it asked.
+      if (pendingCliUpdate.get(event.requestId)?.machineId === event.machineId) cliOutputSinks.get(event.requestId)?.(event.text);
     }
     if (event.type === "machine.providerCli.planned" || event.type === "machine.providerCli.updated") {
       const pending: Map<string, Pending<never>> = event.type === "machine.providerCli.planned" ? pendingCliPlan : pendingCliUpdate;
@@ -6419,9 +6430,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    updateProviderCli(machineId, plan) {
-      return new Promise<MachineProviderCliUpdatedMsg>((resolve, reject) => {
-        const requestId = nextRequestId();
+    updateProviderCli(machineId, plan, onOutput) {
+      let requestId = "";
+      const settled = new Promise<MachineProviderCliUpdatedMsg>((resolve, reject) => {
+        requestId = nextRequestId();
+        if (onOutput !== undefined) cliOutputSinks.set(requestId, onOutput);
         // The daemon gives the vendor's updater ten minutes (it downloads a release), plus the
         // seconds it spends closing processes; leave room for transport on either side.
         const timer = setTimeout(() => {
@@ -6434,6 +6447,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           failCli(requestId, "the update was not sent: no connection to this machine");
         }
       });
+      // However it settles -- answer, refusal, timeout, a machine leaving -- the sink goes with it.
+      return settled.finally(() => cliOutputSinks.delete(requestId));
     },
     installMachineNode(machineId) {
       return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));
