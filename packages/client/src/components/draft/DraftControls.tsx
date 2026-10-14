@@ -19,7 +19,6 @@ import { type MachineAdvertisement } from "../SpawnModeChoice.js";
 import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
-import { LongContextToggle } from "../LongContextToggle.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { useEndpointModels, useProbedProviders } from "../useEndpointModels.js";
@@ -83,7 +82,6 @@ export function DraftControls({
   worktrees,
   models,
   model,
-  longContext,
   runIn,
   machine,
   disabled = false,
@@ -92,7 +90,6 @@ export function DraftControls({
   onPickFolder,
   onAddFolder,
   onConfigureProviders,
-  onLongContext,
 }: {
   draft: DraftChat;
   /**
@@ -118,8 +115,6 @@ export function DraftControls({
   worktrees: readonly WorktreeInfo[];
   models: readonly ModelOption[];
   model: string | undefined;
-  /** The stored preference. What it *means* for the chosen model is the switch's own business. */
-  longContext: boolean;
   runIn: string;
   machine: MachineAdvertisement | undefined;
   /** True while a send is in flight: the spawn carries the render it was pressed in. */
@@ -146,8 +141,6 @@ export function DraftControls({
    * goes is not a thing a control that draws a menu should know.
    */
   onConfigureProviders?: () => void;
-  /** The 1M switch was flipped. A stored preference rather than a draft field; see the store. */
-  onLongContext: (on: boolean) => void;
 }) {
   const t = useT();
   const thisMachineId = useThisMachineId();
@@ -162,7 +155,6 @@ export function DraftControls({
     `[1m]` id at all, so the switch there would name a concept that does not exist for it - and this
     row already reflows onto a second line at four controls.
   */
-  const offersLongContext = models.some((option) => option.longContextId !== undefined);
   /*
     What the endpoint this draft's machine authenticates through says it serves (#453, #454).
 
@@ -380,7 +372,7 @@ export function DraftControls({
           <Cpu className={COMPOSER_PILL_ICON} aria-hidden />
           <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
           {menu.map((model) => (
             <SelectItem
               key={model.id}
@@ -434,18 +426,6 @@ export function DraftControls({
         </SelectContent>
       </Select>
 
-      {/*
-        The modifier, beside the model it modifies. See `LongContextToggle` for why it is here at all
-        and what it is allowed to send.
-      */}
-      {offersLongContext ? (
-        <LongContextToggle
-          option={selectedModel}
-          on={longContext}
-          disabled={disabled}
-          onChange={onLongContext}
-        />
-      ) : null}
 
 
       {/*

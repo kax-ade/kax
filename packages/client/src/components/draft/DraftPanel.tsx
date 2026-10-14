@@ -16,7 +16,7 @@ import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { SlashCommandMenu } from "../transcript/SlashCommandMenu.js";
 import { parseSlashInput } from "../transcript/slashCommands.js";
 import { useChatListModel } from "../use-chat-list.js";
-import { modelIdToSend, useAvailableModels } from "../useAvailableModels.js";
+import { useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
@@ -74,8 +74,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const draft = useSessionState((s) => s.drafts[machineId]);
   const lastFolders = useSessionState((s) => s.lastFolders);
   const setDraft = useSessionState((s) => s.setDraft);
-  const longContext = useSessionState((s) => s.longContext);
-  const setLongContext = useSessionState((s) => s.setLongContext);
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
@@ -238,15 +236,11 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const models = useAvailableModels(machineId, draft?.vendor);
   const model = resolveModel(draft?.model, models);
   /*
-    The id this spawn would actually send, which is the model **and** the modifier.
-
-    Resolved here for the same reason the folder and the run-in are (see the block above): the
-    controls render it and Send acts on it, and a second derivation is a second chance for the two to
-    disagree. `modelIdToSend` only ever chooses between two ids the machine advertised, so a stored
-    preference of `true` cannot produce a suffix for a model that has no 1M variant.
+    The id this spawn would actually send: the row's own id, exactly as the machine advertised it.
+    Resolved here, beside the folder and the run-in, so the controls and Send read one answer.
   */
   const selectedModel = models.find((option) => option.id === model);
-  const modelToSend = selectedModel === undefined ? undefined : modelIdToSend(selectedModel, longContext);
+  const modelToSend = selectedModel?.id;
   const runIn = resolveRunIn(draft?.runIn, worktrees);
   /*
     The `/` menu's two inputs. The command list is the machine's answer for this vendor and folder
@@ -562,8 +556,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                 worktrees={worktrees}
                 models={models}
                 model={model}
-                longContext={longContext}
-                onLongContext={setLongContext}
                 runIn={runIn}
                 machine={machine}
                 /*

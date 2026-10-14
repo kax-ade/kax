@@ -24,7 +24,7 @@ import { Trans } from "react-i18next";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
-import { DEFAULT_MODEL_ID, modelIdentity, modelIdentityOf } from "../modelIdentity.js";
+import { DEFAULT_MODEL_ID, modelIdentity, modelIdentityOf, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
 import { Button } from "../ui/button.js";
@@ -227,15 +227,16 @@ export function modelRows(
 }
 
 /**
- * **The id to print on a row**: the id it is filed under.
+ * **The id to print on a row**: the CLI's alias and what it runs, when the row has an alias.
  *
- * That id is always the vendor's own — the string a source listed, or what the CLI says an alias
- * runs (`MachineModel.resolvedModel`) — so there is nothing left to corroborate. It used to come
- * through an alias table that guessed, which is why this was once a three-rung function (#454); with
- * the table gone, the guess it guarded against cannot reach a row.
+ * A row is filed under the model an alias runs (`claude-opus-5-5`, the CLI's own answer), and the
+ * alias (`opus[1m]`) is what a spawn sends and what a person knows the model by — so both are
+ * printed, `opus[1m] → claude-opus-5-5`. A row with no alias (a complete id a source listed as is)
+ * prints that id alone. Both strings are the vendor's; nothing here is guessed.
  */
 export function shownModelId(_vendor: Vendor, row: ModelRow, _endpoint: EndpointModels): string {
-  return row.id;
+  const alias = row.advertisedIds.find((id) => splitModifier(id).base !== row.id);
+  return alias === undefined || row.id === DEFAULT_MODEL_ID ? row.id : `${alias} → ${row.id}`;
 }
 
 export { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
