@@ -803,10 +803,11 @@ impl SessionManager {
                 &PermissionWithdrawalCause::Rebound,
                 "the conversation was rebound, so the process holding this call was replaced",
             );
-            state
-                .sessions
-                .remove(session_id)
-                .map(|outgoing| (outgoing.last_seq() + 1, outgoing.snapshot()))
+            let outgoing = state.sessions.remove(session_id)?;
+            // Into the floor as well as `carried`: a rebind that fails or is aborted after this
+            // leaves nothing else holding where the stream got to. See [`State::seq_floor`].
+            state.raise_seq_floor(session_id, outgoing.last_seq() + 1);
+            Some((outgoing.last_seq() + 1, outgoing.snapshot()))
         });
         let (start_seq, seed) = carried.unwrap_or((0, Vec::new()));
 

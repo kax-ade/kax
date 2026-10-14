@@ -7,11 +7,11 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, FixedProbe, MutableProbe};
-use cadre_daemon::{AgentAdapter, SpawnOptions};
+use cadre_daemon::{AgentAdapter, NormalizedEvent, SpawnOptions};
 use cadre_protocol::generated::{
-    ClientCommand, EventKind, SessionAttach, SessionInput, SessionMode, SessionOccupant,
-    SessionOccupantKind, SessionRename, SessionSpawn, SessionState, SessionStatus, SessionTakeover,
-    SpawnArgs, Vendor,
+    ClientCommand, DaemonEvent, EventKind, SessionAttach, SessionInput, SessionMode,
+    SessionOccupant, SessionOccupantKind, SessionRename, SessionSpawn, SessionState, SessionStatus,
+    SessionTakeover, SpawnArgs, Vendor,
 };
 use common::{ctx, quiet_ctx, spawn_args, spawn_command, Harness, HarnessOptions, Sink};
 use serde_json::json;
@@ -1220,6 +1220,85 @@ async fn typing_into_a_dead_conversation_awakens_it_and_delivers() {
     );
     // The awakener becomes the owner of the conversation they resumed.
     assert!(h.manager.is_claimed("mirror-1"));
+}
+
+/// **An awakened mirror keeps numbering where the mirror left off.**
+///
+/// A client keys a transcript on the session id and drops an event whose `seq` it already holds as
+/// a replay. The awakening stops the mirror and starts a managed session under the *same* id, and
+/// that used to register from seq 0 again: every event of the resumed agent - the person's own
+/// message, and the reply - collided with a mirror line the client had already shown, and was
+/// discarded. Typing into a mirrored conversation then showed nothing at all.
+#[tokio::test]
+async fn an_awakened_mirror_numbers_its_events_past_the_mirrors() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    // Somebody reads the mirror, which materialises it and streams its history.
+    h.manager
+        .handle(
+            attach("mirror-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    let tailer = h.adapter.last_session().expect("the mirror's tailer");
+    for line in ["one", "two", "three"] {
+        tailer.queue().push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": line }),
+        ));
+    }
+    h.settle().await;
+    let mirrored = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionEvent(s) if s.session_id == "mirror-1" => Some(s.seq),
+            _ => None,
+        })
+        .max()
+        .expect("the mirror streamed something");
+    assert!(mirrored >= 2, "the mirror's three lines took seqs");
+    h.out.clear();
+
+    h.manager
+        .handle(
+            input("mirror-1", "hello"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+
+    let resumed: Vec<i64> = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionEvent(s) if s.session_id == "mirror-1" => Some(s.seq),
+            _ => None,
+        })
+        .filter(|seq| *seq >= 0)
+        .collect();
+    assert!(!resumed.is_empty(), "the awakened session emitted nothing");
+    assert!(
+        resumed.iter().all(|seq| *seq > mirrored),
+        "the awakened session reused seqs the mirror had already used (mirror reached {mirrored}, \
+         awakened emitted {resumed:?}), so a client drops them as replays"
+    );
 }
 
 /// **Exactly one awakening per message.** Without the retry flag a resumed agent that fails leaves

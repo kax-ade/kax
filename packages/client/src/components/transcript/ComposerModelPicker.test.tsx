@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, SessionSummary, SessionEventMsg } from "@cadre/protocol";
@@ -433,15 +433,55 @@ describe("composer model picker", () => {
     expect(screen.getByTestId("composer-effort")).toHaveProperty("disabled", true);
   });
 
-  /** A session running a CLI `[1m]` id is on that row, not its plain sibling. */
-  it("puts a session running a [1m] model on its own row", () => {
+  /** A session running a CLI `[1m]` id is on its model's row, with 1M on. */
+  it("puts a session running a [1m] model on its model's row, at 1M", () => {
     const models = [
       ...MACHINE.models!,
       { vendor: "claude" as const, id: "sonnet", label: "Sonnet", source: "vendor" as const },
       { vendor: "claude" as const, id: "sonnet[1m]", label: "Sonnet (1M context)", source: "vendor" as const },
     ];
     setup({ machine: { ...MACHINE, models }, summary: { model: "sonnet[1m]" } });
-    expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet (1M context)");
+    expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet · 1M");
+  });
+
+  const SONNET_BOTH = [
+    ...MACHINE.models!,
+    { vendor: "claude" as const, id: "sonnet", label: "Sonnet", source: "vendor" as const },
+    { vendor: "claude" as const, id: "sonnet[1m]", label: "Sonnet 5 (1M context)", source: "vendor" as const },
+  ];
+
+  /** The 1M chip on a row switches the session to that model at 1M — once, not also to the plain row. */
+  it("switches to a model's 1M form from the chip on its row", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH } });
+    await user.click(screen.getByLabelText(PICKER));
+    const sonnet = await screen.findByRole("option", { name: /^Sonnet$/ });
+    await user.click(within(sonnet).getByTestId("model-1m-switch"));
+    expect(controller.setModel).toHaveBeenCalledTimes(1);
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "sonnet[1m]");
+  });
+
+  /** Clicking the chosen model's row while it runs at 1M picks it without 1M. */
+  it("turns 1M off when the chosen model's row is clicked", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH }, summary: { model: "sonnet[1m]" } });
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: /^Sonnet$/ }));
+    expect(controller.setModel).toHaveBeenCalledTimes(1);
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "sonnet");
+  });
+
+  /** The keyboard reaches the switch through the row: Right arrow is 1M, Left is not. */
+  it("picks a model at 1M with Right arrow on its row", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH } });
+    await user.click(screen.getByLabelText(PICKER));
+    const sonnet = await screen.findByRole("option", { name: /^Sonnet$/ });
+    fireEvent.keyDown(sonnet, { key: "ArrowRight" });
+    expect(controller.setModel).toHaveBeenCalledTimes(1);
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "sonnet[1m]");
+    // And says so to a screen reader.
+    expect(sonnet.textContent).toContain("press Right arrow to use it");
   });
 
   /** #251's rule: never offer a control the daemon exists to refuse. */
@@ -549,7 +589,8 @@ describe("what the picker calls a model", () => {
   it("puts the alias a spawn will send, and what it runs, under the vendor's name for it", async () => {
     const user = userEvent.setup();
     setup({ machine: ALIASES, summary: { model: "opus" } });
-    expect(await open(user)).toContain("Opusopus → claude-opus-5-5");
+    // The alias, and what it runs for whoever hovers or reads it out.
+    expect(await open(user)).toContain("Opusopus · opus → claude-opus-5-5");
   });
 
   /** Without the CLI's word, an alias is shown as itself: CADRE keeps no table to guess with. */
@@ -578,7 +619,7 @@ describe("what the picker calls a model", () => {
       providers: servingProfile(["claude-opus-5-5", "claude-fable-5"]),
     });
     await vi.waitFor(async () =>
-      expect(await open(user)).toContain("Opusopus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
+      expect(await open(user)).toContain("Opusopus · opus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
     );
   });
 
@@ -615,7 +656,7 @@ describe("what the picker calls a model", () => {
       providers: servingProfile(["claude-opus-5-5"]),
     });
     await vi.waitFor(async () =>
-      expect(await open(user)).toContain("Opusopus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
+      expect(await open(user)).toContain("Opusopus · opus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus"),
     );
     await user.click(await screen.findByRole("option", { name: "Opus" }));
     expect(controller.setModel).toHaveBeenCalledWith("s-1", "opus");
@@ -684,7 +725,7 @@ describe("what the picker calls a model", () => {
     setup({ machine: ALIASES, summary: { model: "opus" } });
     await user.click(screen.getByLabelText(PICKER));
     const before = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "").join("|");
-    expect(before).toContain("Opusopus → claude-opus-5-5");
+    expect(before).toContain("Opusopus · opus → claude-opus-5-5");
     expect(before).not.toContain("listed by");
 
     act(() => {
@@ -693,7 +734,7 @@ describe("what the picker calls a model", () => {
 
     await vi.waitFor(() => {
       const after = screen.getAllByRole("option").map((o) => o.textContent ?? "").join("|");
-      expect(after).toContain("Opusopus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus");
+      expect(after).toContain("Opusopus · opus → claude-opus-5-5 · listed by https://api.example.ai/v1, sent as opus");
     });
   });
 
