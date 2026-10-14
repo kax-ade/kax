@@ -1430,6 +1430,9 @@ impl SessionManager {
             // already gone. Owned locally rather than parked in `closing` (which `stop` does),
             // because an evicted mirror has no withdrawals to emit and no ending to announce.
             let session = state.sessions.remove(session_id)?;
+            // Held here too, for the window before the deferred entry below exists: an awakening
+            // that lands in it finds no session and no mirror to carry the numbering from.
+            state.raise_seq_floor(session_id, session.last_seq() + 1);
             Some((live, session))
         });
         let Some((live, session)) = taken else { return };

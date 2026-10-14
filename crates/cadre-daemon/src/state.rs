@@ -2467,8 +2467,12 @@ impl State {
         }
     }
 
-    /// Raise, never lower, the seq `session_id` may next start at.
+    /// Raise, never lower, the seq `session_id` may next start at. A floor of 0 says nothing a
+    /// fresh registration does not already do, so it is not stored.
     pub fn raise_seq_floor(&mut self, session_id: &str, next: i64) {
+        if next <= 0 {
+            return;
+        }
         let floor = self.seq_floor.entry(session_id.to_string()).or_insert(0);
         *floor = (*floor).max(next);
     }
