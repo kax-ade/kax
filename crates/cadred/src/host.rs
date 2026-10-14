@@ -815,7 +815,11 @@ impl SessionHost for DaemonHost {
                     let cmd = cmd.clone();
                     let ctx = Arc::clone(ctx);
                     tokio::spawn(async move {
-                        ctx.reply(&updater.update(&cmd, true).await);
+                        let sink = Arc::clone(&ctx);
+                        let answer = updater
+                            .update(&cmd, true, &move |event| sink.reply(&event))
+                            .await;
+                        ctx.reply(&answer);
                     });
                     return;
                 }

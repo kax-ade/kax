@@ -388,7 +388,8 @@ you confirm is left running and named after the update. Two kinds of process are
 and keep running the old version until they are restarted: a CLI started through an interpreter (an
 npm install of Claude runs as `node`), and a process belonging to another user on the machine,
 which CADRE cannot close. If the executable setting changes after you confirm, the update is
-refused and you are asked to check again.
+refused and you are asked to check again. On Windows the list cannot show the folder each process
+is working in, so every row says *folder unknown*.
 
 **Restart Codex app-server daemon** in Codex's machine settings restarts the daemon managed by
 the Codex CLI. It can interrupt work in Codex Desktop or another client using that daemon.
