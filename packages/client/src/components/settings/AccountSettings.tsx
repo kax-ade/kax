@@ -14,6 +14,7 @@ import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecovery
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
 import { Button } from "../ui/button.js";
 import { LocalProfileSettings } from "./LocalProfileSettings.js";
+import { useRemoteFeatures } from "../use-remote-features.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -111,6 +112,11 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
     </p>
   );
   const onDeleted = useCallback((server: JoinedServer) => setDeletedFrom(hostLabel(server.relayUrl)), []);
+  const remote = useRemoteFeatures();
+
+  // Remote features off (Settings › Experiments): the servers below are hidden, so the page is the
+  // one profile this machine has and nothing about signing in to anything.
+  if (!remote) return <LocalProfileSettings />;
 
   if (servers.length === 0) {
     return (

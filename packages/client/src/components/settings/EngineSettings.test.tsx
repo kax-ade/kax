@@ -41,12 +41,22 @@ describe("EngineSettings", () => {
    */
   it("says that a session lives only on its machine, and that a lost engine is a lost session", () => {
     const store = createSessionStore();
+    store.setState({ remoteFeaturesExperiment: true });
     render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
     const storage = screen.getByRole("region", { name: "Where your sessions are stored" });
     expect(storage.textContent).toMatch(/kept only on the machine that ran it/);
     expect(storage.textContent).toMatch(/its sessions are lost with it/);
     // And what does reach the relay, because "nothing leaves your machine" would be false (#169 §0).
     expect(storage.textContent).toMatch(/relay still sees that a session exists/);
+  });
+
+  /** Remote workspaces off, the desktop default: the same promise, and no relay named in it. */
+  it("names no relay while remote workspaces are off", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    const storage = screen.getByRole("region", { name: "Where your sessions are stored" });
+    expect(storage.textContent).toMatch(/its sessions are lost with it/);
+    expect(storage.textContent).not.toMatch(/relay/i);
   });
 
   it("edits the daemon URL through the store", () => {

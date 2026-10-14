@@ -36,6 +36,7 @@ import { Label } from "../ui/label.js";
 import { Button } from "../ui/button.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
+import { useRemoteFeatures } from "../use-remote-features.js";
 
 /**
  * How long the Registry URL field holds an admissible value before committing it.
@@ -146,6 +147,7 @@ function RegistryUrlField() {
 
 export function EngineSettings({ setup = false }: { setup?: boolean } = {}) {
   const t = useT();
+  const remote = useRemoteFeatures();
   const [showAddress, setShowAddress] = useState(false);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const setDaemonUrl = useSessionState((s) => s.setDaemonUrl);
@@ -198,8 +200,9 @@ export function EngineSettings({ setup = false }: { setup?: boolean } = {}) {
         <h3 id="settings-storage-heading" className="text-xs font-medium text-muted-foreground">
           {t("settings.connection.storageHeading")}
         </h3>
-        <p className="text-xs text-muted-foreground">{t("settings.connection.storageLocal")}</p>
-        <p className="text-xs text-muted-foreground">{t("settings.connection.storageRelay")}</p>
+        {/* Remote workspaces off: there is no relay in this person's app, so neither sentence names one. */}
+        <p className="text-xs text-muted-foreground">{t(remote ? "settings.connection.storageLocal" : "settings.connection.storageLocalOnly")}</p>
+        {remote ? <p className="text-xs text-muted-foreground">{t("settings.connection.storageRelay")}</p> : null}
       </section> : null}
     </div>
   );

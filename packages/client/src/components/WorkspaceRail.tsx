@@ -9,6 +9,7 @@ import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayConte
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
+import { useRemoteFeatures } from "./use-remote-features.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -22,6 +23,12 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
   const [addOpen, setAddOpen] = useState(false);
+  /*
+    Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
+    server corner, no `+`, no workspaces. Everything below the Local icon is a way to a server, and
+    the first public release is local-only.
+  */
+  const remote = useRemoteFeatures();
   const localActive = active.contextId === "local";
   /*
     The server the rail is *showing*, which on Local is the one you were last on rather than none.
@@ -35,7 +42,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
     where you are; the entries above it say where else there is.
   */
   const railServerId = useSessionState((s) => selectRailServer(s)?.serverId);
-  const workspaces = railServerId === undefined ? [] : workspacesOn(contexts, pinnedWorkspaces, railServerId);
+  const workspaces = !remote || railServerId === undefined ? [] : workspacesOn(contexts, pinnedWorkspaces, railServerId);
 
   /*
     Every icon in the stack is a workspace, and the stack reads top to bottom: Local, then the
@@ -73,7 +80,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           >
             <Monitor className="h-4 w-4" aria-hidden />
           </RailButton>
-          <div className="my-1.5 h-px w-8 bg-accent" />
+          {remote ? <div className="my-1.5 h-px w-8 bg-accent" /> : null}
         </>
       ) : null}
 
@@ -114,7 +121,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         `+` acts on the server the rail is showing: join a workspace with an invite code, or
         create one there. Joining a *server* is the corner's job, below.
       */}
-      <div className="flex w-full shrink-0 flex-col items-center pt-3">
+      {remote ? <div className="flex w-full shrink-0 flex-col items-center pt-3">
         <button
           type="button"
           aria-label={t("project.workspaceRail.addWorkspaceAria")}
@@ -127,8 +134,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         >
           <Plus className="h-4 w-4" aria-hidden />
         </button>
-      </div>
-      {addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
+      </div> : null}
+      {remote && addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
 
       {/* Pinned to the foot of the rail, separated from the workspaces above it: settings is a
           global app action, not a workspace or a server. It replaced a full-width labeled
@@ -138,8 +145,12 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           which hid the one way in from every user who had not - a local-only user had no way to
           reach a server and no hint that servers existed. */}
       <div className="mt-auto flex w-full flex-col items-center pt-2">
-        <ServerMenu />
-        <div className="my-1.5 h-px w-8 bg-accent" />
+        {remote ? (
+          <>
+            <ServerMenu />
+            <div className="my-1.5 h-px w-8 bg-accent" />
+          </>
+        ) : null}
         <button
           type="button"
           aria-label={t("project.workspaceRail.settingsAria")}

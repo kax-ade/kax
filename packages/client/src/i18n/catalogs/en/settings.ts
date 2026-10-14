@@ -186,6 +186,13 @@ export const settings = {
     lead: "Experiments are finished enough to try, and not yet the way CADRE works by default. Each one is off until you switch it on, and only on this device.",
     /** The chip beside each entry's name, and beside Gemini wherever a vendor is chosen. */
     badge: "Experimental",
+    /*
+      The first public release is local-only. The hint says what appears, and that switching it off
+      takes the window back to this machine, so nobody is surprised by where they land.
+    */
+    remoteFeatures: "Remote workspaces",
+    remoteFeaturesAria: "remote workspaces experiment",
+    remoteFeaturesHint: "By default CADRE works with this machine only. With this on, you can sign in to a relay server, join or create workspaces, and reach machines and people through it. Switching it off again returns you to this machine and hides those servers; it does not sign you out.",
     turnLock: "Turn lock",
     turnLockAria: "turn lock experiment",
     turnLockHint: "By default everyone in a shared session types into one queue, and turns run in order. With this on, one person holds the keyboard at a time: a row above the message box says who, and anyone else can take it after confirming.",
@@ -217,6 +224,8 @@ export const settings = {
      */
     storageHeading: "Where your sessions are stored",
     storageLocal: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
+    // `storageLocal` without the relay, for a desktop with remote workspaces switched off.
+    storageLocalOnly: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up anywhere else, so if that machine's engine or its data is lost, its sessions are lost with it.",
     storageRelay: "The relay still sees that a session exists, which machine it is on, whether it is running, and when it last changed, so it can route you to it; its title is stored there encrypted. The conversation itself is not stored on the relay, and what you send from another device is end-to-end encrypted.",
     /*
       Where the Plugin Store looks for packages. One registry, not a list (spec 2026-09-08 §3.5).

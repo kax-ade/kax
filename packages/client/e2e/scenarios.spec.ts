@@ -1191,6 +1191,20 @@ test("local boot is usable with no server joined and no login gate", async ({ pa
 });
 
 /**
+ * The desktop as the local-only release ships it: remote workspaces are an experiment, off, so the
+ * rail is this machine and Settings - no server corner, no `+`, nothing that leads to a sign-in.
+ */
+test("local-only shows no way onto a server", async ({ page }) => {
+  await gotoScenario(page, "local-only");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  await expect(rail.getByRole("button", { name: "local workspace" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "open settings" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "servers" })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "add workspace" })).toHaveCount(0);
+  await expect(page.getByLabel("relay sign-in required")).toHaveCount(0);
+});
+
+/**
  * §7.2's label half, in the shell. This read `daemonUrl` from every context, so it named a local
  * daemon beside a chat list grouped by two *remote* machines - the first thing read when a connection
  * is wrong, pointing at a process that is not the one that failed.

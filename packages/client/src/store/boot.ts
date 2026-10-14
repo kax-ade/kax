@@ -1,6 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import type { Platform } from "../platform/types.js";
-import { selectScopeForServer } from "./context.js";
+import { selectRemoteFeatures, selectScopeForServer } from "./context.js";
 import type { Controller } from "./controller.js";
 import type { SessionState } from "./store.js";
 
@@ -23,6 +23,9 @@ let started = false;
  * 4. otherwise, connect nothing - the web target then shows the login overlay, and the desktop
  *    target has no daemon to dial.
  *
+ * With remote features switched off (Settings › Experiments, the desktop default) step 1 is skipped,
+ * so a window last left on a server opens on this machine instead of on a place it no longer shows.
+ *
  * Every branch routes through `controller.switchContext`, which already handles context
  * bootstrapping and transport selection.
  */
@@ -40,7 +43,8 @@ export async function bootConnect(
   // The same resolution the server switcher uses, deliberately: restoring a context and switching
   // to one are the same act, and two copies of "which workspace does this server open on" would
   // drift into a restore that lands somewhere the menu would never take you.
-  const wanted = lastContextId && lastContextId !== "local"
+  const remote = selectRemoteFeatures(state, platform);
+  const wanted = remote && lastContextId && lastContextId !== "local"
     ? selectScopeForServer(state, lastContextId)
     : undefined;
   if (wanted) {

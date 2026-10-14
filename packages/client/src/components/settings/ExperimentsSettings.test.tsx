@@ -5,6 +5,8 @@ import { ExperimentsSettings } from "./ExperimentsSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore, settingsFromDocument } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
+import { PlatformProvider } from "../../platform/context.js";
+import { tauriPlatform, webPlatform } from "../../platform/index.js";
 
 const noop = () => ({}) as unknown as Controller;
 
@@ -22,8 +24,8 @@ describe("ExperimentsSettings", () => {
     const toggle = screen.getByRole("switch", { name: "turn lock experiment" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(store.getState().turnLockExperiment).toBe(false);
-    // Two experiments now wear the chip, so the assertion names the row rather than the count.
-    expect(screen.getAllByText("Experimental")).toHaveLength(2);
+    // Three experiments now wear the chip, so the assertion names the row rather than the count.
+    expect(screen.getAllByText("Experimental")).toHaveLength(3);
     expect(toggle.closest("div")?.textContent).toContain("Experimental");
     // It says what the default is, so a reader knows what they are choosing *against*.
     expect(screen.getByText(/types into one queue/)).toBeDefined();
@@ -79,6 +81,55 @@ describe("ExperimentsSettings", () => {
     expect(store.getState().pluginConfirmationsOff).toBe(true);
     const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().pluginConfirmationsOff).toBe(true);
+  });
+
+  /**
+   * Remote workspaces: the first public release is local-only, so the desktop ships with every way
+   * onto a server hidden behind this switch, off.
+   */
+  it("offers remote workspaces off by default, labelled as an experiment", () => {
+    const store = createSessionStore();
+    render(
+      <PlatformProvider value={tauriPlatform}>
+        <AppProvider value={{ store, controller: noop() }}><ExperimentsSettings /></AppProvider>
+      </PlatformProvider>,
+    );
+    const toggle = screen.getByRole("switch", { name: "remote workspaces experiment" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(store.getState().remoteFeaturesExperiment).toBe(false);
+    expect(toggle.getAttribute("aria-describedby")).toBe("settings-experiment-remote-hint");
+    expect(document.getElementById("settings-experiment-remote-hint")?.textContent).toMatch(/works with this machine only/);
+  });
+
+  it("switches remote workspaces on, and the choice survives a restart", async () => {
+    const store = createSessionStore();
+    render(
+      <PlatformProvider value={tauriPlatform}>
+        <AppProvider value={{ store, controller: noop() }}><ExperimentsSettings /></AppProvider>
+      </PlatformProvider>,
+    );
+    await userEvent.setup().click(screen.getByRole("switch", { name: "remote workspaces experiment" }));
+    expect(store.getState().remoteFeaturesExperiment).toBe(true);
+    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    expect(createSessionStore({ settings: saved }).getState().remoteFeaturesExperiment).toBe(true);
+  });
+
+  it("reads anything but a literal true as off for remote workspaces", () => {
+    for (const value of ["yes", 1, "true", null]) {
+      const settings = settingsFromDocument(JSON.stringify({ remoteFeaturesExperiment: value }));
+      expect(createSessionStore({ settings }).getState().remoteFeaturesExperiment).toBe(false);
+    }
+  });
+
+  /** The web build is a relay client and nothing else, so there is no switch to offer there. */
+  it("does not offer remote workspaces on the web", () => {
+    const store = createSessionStore();
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller: noop() }}><ExperimentsSettings /></AppProvider>
+      </PlatformProvider>,
+    );
+    expect(screen.queryByRole("switch", { name: "remote workspaces experiment" })).toBeNull();
   });
 
   it("reads anything but a literal true as off for the bypass too", () => {

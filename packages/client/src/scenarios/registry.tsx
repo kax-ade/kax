@@ -448,6 +448,12 @@ interface ScenarioContext {
 
 interface ScenarioOptions {
   freshQuickSetup?: boolean;
+  /**
+   * Remote workspaces as the desktop ships them: **off**. Scenarios default to on, because they are
+   * pictures of the whole product and most of them are about a server; `local-only` is the one that
+   * shows what a fresh install actually looks like.
+   */
+  localOnly?: boolean;
   connection?: ConnectionState;
   themeId?: string;
   themeMode?: "light" | "dark" | "system";
@@ -959,6 +965,7 @@ const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: !options.localOnly });
   store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
   activeScenarioStore = store;
   const mock = new MockSessionTransport();
@@ -14540,10 +14547,10 @@ export const SCENARIOS: Scenario[] = [
     id: "settings-experiments",
     title: "Settings - Experiments",
     description:
-      "Settings modal open on Experiments (#752): the turn lock, labelled Experimental and off, with "
-      + "the sentence saying shared-queue is what a session does without it.",
+      "Settings modal open on Experiments (#752): remote workspaces and the turn lock, each labelled "
+      + "Experimental and off as a fresh desktop has them.",
     render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const { store, controller } = createScenarioContext({ themeMode: "light", localOnly: true });
       return renderComponent(store, controller, <SettingsModal open initialSection="experiments" onClose={() => {}} />);
     },
   },
@@ -16349,6 +16356,16 @@ export const SCENARIOS: Scenario[] = [
     description: "First run with no relay server: one local daemon, one synthesized machine, no login gate.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "local-only",
+    title: "Local Only (remote workspaces off)",
+    description: "The desktop default for the local-only release: the rail is Local and Settings, with no way onto a server.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localOnly: true });
       seedLocalMode(store);
       return renderApp(store, controller);
     },

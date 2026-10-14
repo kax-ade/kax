@@ -18,6 +18,14 @@ account, no server, no network. You can start chats, drive agents and watch tran
 what the quick start's first three steps give you. If you never sign in, CADRE itself sends
 nothing off the machine.
 
+**Remote workspaces are an experiment in the desktop app, and off by default.** Until you switch
+on **Settings > Experiments > Remote workspaces**, the workspace rail shows only this machine and
+Settings: no server button, no **+**, and no relay accounts under **Settings > Account**. Switching
+it on brings all of that back, and everything in [Working with other people](#3-working-with-other-people)
+assumes it is on. Switching it off again takes the window back to this machine and hides your
+servers; it does not sign you out or forget them. The browser build is a relay client and has no
+such switch.
+
 Set your local display name in **Settings > Account > Local workspace > Display name**.
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
@@ -671,6 +679,9 @@ can see the list. On a shared machine, the actions are simply not shown to a rea
 perform them.
 
 ## 3. Working with other people
+
+Everything in this section needs **Settings › Experiments › Remote workspaces** switched on in the
+desktop app ([Connectivity](#1-connectivity)).
 
 ### Inviting somebody to your workspace
 

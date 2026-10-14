@@ -132,6 +132,9 @@ export const settings = {
   experiments: {
     lead: "实验功能已经可以试用，但还不是 CADRE 的默认工作方式。每一项在你打开之前都是关闭的，并且只作用于这台设备。",
     badge: "实验性",
+    remoteFeatures: "远程工作区",
+    remoteFeaturesAria: "远程工作区实验",
+    remoteFeaturesHint: "默认情况下，CADRE 只使用这台机器。打开后，你可以登录中继服务器、加入或创建工作区，并通过它访问其他机器和成员。再次关闭会让你回到这台机器并隐藏这些服务器，但不会退出登录。",
     turnLock: "轮流发言锁",
     turnLockAria: "轮流发言锁实验",
     turnLockHint: "默认情况下，共享会话中的每个人都向同一个队列输入，轮次按顺序执行。打开后，同一时间只有一人持有键盘：消息框上方会显示是谁，其他人确认后可以接手。",
@@ -153,6 +156,7 @@ export const settings = {
     registryUrlTooLong: "该地址过长。",
     storageHeading: "会话保存在哪里",
     storageLocal: "会话的记录和历史只保存在运行它的那台机器上。CADRE 不会把它们备份到中继，因此一旦那台机器的引擎或数据丢失，其上的会话也会随之丢失。",
+    storageLocalOnly: "会话的记录和历史只保存在运行它的那台机器上。CADRE 不会把它们备份到任何其他地方，因此一旦那台机器的引擎或数据丢失，其上的会话也会随之丢失。",
     storageRelay: "中继仍然知道某个会话存在、它在哪台机器上、是否正在运行以及最后一次变化的时间，以便把你路由过去；会话标题以加密形式保存在那里。对话本身不会保存在中继上，你从其他设备发送的内容是端到端加密的。",
     // Full-width colon: Chinese punctuation, not the ASCII one the English value carries.
     status: "状态：",

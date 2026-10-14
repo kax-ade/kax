@@ -3,15 +3,18 @@ import { Download } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import type { LocalImport } from "../workspacePages/StartActions.js";
 import { Button } from "../ui/button.js";
+import { useRemoteFeatures } from "../use-remote-features.js";
 
 export function SessionImport({ importer }: { importer: LocalImport }) {
   const t = useT();
   const [excluded, setExcluded] = useState(new Set<string>());
   const [error, setError] = useState<string>();
+  // About sharing with a workspace, so only where there can be one.
+  const remote = useRemoteFeatures();
   const key = (folder: LocalImport["folders"][number]) => JSON.stringify([folder.machineId, folder.path]);
   const selected = importer.folders.filter((folder) => !excluded.has(key(folder)));
   return <section className="min-w-0 space-y-4" data-testid="setup-session-import">
-    <p className="text-xs text-muted-foreground">{t("settings.quickSetup.importNotice")}</p>
+    {remote ? <p className="text-xs text-muted-foreground">{t("settings.quickSetup.importNotice")}</p> : null}
     {importer.folders.length ? <>
       <label className="flex items-center gap-3 border-b border-divider pb-3 text-sm">
         <input type="checkbox" ref={(node) => { if (node) node.indeterminate = selected.length > 0 && selected.length < importer.folders.length; }} checked={selected.length === importer.folders.length} disabled={importer.busy} onChange={(event) => setExcluded(event.target.checked ? new Set() : new Set(importer.folders.map(key)))} />
