@@ -1301,6 +1301,69 @@ async fn an_awakened_mirror_numbers_its_events_past_the_mirrors() {
     );
 }
 
+/// **A conversation whose folder is gone says so.**
+///
+/// Typing into a conversation that ran in a since-deleted folder (most often a removed git worktree)
+/// failed with the OS's own "No such file or directory (os error 2)", which names no file. The
+/// launch still cannot succeed - a vendor resumes from that folder - but the sentence now names the
+/// folder and what would fix it.
+#[tokio::test]
+async fn an_awakening_whose_folder_is_gone_names_the_folder() {
+    let failing = FakeAdapter::new(FakeAdapterOptions {
+        id: "fake".to_string(),
+        start_error: Some("No such file or directory (os error 2)".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(failing.clone());
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| common::T.to_string());
+    let manager = cadre_daemon::SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let started = failing.clone();
+    let gone = std::env::temp_dir().join("cadre-a-folder-that-was-removed-7f3a");
+    let _ = std::fs::remove_dir_all(&gone);
+    manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        &gone.to_string_lossy(),
+        Arc::new(move |_offset| {
+            let started = started.clone();
+            Box::pin(async move { started.start(SpawnOptions::default()).await })
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    manager
+        .handle(
+            input("mirror-1", "hello"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    let text = out.error_text();
+    assert!(
+        text.contains(&format!("{}, no longer exists", gone.to_string_lossy())),
+        "the folder is named: {text}"
+    );
+    assert!(
+        text.contains(
+            "restore that folder to continue it (No such file or directory (os error 2))"
+        ),
+        "with the original error kept after the diagnosis, not in place of it: {text}"
+    );
+    assert!(
+        text.contains("could not be resumed, so your message was not delivered"),
+        "the lost message is still reported: {text}"
+    );
+}
+
 /// **Exactly one awakening per message.** Without the retry flag a resumed agent that fails leaves
 /// the conversation `dead` again, and the retry awakens a second time, which awakens a third,
 /// unbounded — measured, it exhausted a test worker's heap.
@@ -1324,7 +1387,8 @@ async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
         "mirror-1",
         "local",
         Vendor::Claude,
-        "/x",
+        // A folder that exists: this case is about the launch failing, not about the folder.
+        &std::env::temp_dir().to_string_lossy(),
         Arc::new(move |_offset| {
             let started = started.clone();
             Box::pin(async move { started.start(SpawnOptions::default()).await })
