@@ -19,8 +19,6 @@ export const spawn = {
   /** The reasoning-effort pill beside the model, in a chat's composer and on the new-chat card. */
   effort: {
     aria: "Reasoning effort for the next message",
-    /** The pill while no level is picked. */
-    pill: "Effort",
     /** Each level's name. A level the vendor adds later is shown as its own word. */
     levels: {
       default: "Default",
@@ -31,7 +29,20 @@ export const spawn = {
       high: "High",
       xhigh: "Extra high",
       max: "Max",
+      ultra: "Ultra",
     },
+    /** One sentence per level, shown under it in the menu. A level with none here gets `unknownDetail`. */
+    details: {
+      none: "No extended thinking: the fastest answers, for simple requests.",
+      minimal: "Barely any thinking, for quick lookups and small edits.",
+      low: "A little thinking: fast and cheap, for routine work.",
+      medium: "Balanced speed and depth, for most everyday tasks.",
+      high: "Thinks carefully before answering, for harder problems.",
+      xhigh: "Thinks longer still, for tricky debugging and design work.",
+      max: "Thinks at great length, for the hardest problems.",
+      ultra: "Codex's level above Max, for very long and difficult tasks.",
+    },
+    unknownDetail: "A level this agent reports; it is passed to the agent as is.",
     defaultDetail: "Whatever the agent is configured for",
     /** Codex's Default: the model's own level, `{{level}}` its name. */
     modelDefault: "The model's default: {{level}}",

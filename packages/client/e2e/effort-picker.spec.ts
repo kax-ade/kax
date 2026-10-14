@@ -11,7 +11,8 @@ test("picking a reasoning effort shows on the pill and is saved for the vendor",
   await page.keyboard.press("Escape");
 
   const pill = page.getByTestId("composer-effort");
-  await expect(pill).toHaveText("Effort");
+  // Nothing picked yet: the pill says Default, as the menu's first row does.
+  await expect(pill).toHaveText("Default");
   // Immediately right of the model picker: the next control after it, on screen and from the keyboard.
   const model = page.getByTestId("composer-model");
   const [modelBox, pillBox] = [await model.boundingBox(), await pill.boundingBox()];
@@ -25,6 +26,11 @@ test("picking a reasoning effort shows on the pill and is saved for the vendor",
   await pill.click();
   await expect(page.getByRole("option", { name: /^Default/ })).toBeVisible();
   await expect(page.getByRole("option", { name: "Extra high" })).toBeVisible();
+  // Every level says what it does, not only how much — and says it to a screen reader too.
+  for (const option of await page.getByRole("option").all()) {
+    await expect(option).toHaveAccessibleDescription(/\S{3,}/);
+  }
+  await expect(page.getByRole("option", { name: "Extra high" })).toHaveAccessibleDescription(/Thinks longer still/);
   await page.screenshot({ path: test.info().outputPath("effort-menu.png") });
 
   await page.getByRole("option", { name: "Max" }).click();
@@ -38,5 +44,5 @@ test("the new-chat card has no reasoning-effort pill", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-1m-on");
   await expect(page.getByRole("combobox", { name: "model", exact: true })).toBeVisible();
   await expect(page.getByTestId("draft-effort")).toHaveCount(0);
-  await expect(page.getByText("Effort", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("composer-effort")).toHaveCount(0);
 });

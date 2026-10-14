@@ -114,8 +114,22 @@ export function effortForMessage(state: EffortState, sessionId: string): { choic
 }
 
 /** The levels either vendor ships today, which have names of their own in each language. */
-const NAMED_LEVELS = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const NAMED_LEVELS = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 type NamedLevel = (typeof NAMED_LEVELS)[number];
+
+/** The levels that have a sentence of their own. */
+const DESCRIBED_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+type DescribedLevel = (typeof DESCRIBED_LEVELS)[number];
+
+/** One sentence about what a level does, for the menu. A level this build does not know gets a generic one. */
+export function effortDetail(
+  level: string,
+  t: (key: `spawn.effort.details.${DescribedLevel}` | "spawn.effort.unknownDetail") => string,
+): string {
+  return (DESCRIBED_LEVELS as readonly string[]).includes(level)
+    ? t(`spawn.effort.details.${level as DescribedLevel}`)
+    : t("spawn.effort.unknownDetail");
+}
 
 /** A level's name for a picker. A level this build has no name for is the vendor's word, capitalised. */
 export function effortLabel(level: string, t: (key: `spawn.effort.levels.${NamedLevel}`) => string): string {
