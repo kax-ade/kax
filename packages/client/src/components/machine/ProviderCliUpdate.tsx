@@ -5,7 +5,10 @@ import { useController } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "../ui/item.js";
+import { ProviderIcon } from "../ProviderIcon.js";
 import { VENDOR_LABELS } from "./sections.js";
+import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
 
 /**
  * **Update {{vendor}}**, done by the vendor's own CLI rather than by sending the reader to a web
@@ -118,14 +121,37 @@ export function ProviderCliUpdate({
               ) : (
                 <div className="flex min-w-0 flex-col gap-1">
                   <p>{t("machine.providers.cliUpdate.processes", { vendor: label })}</p>
-                  <ul aria-label={t("machine.providers.cliUpdate.processes", { vendor: label })}
-                    className="max-h-48 overflow-auto rounded-md border border-border/60 px-2 py-1 font-mono text-xs">
-                    {plan.processes.map((process) => (
-                      <li key={process.pid} className="break-all py-0.5">
-                        {t("machine.providers.cliUpdate.process", { pid: process.pid, executable: process.executable })}
-                      </li>
-                    ))}
-                  </ul>
+                  <ItemGroup
+                    aria-label={t("machine.providers.cliUpdate.processes", { vendor: label })}
+                    className="max-h-56 overflow-y-auto rounded-md border border-border/60"
+                  >
+                    {plan.processes.map((process) => {
+                      const row = describeCliProcess(process, CLI_COMMANDS[vendor]);
+                      return (
+                        <Item key={row.pid} role="listitem" size="sm" className="flex-nowrap gap-3 rounded-none border-0 border-b border-border/60 px-3 py-2 last:border-b-0" title={row.executable}>
+                          <ProviderIcon vendor={vendor} className="size-4" />
+                          <ItemContent className="gap-0.5">
+                            <ItemTitle className="min-w-0 gap-1.5 text-sm">
+                              <span className="truncate">{row.name}</span>
+                              {row.version === undefined ? null : (
+                                <span className="shrink-0 font-normal text-muted-foreground">{t("machine.providers.cliUpdate.processVersion", { version: row.version })}</span>
+                              )}
+                            </ItemTitle>
+                            <ItemDescription className="line-clamp-none block truncate font-mono [direction:rtl] text-left">
+                              {/* `dir="ltr"`: the outer `rtl` only moves the ellipsis to the left; the path itself
+                                  must keep left-to-right order even when its first letter is Hebrew or Arabic. */}
+                              <bdi dir="ltr">{row.folder}</bdi>
+                            </ItemDescription>
+                          </ItemContent>
+                          <ItemActions>
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                              {t("machine.providers.cliUpdate.processPid", { pid: row.pid })}
+                            </span>
+                          </ItemActions>
+                        </Item>
+                      );
+                    })}
+                  </ItemGroup>
                   <p className="text-xs text-warn">{t("machine.providers.cliUpdate.warning")}</p>
                 </div>
               )}
