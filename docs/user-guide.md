@@ -406,8 +406,8 @@ A mirrored session appears in the list with a line over a disabled composer:
 
 ### Taking over a mirrored session
 
-The locked composer keeps the reported provider, model, context window and approval mode visible
-in its toolbar. Model, context window and approval controls are visibly disabled while another
+The locked composer keeps the reported provider, model, reasoning effort and approval mode visible
+in its toolbar. Model, effort and approval controls are visibly disabled while another
 program owns the conversation. The provider menu remains available to fork into a separate chat,
 where you can choose its model before sending. The
 model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
@@ -502,13 +502,13 @@ model ids you add. CADRE keeps no list of its own, so a new model appears as soo
 CLI offers it. **Default** is always offered: it starts the agent with whatever model it is
 configured for.
 
-A CLI alias such as `opus` is shown as the model the CLI says it runs, so an endpoint listing that
-model does not add a second row. Each model is tagged **CLI**, **Upstream** (your endpoint) or
-**User**, and the **Show** filter hides a model only when none of its sources is shown.
+A CLI alias is shown with the model the CLI says it runs, such as `opus[1m] → claude-opus-5-5[1m]`.
+On a machine's **Models** list, an endpoint listing that model does not add a second row. Each model
+is tagged **CLI**, **Upstream** (your endpoint) or **User**, and the **Show** filter hides a model
+only when none of its sources is shown.
 
-Claude's newer models use 1M context by default, so they have no separate context switch in CADRE.
-For older models such as Opus 4.6 and Sonnet 4.6, CADRE shows the switch when the machine advertises
-a `[1m]` variant. See [Claude Code's context configuration](https://code.claude.com/docs/en/model-config#extended-context).
+There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
+**Sonnet (1M context)**, it is a row of its own in the menu.
 
 ### Reasoning effort
 

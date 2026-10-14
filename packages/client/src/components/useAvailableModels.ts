@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { longContextIdFor, modelIdentityOf, splitModifier } from "./modelIdentity.js";
+import { modelIdentityOf } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -85,17 +85,15 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
  */
 export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor): ModelOption[] {
   const forVendor = models.filter((model) => model.vendor === vendor);
-  const advertised = forVendor.map((model) => model.id);
   const stamped = stampsOrigins(models, vendor);
+  /*
+    **Every entry the CLI listed is its own row**, `[1m]` ones included: the CLI offers "Sonnet 5 (1M
+    context)" as a model of its own, so the menu does too. There is no separate 1M switch — it used
+    to fold a `[1m]` sibling onto its plain row and decide by a hard-coded version rule which models
+    were natively 1M, which made the switch come and go from one model to the next.
+  */
   return forVendor
-    // Folded, not merged: the row that survives is the *plain* one, so what a spawn sends when the
-    // switch is off is the string the vendor advertised for the model rather than a stripped suffix.
-    .filter((model) => {
-      const parts = splitModifier(model.id);
-      return !parts.longContext || !advertised.includes(parts.base);
-    })
     .map((model) => {
-      const longContextId = longContextIdFor(vendor, model.id, advertised);
       const sourceTag = modelSourceTagOf(model, stamped);
       return {
         id: model.id,
@@ -107,8 +105,6 @@ export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor)
               ? ("custom" as const)
               : ("advertised" as const),
         ...(model.description === undefined ? {} : { description: model.description }),
-        ...(longContextId === undefined ? {} : { longContextId }),
-        ...(longContextId === model.id ? { longContextOnly: true as const } : {}),
         ...(sourceTag === undefined ? {} : { sourceTag }),
         ...(model.efforts === undefined ? {} : { efforts: model.efforts }),
         ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }),
@@ -158,18 +154,6 @@ export function shownModelOptions(
   return shown.length === options.length ? options : shown;
 }
 
-/**
- * The id a spawn or a `session.setModel` sends for this option, given the 1M switch.
- *
- * Trivial by construction, and that is the point: the suffix was already decided by
- * {@link longContextIdFor} when the option was built, so this is a *choice between two strings the
- * machine advertised* rather than string surgery at the call site. An option with no
- * {@link ModelOption.longContextId} cannot produce a suffixed id however the switch is set, which is
- * what makes "on by default" safe on a model that has no 1M variant.
- */
-export function modelIdToSend(option: ModelOption, longContext: boolean): string {
-  return longContext && option.longContextId !== undefined ? option.longContextId : option.id;
-}
 
 /**
  * The models a machine can run a vendor with: what the daemon advertised, plus the ids the user added

@@ -9,11 +9,9 @@ import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
-import { LongContextToggle } from "../LongContextToggle.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
-import { splitModifier } from "../modelIdentity.js";
-import { modelIdToSend, modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { EffortPicker } from "../EffortPicker.js";
 import { cliEffortLevels } from "../effort.js";
@@ -199,23 +197,6 @@ export function ComposerModelPicker({
   const effort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
   const setEffort = useSessionState((s) => s.setEffort);
 
-  /*
-    Whether the *session* is running at 1M - the daemon's word, never the stored preference.
-
-    The preference is what a **new** chat starts from. Reading it here would draw a switch describing
-    what somebody wants rather than what this session is running, which is the same lie the trigger
-    above refuses to tell by never being optimistic.
-
-    **The window that leaves open, since a review found it.** Turn 1M off and pick another model
-    before the daemon has answered, and the pick carries 1M *on* - because `current` has not moved
-    yet. That is the same one-round-trip window the block above documents for the trigger, and it is
-    self-consistent with what is on screen: the switch is still drawn on, because the session is
-    still running the 1M model. Closing it would mean making this control optimistic on its own,
-    beside a picker that is not - a switch and a trigger disagreeing about the same id, which is
-    strictly worse than a window one further click corrects.
-  */
-  const longContext = current !== undefined && splitModifier(current).longContext;
-  const offersLongContext = models.some((entry) => entry.longContextId !== undefined);
 
   /*
     One command per decision, whichever control made it.
@@ -309,7 +290,7 @@ export function ComposerModelPicker({
           const picked = models.find((entry) => entry.id === next);
           // The switch's state travels with the pick, because the two are halves of one id: leaving
           // 1M behind when the model changes would be the composer altering a setting nobody touched.
-          switchTo(picked === undefined ? next : modelIdToSend(picked, longContext));
+          switchTo(picked?.id ?? next);
         }}
       >
         <SelectTrigger
@@ -328,7 +309,7 @@ export function ComposerModelPicker({
             <SelectValue placeholder={t("session.transcript.modelPlaceholder")} />
           </span>
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
           {menu.map((option) => (
             <SelectItem
               key={option.id}
@@ -361,35 +342,18 @@ export function ComposerModelPicker({
         under `busy`: like a message typed mid-turn, the level waits with the message for the turn it
         starts.
       */}
-      {mirrorEvents === undefined ? (
-        <EffortPicker
-          vendor={vendor}
-          model={option}
-          cliLevels={cliEffortLevels(models)}
-          value={effort}
-          disabled={!writable}
-          {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
-          testId="composer-effort"
-          onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
-        />
-      ) : null}
-      {/*
-        The modifier, beside the model it modifies, and dead in exactly the states the picker is: a
-        context window chosen for a session that cannot be typed into is a change with no message to
-        apply it to. See `LongContextToggle` for what it is allowed to send.
-      */}
-      {offersLongContext ? (
-        <LongContextToggle
-          option={option}
-          on={longContext}
-          disabled={disabled}
-          disabledWhy={why}
-          onChange={(next) => {
-            if (option?.longContextId === undefined) return;
-            switchTo(modelIdToSend(option, next));
-          }}
-        />
-      ) : null}
+      {/* On every chat, a mirrored one included: sending to it resumes the agent under CADRE, and
+          the level rides that message like any other. */}
+      <EffortPicker
+        vendor={vendor}
+        model={option}
+        cliLevels={cliEffortLevels(models)}
+        value={effort}
+        disabled={!writable}
+        {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
+        testId="composer-effort"
+        onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
+      />
       {/*
         **What this session asks about**, in the same pill the new-chat card offers, and in the same
         place in the row: after the model, its effort and its 1M switch.
