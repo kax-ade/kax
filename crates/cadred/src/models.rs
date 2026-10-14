@@ -1145,7 +1145,11 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         let cmd = cmd.clone();
                         let caller = caller.clone();
                         tokio::spawn(async move {
-                            caller.reply(updater.update(&cmd, may_write).await);
+                            let sink = caller.clone();
+                            let answer = updater
+                                .update(&cmd, may_write, &move |event| sink.reply(event))
+                                .await;
+                            caller.reply(answer);
                         });
                         return;
                     }

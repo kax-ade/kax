@@ -31,7 +31,7 @@ const PLAN: MachineProviderCliPlanMsg = {
   vendor: "claude",
   command: ["/usr/local/bin/claude", "update"],
   processes: [
-    { pid: 2008, executable: "/Users/u/.local/share/claude/versions/2.1.251" },
+    { pid: 2008, executable: "/Users/u/.local/share/claude/versions/2.1.251", cwd: "/Users/u/src/atlas" },
     { pid: 4101, executable: "/usr/local/bin/claude" },
   ],
   sessions: 2,
@@ -62,7 +62,10 @@ function mount(vendor: "claude" | "gemini", over: Partial<Controller> = {}) {
     writeMachineProviderExecutable: vi.fn(async () => snapshot(vendor)),
     refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     planProviderCliUpdate: vi.fn(async () => PLAN),
-    updateProviderCli: vi.fn(async () => ({
+    updateProviderCli: vi.fn(async (_machineId: string, _plan: MachineProviderCliPlanMsg, onOutput?: (text: string) => void) => {
+      onOutput?.("Checking for updates...\n");
+      onOutput?.("Successfully updated from 2.1.251 to version 2.1.290\n");
+      return {
       type: "machine.providerCli.updated" as const,
       machineId: "m-1",
       requestId: "r-2",
@@ -71,8 +74,9 @@ function mount(vendor: "claude" | "gemini", over: Partial<Controller> = {}) {
       ended: 2,
       survivors: [],
       unconfirmed: [],
-      output: "Successfully updated from 2.1.251 to version 2.1.290",
-    })),
+      output: "Checking for updates...\nSuccessfully updated from 2.1.251 to version 2.1.290\n",
+      };
+    }),
     ...over,
   } as unknown as Controller;
   const store = createSessionStore();
@@ -98,23 +102,47 @@ describe("updating a provider's CLI", () => {
     expect(controller.updateProviderCli).not.toHaveBeenCalled();
     expect(within(dialog).getByText("/usr/local/bin/claude update")).toBeTruthy();
     expect(within(dialog).getByText(/2 CADRE chats using Claude will be stopped/)).toBeTruthy();
-    // One row per process: the program and its release, the folder it runs from, and its PID.
+    // One row per process: the program and its release, the folder it works in, and its PID. The
+    // program's own path is only the tooltip -- the working folder is what tells two chats apart.
     const rows = within(within(dialog).getByRole("list")).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
-    expect(rows[0]!.textContent).toContain("claude");
-    expect(rows[0]!.textContent).toContain("v2.1.251");
-    expect(rows[0]!.textContent).toContain("/Users/u/.local/share/claude/versions");
-    expect(rows[0]!.textContent).toContain("PID 2008");
-    expect(rows[0]!.getAttribute("title")).toBe("/Users/u/.local/share/claude/versions/2.1.251");
-    expect(rows[1]!.textContent).toContain("PID 4101");
+    expect(rows[0]!.textContent).toBe("claudev2.1.251/Users/u/src/atlasPID 2008");
+    expect(rows[0]!.getAttribute("title")).toBe("/Users/u/src/atlas\n/Users/u/.local/share/claude/versions/2.1.251");
+    // A process whose folder the daemon could not read says so rather than leaving a gap.
+    expect(rows[1]!.textContent).toBe("claudefolder unknownPID 4101");
 
     await user.click(within(dialog).getByRole("button", { name: "Close and update" }));
     // The confirmed plan travels back: the daemon closes only what was shown.
-    await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", PLAN));
+    await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", PLAN, expect.any(Function)));
+    // The dialog stays open with the command's own output, streamed, then the outcome under it.
+    const log = await screen.findByRole("log", { name: "Update output" });
+    await waitFor(() => expect(log.textContent).toBe("Checking for updates...\nSuccessfully updated from 2.1.251 to version 2.1.290\n"));
     expect(await screen.findByText(/Claude updated\. Closed 2 process/)).toBeTruthy();
-    expect(screen.getByText(/Successfully updated from 2\.1\.251/)).toBeTruthy();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The page re-reads, so the version it shows is the new one.
     await waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows the output from the answer when the daemon streamed none", async () => {
+    const user = userEvent.setup();
+    mount("claude", {
+      updateProviderCli: vi.fn(async () => ({
+        type: "machine.providerCli.updated" as const,
+        machineId: "m-1",
+        requestId: "r-2",
+        vendor: "claude" as const,
+        sessions: 0,
+        ended: 0,
+        survivors: [],
+        unconfirmed: [],
+        output: "Claude is up to date",
+      })),
+    });
+    await user.click(await screen.findByRole("button", { name: "Update Claude" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close and update" }));
+    const log = await screen.findByRole("log", { name: "Update output" });
+    await waitFor(() => expect(log.textContent).toBe("Claude is up to date"));
   });
 
   it("does nothing when cancelled", async () => {

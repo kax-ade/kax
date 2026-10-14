@@ -1815,6 +1815,8 @@ pub enum DaemonEvent {
     MachineCodexDaemonResult(MachineCodexDaemonResult),
     /// `type`: `machine.providerCli.planned`
     MachineProviderCliPlan(MachineProviderCliPlan),
+    /// `type`: `machine.providerCli.output`
+    MachineProviderCliOutput(MachineProviderCliOutput),
     /// `type`: `machine.providerCli.updated`
     MachineProviderCliUpdated(MachineProviderCliUpdated),
     /// `type`: `machine.promptEnhancement.result`
@@ -2009,6 +2011,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.providerCli.planned") => serde_json::from_value(value)
                 .map(Self::MachineProviderCliPlan)
+                .map_err(D::Error::custom),
+            Some("machine.providerCli.output") => serde_json::from_value(value)
+                .map(Self::MachineProviderCliOutput)
                 .map_err(D::Error::custom),
             Some("machine.providerCli.updated") => serde_json::from_value(value)
                 .map(Self::MachineProviderCliUpdated)
@@ -4441,6 +4446,25 @@ pub struct MachineProvider {
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProviderCliOutput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderCliOutput {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub text: String,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderCliOutput {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerCli.output";
 }
 
 /// `#/$defs/MachineProviderCliPlan`
@@ -7772,6 +7796,8 @@ pub struct ProviderCapabilities {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCliProcess {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cwd: Option<String>,
     pub executable: String,
     pub pid: i64,
     #[serde(rename = "startToken", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

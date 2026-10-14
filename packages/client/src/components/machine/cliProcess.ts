@@ -7,8 +7,10 @@ export interface CliProcessRow {
   name: string;
   /** The release the path names, when it names one (`2.1.280`, `0.162.1`). */
   version?: string;
-  /** The folder it runs from, for the secondary line; the full path is the row's tooltip. */
+  /** The folder the program file lives in. */
   folder: string;
+  /** The directory the process was started in -- the project it works on -- when the daemon could read it. */
+  cwd?: string;
   executable: string;
 }
 
@@ -42,7 +44,14 @@ export function describeCliProcess(process: ProviderCliProcess, command: string)
       version = VERSION.exec(parts[release + 1] ?? "")?.[1];
     }
   }
-  return { pid: process.pid, name, folder, executable: process.executable, ...(version === undefined ? {} : { version }) };
+  return {
+    pid: process.pid,
+    name,
+    folder,
+    executable: process.executable,
+    ...(version === undefined ? {} : { version }),
+    ...(process.cwd === undefined ? {} : { cwd: process.cwd }),
+  };
 }
 
 /** The executable name each vendor's CLI is installed under, which a versioned file is named for. */
