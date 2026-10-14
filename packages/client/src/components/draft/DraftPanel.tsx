@@ -16,7 +16,7 @@ import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { SlashCommandMenu } from "../transcript/SlashCommandMenu.js";
 import { parseSlashInput } from "../transcript/slashCommands.js";
 import { useChatListModel } from "../use-chat-list.js";
-import { useAvailableModels } from "../useAvailableModels.js";
+import { modelOptionFor, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
@@ -239,8 +239,9 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     The id this spawn would actually send: the row's own id, exactly as the machine advertised it.
     Resolved here, beside the folder and the run-in, so the controls and Send read one answer.
   */
-  const selectedModel = models.find((option) => option.id === model);
-  const modelToSend = selectedModel?.id;
+  // The stored id is sent as is: it is either a row's own id or that row's 1M variant.
+  const selectedModel = modelOptionFor(models, model);
+  const modelToSend = selectedModel === undefined ? undefined : model;
   const runIn = resolveRunIn(draft?.runIn, worktrees);
   /*
     The `/` menu's two inputs. The command list is the machine's answer for this vendor and folder
