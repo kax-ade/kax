@@ -80,6 +80,11 @@ function providerSwitchesChanged(
     roster.filter((plugin) => plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id)).map((plugin) => plugin.manifest.id).sort().join(",");
   return on(before) !== on(after);
 }
+
+/** Whether a roster carries a built-in provider plugin that is turned off. */
+function providerSwitchedOff(roster: readonly { manifest: { id: string }; enabled: boolean }[]): boolean {
+  return roster.some((plugin) => !plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id));
+}
 import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
 import {
   localHello,
@@ -4639,15 +4644,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         `daemon.info` (`capabilities`, `unavailable`) rather than from the roster. So a roster that
         turns Claude on or off re-asks it, and every picker follows now rather than at the next
         reconnect -- whichever window, CLI or collaborator made the change, since each roster write is
-        broadcast to every window. Only against a roster this window already held (the first read
-        follows the connect's own `daemon.info`), and only for the local daemon: a relay machine's
-        capabilities arrive with its `uplink.hello`, and until it next connects a spawn there is
-        refused with the daemon's sentence.
+        broadcast to every window. A window's *first* roster re-asks when it has a provider off: the
+        connect's own `daemon.info` may have been answered before somebody turned it off, and there is
+        no earlier roster to compare with. Only for the local daemon: a relay machine's capabilities
+        arrive with its `uplink.hello`, and until it next connects a spawn there is refused with the
+        daemon's sentence.
       */
       const before = event.machineId === undefined ? undefined : store.getState().machines.get(event.machineId)?.plugins;
-      if (before !== undefined
-        && store.getState().contexts.get(store.getState().active.contextId)?.kind === "local"
-        && providerSwitchesChanged(before, event.plugins)) {
+      if (store.getState().contexts.get(store.getState().active.contextId)?.kind === "local"
+        && (before === undefined ? providerSwitchedOff(event.plugins) : providerSwitchesChanged(before, event.plugins))) {
         engine.send({ type: "daemon.info" });
       }
       settlePlugins(event.requestId, event.machineId, event.revision, {

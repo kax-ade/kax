@@ -916,14 +916,15 @@ describe("toggling a provider plugin", () => {
    * broadcast is uncorrelated -- the copy every window receives when *any* of them, the CLI or a
    * collaborator changes the roster -- which is the case a toggle-site re-ask would have missed.
    */
-  function broadcast(after: ReturnType<typeof plugin>[], relay = false) {
+  // `null` for "no roster held yet", not `undefined`: an explicit `undefined` would take the default.
+  function broadcast(after: ReturnType<typeof plugin>[], relay = false, held: ReturnType<typeof plugin>[] | null = ON) {
     const { engine, store } = harness();
     if (relay) {
       store.getState().upsertContext(emptyContext("relay", "relay-1"));
       store.getState().setActiveScope({ contextId: "relay-1" });
     }
     seedConnected(store, LOCAL_MACHINE.machineId);
-    store.getState().setMachinePlugins(LOCAL_MACHINE.machineId, ON as any);
+    if (held !== null) store.getState().setMachinePlugins(LOCAL_MACHINE.machineId, held as any);
     const before = infoAsks(engine);
     engine.emit({ type: "machine.plugins.result", machineId: LOCAL_MACHINE.machineId, plugins: after });
     return infoAsks(engine) - before;
@@ -941,5 +942,16 @@ describe("toggling a provider plugin", () => {
     expect(broadcast(ON)).toBe(0);
     // A relay machine's capabilities come with its hello; `daemon.info` is the local daemon's.
     expect(broadcast([plugin("cadre.claude", false), plugin("cadre.codex", true)], true)).toBe(0);
+  });
+
+  /**
+   * A window's first roster has nothing to compare with, and the connect's own `daemon.info` may
+   * predate somebody turning a provider off -- so a first roster with a provider off re-asks, and one
+   * with every provider on (or none at all, from a daemon older than provider plugins) does not.
+   */
+  it("re-asks on a window's first roster only when it has a provider off", () => {
+    expect(broadcast([plugin("cadre.claude", false), plugin("cadre.codex", true)], false, null)).toBe(1);
+    expect(broadcast(ON, false, null)).toBe(0);
+    expect(broadcast([plugin("cadre.asset-studio", false)], false, null)).toBe(0);
   });
 });

@@ -2524,17 +2524,22 @@ pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<Stri
     }
 }
 
-/// Whether [`migrate_provider_split`] is on record in `plugins.json`. `false` for a missing,
-/// unreadable or invalid file -- every case in which the migration's write cannot have landed.
+/// Whether [`migrate_provider_split`] is on record in `plugins.json`.
 ///
-/// The provider gate's fail-safe: until the migration is recorded, the providers' absence from the
-/// enabled set is not a decision anybody made, so it must not switch Claude off.
+/// - `Some(true)` -- recorded: the enabled set holds every decision about the providers.
+/// - `Some(false)` -- no file, or a readable one without the record: the migration's write did not
+///   land, so the providers' absence from the set is not a decision anybody made.
+/// - `None` -- a file that exists and cannot be read or parsed: what was decided is unknown, in
+///   either direction. The gate keeps its last answer rather than guessing (`settle_provider_gate`).
 #[must_use]
-pub fn provider_split_recorded(state_dir: &Path) -> bool {
-    std::fs::read_to_string(plugins_path(state_dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<StoredPlugins>(&raw).ok())
-        .is_some_and(|stored| stored.provider_split_version >= 1)
+pub fn provider_split_recorded(state_dir: &Path) -> Option<bool> {
+    match std::fs::read_to_string(plugins_path(state_dir)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+        Ok(raw) => serde_json::from_str::<StoredPlugins>(&raw)
+            .ok()
+            .map(|stored| stored.provider_split_version >= 1),
+    }
 }
 
 /// The question one re-raised permission screen is waiting on (§5.3).

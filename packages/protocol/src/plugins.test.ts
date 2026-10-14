@@ -711,7 +711,7 @@ describe("agentProvider", () => {
     }
     // A bare version is refused rather than read: npm reads `1.0.0` as exact, Rust's semver as `^`.
     // The daemon's `the_agent_provider_range_grammar_matches_the_typescript` holds the same list.
-    for (const range of ["^2.0.0", "^1.0", "~1.0.0", "^0.9.0", "1.0.0", ">=1.1.0", "^ 1.0.0", ">= 1.0.0", "^+1.0.0", "^1.0.0.0", "^18446744073709551615.0.0"]) {
+    for (const range of ["^2.0.0", "^1.0", "~1.0.0", "^0.9.0", "1.0.0", ">=1.1.0", "^ 1.0.0", ">= 1.0.0", "^+1.0.0", "^1.0.0.0", "^18446744073709551615.0.0", ">=0.1000000000000000.0", ">=0.18446744073709551616.0"]) {
       expect(validatePluginManifest(manifest("cadre.codex", contribution("codex", range)))).toEqual([
         `contributions[0] (p.provider): ${range} does not admit cadre.agentProvider 1.0.0`,
       ]);

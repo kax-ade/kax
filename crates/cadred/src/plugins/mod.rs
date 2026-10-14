@@ -926,16 +926,28 @@ impl PluginsShared {
         if self.roots.builtin.is_none() {
             return;
         }
-        let roster = self.roster();
-        let mut enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
-        // **Fail open until the migration is on record.** If its write never landed -- an
-        // unwritable or invalid `plugins.json` -- the providers are missing from the set because
-        // of a disk problem, not because somebody turned them off, and that must not stop Claude.
-        if !crate::paths::provider_split_recorded(&self.roots.state_dir) {
-            for (id, _) in builtin_providers::MANIFESTS {
-                enabled.insert(id.to_string());
+        let enabled = match crate::paths::provider_split_recorded(&self.roots.state_dir) {
+            Some(true) => crate::paths::read_enabled_plugins(&self.roots.state_dir),
+            // **Fail open until the migration is on record.** Its write never landed -- an
+            // unwritable state dir -- so the providers are missing from the set because of a disk
+            // problem, not because somebody turned them off, and that must not stop Claude.
+            Some(false) => {
+                let mut enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+                for (id, _) in builtin_providers::MANIFESTS {
+                    enabled.insert(id.to_string());
+                }
+                enabled
             }
-        }
+            // An unreadable `plugins.json` says nothing about what was decided. A gate that has an
+            // answer keeps it -- a provider somebody turned off stays off -- and only a gate that
+            // has never had one (this daemon's first read) opens, as an unmigrated machine would.
+            None if gate.has_answer() => return,
+            None => builtin_providers::MANIFESTS
+                .iter()
+                .map(|(id, _)| (*id).to_string())
+                .collect(),
+        };
+        let roster = self.roster();
         let blocked = extensions::blocked_reasons(&roster, &enabled);
         gate.set(crate::provider_gate::compute(&roster, &enabled, &blocked));
     }

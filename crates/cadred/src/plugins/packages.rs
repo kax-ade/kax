@@ -511,10 +511,12 @@ pub(crate) const AGENT_PROVIDER_CONTRACT_VERSION: (u64, u64, u64) = (1, 0, 0);
 /// manifest the client and the daemon read differently is one of them refusing it for no reason it
 /// can show.
 fn agent_provider_range_admits(range: &str) -> bool {
-    // Digits only, as `\d+` in the TypeScript: `u64::from_str` alone would also take a leading `+`,
-    // and an inner space is refused on both sides rather than trimmed on one.
+    // One to fifteen digits, as `\d{1,15}` in the TypeScript: `u64::from_str` alone would also take
+    // a leading `+`, an inner space is refused on both sides rather than trimmed on one, and the cap
+    // keeps every accepted number exact in a JavaScript `number` -- beyond it the two sides would
+    // read the same digits as different values.
     fn number(part: &str) -> Option<u64> {
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part.is_empty() || part.len() > 15 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         part.parse().ok()
@@ -1135,6 +1137,10 @@ mod tests {
             "^18446744073709551615.0.0",
             "^0.18446744073709551615.0",
             "^0.0.18446744073709551615",
+            // Sixteen digits: past the shared cap, so refused on both sides, rather than admitted by
+            // the TypeScript's float reading and refused by the daemon's integer one.
+            ">=0.1000000000000000.0",
+            ">=0.18446744073709551616.0",
         ] {
             assert!(!agent_provider_range_admits(refused), "{refused:?}");
         }

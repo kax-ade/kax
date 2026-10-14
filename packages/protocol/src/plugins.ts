@@ -584,8 +584,10 @@ const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
  */
 const contractRangeAdmits = (range: string, version: string): boolean => {
   // No trim here: only the whole range is trimmed, so `^ 1.0.0` is refused, as the daemon refuses it.
+  // At most fifteen digits a part, the daemon's cap too: every such number is exact here, so the two
+  // sides never read the same digits as different values.
   const parse = (text: string): [number, number, number] | undefined => {
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text);
+    const match = /^(\d{1,15})\.(\d{1,15})\.(\d{1,15})$/.exec(text);
     return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
   };
   const compare = (a: [number, number, number], b: [number, number, number]) =>
