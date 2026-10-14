@@ -123,8 +123,9 @@ function stubController(over: Partial<Controller> = {}): Controller {
   } as unknown as Controller;
 }
 
-function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; org?: OrgTree; online?: boolean } = {}) {
+function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; org?: OrgTree; online?: boolean; remote?: boolean } = {}) {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: options.remote ?? true });
   /*
     The roster, always. `ChatListModel.discovered` offers a folder only on a machine the roster names,
     because `project.add` has to have somewhere to go -- so a store with sessions and no machine
@@ -360,6 +361,15 @@ describe("MachineSettingsPage - the rail", () => {
     expect(within(rail).getByText("Agents").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
+  });
+
+  /** Remote workspaces off: Permissions is who *else* may use the machine, so it goes with them. */
+  it("leaves Permissions out while remote workspaces are off", () => {
+    renderModal(seed({ remote: false }), stubController());
+    const rail = screen.getByLabelText("machine settings sections");
+    expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "General", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "View",
+    ]);
   });
 
   it("puts the machine's name and its folders on the one General page", () => {

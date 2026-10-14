@@ -141,6 +141,11 @@ These are either absent or switched off in this release:
   that one machine. Ask the relay's operator. Deleting your whole account does remove every machine
   you enrolled ([user-guide.md](./user-guide.md#deleting-your-account)).
 
+**Remote workspaces are an experiment.** The desktop app starts local-only: joining a server,
+workspaces, invitations and machine sharing are all behind **Settings › Experiments › Remote
+workspaces**, off until you switch it on, on that device only. Switching it off hides servers you
+already joined without signing you out, and the engine keeps any relay enrolment it already had.
+
 **Turn-lock is an experiment.** By default everyone in a session can send at any time, and the
 engine orders the messages. The one-person-at-a-time mode is under **Settings › Experiments ›
 Turn lock**, off until you switch it on, and it applies to that device only.

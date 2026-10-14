@@ -809,6 +809,19 @@ export interface SessionState {
    */
   turnLockExperiment: boolean;
   /**
+   * Whether the **remote** half of the desktop app is offered: joining a server, its workspaces in the
+   * rail, the account rows that belong to one, and restoring a relay context at boot.
+   *
+   * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the first
+   * public release is local-only, so the relay is built and kept but not put in front of anyone who
+   * did not ask for it. It hides; it does not disable the daemon's relay code, and a binding made
+   * earlier is left alone. Read through `useRemoteFeatures`, never directly, because the web build
+   * has no local daemon and nothing to fall back to, so there the answer is always yes.
+   *
+   * Persisted like `turnLockExperiment`, and as strictly: on only for a literal `true`.
+   */
+  remoteFeaturesExperiment: boolean;
+  /**
    * List the sessions scripts and agents started — `claude -p`, Agent SDK jobs, `codex exec` — which
    * the daemon marks `automated` (#977). **Off by default**: a machine running agent reviews all day
    * mirrors tens of them, and they bury the conversations people had. Settings › General, and the
@@ -1174,6 +1187,8 @@ export interface SessionState {
   setAutoInstallUpdates(on: boolean): void;
   /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
   setTurnLockExperiment(on: boolean): void;
+  /** See {@link SessionState.remoteFeaturesExperiment}. Set from Settings › Experiments. */
+  setRemoteFeaturesExperiment(on: boolean): void;
   /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
   setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
@@ -1395,6 +1410,7 @@ interface PersistedSettings {
   longContext: boolean;
   autoInstallUpdates: boolean;
   turnLockExperiment: boolean;
+  remoteFeaturesExperiment: boolean;
   showAutomatedSessions: boolean;
   notificationMode: NotificationMode;
   hiddenModelSources: HiddenModelSources;
@@ -1516,6 +1532,9 @@ function defaultSettings(): PersistedSettings {
     autoInstallUpdates: false,
     // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
     turnLockExperiment: false,
+    // Off out of the box: the first public release is local-only. See
+    // {@link SessionState.remoteFeaturesExperiment}.
+    remoteFeaturesExperiment: false,
     // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
     showAutomatedSessions: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
@@ -1999,6 +2018,7 @@ function parseSettings(raw: string | null | undefined): {
       pluginCatalogCheckedAt: timestampOrUndefined(persistedFields.pluginCatalogCheckedAt),
       // Same strictness: an experiment is on only when somebody literally switched it on.
       turnLockExperiment: persistedFields.turnLockExperiment === true,
+      remoteFeaturesExperiment: persistedFields.remoteFeaturesExperiment === true,
       /*
         Same strictness, and it matters more here than for either neighbour: this is the switch that
         removes a gate. A truthy reading of a hand-edited `"true"` would let every installed plugin
@@ -2501,6 +2521,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
     turnLockExperiment: s.turnLockExperiment,
+    remoteFeaturesExperiment: s.remoteFeaturesExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
     notificationMode: s.notificationMode,
     hiddenModelSources: s.hiddenModelSources,
@@ -2913,6 +2934,7 @@ export function createSessionStore(options: {
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
     turnLockExperiment: initial.turnLockExperiment,
+    remoteFeaturesExperiment: initial.remoteFeaturesExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
     notificationMode: initial.notificationMode,
     hiddenModelSources: initial.hiddenModelSources,
@@ -4032,6 +4054,7 @@ export function createSessionStore(options: {
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
+    setRemoteFeaturesExperiment: (on) => { set({ remoteFeaturesExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
     setHiddenModelSources: (vendor, hidden) => {

@@ -10,13 +10,17 @@ import type { MachineSettingsRoute } from "./route.js";
 import { EYEBROW } from "../ui/typography.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
 import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
+import { useRemoteFeatures } from "../use-remote-features.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
  * 2026-09-07 §D1): this page draws every section, the dialog the daemon-owned ones, and neither
  * keeps a list of its own to drift from the other.
+ *
+ * Without remote workspaces (Settings › Experiments) the relay-owned ones go too: Permissions is who
+ * else may use this machine, and there is nobody else to ask about.
  */
-const SECTIONS = MACHINE_SECTIONS;
+const LOCAL_ONLY_SECTIONS = MACHINE_SECTIONS.filter((s) => s.owner !== "relay");
 
 /**
  * Per-machine settings, as a page in the editor area.
@@ -64,6 +68,7 @@ export function MachineSettingsPage({
   fetchImpl?: typeof fetch;
 }) {
   const t = useT();
+  const remote = useRemoteFeatures();
   const { machineId, machineName } = route;
   const [section, setSection] = useState<MachineSettingsSection>(route.section);
   /**
@@ -97,7 +102,8 @@ export function MachineSettingsPage({
     if (route.section === "providers" && route.vendor !== undefined) setVendor(route.vendor);
   }
 
-  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  const sections = remote ? MACHINE_SECTIONS : LOCAL_ONLY_SECTIONS;
+  const current = sections.find((s) => s.id === section) ?? sections[0];
   const providers = current.id === "providers";
 
   return (
@@ -109,7 +115,7 @@ export function MachineSettingsPage({
         {/* No machine name at the top of the rail any more: the page header above says it, and it
             says it in chrome that does not scroll. The dialog needed its own copy because a `Modal`
             titles itself "Machine settings" and nothing in it named the box. */}
-        {SECTIONS.map((s) =>
+        {sections.map((s) =>
           /*
             **Providers is a group, not a destination.** Each agent gets its own rail entry and its
             own page, because "how does this machine sign in to Claude" and "…to Codex" are two
@@ -190,7 +196,7 @@ export function MachineSettingsPage({
           <SettingsSectionPicker
             value={providers ? `providers:${vendor}` : current.id}
             label={t("machine.settings.navAria")}
-            choices={SECTIONS.flatMap((s) => s.id === "providers"
+            choices={sections.flatMap((s) => s.id === "providers"
               ? PROVIDER_VENDORS.map((candidate) => ({ value: `providers:${candidate}`, label: t("machine.settings.providerCrumb", { vendor: VENDOR_LABELS[candidate] }), onSelect: () => { setSection("providers"); setVendor(candidate); } }))
               : [{ value: s.id, label: t(s.labelKey), onSelect: () => setSection(s.id) }])}
           />

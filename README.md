@@ -55,7 +55,9 @@ Then:
    waits for you to allow it. No account and no CADRE server are involved yet. The only
    network traffic is the agent's own, to Anthropic or OpenAI, exactly as when you run it in a
    terminal.
-4. **Sign in to a relay.** Open **Join a server** and choose **Sign in with the official relay**
+4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
+   **Settings → Experiments → Remote workspaces** first, which brings the server button and **+**
+   to the workspace rail. Then open **Join a server** and choose **Sign in with the official relay**
    (or **Use a custom relay** for one you host). Create an account, and **save the recovery code
    it shows you**. Then press **Add this machine** so your sessions are reachable through the
    relay.

@@ -50,6 +50,7 @@ import { MachinesSection } from "../workspace/MachinesSection.js";
 import { MembersPage } from "./MembersPage.js";
 import { selectWorkspaceSettingsSection, type WorkspaceSettingsSection } from "./route.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
+import { useRemoteFeatures } from "../use-remote-features.js";
 
 /*
  * Keys, not the words. The page's title comes from the catalog, so labels left as English literals
@@ -67,6 +68,7 @@ const LABELS: Record<WorkspaceSettingsSection, MessageKey> = {
 /** Everything a workspace has; the local context keeps only what is not about a workspace. */
 const RELAY_SECTIONS: WorkspaceSettingsSection[] = ["general", "invite", "connection", "machines", "members"];
 const LOCAL_SECTIONS: WorkspaceSettingsSection[] = ["connection", "machines", "members"];
+const LOCAL_ONLY_SECTIONS: WorkspaceSettingsSection[] = ["connection", "members"];
 
 /**
  * The section a request lands on: the one asked for when this context offers it, else the first.
@@ -97,7 +99,10 @@ export function WorkspaceSettingsPage({
   const t = useT();
   const workspace = useActiveWorkspace();
   const canManage = canManageWorkspace(workspace);
-  const sections = workspace.local ? LOCAL_SECTIONS : RELAY_SECTIONS;
+  const remote = useRemoteFeatures();
+  // Machines, in a local context, is only an invitation to join a server - which is hidden while
+  // remote workspaces are off, so the section would point at a control that is not there.
+  const sections = workspace.local ? (remote ? LOCAL_SECTIONS : LOCAL_ONLY_SECTIONS) : RELAY_SECTIONS;
 
   /*
    * Local state seeded from the request, and re-seeded only when a *caller* asks again (a new

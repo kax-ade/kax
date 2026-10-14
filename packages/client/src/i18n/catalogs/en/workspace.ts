@@ -239,7 +239,9 @@ export const workspace = {
      * What the import does, including the part that matters to a machine that is shared: a folder
      * that is a project may publish its chats (`cadred::mirror::publish_scope`).
      */
-    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is. If this machine is shared with a workspace, chats in these folders can be seen there.",
+    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is.",
+    // Appended to `importLead` only while remote workspaces are on: there is no workspace to share with otherwise.
+    importShared: "If this machine is shared with a workspace, chats in these folders can be seen there.",
     importCta_one: "Import {{count}} folder",
     importCta_other: "Import {{count}} folders",
     importAria: "import every folder with local sessions as a project",

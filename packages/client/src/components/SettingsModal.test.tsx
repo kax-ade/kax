@@ -154,7 +154,9 @@ describe("SettingsModal", () => {
     // exists and renders it, because a section unreachable from the rail is a feature nobody can use.
     renderModal(true);
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
-    expect(screen.getByText(/No servers joined/)).toBeDefined();
+    // Remote workspaces are off by default, so what it renders is the local profile alone.
+    expect(screen.getByRole("textbox", { name: "Display name" })).toBeDefined();
+    expect(screen.queryByText(/No servers joined/)).toBeNull();
   });
 
   /**

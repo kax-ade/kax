@@ -1103,3 +1103,18 @@ export function selectLoopbackMachineId(state: {
 }): string | undefined {
   return selectRelayOffline(state) ? selectBoundLocalMachineId(state) : undefined;
 }
+
+/**
+ * **Whether this window offers anything remote** - servers, their workspaces, an account on one.
+ *
+ * The web build is a relay client and nothing else: without a local daemon there is no local mode to
+ * fall back to, so it always answers yes. The desktop app answers whatever Settings › Experiments
+ * says, which is off out of the box (see `SessionState.remoteFeaturesExperiment`). Components read it
+ * through `useRemoteFeatures`; `bootConnect` reads it here, outside React.
+ */
+export function selectRemoteFeatures(
+  state: { remoteFeaturesExperiment: boolean },
+  options: { hasLocalDaemon: boolean },
+): boolean {
+  return !options.hasLocalDaemon || state.remoteFeaturesExperiment;
+}
