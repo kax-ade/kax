@@ -897,7 +897,8 @@ describe("MachineSettingsPage - providers", () => {
     renderProviders(seed(), withProviders());
     // The CLI says its `sonnet` runs `claude-sonnet-5`: one row, called by that, named by the CLI.
     expect(await screen.findByText("Sonnet")).toBeTruthy();
-    expect(screen.getByText("claude-sonnet-5")).toBeTruthy();
+    // Printed as the alias and what it runs, so the name a person knows the model by is on the row.
+    expect(screen.getByText("sonnet → claude-sonnet-5")).toBeTruthy();
     // The alias is not a row of its own, and neither is the 1M variant.
     expect(screen.queryByText("sonnet")).toBeNull();
     expect(screen.queryByText("claude-opus-5[1m]")).toBeNull();

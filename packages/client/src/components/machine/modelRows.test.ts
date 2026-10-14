@@ -105,9 +105,13 @@ describe("shownModelId", () => {
   const offered = modelRows(ADVERTISED, "claude").offered;
   const row = (id: string) => offered.find((entry) => entry.id === id)!;
 
-  it("prints what the CLI says the alias runs", () => {
-    expect(shownModelId("claude", row("claude-opus-5-5"), {})).toBe("claude-opus-5-5");
-    expect(shownModelId("claude", row("claude-sonnet-5"), { served: [] })).toBe("claude-sonnet-5");
+  it("prints the CLI's alias and what it says the alias runs", () => {
+    expect(shownModelId("claude", row("claude-opus-5-5"), {})).toBe("opus[1m] → claude-opus-5-5");
+    expect(shownModelId("claude", row("claude-sonnet-5"), { served: [] })).toBe("sonnet → claude-sonnet-5");
+  });
+
+  it("prints a complete id the CLI listed as is, alone", () => {
+    expect(shownModelId("claude", row("claude-fable-5-1"), {})).toBe("claude-fable-5-1");
   });
 
   it("leaves default alone", () => {

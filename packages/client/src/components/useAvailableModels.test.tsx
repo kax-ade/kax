@@ -99,53 +99,19 @@ describe("useAvailableModels", () => {
   });
 
   /**
-   * The composer's half of #408's decision: **`[1m]` is a modifier, not a model**, so a picker that
-   * listed `sonnet` and `sonnet[1m]` as two choices would be offering the switch's job twice - and
-   * the two would then disagree the moment somebody set them against each other.
-   *
-   * The fold is conditional on the plain sibling being advertised, which is what keeps
-   * `claude-opus-5[1m]` on screen: the local CLI reports exactly that string as a custom model and
-   * has never offered a `claude-opus-5`, so collapsing it would delete a model rather than a spelling.
+   * **Every entry the CLI listed is its own row**, `[1m]` ones included: the CLI offers "Sonnet 5 (1M
+   * context)" as a model of its own, so the menu does too, and there is no separate 1M switch to
+   * fold it into. Nothing here invents an id: each row's id is a string the CLI advertised.
    */
-  it("folds a [1m] sibling into the model it modifies, and keeps one that stands alone", () => {
+  it("keeps every model the CLI listed as its own row, [1m] ones included", () => {
     const models = [
       model({ id: "opus[1m]", label: "Opus (1M context)" }),
       model({ id: "sonnet", label: "Sonnet" }),
       model({ id: "sonnet[1m]", label: "Sonnet (1M context)" }),
       model({ id: "haiku", label: "Haiku" }),
-      model({ id: "claude-opus-5[1m]", label: "Opus 5 (1M context)" }),
     ];
     expect(modelOptionsFor(models, "claude").map((o) => o.id))
-      .toEqual(["opus[1m]", "sonnet", "haiku", "claude-opus-5[1m]"]);
-  });
-
-  /**
-   * ...and what the switch beside the picker then sends. One derivation, computed here, so no
-   * component ever appends the suffix itself.
-   */
-  it("says which id a 1M run of each option would send", () => {
-    const models = [
-      model({ id: "default", label: "Default" }),
-      model({ id: "sonnet", label: "Sonnet" }),
-      model({ id: "sonnet[1m]", label: "Sonnet (1M context)" }),
-      model({ id: "haiku", label: "Haiku" }),
-      model({ id: "claude-opus-5[1m]", label: "Opus 5 (1M context)", source: "custom" }),
-      model({ id: "claude-sonnet-5", label: "Sonnet 5" }),
-    ];
-    const options = modelOptionsFor(models, "claude");
-    const byId = new Map(options.map((option) => [option.id, option]));
-    // The vendor's own sibling, verbatim.
-    expect(byId.get("sonnet")?.longContextId).toBe("sonnet[1m]");
-    // Advertised without a sibling and not in the floor's capability table: no 1M variant exists.
-    expect(byId.get("haiku")?.longContextId).toBeUndefined();
-    // The sentinel is exempt, always.
-    expect(byId.get("default")?.longContextId).toBeUndefined();
-    // A floor id whose sibling only a successful harvest would have produced.
-    expect(byId.get("claude-sonnet-5")?.longContextId).toBeUndefined();
-    // Already the 1M form, and there is no plain sibling to turn it off into.
-    expect(byId.get("claude-opus-5[1m]")?.longContextId).toBeUndefined();
-    expect(byId.get("claude-opus-5[1m]")?.longContextOnly).toBeUndefined();
-    expect(byId.get("sonnet")?.longContextOnly).toBeUndefined();
+      .toEqual(["opus[1m]", "sonnet", "sonnet[1m]", "haiku"]);
   });
 
   it("carries a description when there is one and omits the key when there is not", () => {

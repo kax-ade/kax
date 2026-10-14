@@ -1,6 +1,6 @@
 import type { Vendor } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
-import { DEFAULT_MODEL_ID, nameModel } from "./modelIdentity.js";
+import { DEFAULT_MODEL_ID, nameModel, splitModifier } from "./modelIdentity.js";
 import type { EndpointModels } from "./useEndpointModels.js";
 import type { ModelOption } from "./useAvailableModels.js";
 
@@ -58,7 +58,18 @@ export function ModelIdLine({
   if (option.id === DEFAULT_MODEL_ID) return null;
   const naming = nameModel(vendor, option.id, endpoint.served, option.resolvedModel);
   const where = endpoint.endpoint ?? t("session.transcript.modelIdEndpoint");
-  const shown = naming.confirmed ?? naming.id;
+  /*
+    **The alias and what it runs, both on the line.** The advertised string is what a spawn sends
+    and the name a person knows the model by (`opus[1m]`); the complete id is what it runs — the
+    endpoint's confirmation where it listed one, else the CLI's own answer. Printing only the
+    complete id hid the alias for every model an endpoint happened to list.
+  */
+  // The CLI's answer as it gave it, `[1m]` kept (it is a different model in the menu), with only a
+  // snapshot date dropped — endpoints list the undated id.
+  const resolved = option.resolvedModel?.replace(/-\d{8}(?=\[|$)/, "");
+  const runs = naming.confirmed ?? resolved;
+  const target = runs !== undefined && runs !== naming.id && runs !== splitModifier(naming.id).base ? runs : undefined;
+  const shown = target === undefined ? naming.id : `${naming.id} → ${target}`;
   const note =
     naming.confirmed === undefined
       ? naming.unlisted === true
@@ -83,7 +94,8 @@ export function ModelIdLine({
     <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line" title={note}>
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
           copies into a config file, and a sentence around it makes that harder for no gain. */}
-      <span data-testid="model-id">{shown}</span>
+      <span data-testid="model-id">{naming.id}</span>
+      {target === undefined ? null : <span>{` → ${target}`}</span>}
       {note === undefined ? null : <span className="sr-only">{` · ${note}`}</span>}
     </span>
   );
