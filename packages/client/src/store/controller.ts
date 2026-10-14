@@ -70,6 +70,16 @@ export interface QuestionAnswerInput {
   notes?: string;
 }
 import { isBuiltinProviderPlugin } from "@cadre/protocol";
+
+/** Whether any built-in provider plugin (`cadre.claude`, …) is on in one roster and off in the other. */
+function providerSwitchesChanged(
+  before: readonly { manifest: { id: string }; enabled: boolean }[],
+  after: readonly { manifest: { id: string }; enabled: boolean }[],
+): boolean {
+  const on = (roster: typeof before) =>
+    roster.filter((plugin) => plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id)).map((plugin) => plugin.manifest.id).sort().join(",");
+  return on(before) !== on(after);
+}
 import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
 import {
   localHello,
@@ -4624,6 +4634,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.plugins.result") {
+      /*
+        **A provider plugin changes what the machine can run**, which the client reads from
+        `daemon.info` (`capabilities`, `unavailable`) rather than from the roster. So a roster that
+        turns Claude on or off re-asks it, and every picker follows now rather than at the next
+        reconnect -- whichever window, CLI or collaborator made the change, since each roster write is
+        broadcast to every window. Only against a roster this window already held (the first read
+        follows the connect's own `daemon.info`), and only for the local daemon: a relay machine's
+        capabilities arrive with its `uplink.hello`, and until it next connects a spawn there is
+        refused with the daemon's sentence.
+      */
+      const before = event.machineId === undefined ? undefined : store.getState().machines.get(event.machineId)?.plugins;
+      if (before !== undefined
+        && store.getState().contexts.get(store.getState().active.contextId)?.kind === "local"
+        && providerSwitchesChanged(before, event.plugins)) {
+        engine.send({ type: "daemon.info" });
+      }
       settlePlugins(event.requestId, event.machineId, event.revision, {
         plugins: event.plugins,
         supportsProjectContext: event.supportsProjectContext,
@@ -6585,7 +6611,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (!machinePluginsReachable(machineId)) {
         return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
-      const written = askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
+      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
         type: "machine.plugins.setEnabled",
         machineId,
         pluginId,
@@ -6595,17 +6621,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(answering === undefined ? {} : { answering }),
         requestId,
       }));
-      /*
-        **A provider plugin changes what the machine can run**, which the client reads from
-        `daemon.info` (`capabilities`, `unavailable`) rather than from the roster. So turning Claude
-        off re-asks, and every picker greys it out with the daemon's sentence now rather than at the
-        next reconnect. The local daemon only: a relay machine's capabilities arrive with its
-        `uplink.hello`, and until it next connects a spawn there is refused with the same sentence.
-      */
-      if (isBuiltinProviderPlugin(pluginId) && store.getState().contexts.get(store.getState().active.contextId)?.kind === "local") {
-        void written.then(() => engine.send({ type: "daemon.info" }), () => undefined);
-      }
-      return written;
     },
     installMachinePlugin(machineId, source) {
       if (!machinePluginsReachable(machineId)) {

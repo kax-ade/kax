@@ -2524,6 +2524,19 @@ pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<Stri
     }
 }
 
+/// Whether [`migrate_provider_split`] is on record in `plugins.json`. `false` for a missing,
+/// unreadable or invalid file -- every case in which the migration's write cannot have landed.
+///
+/// The provider gate's fail-safe: until the migration is recorded, the providers' absence from the
+/// enabled set is not a decision anybody made, so it must not switch Claude off.
+#[must_use]
+pub fn provider_split_recorded(state_dir: &Path) -> bool {
+    std::fs::read_to_string(plugins_path(state_dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StoredPlugins>(&raw).ok())
+        .is_some_and(|stored| stored.provider_split_version >= 1)
+}
+
 /// The question one re-raised permission screen is waiting on (§5.3).
 ///
 /// # Why the identity is an opaque id
@@ -2986,12 +2999,12 @@ pub fn plugins_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("plugins")
 }
 
-/// `<state_dir>/builtin-plugins` -- where the daemon writes out the plugin packages compiled into
-/// it (the built-in providers), one `<id>/manifest.json` each, and loads them from as `bundled`.
+/// `<state_dir>/builtin-plugins` -- the directory the plugin packages compiled into the daemon (the
+/// built-in providers) are **reported under**, as `<id>`. Nothing is written there: they load from
+/// the binary (`plugins::packages::load_builtin_providers`), so this is a name for them, not a place.
 ///
-/// **Beside [`plugins_dir`], never under it.** That directory is the installed root, scanned for
-/// `<id>/<version>/` folders the index does not name; a package written there would be reported
-/// as disk the store cannot account for.
+/// **Beside [`plugins_dir`], never under it.** That directory is the installed root, whose
+/// `<id>/<version>/` folders are packages the index has to account for.
 #[must_use]
 pub fn builtin_plugins_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("builtin-plugins")

@@ -13,8 +13,10 @@
 //! vanish on exactly the machines least able to explain why. Embedding makes the package as present
 //! as the driver it names. A bundled-root package with the same id still wins, so shipping one there
 //! later needs no change here.
-
-use std::path::{Path, PathBuf};
+//!
+//! **Loaded from memory, never from disk** (`packages::load_builtin_providers`). The packages name no
+//! file, so a directory would add only ways for a provider to be switched off by accident -- an
+//! unwritable state dir, two roster reads racing one write.
 
 /// `(plugin id, manifest bytes)` for every built-in provider, in `PROVIDER_IDS` order.
 pub const MANIFESTS: [(&str, &str); 3] = [
@@ -36,32 +38,6 @@ pub const MANIFESTS: [(&str, &str); 3] = [
 #[must_use]
 pub fn is_builtin_provider_plugin(id: &str) -> bool {
     MANIFESTS.iter().any(|(builtin, _)| *builtin == id)
-}
-
-/// Write `id`'s manifest to `<root>/<id>/manifest.json` unless it is already there byte for byte,
-/// and return the package directory.
-///
-/// Rewritten whenever the bytes differ, so an upgraded daemon's package replaces the last one's on
-/// its first read; left alone otherwise, so reading a roster does not touch the disk every time.
-///
-/// # Errors
-///
-/// The directory or the file cannot be written.
-pub fn materialize(root: &Path, id: &str, manifest: &str) -> std::io::Result<PathBuf> {
-    let dir = root.join(id);
-    let path = dir.join("manifest.json");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(manifest) {
-        std::fs::create_dir_all(&dir)?;
-        // Through a scratch file and a rename, so a roster read beside this write never sees half
-        // a manifest and refuses the package as malformed.
-        let scratch = dir.join(format!("manifest.json.{}.tmp", std::process::id()));
-        std::fs::write(&scratch, manifest)?;
-        if let Err(err) = std::fs::rename(&scratch, &path) {
-            let _ = std::fs::remove_file(&scratch);
-            return Err(err);
-        }
-    }
-    Ok(dir)
 }
 
 #[cfg(test)]
@@ -217,27 +193,66 @@ mod tests {
         assert!(!crate::paths::read_enabled_plugins(state.path()).contains("cadre.claude"));
     }
 
+    /// Nothing is written for them, so a state dir that cannot be written to -- here a path whose
+    /// parent is a file -- still has all three providers, and no `builtin-plugins` directory appears.
     #[test]
-    fn materialize_writes_once_and_rewrites_a_changed_manifest() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let dir = materialize(root.path(), "cadre.claude", "{\"a\":1}").expect("write");
-        let path = dir.join("manifest.json");
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{\"a\":1}");
-        let written = std::fs::metadata(&path)
-            .expect("meta")
-            .modified()
-            .expect("mtime");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        materialize(root.path(), "cadre.claude", "{\"a\":1}").expect("same");
-        assert_eq!(
-            std::fs::metadata(&path)
-                .expect("meta")
-                .modified()
-                .expect("mtime"),
-            written,
-            "unchanged bytes are not rewritten"
+    fn the_providers_load_where_nothing_can_be_written() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let file = scratch.path().join("a-file");
+        std::fs::write(&file, b"").expect("file");
+        let state = file.join("state");
+        let roster = load_roster(&PackageRoots::discover_for_tests(&state), &daemon());
+        for (id, _) in MANIFESTS {
+            assert!(
+                roster.packages.contains_key(id),
+                "{id}: {:?}",
+                roster.broken
+            );
+        }
+        let fresh = tempfile::tempdir().expect("tempdir");
+        let _ = load_roster(&PackageRoots::discover_for_tests(fresh.path()), &daemon());
+        assert!(
+            !crate::paths::builtin_plugins_dir(fresh.path()).exists(),
+            "nothing was written"
         );
-        materialize(root.path(), "cadre.claude", "{\"a\":2}").expect("changed");
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{\"a\":2}");
+    }
+
+    /// An installed copy of a built-in provider -- one that predates the install refusal -- never
+    /// shadows the compiled one, and says so under Broken.
+    #[test]
+    fn an_installed_copy_of_a_built_in_provider_is_not_used() {
+        let state = tempfile::tempdir().expect("tempdir");
+        let dir = crate::paths::plugin_package_dir(state.path(), "cadre.claude", "9.9.9");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let manifest = MANIFESTS[0]
+            .1
+            .replace("\"1.0.0\",\n  \"engines\"", "\"9.9.9\",\n  \"engines\"");
+        std::fs::write(dir.join("manifest.json"), manifest).expect("write");
+        crate::paths::update_installed_plugins(state.path(), |index| {
+            index.plugins.insert(
+                "cadre.claude".into(),
+                crate::paths::InstalledPluginRecord {
+                    version: "9.9.9".into(),
+                    source: "path".into(),
+                    url: None,
+                    sha256: None,
+                    installed_at: "2026-10-15T00:00:00Z".into(),
+                    platform: "any".into(),
+                    permissions: Some(Vec::new()),
+                },
+            );
+            true
+        })
+        .expect("index");
+        let roster = load_roster(&PackageRoots::discover_for_tests(state.path()), &daemon());
+        let claude = &roster.packages["cadre.claude"];
+        assert_eq!(claude.manifest.version, "1.0.0");
+        assert_eq!(claude.installed.source, "bundled");
+        assert!(
+            roster.broken.iter().any(|b| b.reason
+                == "cadre.claude is built into CADRE, so this installed copy is not used"),
+            "{:?}",
+            roster.broken
+        );
     }
 }

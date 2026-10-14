@@ -28,12 +28,17 @@ cannot be turned off.
      default driver, mode table and CLI recommendations, still reads the compiled table. Letting a
      package's copy diverge from it would give two answers to one question.
    - The generated-artifact fence keeps the two equal.
-3. **The daemon embeds those manifests** (`include_str!`) and writes each one to
-   `<state_dir>/plugins/builtin/<id>/` at start-up, loading them as `bundled` packages.
+3. **The daemon embeds those manifests** (`include_str!`) and loads them as `bundled` packages
+   **straight from memory**, through the same engine and package checks as a shipped package. They
+   are reported under `<state_dir>/builtin-plugins/<id>`, and nothing is written there.
    - They are embedded rather than shipped in `plugins/` because a daemon with no app bundle (a
      CLI install, or a dev checkout without built packages) has no bundled plugin root. A Claude
      that existed only as a file there would vanish on exactly those machines.
+   - They are not written to disk, because they name no file. A write would only add ways to turn
+     a provider off by accident: an unwritable state dir, or two roster reads racing one write.
    - A bundled-root package with the same id takes precedence. None exists today.
+   - An installed copy never shadows them, including one that predates the install refusal; it is
+     listed under *Not loaded* instead.
 4. **The rules for an `agentProvider` contribution**, checked when a package loads (Rust), when a
    manifest is validated (`validatePluginManifest`) and when one is published (Go registry):
    - At most one per package.
@@ -48,6 +53,9 @@ cannot be turned off.
 5. **They are on by default.** Nothing is enabled by default in the plugin system, so a one-time
    migration (`provider_split_version`, modelled on `forge_split_version`) adds all three ids to
    the enabled set, on new and existing installs alike. Turning one off afterwards holds.
+   - **Until that migration is on record, the gate keeps every provider on.** If `plugins.json` is
+     unwritable or invalid, the providers are missing from the enabled set because of a disk
+     problem, not because somebody turned them off.
 6. **Turning a provider off is enforced at one funnel, `BridgedAdapter`.** A shared
    `ProviderGate` is recomputed whenever plugin state settles. A provider is on when an enabled,
    unblocked package contributes it. When it is off:
@@ -58,10 +66,13 @@ cannot be turned off.
    - Running chats keep running. History stays readable. The read-only mirror of terminal sessions
      is unchanged, because reading is not running.
    - A registry built without a gate (tests, worker registrations) behaves as before.
-7. **The client** shows the kind in the Store (an *Agent provider* filter, with the provider's own
-   icon) and re-asks `daemon.info` after a plugin toggle on the local machine. That way the pickers
-   update without a reconnect. A relay machine updates at its next connect; until then a spawn is
-   refused with the sentence above.
+7. **The client** shows the kind in the Store (an *Agent* filter, with the provider's own icon). It
+   re-asks `daemon.info` whenever a roster update for the local machine switches a provider on or
+   off, so the pickers update without a reconnect.
+   - That covers every window, not only the one that made the change, because every roster write
+     is broadcast to all windows.
+   - A relay machine updates at its next connect; until then a spawn is refused with the sentence
+     above.
 
 ## Compatibility
 

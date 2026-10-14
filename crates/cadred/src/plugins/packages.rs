@@ -32,8 +32,9 @@ use crate::paths::InstalledPluginRecord;
 pub struct PackageRoots {
     pub bundled: Option<PathBuf>,
     pub state_dir: PathBuf,
-    /// Where the built-in provider plugins (`cadre.claude`, `cadre.codex`, `cadre.gemini`) are
-    /// written out and loaded from, as `bundled` packages. See [`super::builtin_providers`].
+    /// Whether the roster carries the built-in provider plugins (`cadre.claude`, `cadre.codex`,
+    /// `cadre.gemini`), and the directory they are reported under. They load from the binary as
+    /// `bundled` packages; nothing is read or written here. See [`super::builtin_providers`].
     ///
     /// Set by [`Self::discover`], so every daemon has them whatever shipped beside it. `None` in a
     /// test that builds its own roots, whose roster then holds exactly what the test put there.
@@ -510,24 +511,34 @@ pub(crate) const AGENT_PROVIDER_CONTRACT_VERSION: (u64, u64, u64) = (1, 0, 0);
 /// manifest the client and the daemon read differently is one of them refusing it for no reason it
 /// can show.
 fn agent_provider_range_admits(range: &str) -> bool {
+    // Digits only, as `\d+` in the TypeScript: `u64::from_str` alone would also take a leading `+`,
+    // and an inner space is refused on both sides rather than trimmed on one.
+    fn number(part: &str) -> Option<u64> {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    }
     fn parse(text: &str) -> Option<(u64, u64, u64)> {
         let mut parts = text.split('.');
         let triple = (
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
+            number(parts.next()?)?,
+            number(parts.next()?)?,
+            number(parts.next()?)?,
         );
         parts.next().is_none().then_some(triple)
     }
     let target = AGENT_PROVIDER_CONTRACT_VERSION;
     let range = range.trim();
     if let Some(floor) = range.strip_prefix('^').and_then(parse) {
+        // Checked: a floor of `u64::MAX` parses, and its ceiling has nowhere to go. Such a floor is
+        // above any version this daemon implements, so it admits nothing rather than overflowing.
         let ceiling = match floor {
-            (0, 0, patch) => (0, 0, patch + 1),
-            (0, minor, _) => (0, minor + 1, 0),
-            (major, _, _) => (major + 1, 0, 0),
+            (0, 0, patch) => patch.checked_add(1).map(|patch| (0, 0, patch)),
+            (0, minor, _) => minor.checked_add(1).map(|minor| (0, minor, 0)),
+            (major, _, _) => major.checked_add(1).map(|major| (major, 0, 0)),
         };
-        return target >= floor && target < ceiling;
+        return ceiling.is_some_and(|ceiling| target >= floor && target < ceiling);
     }
     if let Some(floor) = range.strip_prefix(">=").and_then(parse) {
         return target >= floor;
@@ -614,27 +625,28 @@ pub fn bundled_package_dirs(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-/// The built-in provider plugins, written out under `root` and loaded as `bundled` packages --
-/// through [`load_one`], so they meet every rule a shipped package meets. A bundled-root package
-/// with the same id was loaded first and keeps the name.
+/// The built-in provider plugins, loaded as `bundled` packages **straight from the bytes compiled
+/// into this binary**, through the same engine and package checks [`load_one`] applies to a shipped
+/// package. A bundled-root package with the same id was loaded first and keeps the name.
+///
+/// Nothing is read from or written to disk, deliberately: these packages name no file, so a
+/// directory would add only ways to fail -- an unwritable state dir, two roster reads racing a write
+/// -- and a failure here turns a provider off. `dir` is `<root>/<id>`, the place they are reported
+/// under, and nothing exists there.
 fn load_builtin_providers(root: &Path, daemon: &semver::Version, roster: &mut Roster) {
     for (id, bytes) in super::builtin_providers::MANIFESTS {
         if roster.packages.contains_key(id) {
             continue;
         }
-        let dir = match super::builtin_providers::materialize(root, id, bytes) {
-            Ok(dir) => dir,
-            Err(err) => {
-                roster.broken.push(broken(
-                    root,
-                    &root.join(id),
-                    PluginUnreadableReason::Other,
-                    format!("the built-in package {id} could not be written out: {err}"),
-                ));
-                continue;
-            }
-        };
-        match load_one(&dir, daemon) {
+        let dir = root.join(id);
+        let loaded = serde_json::from_str::<PluginManifest>(bytes)
+            .map_err(|err| PackageRefusal::malformed(format!("the built-in {id} manifest: {err}")))
+            .and_then(|manifest| {
+                check_engines(&manifest, daemon)?;
+                check_package(&dir, &manifest)?;
+                Ok(manifest)
+            });
+        match loaded {
             Ok(manifest) => {
                 let installed = bundled_record(&manifest);
                 roster.packages.insert(
@@ -744,6 +756,18 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         }
     };
     for (id, record) in &index.plugins {
+        // A built-in provider names drivers compiled into this daemon and updates with it, so an
+        // installed copy -- one that predates the refusal in `install.rs`, or a hand-edited index --
+        // never shadows it. Reported, so the disk it holds is not a mystery.
+        if roots.builtin.is_some() && super::builtin_providers::is_builtin_provider_plugin(id) {
+            roster.broken.push(broken(
+                &plugins_dir,
+                &plugins_dir.join(id),
+                PluginUnreadableReason::Other,
+                format!("{id} is built into CADRE, so this installed copy is not used"),
+            ));
+            continue;
+        }
         // The index names the directory, so a record is a path before it is a package: an id or
         // version that is not one plain segment would have `plugin_package_dir` join `..` into the
         // state dir. Refused by name, and nothing is read from wherever it would have pointed.
@@ -1088,6 +1112,33 @@ pub fn is_plugin_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The contract-range grammar `contractRangeAdmits` in `plugins.ts` reads, case for case: the
+    /// same two forms, digits only, no space inside, and a floor too large to have a ceiling admits
+    /// nothing rather than overflowing.
+    #[test]
+    fn the_agent_provider_range_grammar_matches_the_typescript() {
+        for admitted in ["^1.0.0", ">=1.0.0", " ^1.0.0 ", ">=0.9.0", "^1.0.0"] {
+            assert!(agent_provider_range_admits(admitted), "{admitted:?}");
+        }
+        for refused in [
+            "^2.0.0",
+            "^1.0",
+            "~1.0.0",
+            "^0.9.0",
+            "1.0.0",
+            ">=1.1.0",
+            "^ 1.0.0",
+            ">= 1.0.0",
+            "^+1.0.0",
+            "^1.0.0.0",
+            "^18446744073709551615.0.0",
+            "^0.18446744073709551615.0",
+            "^0.0.18446744073709551615",
+        ] {
+            assert!(!agent_provider_range_admits(refused), "{refused:?}");
+        }
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir =
