@@ -81,6 +81,23 @@ fn mark_handover_attempt(
 /// paths here too, which is the authorizer's job and is already done there; duplicating it would be
 /// a second copy of a security decision, which is worse than an approximate hint in front of an
 /// exact rule.
+/// What a failed launch says, in words a person can act on.
+///
+/// The commonest cause by far is a working directory that has gone - a removed git worktree, a
+/// deleted scratch folder - and a vendor resumes a conversation from that directory, so there is
+/// nowhere else to start it. The OS reports that as a bare "No such file or directory (os error
+/// 2)", with nothing to say *which* file, and that is what people read when they typed into such a
+/// conversation. Checked only after the launch failed, so a launch that works never touches disk.
+pub(crate) fn launch_failure_message(error: &str, cwd: &str) -> String {
+    if cwd.is_empty() || std::path::Path::new(cwd).is_dir() {
+        return error.to_string();
+    }
+    format!(
+        "the folder this conversation runs in, {cwd}, no longer exists, so it cannot be \
+         started; restore that folder to continue it"
+    )
+}
+
 pub(crate) fn refused_cwd(
     refused: &[std::path::PathBuf],
     except: &[std::path::PathBuf],
@@ -873,8 +890,9 @@ impl SessionManager {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                let message = launch_failure_message(&err.to_string(), &p.cwd);
                 self.inner
-                    .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
+                    .with_state(|state| state.emit_error(session_id, &message, None));
                 return;
             }
         };
